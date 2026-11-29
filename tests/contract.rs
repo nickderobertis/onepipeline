@@ -3098,6 +3098,150 @@ fn the_pool_maintenance_schedule_is_what_the_divergence_record_names() {
 
 /// C6b, as the amended contract states it, is what the public check answers.
 ///
+/// The criteria-groups amendment's block, through the public reader and constants.
+///
+/// Every heading, label, rule, instruction and the `Check:` line are the ones
+/// `onepipeline::plan` publishes, each spelled in the prose too; every example reads back
+/// into the criteria or the rule the block names; and the base's entry schema admits exactly
+/// the entry keys the block names for each verifier. `tests/e2e/criteria_groups.rs` drives
+/// every load path, edit and the read verb the block names through the binary.
+#[test]
+fn criteria_groups_are_what_the_contract_names() {
+    use onepipeline::plan::{
+        check_line, read_criteria, CriteriaGroupRule, Verifier, JUDGE_VERIFIED_HEADING,
+        JUDGE_VERIFIED_INSTRUCTION, JUDGE_VERIFIED_LABEL, MERGE_PATH_VERIFIED_HEADING,
+        MERGE_PATH_VERIFIED_INSTRUCTION, MERGE_PATH_VERIFIED_LABEL, PRE_PUSH,
+        RULE_GROUPS_IN_NOTE,
+    };
+    let block: Value =
+        serde_json::from_str(&fenced_block_naming("json", "\"criteria_groups\": {"))
+            .expect("the criteria-groups block is JSON");
+    let block = &block["criteria_groups"];
+    assert_eq!(
+        block["variable"].as_str(),
+        Some(onepipeline::templates::CRITERIA_VARIABLE)
+    );
+    for (key, constant) in [
+        (&block["headings"]["judge"], JUDGE_VERIFIED_HEADING),
+        (&block["headings"]["merge_path"], MERGE_PATH_VERIFIED_HEADING),
+        (&block["amendment_labels"]["judge"], JUDGE_VERIFIED_LABEL),
+        (&block["amendment_labels"]["merge_path"], MERGE_PATH_VERIFIED_LABEL),
+        (&block["pre_push"], PRE_PUSH),
+        (&block["note_rule"], RULE_GROUPS_IN_NOTE),
+        (&block["instructions"]["judge"], JUDGE_VERIFIED_INSTRUCTION),
+        (&block["instructions"]["merge_path"], MERGE_PATH_VERIFIED_INSTRUCTION),
+    ] {
+        assert_eq!(key.as_str(), Some(constant));
+    }
+    for spelled in [
+        JUDGE_VERIFIED_HEADING,
+        MERGE_PATH_VERIFIED_HEADING,
+        JUDGE_VERIFIED_LABEL,
+        MERGE_PATH_VERIFIED_LABEL,
+        RULE_GROUPS_IN_NOTE,
+        "JUDGE_VERIFIED_INSTRUCTION",
+        "MERGE_PATH_VERIFIED_INSTRUCTION",
+    ] {
+        assert!(
+            backticked().contains(spelled),
+            "the contract's prose no longer spells `{spelled}`"
+        );
+    }
+    assert_eq!(
+        block["check_line"].as_str(),
+        Some(check_line("<check>", "<merge_path>").as_str())
+    );
+    let rules = block["rules"].as_object().expect("the rules are a mapping");
+    let every = [
+        ("NoCheck", CriteriaGroupRule::NoCheck),
+        ("Repeated", CriteriaGroupRule::Repeated),
+    ];
+    assert_eq!(rules.len(), every.len(), "{rules:?}");
+    for (name, rule) in every {
+        assert_eq!(rules[name].as_str(), Some(rule.as_str()), "{name}");
+        assert_eq!(rule.to_string(), rule.as_str());
+        assert!(
+            backticked().contains(rule.as_str()),
+            "the contract's prose no longer spells `{rule}`"
+        );
+    }
+    for example in block["examples"].as_array().expect("the examples are a list") {
+        let task = example["task"].as_str().expect("an example states a task");
+        match example["rule"].as_str() {
+            Some(name) => {
+                let rule = every
+                    .iter()
+                    .find(|(named, _)| *named == name)
+                    .unwrap_or_else(|| panic!("the block names a rule `{name}` the type lacks"))
+                    .1;
+                assert_eq!(read_criteria(task), Err(rule), "{task:?}");
+            }
+            None => {
+                let read: Vec<Value> = read_criteria(task)
+                    .unwrap_or_else(|rule| panic!("{task:?} reads: {rule}"))
+                    .into_iter()
+                    .map(|criterion| match criterion.verifier {
+                        Verifier::Judge => {
+                            json!({"criterion": criterion.criterion, "verifier": "judge"})
+                        }
+                        Verifier::MergePath { check, merge_path } => json!({
+                            "criterion": criterion.criterion, "verifier": "merge-path",
+                            "check": check, "merge_path": merge_path
+                        }),
+                    })
+                    .collect();
+                assert_eq!(json!(read), example["criteria"], "{task:?}");
+            }
+        }
+    }
+    // The base's entry schema admits, for each verifier, exactly the keys the block names.
+    let base = onetaskgraph_core::LoaderDocument::new(
+        "onepipeline:plan-task",
+        onepipeline::templates::BASE,
+    )
+    .and_then(|document| {
+        document.with_template(
+            onepipeline::templates::BASE,
+            onepipeline::templates::BASE_SOURCE,
+        )
+    })
+    .and_then(|document| document.load())
+    .expect("the base loads");
+    let [declared] = base.variables() else {
+        panic!("the base declares exactly one variable")
+    };
+    let kinds = declared.schema().expect("the base declares a schema")["items"]["oneOf"]
+        .as_array()
+        .expect("the entry kinds")
+        .clone();
+    let verifiers: Vec<&str> = block["verifiers"]
+        .as_array()
+        .expect("the verifiers")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for verifier in &verifiers {
+        let object = kinds
+            .iter()
+            .find(|kind| kind["properties"]["verifier"]["const"] == json!(verifier))
+            .unwrap_or_else(|| panic!("the base admits no `{verifier}` object"));
+        let keys: BTreeSet<&str> = object["properties"]
+            .as_object()
+            .expect("its properties")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let named: BTreeSet<&str> = block["entry_keys"][*verifier]
+            .as_array()
+            .expect("its keys")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(keys, named, "{verifier}");
+        assert_eq!(object["additionalProperties"], json!(false));
+    }
+}
+
 /// Each example in the block is driven through `onepipeline::plan::check_criteria`
 /// and answers the rule the block names, spelled as the block spells it; the
 /// three rule words are the whole of `CriteriaRule`. `tests/e2e/criteria_rule.rs`
@@ -10347,6 +10491,7 @@ fn the_task_templates_are_what_the_contract_names() {
     );
     assert_eq!(stated["required"], json!(declared.required()));
     assert_eq!(stated["description"].as_str(), Some(declared.description()));
+    assert_eq!(Some(&stated["schema"]), declared.schema());
 
     // The registration example, registered by a root of its own, and each answer's keys.
     let root = std::env::temp_dir().join(format!(
