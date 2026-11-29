@@ -997,9 +997,18 @@ fn c6a_holds_a_task_template_to_the_base_and_its_criteria_and_a_rendering_to_lis
     write(&explicit, &task_template("explicit"));
     verb(&world, &dir, &root, &with_explicit).exited(0);
 
-    // Extending the base and redeclaring its criteria as one string, or as a list of
-    // objects: each is not a list of strings.
-    for declared in ["type: string", "type: list\n    items: object"] {
+    // Extending the base and redeclaring its criteria as one string, as a list of strings or
+    // of objects, or as a list of any entry under a schema other than the base's: each is not
+    // a list of criteria.
+    for declared in [
+        "type: string",
+        "type: list",
+        "type: list\n    items: object",
+        "type: list\n    items: any\n    schema: {type: array, items: {type: string}}",
+        // onetaskgraph takes a redeclaration's schema from the nearer file, so one restating
+        // `items: any` and no schema holds its answers to no entry schema at all.
+        "type: list\n    items: any\n    default: []",
+    ] {
         write(
             &hosted,
             &format!(
@@ -1056,8 +1065,8 @@ fn c6a_holds_a_task_template_to_the_base_and_its_criteria_and_a_rendering_to_lis
     .err_has("'not-qualified' is not a qualified onetaskgraph id");
 
     // A document extending nothing passes; so do task templates using their variables any
-    // way minijinja allows — nothing is rendered to check them. Both below redeclare the
-    // criteria as a `list` naming no `items`, which is a list of strings, the default.
+    // way minijinja allows — nothing is rendered to check them. Neither below redeclares the
+    // criteria, so both inherit the base's declaration whole.
     write(
         &root.join("design-doc.md.j2"),
         &document_template("{{ anything }}"),
@@ -1074,8 +1083,7 @@ fn c6a_holds_a_task_template_to_the_base_and_its_criteria_and_a_rendering_to_lis
             &hosted,
             &format!(
                 "---\nonetaskgraph_template: 1\nvariables:\n  items:\n    description: Things.\n    \
-                 type: list\n  acceptance_criteria:\n    description: Criteria.\n    type: list\n    \
-                 default: []\n---\n{{% extends \"{BASE}\" %}}\n{body}\n"
+                 type: list\n---\n{{% extends \"{BASE}\" %}}\n{body}\n"
             ),
         );
         verb(&world, &dir, &root, &["check", "follow-up"])
@@ -2647,11 +2655,14 @@ fn a_repository_layer_extends_the_host_s_file_and_replaces_only_the_block_it_ove
 
 /// The digests the release before lower layers were reachable (v0.55.0, the tag this branch
 /// was cut from) reported for [`unchanged_fixtures`]'s three chains, read off that release's
-/// `template resolve --json` over the same files.
+/// `template resolve --json` over the same files. The task chain's holds the built-in base,
+/// so it was read again when the base's criteria came to name their verifiers
+/// (`docs/contract-divergences.md` entry 169): the base is the one file of that chain that moved,
+/// and a lower layer reachable from it still changes nothing.
 const HOSTED_DOCUMENT_DIGEST: &str =
     "sha256:66e17cfbf91be2ca36f06ddd6893015da9768c7c56c4b453f3154530164d89fd";
 const HOSTED_TASK_DIGEST: &str =
-    "sha256:c160ae18e96a77d74c9f953af4959e820fca51e76feeaca44a9865f9009df6bd";
+    "sha256:4cb1c95ce7b90d7353176680cccefc1956334a4388400e01b48ca96fbf4958b4";
 const REPOSITORY_DOCUMENT_DIGEST: &str =
     "sha256:e34a0abaf2baa4a342116296efa9ea6a4e2e853abf22325c1316c16375039e75";
 
@@ -3138,4 +3149,239 @@ fn a_layer_directory_holding_a_reserved_name_is_found_before_the_lower_layer() {
         chain_of(&resolved)[1],
         link("onepipeline/host/design-doc.md.j2", "host", Some(&hosted))
     );
+}
+
+/// The built-in base exactly as it stood before criteria came to name their verifier: what
+/// every rendering answered before then is held to rendering byte-identical to.
+const BASE_BEFORE_CRITERIA_GROUPS: &str = "---\nonetaskgraph_template: 1\ndescription: The task \
+onepipeline dispatches, ending in the acceptance criteria its worker and its judge are held \
+to.\nvariables:\n  acceptance_criteria:\n    description: What must be true when this task is \
+done; each entry is one criterion.\n    type: list\n    items: string\n    required: true\n---\n\
+{% block before_criteria %}{% endblock %}\n## Acceptance criteria\n\n{% for criterion in \
+acceptance_criteria %}\n- {{ criterion | replace(\"\\n\", \"\\n  \") }}\n{% endfor %}\n\
+{% block more_criteria %}{% endblock %}\n{% block after_criteria %}{% endblock %}\n";
+
+/// A host `plan-task` extending the base, rendering a derived criterion into `more_criteria`
+/// as a budget-carrying override does.
+const EXTENDING_TASK: &str = "---\nonetaskgraph_template: 1\n---\n{% extends \
+\"onepipeline/plan-task.md.j2\" %}\n{% block before_criteria %}\n## What\n\nBuild it.\n\n\
+{% endblock %}\n{% block more_criteria %}\n- The derived budget holds.\n{% endblock %}\n";
+
+/// What the base before criteria groups renders from `criteria`, under `child` where one
+/// extends it — through the onetaskgraph release this crate links.
+fn rendered_before(criteria: &Value, child: Option<&str>) -> String {
+    let entry = if child.is_some() { "plan-task.md.j2" } else { BASE };
+    let mut document = onetaskgraph_core::LoaderDocument::new("onepipeline:plan-task", entry)
+        .and_then(|document| document.with_template(BASE, BASE_BEFORE_CRITERIA_GROUPS))
+        .expect("the earlier base is a template");
+    if let Some(child) = child {
+        document = document
+            .with_template("plan-task.md.j2", child)
+            .expect("the override is a template");
+    }
+    let mut answers = onetaskgraph_core::Answers::new();
+    answers.set("acceptance_criteria", criteria.clone());
+    document
+        .load()
+        .and_then(|template| template.render(&answers))
+        .expect("the earlier base renders")
+        .body
+}
+
+/// What `criteria` reads back as: each judge-verified entry in list order, then `derived`,
+/// then each merge-path-verified entry in list order.
+fn answered_as(criteria: &Value, derived: &[&str]) -> Vec<onepipeline::plan::GroupedCriterion> {
+    use onepipeline::plan::{CriterionOrigin, GroupedCriterion, Verifier};
+    let entries = criteria.as_array().expect("a list of criteria");
+    let of = |entry: &Value| match entry {
+        Value::String(text) => (text.clone(), Verifier::Judge),
+        entry if entry["verifier"] == "judge" => (
+            entry["criterion"].as_str().expect("a criterion").to_owned(),
+            Verifier::Judge,
+        ),
+        entry => (
+            entry["criterion"].as_str().expect("a criterion").to_owned(),
+            Verifier::MergePath {
+                check: entry["check"].as_str().expect("a check").to_owned(),
+                merge_path: entry["merge_path"].as_str().expect("a merge path").to_owned(),
+            },
+        ),
+    };
+    let read: Vec<(String, Verifier)> = entries.iter().map(of).collect();
+    let judged = read
+        .iter()
+        .filter(|(_, verifier)| *verifier == Verifier::Judge)
+        .cloned()
+        .chain(
+            derived
+                .iter()
+                .map(|text| ((*text).to_owned(), Verifier::Judge)),
+        );
+    let merged = read
+        .iter()
+        .filter(|(_, verifier)| *verifier != Verifier::Judge)
+        .cloned();
+    judged
+        .chain(merged)
+        .map(|(criterion, verifier)| GroupedCriterion {
+            criterion,
+            verifier,
+            origin: CriterionOrigin::Task,
+        })
+        .collect()
+}
+
+#[test]
+fn criteria_naming_their_verifier_render_through_the_released_onetaskgraph_and_read_back() {
+    let world = World::new("templates-criteria-groups");
+    let root = host(&world);
+    let dir = world.project.clone();
+    let (plan, native) = project(&world, "grouped");
+    // C6a accepts the base as it stands.
+    verb(&world, &dir, &root, &["check", BUILT_IN]).exited(0);
+    let base = verb(&world, &dir, &root, &["resolve", BUILT_IN, "--json"]).stdout;
+
+    let strings = json!(["It builds.", "It ships\nacross two lines."]);
+    let judged = json!([
+        {"criterion": "It builds.", "verifier": "judge"},
+        {"criterion": "It ships\nacross two lines.", "verifier": "judge"}
+    ]);
+    let linted = json!({
+        "criterion": "A refused plan names its node.", "verifier": "merge-path",
+        "check": "tests/e2e/plan.rs", "merge_path": "test-linux"
+    });
+    let hooked = json!({
+        "criterion": "Every rule is spelled\nas the contract spells it.", "verifier": "merge-path",
+        "check": "clippy::doc_markdown", "merge_path": "pre-push"
+    });
+    let mixed = json!([
+        "It builds.",
+        linted,
+        {"criterion": "The preview renders.", "verifier": "judge"},
+        hooked
+    ]);
+    let only_merge = json!([linted]);
+    let create = |node: &str, loader: &str, criteria: &Value| {
+        let answers = onepipeline_testfakes::yaml::to_string(&json!({
+            "acceptance_criteria": criteria
+        }))
+        .expect("answers serialise");
+        created(&world, &native, node, loader, &answers, &[]);
+    };
+    create("strings", &base, &strings);
+    create("judged", &base, &judged);
+    create("only-merge", &base, &only_merge);
+    // An override extending the base: C6a accepts it, and it renders its derived criterion
+    // into the judge-verified group.
+    write(&root.join("plan-task.md.j2"), EXTENDING_TASK);
+    verb(&world, &dir, &root, &["check", BUILT_IN])
+        .exited(0)
+        .out_has("ok (host layer,");
+    let extending = verb(&world, &dir, &root, &["resolve", BUILT_IN, "--json"]).stdout;
+    create("extended-strings", &extending, &strings);
+    create("extended-mixed", &extending, &mixed);
+
+    let tasks = world.store_tasks(&plan);
+    let content = |node: &str| {
+        let title = format!("feat: {node} of {native}");
+        tasks
+            .iter()
+            .find(|task| task["item"]["title"] == title.as_str())
+            .and_then(|task| task["item"]["content"].as_str())
+            .unwrap_or_else(|| panic!("no task {title:?} in {tasks:?}"))
+            .to_owned()
+    };
+    // Strings, and the same criteria as `judge` objects, render exactly as the base before.
+    assert_eq!(content("strings"), rendered_before(&strings, None));
+    assert_eq!(content("judged"), rendered_before(&strings, None));
+    assert_eq!(
+        content("extended-strings"),
+        rendered_before(&strings, Some(EXTENDING_TASK))
+    );
+    // Interleaved: both headings, each group in list order, the override's derived
+    // criterion inside the judge-verified group, and each `Check:` line.
+    assert_eq!(
+        content("extended-mixed"),
+        "## What\n\nBuild it.\n\n## Acceptance criteria\n\n### Judge-verified\n\n- It builds.\n\
+         - The preview renders.\n- The derived budget holds.\n\n### Merge-path-verified\n\n\
+         - A refused plan names its node.\n  Check: `tests/e2e/plan.rs`, run on the merge path \
+         by `test-linux`.\n- Every rule is spelled\n  as the contract spells it.\n  Check: \
+         `clippy::doc_markdown`, run on the merge path by `pre-push`.\n"
+    );
+    // Merge-path-verified entries alone: no judge-verified heading.
+    assert_eq!(
+        content("only-merge"),
+        "## Acceptance criteria\n\n### Merge-path-verified\n\n- A refused plan names its node.\n  \
+         Check: `tests/e2e/plan.rs`, run on the merge path by `test-linux`.\n"
+    );
+    // The public reader reads each rendering back into what it was answered with.
+    for (node, criteria, derived) in [
+        ("strings", &strings, &[][..]),
+        ("judged", &judged, &[][..]),
+        ("only-merge", &only_merge, &[][..]),
+        ("extended-strings", &strings, &["The derived budget holds."][..]),
+        ("extended-mixed", &mixed, &["The derived budget holds."][..]),
+    ] {
+        assert_eq!(
+            onepipeline::plan::read_criteria(&content(node)),
+            Ok(answered_as(criteria, derived)),
+            "{node}"
+        );
+    }
+
+    // Every entry the schema does not admit is refused before anything renders.
+    let before = store_snapshot(&world);
+    let merge_without = |key: &str| {
+        let mut entry = linted.clone();
+        entry.as_object_mut().expect("an object").remove(key);
+        entry
+    };
+    let mut with_backtick = linted.clone();
+    with_backtick["check"] = json!("tests/`e2e`.rs");
+    let mut merge_path_backtick = linted.clone();
+    merge_path_backtick["merge_path"] = json!("test`linux");
+    for (index, refused) in [
+        merge_without("check"),
+        merge_without("merge_path"),
+        json!({"criterion": "It builds.", "verifier": "judge", "check": "tests/e2e/plan.rs"}),
+        json!({"criterion": "It builds.", "verifier": "judge", "merge_path": "pre-push"}),
+        json!({"criterion": "It builds.", "verifier": "judge", "colour": "red"}),
+        json!(""),
+        json!({"criterion": "", "verifier": "judge"}),
+        json!({"criterion": "It builds.", "verifier": "reviewer"}),
+        with_backtick,
+        merge_path_backtick,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = world.root.join(format!("refused-{index}.answers.yaml"));
+        write(
+            &file,
+            &onepipeline_testfakes::yaml::to_string(&json!({"acceptance_criteria": [refused]}))
+                .expect("answers serialise"),
+        );
+        let command = world.cmd_on(
+            &onetaskgraph_binary(),
+            &[
+                "task",
+                "create",
+                crate::harness::STORE_SOURCE,
+                "--project",
+                &native,
+                "--title",
+                "feat: refused",
+                "--template-loader",
+                "-",
+                "--answers",
+                &text(&file),
+                "--no-interactive",
+                "--json",
+            ],
+        );
+        let run = world.run_with_stdin_on(command, &base);
+        assert_ne!(run.code, 0, "{refused} rendered: {}", run.stdout);
+        run.err_has("does not satisfy its schema");
+        assert_eq!(store_snapshot(&world), before, "{refused} reached the store");
+    }
 }
