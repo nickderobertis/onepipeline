@@ -325,6 +325,13 @@ pub enum PlanCommand {
     /// Run the engine's own plan loader, and every registered check, over one
     /// project.
     Check(PlanCheckArgs),
+    /// Print the task a fresh dispatch of one node, or of one of its steps, would be
+    /// composed with from the plan at rest.
+    ///
+    /// What the dispatch receives — the engine's instructions to the judge included — with
+    /// no reference block, notes or stack, which exist only inside a run. Reads the plan and
+    /// writes nothing.
+    Task(PlanTaskArgs),
     /// Print every plan-store metadata key the engine's write-back writes and no
     /// plan authors, so a host digesting or copying plan records can leave them out.
     ///
@@ -335,6 +342,23 @@ pub enum PlanCommand {
     /// as `onepipeline.<field>` — and `project` every key it owns on the project.
     /// Reads nothing and writes nothing.
     WritebackKeys(PlanWritebackKeysArgs),
+}
+
+/// `onepipeline plan task`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct PlanTaskArgs {
+    /// The qualified onetaskgraph project id the plan is read from,
+    /// `<source>:<native>`, exactly as `start` takes it.
+    pub project: String,
+    /// The node whose task is printed.
+    #[arg(long, value_name = "ID")]
+    pub node: String,
+    /// The step of a lifecycle node whose task is printed; absent, its first agent step.
+    #[arg(long, value_name = "ID")]
+    pub step: Option<String>,
+    /// Print one JSON object, `{"node": <id>, "step": <id>|null, "task": <text>}`.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `onepipeline plan writeback-keys`.

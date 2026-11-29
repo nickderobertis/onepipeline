@@ -874,6 +874,18 @@ pub fn compile(
                     )));
                 }
             }
+            // And whether every merge-path-verified criterion the edit states names a check
+            // its node's repository's merge path runs, as the linked onevcs answers it —
+            // asked only where the edit states one, so no other edit reaches a host.
+            if let Some((id, amendment_only)) = criteria_stated_by(command) {
+                if let Some(node) = candidate.get(id) {
+                    let prefix = if amendment_only { "amend: " } else { "" };
+                    crate::merge_path::refuse_edit(
+                        &crate::merge_path::stated(node, amendment_only),
+                        prefix,
+                    )?;
+                }
+            }
         }
     }
     if let Some(context) = &frontier.graph_validation {
@@ -1739,16 +1751,31 @@ fn compile_into(
         Command::Amend { id, text } => compile_amend(graph, frontier, id, text),
         Command::Note {
             id,
+            criterion,
             deliver,
             persist,
             delivery_timeout_seconds,
             ..
-        } => compile_note(
-            graph,
-            frontier,
-            id,
-            crate::note::Reach::of(id, *deliver, *persist, *delivery_timeout_seconds),
-        ),
+        } => {
+            // A note's criterion binds the one conversation it reaches and is always
+            // judge-verified: a criterion the merge path proves belongs to the node's stored
+            // bar, which a task or an amendment states.
+            if criterion
+                .as_ref()
+                .is_some_and(|criterion| crate::criteria_groups::states_a_group(criterion.as_str()))
+            {
+                return Err(refuse(format!(
+                    "note: node '{id}': {}",
+                    crate::criteria_groups::RULE_GROUPS_IN_NOTE
+                )));
+            }
+            compile_note(
+                graph,
+                frontier,
+                id,
+                crate::note::Reach::of(id, *deliver, *persist, *delivery_timeout_seconds),
+            )
+        }
         // What it takes back is a record of the run's, which a graph cannot
         // judge, so every refusal it earns is the reconciler's to journal:
         // `withdrawal::validate` decides it against that record.
@@ -1785,6 +1812,26 @@ fn compile_into(
             comments,
             reason,
         } => compile_decline(graph, frontier, id, comments, reason),
+    }
+}
+
+/// The node whose criteria an edit states, and whether it states only its amendment's: the
+/// node an `add` or `retry` carries, the node a `requeue` produces where its `amend` states
+/// `task`, `steps` or `kind`, and the node an `amend` amends. Every other edit states none.
+fn criteria_stated_by(command: &Command) -> Option<(&str, bool)> {
+    match command {
+        Command::Add { node } | Command::Retry { node, .. } => Some((node.id.as_str(), false)),
+        Command::Requeue {
+            id,
+            amend: Some(amend),
+        } if ["task", "steps", "kind"]
+            .iter()
+            .any(|key| amend.contains_key(*key)) =>
+        {
+            Some((id.as_str(), false))
+        }
+        Command::Amend { id, .. } => Some((id.as_str(), true)),
+        _ => None,
     }
 }
 
@@ -2780,6 +2827,10 @@ fn compile_amend(
             "amend: node '{id}' has settled done, so nothing will read the amendment"
         )));
     }
+    // An amendment states its bar in a task body's shape, so it is held to the same
+    // structural rules a task is, before anything is recorded.
+    crate::plan::check_amendment_groups(text)
+        .map_err(|rule| refuse(format!("amend: node '{id}': {rule}")))?;
     if let Some(node) = graph.get_mut(id) {
         node.amendment = Some(text.to_string());
     }

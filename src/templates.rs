@@ -37,7 +37,9 @@ pub const BASE: &str = "onepipeline/plan-task.md.j2";
 /// The built-in base's source, embedded in this crate.
 pub const BASE_SOURCE: &str = include_str!("templates/onepipeline/plan-task.md.j2");
 
-/// The variable every role-`task` template declares as a list of strings.
+/// The variable every role-`task` template declares as a list of criteria: `items: any`, with
+/// the base's entry schema admitting a judge-verified string, a `judge` object and a
+/// `merge-path` object.
 pub const CRITERIA_VARIABLE: &str = "acceptance_criteria";
 
 /// The registration file, directly under the host root.
@@ -92,8 +94,9 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 12;
 /// C6a's rule for a role-`task` template that does not extend the base.
 pub const RULE_NOT_EXTENDED: &str = "does not extend onepipeline/plan-task.md.j2";
 
-/// C6a's rule for a role-`task` template whose criteria are not a list of strings.
-pub const RULE_CRITERIA_TYPE: &str = "acceptance_criteria not a list of strings";
+/// C6a's rule for a role-`task` template whose criteria are not a list of criteria: `items:
+/// any` with the base's entry schema.
+pub const RULE_CRITERIA_TYPE: &str = "acceptance_criteria not a list of criteria";
 
 /// C4's refusal for a name no registration declares, `<name>` filled in.
 pub const RULE_NOT_REGISTERED: &str = "template <name> is not registered";
@@ -894,7 +897,8 @@ pub(crate) fn locate(name: &str, search: Search<'_>) -> Result<(Layer, Option<Pa
 }
 
 /// C6a over one resolved template, without rendering it: for role `task`, the chain
-/// extends [`BASE`] and declares [`CRITERIA_VARIABLE`] as a list of strings. Roles
+/// extends [`BASE`] and declares [`CRITERIA_VARIABLE`] as a list of criteria — `items: any`
+/// with the base's entry schema. Roles
 /// `document` and `project` require nothing past loading, which [`resolve`] has already done.
 ///
 /// # Errors
@@ -921,12 +925,36 @@ pub(crate) fn validate(resolution: &Resolution) -> std::result::Result<(), &'sta
     match criteria {
         Some(variable)
             if variable.kind() == VariableType::List
-                && variable.items() == Some(ItemType::String) =>
+                && variable.items() == Some(ItemType::Any)
+                && variable.schema() == base_criteria_schema() =>
         {
             Ok(())
         }
         _ => Err(RULE_CRITERIA_TYPE),
     }
+}
+
+/// The entry schema the built-in base declares for [`CRITERIA_VARIABLE`]: what admits a
+/// judge-verified string, a `judge` object and a `merge-path` object, and nothing else.
+/// Every role-`task` template's criteria are held to exactly it, since a chain whose
+/// override narrowed or widened it would let an answer through that the reading of the
+/// groups was never written for.
+fn base_criteria_schema() -> Option<&'static Value> {
+    static SCHEMA: std::sync::OnceLock<Option<Value>> = std::sync::OnceLock::new();
+    SCHEMA
+        .get_or_init(|| {
+            LoaderDocument::new(format!("{REFERENCE_PREFIX}{BUILT_IN}"), BASE.to_owned())
+                .and_then(|document| document.with_template(BASE, BASE_SOURCE))
+                .and_then(|document| document.load())
+                .ok()
+                .and_then(|base| {
+                    base.variables()
+                        .iter()
+                        .find(|variable| variable.name() == CRITERIA_VARIABLE)
+                        .and_then(|variable| variable.schema().cloned())
+                })
+        })
+        .as_ref()
 }
 
 /// The name a template's `{% extends %}` tag spells literally, if it has one.
@@ -1471,11 +1499,14 @@ mod tests {
         };
         assert_eq!(variable.name(), CRITERIA_VARIABLE);
         assert_eq!(variable.kind(), VariableType::List);
-        assert_eq!(variable.items(), Some(ItemType::String));
+        assert_eq!(variable.items(), Some(ItemType::Any));
         assert!(variable.required());
-        assert_eq!(
-            variable.description(),
-            "What must be true when this task is done; each entry is one criterion."
+        assert!(
+            variable
+                .description()
+                .starts_with("What must be true when this task is done; each entry is one criterion."),
+            "{}",
+            variable.description()
         );
         let mut answers = onetaskgraph_core::Answers::new();
         answers.set(
@@ -1541,3 +1572,4 @@ mod tests {
         );
     }
 }
+

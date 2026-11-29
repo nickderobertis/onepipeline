@@ -489,7 +489,10 @@ pub(crate) fn check(plan: &Plan) -> std::result::Result<(), Refusal> {
 }
 
 /// C6b over one node: the task of an agent node, and the task of every agent
-/// step it carries, each passes [`check_criteria`](crate::plan::check_criteria).
+/// step it carries, each passes [`check_criteria`](crate::plan::check_criteria), and then
+/// the criteria-group rules ([`check_task_groups`](crate::plan::check_task_groups)) — and
+/// the node's stored amendment those rules as
+/// [`check_amendment_groups`](crate::plan::check_amendment_groups) reads it.
 ///
 /// A `kind: human` node or step is exempt: nothing is dispatched for it and no
 /// judge reads a bar off it. An `expects_no_diff` node or step is an agent one
@@ -508,16 +511,26 @@ pub(crate) fn check_criteria(node: &Node) -> std::result::Result<(), Refusal> {
     if let Some(task) = &node.task {
         crate::plan::check_criteria(task)
             .map_err(|rule| Refusal::node(&node.id, rule.as_str()).field("task"))?;
+        crate::plan::check_task_groups(task)
+            .map_err(|rule| Refusal::node(&node.id, rule.as_str()).field("task"))?;
     }
     for step in node.steps.iter().flatten() {
         if step.kind == NodeKind::Human {
             continue;
         }
         if let Some(task) = &step.task {
-            crate::plan::check_criteria(task).map_err(|rule| {
+            let step_refusal = |rule: &dyn std::fmt::Display| {
                 Refusal::node(&node.id, format!("step '{}': {rule}", step.id)).field("steps")
-            })?;
+            };
+            crate::plan::check_criteria(task).map_err(|rule| step_refusal(&rule))?;
+            crate::plan::check_task_groups(task).map_err(|rule| step_refusal(&rule))?;
         }
+    }
+    // The node's stored amendment is part of the bar every one of its dispatches reads, so it
+    // is held to the same structural rules as the task it amends.
+    if let Some(amendment) = &node.amendment {
+        crate::plan::check_amendment_groups(amendment)
+            .map_err(|rule| Refusal::node(&node.id, rule.as_str()).field("amendment"))?;
     }
     Ok(())
 }
