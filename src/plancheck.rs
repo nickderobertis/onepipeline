@@ -234,13 +234,9 @@ pub(crate) fn task(args: &crate::cli::PlanTaskArgs) -> Result<i32> {
         .iter()
         .find(|node| node.id == args.node)
         .ok_or_else(|| {
-            crate::error::Error::Invalid(format!(
-                "{} holds no node '{}'",
-                args.project, args.node
-            ))
+            crate::error::Error::Invalid(format!("{} holds no node '{}'", args.project, args.node))
         })?;
-    let boundary =
-        crate::boundary::section(&crate::boundary::of_run(&plan), &plan, node);
+    let boundary = crate::boundary::section(&crate::boundary::of_run(&plan), &plan, node);
     let task = crate::composition::at_rest(node, args.step.as_deref(), boundary.as_deref())
         .map_err(crate::error::Error::Invalid)?;
     if args.json {

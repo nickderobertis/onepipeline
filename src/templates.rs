@@ -1521,9 +1521,9 @@ mod tests {
         assert_eq!(variable.items(), Some(ItemType::Any));
         assert!(variable.required());
         assert!(
-            variable
-                .description()
-                .starts_with("What must be true when this task is done; each entry is one criterion."),
+            variable.description().starts_with(
+                "What must be true when this task is done; each entry is one criterion."
+            ),
             "{}",
             variable.description()
         );
@@ -1591,4 +1591,3 @@ mod tests {
         );
     }
 }
-

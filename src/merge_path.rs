@@ -209,9 +209,7 @@ fn judge(criterion: &Stated, answers: &Answers) -> Option<Finding> {
                     .join(", ")
             };
             finding(
-                format!(
-                    "{named}, which the merge path of `{repo}` does not run; it runs {run}"
-                ),
+                format!("{named}, which the merge path of `{repo}` does not run; it runs {run}"),
                 true,
             )
         }

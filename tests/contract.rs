@@ -3110,12 +3110,10 @@ fn criteria_groups_are_what_the_contract_names() {
     use onepipeline::plan::{
         check_line, read_criteria, CriteriaGroupRule, Verifier, JUDGE_VERIFIED_HEADING,
         JUDGE_VERIFIED_INSTRUCTION, JUDGE_VERIFIED_LABEL, MERGE_PATH_VERIFIED_HEADING,
-        MERGE_PATH_VERIFIED_INSTRUCTION, MERGE_PATH_VERIFIED_LABEL, PRE_PUSH,
-        RULE_GROUPS_IN_NOTE,
+        MERGE_PATH_VERIFIED_INSTRUCTION, MERGE_PATH_VERIFIED_LABEL, PRE_PUSH, RULE_GROUPS_IN_NOTE,
     };
-    let block: Value =
-        serde_json::from_str(&fenced_block_naming("json", "\"criteria_groups\": {"))
-            .expect("the criteria-groups block is JSON");
+    let block: Value = serde_json::from_str(&fenced_block_naming("json", "\"criteria_groups\": {"))
+        .expect("the criteria-groups block is JSON");
     let block = &block["criteria_groups"];
     assert_eq!(
         block["variable"].as_str(),
@@ -3123,13 +3121,22 @@ fn criteria_groups_are_what_the_contract_names() {
     );
     for (key, constant) in [
         (&block["headings"]["judge"], JUDGE_VERIFIED_HEADING),
-        (&block["headings"]["merge_path"], MERGE_PATH_VERIFIED_HEADING),
+        (
+            &block["headings"]["merge_path"],
+            MERGE_PATH_VERIFIED_HEADING,
+        ),
         (&block["amendment_labels"]["judge"], JUDGE_VERIFIED_LABEL),
-        (&block["amendment_labels"]["merge_path"], MERGE_PATH_VERIFIED_LABEL),
+        (
+            &block["amendment_labels"]["merge_path"],
+            MERGE_PATH_VERIFIED_LABEL,
+        ),
         (&block["pre_push"], PRE_PUSH),
         (&block["note_rule"], RULE_GROUPS_IN_NOTE),
         (&block["instructions"]["judge"], JUDGE_VERIFIED_INSTRUCTION),
-        (&block["instructions"]["merge_path"], MERGE_PATH_VERIFIED_INSTRUCTION),
+        (
+            &block["instructions"]["merge_path"],
+            MERGE_PATH_VERIFIED_INSTRUCTION,
+        ),
     ] {
         assert_eq!(key.as_str(), Some(constant));
     }
@@ -3165,7 +3172,10 @@ fn criteria_groups_are_what_the_contract_names() {
             "the contract's prose no longer spells `{rule}`"
         );
     }
-    for example in block["examples"].as_array().expect("the examples are a list") {
+    for example in block["examples"]
+        .as_array()
+        .expect("the examples are a list")
+    {
         let task = example["task"].as_str().expect("an example states a task");
         match example["rule"].as_str() {
             Some(name) => {

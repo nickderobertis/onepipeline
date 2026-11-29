@@ -194,8 +194,7 @@ fn classify(line: &str, in_amendment: bool) -> Line<'_> {
             _ => Line::OtherHeading,
         };
     }
-    if in_amendment && trimmed.len() > 4 && trimmed.starts_with("**") && trimmed.ends_with("**")
-    {
+    if in_amendment && trimmed.len() > 4 && trimmed.starts_with("**") && trimmed.ends_with("**") {
         return match trimmed {
             JUDGE_VERIFIED_LABEL => Line::JudgeGroup,
             MERGE_PATH_VERIFIED_LABEL => Line::MergePathGroup,
@@ -393,9 +392,9 @@ pub fn check_amendment_groups(amendment: &str) -> Result<(), CriteriaGroupRule> 
 
 /// Whether a text holds a group heading line, which a note's criterion may not.
 pub(crate) fn states_a_group(text: &str) -> bool {
-    text.lines().map(str::trim).any(|line| {
-        line == JUDGE_VERIFIED_HEADING || line == MERGE_PATH_VERIFIED_HEADING
-    })
+    text.lines()
+        .map(str::trim)
+        .any(|line| line == JUDGE_VERIFIED_HEADING || line == MERGE_PATH_VERIFIED_HEADING)
 }
 
 /// A composed task with the engine's instruction directly under each group heading and
@@ -536,9 +535,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            read_criteria(
-                "## Acceptance criteria\n\n### Merge-path-verified\n\n- m\n\n## Next\n"
-            ),
+            read_criteria("## Acceptance criteria\n\n### Merge-path-verified\n\n- m\n\n## Next\n"),
             Err(CriteriaGroupRule::NoCheck)
         );
         assert_eq!(
@@ -549,7 +546,9 @@ mod tests {
             Err(CriteriaGroupRule::NoCheck)
         );
         assert_eq!(
-            read_criteria("## Acceptance criteria\n\n### Judge-verified\n\n- a\n\n### Judge-verified\n- b\n"),
+            read_criteria(
+                "## Acceptance criteria\n\n### Judge-verified\n\n- a\n\n### Judge-verified\n- b\n"
+            ),
             Err(CriteriaGroupRule::Repeated)
         );
     }

@@ -3171,7 +3171,11 @@ const EXTENDING_TASK: &str = "---\nonetaskgraph_template: 1\n---\n{% extends \
 /// What the base before criteria groups renders from `criteria`, under `child` where one
 /// extends it — through the onetaskgraph release this crate links.
 fn rendered_before(criteria: &Value, child: Option<&str>) -> String {
-    let entry = if child.is_some() { "plan-task.md.j2" } else { BASE };
+    let entry = if child.is_some() {
+        "plan-task.md.j2"
+    } else {
+        BASE
+    };
     let mut document = onetaskgraph_core::LoaderDocument::new("onepipeline:plan-task", entry)
         .and_then(|document| document.with_template(BASE, BASE_BEFORE_CRITERIA_GROUPS))
         .expect("the earlier base is a template");
@@ -3204,7 +3208,10 @@ fn answered_as(criteria: &Value, derived: &[&str]) -> Vec<onepipeline::plan::Gro
             entry["criterion"].as_str().expect("a criterion").to_owned(),
             Verifier::MergePath {
                 check: entry["check"].as_str().expect("a check").to_owned(),
-                merge_path: entry["merge_path"].as_str().expect("a merge path").to_owned(),
+                merge_path: entry["merge_path"]
+                    .as_str()
+                    .expect("a merge path")
+                    .to_owned(),
             },
         ),
     };
@@ -3320,7 +3327,11 @@ fn criteria_naming_their_verifier_render_through_the_released_onetaskgraph_and_r
         ("strings", &strings, &[][..]),
         ("judged", &judged, &[][..]),
         ("only-merge", &only_merge, &[][..]),
-        ("extended-strings", &strings, &["The derived budget holds."][..]),
+        (
+            "extended-strings",
+            &strings,
+            &["The derived budget holds."][..],
+        ),
         ("extended-mixed", &mixed, &["The derived budget holds."][..]),
     ] {
         assert_eq!(
@@ -3383,6 +3394,10 @@ fn criteria_naming_their_verifier_render_through_the_released_onetaskgraph_and_r
         let run = world.run_with_stdin_on(command, &base);
         assert_ne!(run.code, 0, "{refused} rendered: {}", run.stdout);
         run.err_has("does not satisfy its schema");
-        assert_eq!(store_snapshot(&world), before, "{refused} reached the store");
+        assert_eq!(
+            store_snapshot(&world),
+            before,
+            "{refused} reached the store"
+        );
     }
 }

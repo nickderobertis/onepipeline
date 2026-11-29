@@ -43,7 +43,8 @@ fn grouped(what: &str, merge_path: &str) -> String {
 }
 
 /// A merge-path-verified item with no `Check:` line.
-const NO_CHECK: &str = "## What\nBuild it.\n\n## Acceptance criteria\n\n### Merge-path-verified\n\n\
+const NO_CHECK: &str =
+    "## What\nBuild it.\n\n## Acceptance criteria\n\n### Merge-path-verified\n\n\
                         - A refused plan names its node.\n";
 
 /// A section stating the judge-verified group twice.
@@ -110,9 +111,9 @@ fn protection_reads(world: &World, repository: &str) -> usize {
         .filter(|call| call["tool"] == "gh")
         .filter(|call| {
             call["args"].as_array().is_some_and(|args| {
-                args.iter()
-                    .filter_map(Value::as_str)
-                    .any(|arg| arg.starts_with(&format!("repos/owner/{repository}/rules/branches/")))
+                args.iter().filter_map(Value::as_str).any(|arg| {
+                    arg.starts_with(&format!("repos/owner/{repository}/rules/branches/"))
+                })
             })
         })
         .count()
@@ -160,7 +161,11 @@ fn plan_load_refuses_a_merge_path_criterion_naming_no_check_or_a_repeated_group(
         "c6b",
         &plan_of(
             "c6b",
-            vec![stating("build", "## What\nBuild it.\n\n### Merge-path-verified\n- x", &[])],
+            vec![stating(
+                "build",
+                "## What\nBuild it.\n\n### Merge-path-verified\n- x",
+                &[],
+            )],
         ),
     );
     world
@@ -222,7 +227,10 @@ fn adopt_refuses_a_run_whose_undone_node_breaks_the_group_rules() {
     let name = "older";
     let project = world.plan(
         name,
-        &plan_of(name, vec![human("approve", &[]), agent("build", &["approve"])]),
+        &plan_of(
+            name,
+            vec![human("approve", &[]), agent("build", &["approve"])],
+        ),
     );
     world.run(&["start", &project, "--attach"]);
     world.paused_and_ended(name);
@@ -248,7 +256,11 @@ fn an_add_retry_or_requeue_stating_a_task_that_breaks_the_group_rules_changes_no
                 human("approve", &[]),
                 agent("build", &["approve"]),
                 agent("flaky", &[]),
-                stepped("ship", &grouped("ship", "pre-push").replace("Do ship", "Ship"), &["approve"]),
+                stepped(
+                    "ship",
+                    &grouped("ship", "pre-push").replace("Do ship", "Ship"),
+                    &["approve"],
+                ),
             ],
         ),
     );
@@ -306,7 +318,11 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
                 stating("grouped", &grouped("grouped", "pre-push"), &[]),
                 agent("plain", &[]),
                 stepped("ship", &grouped("ship", "pre-push"), &["slow"]),
-                shipping("amended", "## What\nDo amended.\n\n## Acceptance criteria\n- It ships.\n", &["slow"]),
+                shipping(
+                    "amended",
+                    "## What\nDo amended.\n\n## Acceptance criteria\n- It ships.\n",
+                    &["slow"],
+                ),
             ],
         ),
     );
@@ -332,7 +348,9 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
         .exited(0)
         .out_has(&plain_at_rest);
     world
-        .run(&["plan", "task", &project, "--node", "ship", "--step", "approve"])
+        .run(&[
+            "plan", "task", &project, "--node", "ship", "--step", "approve",
+        ])
         .exited(REFUSED)
         .err_has("step 'approve' is not an agent's");
 
@@ -377,7 +395,10 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
     assert_eq!(plain_task, &plain_at_rest);
     assert_eq!(
         plain_task.trim_end(),
-        agent("plain", &[])["task"].as_str().expect("a task").trim_end()
+        agent("plain", &[])["task"]
+            .as_str()
+            .expect("a task")
+            .trim_end()
     );
     assert!(!plain_task.contains(JUDGE_VERIFIED_INSTRUCTION));
     // A lifecycle step: the same, and what `plan task` printed at rest.
@@ -416,7 +437,10 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
     let world = World::new("groups-merge-path");
     world.repository("change-auto", &[]);
     world.extra_repository("unasked");
-    world.script("gh.checks", &format!("{REQUIRED} completed success required"));
+    world.script(
+        "gh.checks",
+        &format!("{REQUIRED} completed success required"),
+    );
     let check = |name: &str, nodes: Vec<Value>| {
         let project = world.plan(name, &plan_of(name, nodes));
         world.run(&["plan", "check", &project])
@@ -436,7 +460,10 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
     )
     .exited(0);
     assert!(
-        !world.root.join("service/tests/e2e/does_not_exist_yet.rs").exists(),
+        !world
+            .root
+            .join("service/tests/e2e/does_not_exist_yet.rs")
+            .exists(),
         "the check a criterion names is not one the repository holds"
     );
     // Asked once for the repository both criteria name, and never about one no
@@ -452,8 +479,12 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
             vec![shipping("ship", &grouped("ship", named), &[])],
         )
         .exited(HAS_REFUSALS)
-        .out_has("node 'ship': `task`: merge-path-verified criterion 'A refused plan names its node.'")
-        .out_has(&format!("names `{named}`, which the merge path of `service` does not run"))
+        .out_has(
+            "node 'ship': `task`: merge-path-verified criterion 'A refused plan names its node.'",
+        )
+        .out_has(&format!(
+            "names `{named}`, which the merge path of `service` does not run"
+        ))
         .out_has(&format!("it runs `{REQUIRED}`"));
     }
     // A step's criterion is refused naming the step.
@@ -500,11 +531,17 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
 fn a_local_merge_path_runs_its_pre_push_hook_and_no_required_check() {
     let world = World::new("groups-pre-push");
     world.repository("local-direct", &["true"]);
-    world.script("gh.checks", &format!("{REQUIRED} completed success required"));
+    world.script(
+        "gh.checks",
+        &format!("{REQUIRED} completed success required"),
+    );
     let check = |name: &str, merge_path: &str| {
         let project = world.plan(
             name,
-            &plan_of(name, vec![shipping("ship", &grouped("ship", merge_path), &[])]),
+            &plan_of(
+                name,
+                vec![shipping("ship", &grouped("ship", merge_path), &[])],
+            ),
         );
         world.run(&["plan", "check", &project])
     };
@@ -523,7 +560,10 @@ fn a_local_merge_path_runs_its_pre_push_hook_and_no_required_check() {
 fn live_edits_hold_merge_path_criteria_to_the_merge_path_and_a_note_states_no_group() {
     let world = World::new("groups-live");
     world.repository("change-auto", &[]);
-    world.script("gh.checks", &format!("{REQUIRED} completed success required"));
+    world.script(
+        "gh.checks",
+        &format!("{REQUIRED} completed success required"),
+    );
     world.script("flaky.fail", "1");
     let name = "live";
     let project = world.plan(
@@ -533,7 +573,11 @@ fn live_edits_hold_merge_path_criteria_to_the_merge_path_and_a_note_states_no_gr
             vec![
                 human("approve", &[]),
                 agent("flaky", &[]),
-                shipping("ship", "## What\nShip it.\n\n## Acceptance criteria\n- It ships.\n", &["approve"]),
+                shipping(
+                    "ship",
+                    "## What\nShip it.\n\n## Acceptance criteria\n- It ships.\n",
+                    &["approve"],
+                ),
             ],
         ),
     );
@@ -553,7 +597,9 @@ fn live_edits_hold_merge_path_criteria_to_the_merge_path_and_a_note_states_no_gr
 
     edit(json!({"op": "add", "node": shipping("late", &grouped("late", "lint"), &[])}))
         .exited(REFUSED)
-        .err_has(&format!("node 'late': merge-path-verified criterion 'A refused plan names its node.' {unrun}"));
+        .err_has(&format!(
+            "node 'late': merge-path-verified criterion 'A refused plan names its node.' {unrun}"
+        ));
     edit(json!({"op": "retry", "id": "flaky", "node": stating("flaky-2", &grouped("flaky-2", REQUIRED), &[])}))
         .exited(REFUSED)
         .err_has("node 'flaky-2': merge-path-verified criterion")
@@ -569,7 +615,9 @@ fn live_edits_hold_merge_path_criteria_to_the_merge_path_and_a_note_states_no_gr
     };
     edit(json!({"op": "amend", "id": "ship", "text": amendment("lint")}))
         .exited(REFUSED)
-        .err_has(&format!("amend: node 'ship': merge-path-verified criterion 'Every rule is linted.' {unrun}"));
+        .err_has(&format!(
+            "amend: node 'ship': merge-path-verified criterion 'Every rule is linted.' {unrun}"
+        ));
     edit(json!({"op": "amend", "id": "ship", "text": "### Merge-path-verified\n\n- Every rule is linted.\n"}))
         .exited(REFUSED)
         .err_has("amend: node 'ship': merge-path-verified criterion names no check");
