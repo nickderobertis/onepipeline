@@ -1571,17 +1571,22 @@ onevcs-testing = "0.21.12"
 # `StatusCategory::InReview`: `src/writeback.rs` writes a review stop under it where
 # `Engine::maps_status` says the home's source has the column (entry 167), and its settlement
 # write-backs and copies carry the details-block fix with no engine code.
+# **0.17.4 lets a list variable hold entries of any type, refined by its schema**
+# (`otg-list-any-items`): the built-in `plan-task`'s `acceptance_criteria` is declared
+# `items: any`, each entry a judge-verified string or an object naming its verifier, and
+# onetaskgraph refuses an entry its schema does not admit before anything renders. It is
+# breaking for `ItemType::Any`, which C6a reads (`src/templates.rs`).
 # `privateterms`, which builds the publication-boundary matcher each `onepipeline start` runs, is
 # no requirement here: it arrives through this crate's and `onevcs`'s own caret requirements, so a
 # release of it is taken by moving `Cargo.lock` alone.
-onetaskgraph-core = "=0.16.0"
-onetaskgraph-plugin-api = "=0.16.0"
-onetaskgraph-local-md = "=0.16.0"
+onetaskgraph-core = "=0.17.4"
+onetaskgraph-plugin-api = "=0.17.4"
+onetaskgraph-local-md = "=0.17.4"
 # Test-support only: the Linear plugin the store links through its `linear` feature, named
 # directly so `tests/e2e/linear_loopback.rs` drives its public `TaskSource` and reads the
 # GraphQL documents it sends (`onetaskgraph_linear::graphql`) — the one statement of what
 # the loopback Linear answers. Exact and at the family's one release, like the three above.
-onetaskgraph-linear = "=0.16.0"
+onetaskgraph-linear = "=0.17.4"
 # Test-support only: the budget checker's own library, at exactly the release `justfile`'s
 # `onebudgetspec-version` installs. Pinned here so `just engines-current` reads its pin.
 onebudgetspec-core = "=0.2.0"
