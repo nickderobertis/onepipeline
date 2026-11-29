@@ -471,6 +471,20 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
     .exited(HAS_REFUSALS)
     .out_has("node 'build': `task`: merge-path-verified criterion")
     .out_has("the node names no repository, so it has no merge path to run it");
+    // A stored amendment is held to the same rules as the task it amends.
+    let mut amended = shipping("ship", &grouped("ship", REQUIRED), &[]);
+    amended["amendment"] = json!(
+        "### Merge-path-verified\n\n- Every rule is linted.\n  Check: `clippy::doc_markdown`, \
+         run on the merge path by `lint`.\n"
+    );
+    check("amended-unrun", vec![amended.clone()])
+        .exited(HAS_REFUSALS)
+        .out_has("node 'ship': `amendment`: merge-path-verified criterion 'Every rule is linted.'")
+        .out_has("names `lint`, which the merge path of `service` does not run");
+    amended["amendment"] = json!("### Merge-path-verified\n\n- Every rule is linted.\n");
+    check("amended-no-check", vec![amended])
+        .exited(HAS_REFUSALS)
+        .out_has("`amendment`: node 'ship': merge-path-verified criterion names no check");
     // A host that cannot be read: not answered, neither accepted nor refused.
     world.script("gh.protection.unreadable", "");
     check(
