@@ -1021,7 +1021,8 @@ fn c6a_holds_a_task_template_to_the_base_and_its_criteria_and_a_rendering_to_lis
             .err_has(&format!(
                 "(host layer, {}): {RULE_CRITERIA_TYPE}",
                 hosted.display()
-            ));
+            ))
+            .err_has("or drop the redeclaration to inherit it");
     }
     // An `extends` spelled in the front matter is a YAML value: the template extends nothing.
     write(

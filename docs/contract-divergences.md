@@ -14265,7 +14265,9 @@ second revision.
   answers the reading was never written for, so it is refused as `acceptance_criteria not a list
   of criteria`. onetaskgraph takes a redeclared variable's `schema` from the nearer file, so an
   override that redeclares `acceptance_criteria` — with a `default`, say — restates the base's
-  schema verbatim or is refused; one that does not redeclare it inherits the whole declaration.
+  schema verbatim or is refused, the refusal naming that fix — restate the declaration, or drop
+  it — by the manager's ruling `a0` of this node's run; one that does not redeclare it inherits
+  the whole declaration.
 - **`### Judge-verified` is rendered where the group renders an item**, an extending override's
   `more_criteria` items included: the base renders `more_criteria` into a variable first and
   asks whether it is empty, so a list holding only `merge-path` entries beside derived budget

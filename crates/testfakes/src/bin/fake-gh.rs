@@ -346,6 +346,12 @@ fn protection(args: &[String], dir: &Path, path: &str) -> ExitCode {
     if args.len() != 2 {
         return fake::refuse(&format!("gh api {path} takes no flags here: {args:?}"));
     }
+    // `gh.protection.unreadable` is a host that refuses every protection read — the answer a
+    // credential lacking the scope gets — so a merge path's required checks cannot be read.
+    if dir.join("gh.protection.unreadable").exists() {
+        eprintln!("gh: Resource not accessible by integration (HTTP 403)");
+        return ExitCode::from(1);
+    }
     let segments: Vec<&str> = path.split('/').collect();
     // An empty owner, repository or branch is a path GitHub would not answer, so
     // it is refused here rather than read as a declaration for nobody's branch.

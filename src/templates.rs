@@ -98,6 +98,17 @@ pub const RULE_NOT_EXTENDED: &str = "does not extend onepipeline/plan-task.md.j2
 /// any` with the base's entry schema.
 pub const RULE_CRITERIA_TYPE: &str = "acceptance_criteria not a list of criteria";
 
+/// What a refusal under [`RULE_CRITERIA_TYPE`] names as its fix. onetaskgraph takes a
+/// redeclared variable's `schema` from the nearer file, so a redeclaration that does not
+/// restate the base's entry schema holds its answers to none.
+const CRITERIA_TYPE_REMEDY: &str = "restate the base's declaration of acceptance_criteria — \
+     `items: any` and its entry schema, verbatim — or drop the redeclaration to inherit it";
+
+/// [`RULE_CRITERIA_TYPE`] followed by [`CRITERIA_TYPE_REMEDY`], as C6a refuses a declaration.
+const RULE_CRITERIA_TYPE_REMEDIED: &str = "acceptance_criteria not a list of criteria: restate \
+     the base's declaration of acceptance_criteria — `items: any` and its entry schema, \
+     verbatim — or drop the redeclaration to inherit it";
+
 /// C4's refusal for a name no registration declares, `<name>` filled in.
 pub const RULE_NOT_REGISTERED: &str = "template <name> is not registered";
 
@@ -764,7 +775,7 @@ pub(crate) fn resolve(registry: &Registry, name: &str, search: Search<'_>) -> Re
             if variable == CRITERIA_VARIABLE && registered.role == Role::Task =>
         {
             Error::Refused(format!(
-                "template {name} ({}): {RULE_CRITERIA_TYPE}: {error}",
+                "template {name} ({}): {RULE_CRITERIA_TYPE}: {error}; {CRITERIA_TYPE_REMEDY}",
                 whence(layer, path.as_deref())
             ))
         }
@@ -930,7 +941,7 @@ pub(crate) fn validate(resolution: &Resolution) -> std::result::Result<(), &'sta
         {
             Ok(())
         }
-        _ => Err(RULE_CRITERIA_TYPE),
+        _ => Err(RULE_CRITERIA_TYPE_REMEDIED),
     }
 }
 
@@ -1486,6 +1497,14 @@ mod tests {
         );
         assert_eq!(body_of("{% extends \"x\" %}"), "{% extends \"x\" %}");
         assert_eq!(body_of("---\nunclosed: 1\n"), "---\nunclosed: 1\n");
+    }
+
+    #[test]
+    fn a_criteria_type_refusal_is_the_rule_then_its_remedy() {
+        assert_eq!(
+            RULE_CRITERIA_TYPE_REMEDIED,
+            format!("{RULE_CRITERIA_TYPE}: {CRITERIA_TYPE_REMEDY}")
+        );
     }
 
     #[test]
