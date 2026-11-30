@@ -1879,6 +1879,29 @@ fn every_reserved_metadata_key_the_contract_names_is_a_field_of_this_schema() {
         .map(ToOwned::to_owned)
         .chain(history["label_prefix"].as_str().map(ToOwned::to_owned))
         .collect();
+    // The user's-words amendment names the plan author's claim — read off the
+    // project's and each task's metadata verbatim, never mapped onto a plan field —
+    // and the labels an answer turn carries in a oneharness session, which are no
+    // plan metadata at all; what its block names is left out too.
+    let words: Value =
+        serde_json::from_str(&fenced_block_naming("json", "\"onepipeline.user_words\""))
+            .expect("the user's words block is JSON");
+    let authored: BTreeSet<&str> = words
+        .as_object()
+        .expect("the block is an object")
+        .keys()
+        .map(String::as_str)
+        .chain(
+            words["answer_labels"]
+                .as_object()
+                .expect("the block names its labels")
+                .keys()
+                .map(String::as_str),
+        )
+        .filter(|key| key.starts_with("onepipeline."))
+        .collect();
+    let claimed_or_labelled =
+        |token: &str| authored.contains(token.split('=').next().unwrap_or(token));
     // Settlement provenance is engine output on the board, not authorable plan
     // input. The taskgraph and writeback tests exercise these private keys; keep
     // their documented classification explicit without adding public fields.
@@ -1898,6 +1921,7 @@ fn every_reserved_metadata_key_the_contract_names_is_a_field_of_this_schema() {
         .iter()
         .filter(|token| {
             !stamped.contains(*token)
+                && !claimed_or_labelled(token)
                 && !projection_keys.contains(&token.as_str())
                 && !owned.contains(*token)
         })
@@ -13968,4 +13992,113 @@ fn the_discard_verb_is_the_shape_its_paragraphs_state() {
     );
     assert!(doc.contains("exits `0` when every listed branch is discarded or none is listed"));
     assert!(doc.contains("and `7` when any is kept; a host listing that could not be read is `1`"));
+}
+
+/// The contract's amendment on the user's words is what this build and the linked
+/// oneharness answer: the flag parses and refuses a node beside it, the explanation a
+/// run with no launching session prints names the hook events and the command the
+/// block states, the answer labels are ones oneharness records, the claim's key is no
+/// write-back key, and the claim example is the shape the prose states.
+#[test]
+fn the_user_words_amendment_is_what_the_binary_and_oneharness_answer() {
+    let passage = CONTRACT
+        .split("\n\n")
+        .find(|paragraph| {
+            paragraph.starts_with("**The user's words, from the session they said them in.**")
+        })
+        .expect("the contract states the user's words amendment");
+    let named = backticked_in(passage);
+    let block: Value =
+        serde_json::from_str(&fenced_block_naming("json", "\"onepipeline.user_words\""))
+            .expect("the user's words block is JSON");
+
+    for word in [
+        "onepipeline transcript <RUN> --launching-session",
+        "onepipeline.user_words",
+        "plan writeback-keys",
+        "on_behalf_of",
+        "ONEPIPELINE_LAUNCHER_SESSION",
+        "verbs::reply",
+        "verbs::reply_as",
+    ] {
+        assert!(named.contains(word), "the amendment does not name `{word}`");
+    }
+    Cli::try_parse_from(["onepipeline", "transcript", "r", "--launching-session"])
+        .expect("`transcript RUN --launching-session` parses");
+    assert!(
+        Cli::try_parse_from(["onepipeline", "transcript", "r", "n", "--launching-session"])
+            .is_err(),
+        "`--launching-session` conflicts with a node"
+    );
+
+    // The claim example is the stated shape: a non-blank session and a non-empty list
+    // of non-blank quotes, and nothing else.
+    let claim = block["onepipeline.user_words"]
+        .as_object()
+        .expect("a claim is an object");
+    assert_eq!(
+        claim.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from(["quotes", "session"])
+    );
+    assert!(claim["session"]
+        .as_str()
+        .is_some_and(|session| !session.trim().is_empty()));
+    let quotes = claim["quotes"].as_array().expect("quotes are a list");
+    assert!(!quotes.is_empty());
+    assert!(quotes
+        .iter()
+        .all(|quote| quote.as_str().is_some_and(|quote| !quote.trim().is_empty())));
+    assert!(
+        !writeback_keys().contains("onepipeline.user_words"),
+        "the plan author's claim is no write-back key"
+    );
+
+    // Every label an answer turn carries is one oneharness records.
+    assert!(named.contains("onepipeline.answer=text|choice"));
+    let labels = &block["answer_labels"];
+    let item = labels["onepipeline.item"].as_str().expect("an item id");
+    for half in labels["onepipeline.answer"]
+        .as_array()
+        .expect("the answer halves")
+    {
+        let half = half.as_str().expect("a half");
+        oneharness_core::domain::history::HistoryLabels::new(
+            [
+                ("onepipeline.item".to_owned(), item.to_owned()),
+                ("onepipeline.answer".to_owned(), half.to_owned()),
+            ]
+            .into(),
+        )
+        .unwrap_or_else(|why| panic!("oneharness refuses the `{half}` label: {why}"));
+    }
+
+    // What the binary prints for a run recording no launching session names every
+    // hook event and the command the block states.
+    let root = std::env::temp_dir().join(format!("contract-user-words-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("unattributed")).expect("a run directory");
+    std::fs::write(
+        root.join("unattributed/launch.json"),
+        json!({"run_id": "unattributed", "plan": "plan.json", "launcher": "unknown",
+            "session": "unknown", "pid": 1, "host": "contract",
+            "started_at": "2026-11-30T00:00:00Z", "heartbeat_interval": 1800})
+        .to_string(),
+    )
+    .expect("a launch record");
+    let printed = std::process::Command::new(env!("CARGO_BIN_EXE_onepipeline"))
+        .args(["transcript", "unattributed", "--launching-session"])
+        .env("ONEPIPELINE_RUNS_DIR", &root)
+        .output()
+        .expect("the binary runs");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(printed.status.success(), "{printed:?}");
+    let said = String::from_utf8(printed.stdout).expect("UTF-8");
+    let run = block["hook_run"].as_str().expect("the hook's command");
+    assert!(said.contains(&format!("`{run}`")), "{said}");
+    assert!(named.contains(run));
+    for event in block["hook_events"].as_array().expect("the hook events") {
+        let event = event.as_str().expect("an event");
+        assert!(said.contains(&format!("`{event}`")), "{event}: {said}");
+        assert!(named.contains(event), "the prose does not name `{event}`");
+    }
 }
