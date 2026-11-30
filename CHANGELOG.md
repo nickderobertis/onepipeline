@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.123.0](https://github.com/nickderobertis/onepipeline/compare/v0.122.0...v0.123.0) - 2026-11-30
+
+### Added
+
+- *(provenance)* [**breaking**] show a run's launching session, record item answers into it, and hold user-attributed words to it ([#1917](https://github.com/nickderobertis/onepipeline/pull/1917))
+
 ## [0.122.0](https://github.com/nickderobertis/onepipeline/compare/v0.121.2...v0.122.0) - 2026-11-30
 
 ### Added
