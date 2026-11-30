@@ -326,6 +326,14 @@ fn a_users_answers_are_recorded_into_each_session_the_item_concerns_once() {
     seed_s(&world, &s);
     seed_other(&world, &t, OTHER_PROMPT);
     seed_other(&world, &u, "Ship nothing on Fridays.");
+    // A run whose launch record cannot be read is nobody's, here as in `report`: it
+    // names no session, and every other run still does.
+    std::fs::create_dir_all(world.runs.join("uwbroken")).unwrap();
+    std::fs::write(
+        world.runs.join("uwbroken/launch.json"),
+        "not a launch record",
+    )
+    .unwrap();
     let nothing = json!({"scope": "nothing"});
     let on_run = json!({"scope": "work", "run": run_s, "node": "after"});
 

@@ -6539,7 +6539,13 @@ pub(crate) fn launching_session(paths: &RunPaths) -> crate::Result<String> {
         }
         Err(why) => return Err(unreadable(&dir, why.to_string())),
     };
+    // llmlint: ignore-block[changed_behavior_has_e2e] `find_session_path` opens this very file to
+    // read its opening line before it answers it, so a file that cannot be read is refused
+    // there, naming it — which `a_runs_launching_session_shows_*` drives through an unreadable
+    // store; this read fails only when the file changes in between, a race no journey can
+    // arrange without a failpoint the engine does not carry.
     let text = std::fs::read_to_string(&path).map_err(|why| unreadable(&path, why.to_string()))?;
+    // llmlint: ignore-end[changed_behavior_has_e2e]
     let mut out = format!("{}  launching session {}\n", paths.run, one_line(&session));
     let mut turn = 0_u64;
     // A last line still being written is not a line yet.
