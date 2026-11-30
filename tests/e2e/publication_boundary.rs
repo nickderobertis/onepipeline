@@ -1203,7 +1203,49 @@ fn a_public_consumer_starts_from_one_neutral_export_commit_and_the_edge_adds_no_
     world.script("generalize.work", "a generic example\n");
     world.script("examples.work", "what the public node built on it\n");
     let project = world.plan("exported", &exported_plan("exported"));
+    // What `plan task` prints for each side at rest, the boundary section included: the
+    // producer is told it exports, and the consumer that it builds on the export.
+    let at_rest = |node: &str| {
+        let printed = world.run(&["plan", "task", &project, "--node", node, "--json"]);
+        printed.exited(0);
+        let printed: Value = serde_json::from_str(&printed.stdout).expect("one JSON object");
+        printed["task"].as_str().expect("the task").to_owned()
+    };
+    let producer_at_rest = at_rest("generalize");
+    let consumer_at_rest = at_rest("examples");
+    assert!(
+        producer_at_rest.contains(
+            "This node is an export producer. Write the generic example under \
+             `examples/generic`; after this node's branch is kept, exactly that directory is \
+             exported into a public repository under `examples`."
+        ),
+        "{producer_at_rest}"
+    );
+    assert!(
+        consumer_at_rest.contains(
+            "This node is public, and its branch starts from one neutral commit that adds \
+             generic examples under `examples`; build on them."
+        ),
+        "{consumer_at_rest}"
+    );
     world.run(&["start", &project, "--attach"]).settled();
+    // Each is the task its real dispatch was handed.
+    let handed = |node: &str| -> Vec<String> {
+        let mine = format!("## What\nShip {node}.");
+        world
+            .invocations()
+            .into_iter()
+            .filter(|call| call["tool"] == "oneagentgraph" && call["args"][0] == "run")
+            .filter_map(|call| {
+                let args = call["args"].as_array()?.clone();
+                let at = args.iter().position(|arg| arg == "--task")?;
+                args.get(at + 1)?.as_str().map(str::to_owned)
+            })
+            .filter(|task| task.starts_with(&mine))
+            .collect()
+    };
+    assert_eq!(handed("generalize"), [producer_at_rest]);
+    assert_eq!(handed("examples"), [consumer_at_rest]);
 
     let producer = settled(&world, "exported", "generalize");
     assert_eq!(

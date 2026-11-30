@@ -219,6 +219,40 @@ pub(crate) fn check(args: &PlanCheckArgs) -> Result<i32> {
     }
 }
 
+/// `onepipeline plan task`: the task a fresh dispatch of one node, or one of its steps, would
+/// be composed with from the plan at rest, through the dispatch's own composition.
+pub(crate) fn task(args: &crate::cli::PlanTaskArgs) -> Result<i32> {
+    let store = Store::discovered()?;
+    let project: QualifiedId = args.project.parse()?;
+    let plan = match store.read_plan(&project) {
+        Ok(read) => read.plan,
+        Err(Load::Unreadable(error)) => return Err(error),
+        Err(Load::Refused(refusal)) => return Err(refusal.into()),
+    };
+    let node = plan
+        .tasks
+        .iter()
+        .find(|node| node.id == args.node)
+        .ok_or_else(|| {
+            crate::error::Error::Invalid(format!("{} holds no node '{}'", args.project, args.node))
+        })?;
+    let boundary = crate::boundary::section(&crate::boundary::of_run(&plan), &plan, node);
+    let task = crate::composition::at_rest(node, args.step.as_deref(), boundary.as_deref())
+        .map_err(crate::error::Error::Invalid)?;
+    if args.json {
+        println!(
+            "{}",
+            json!({"node": args.node, "step": args.step, "task": task})
+        );
+    } else {
+        print!("{task}");
+        if !task.ends_with('\n') {
+            println!();
+        }
+    }
+    Ok(ACCEPTED)
+}
+
 /// Validate node overrides against the same effective graphs a launch uses.
 fn check_node_sets(plan: &crate::plan::Plan) -> std::result::Result<(), Refusal> {
     if !plan.tasks.iter().any(|node| !node.sets.is_empty()) {
@@ -307,8 +341,50 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
                             stopped: stopped(args),
                         });
                     }
+                    // Then whether every merge-path-verified criterion names a check its
+                    // repository's merge path runs, as the linked onevcs answers it: each
+                    // refusal is the engine's, and a host that could not answer leaves the
+                    // node not answered — neither an accept nor a refusal.
+                    let stated: Vec<crate::merge_path::Stated> = read
+                        .plan
+                        .tasks
+                        .iter()
+                        .flat_map(|node| {
+                            crate::merge_path::stated(node, crate::merge_path::Scope::Whole)
+                        })
+                        .collect();
+                    let (answered, unanswered): (Vec<_>, Vec<_>) =
+                        crate::merge_path::check(&stated)
+                            .into_iter()
+                            .partition(|finding| {
+                                finding.verdict == crate::merge_path::Verdict::Refused
+                            });
+                    if !answered.is_empty() {
+                        return Ok(Answered::LoaderRefused {
+                            refusals: answered
+                                .into_iter()
+                                .map(|finding| Reported {
+                                    source: Source::Engine,
+                                    node: Some(finding.node),
+                                    field: Some(finding.field.as_str().to_owned()),
+                                    reason: Reason(finding.reason),
+                                })
+                                .collect(),
+                            stopped: stopped(args),
+                        });
+                    }
                     let mut refusals = Vec::new();
-                    let mut unrunnable = Vec::new();
+                    let mut unrunnable: Vec<Unrunnable> = unanswered
+                        .into_iter()
+                        .map(|finding| Unrunnable {
+                            check: crate::adoptable::SOURCE.to_owned(),
+                            exit_code: None,
+                            stderr: format!(
+                                "node '{}': not answered: {}",
+                                finding.node, finding.reason
+                            ),
+                        })
+                        .collect();
                     // A document this build cannot write is one no check can be
                     // handed, so every registered check is one that could not be run
                     // rather than one handed a plan with a node missing from it.

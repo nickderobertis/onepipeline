@@ -346,6 +346,12 @@ fn protection(args: &[String], dir: &Path, path: &str) -> ExitCode {
     if args.len() != 2 {
         return fake::refuse(&format!("gh api {path} takes no flags here: {args:?}"));
     }
+    // `gh.protection.unreadable` is a host that refuses every protection read — the answer a
+    // credential lacking the scope gets — so a merge path's required checks cannot be read.
+    if dir.join("gh.protection.unreadable").exists() {
+        eprintln!("gh: Resource not accessible by integration (HTTP 403)");
+        return ExitCode::from(1);
+    }
     let segments: Vec<&str> = path.split('/').collect();
     // An empty owner, repository or branch is a path GitHub would not answer, so
     // it is refused here rather than read as a declaration for nobody's branch.
@@ -384,6 +390,14 @@ fn protection(args: &[String], dir: &Path, path: &str) -> ExitCode {
             }
             println!("{rules}");
             ExitCode::SUCCESS
+        }
+        // `gh.protection.classic-unreadable` refuses the classic protection read alone, so the
+        // rulesets answer and the host's list is incomplete rather than unread.
+        ["repos", _, _, "branches", _, "protection", "required_status_checks"]
+            if dir.join("gh.protection.classic-unreadable").exists() =>
+        {
+            eprintln!("gh: Resource not accessible by integration (HTTP 403)");
+            ExitCode::from(1)
         }
         ["repos", _, _, "branches", _, "protection", "required_status_checks"] => {
             eprintln!("gh: Branch not protected (HTTP 404)");

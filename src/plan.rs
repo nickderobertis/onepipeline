@@ -122,6 +122,13 @@ pub(crate) fn node_field_is_newer(field: &str, declared: u32) -> String {
     )
 }
 
+pub use crate::criteria_groups::{
+    check_amendment_groups, check_line, check_task_groups, read_criteria, task_criteria, CheckName,
+    CriteriaGroupRule, CriterionOrigin, GroupedCriterion, Verifier, JUDGE_VERIFIED_HEADING,
+    JUDGE_VERIFIED_INSTRUCTION, JUDGE_VERIFIED_LABEL, MERGE_PATH_VERIFIED_HEADING,
+    MERGE_PATH_VERIFIED_INSTRUCTION, MERGE_PATH_VERIFIED_LABEL, PRE_PUSH, RULE_GROUPS_IN_NOTE,
+};
+
 /// The heading a carried planner note is rendered under.
 pub const PLANNER_CONTEXT_HEADING: &str = "## Planner context";
 
@@ -603,6 +610,12 @@ impl Step {
     }
 }
 
+/// A stored task with the node's stored amendment rendered into it, and nothing else: the
+/// body [`task_criteria`] reads a node's whole bar off.
+pub(crate) fn with_amendment(task: &str, amendment: Option<&str>) -> String {
+    render_task(task, amendment, None, &[], &[])
+}
+
 fn render_task(
     task: &str,
     amendment: Option<&str>,
@@ -809,6 +822,10 @@ pub(crate) fn amendment_clauses(amendment: &str) -> String {
     let (_, amendment) = crate::ruling::split_attribution(amendment);
     let mut lines: Vec<String> = Vec::new();
     let mut open: Option<String> = None;
+    // Under a `Merge-path-verified` heading each item's `Check:` line stays its own
+    // continuation line beneath it, the shape a task body states one in, rather than being
+    // joined into the clause. Text with no such heading renders exactly as it always has.
+    let mut merge_path_verified = false;
     fn close(open: &mut Option<String>, lines: &mut Vec<String>) {
         if let Some(clause) = open.take() {
             lines.push(format!("- {clause}"));
@@ -822,6 +839,8 @@ pub(crate) fn amendment_clauses(amendment: &str) -> String {
         }
         if let Some(text) = heading_text(trimmed) {
             close(&mut open, &mut lines);
+            merge_path_verified = text
+                == crate::criteria_groups::MERGE_PATH_VERIFIED_HEADING.trim_start_matches("### ");
             if !text.is_empty() {
                 lines.push(String::new());
                 lines.push(format!("**{text}**"));
@@ -835,6 +854,10 @@ pub(crate) fn amendment_clauses(amendment: &str) -> String {
             continue;
         }
         match &mut open {
+            Some(clause) if merge_path_verified && trimmed.starts_with("Check:") => {
+                clause.push_str("\n  ");
+                clause.push_str(trimmed);
+            }
             Some(clause) => {
                 clause.push(' ');
                 clause.push_str(trimmed);
@@ -872,7 +895,7 @@ fn heading_text(line: &str) -> Option<&str> {
 
 /// A list item's text, for a line that is one: a bullet marker or a number
 /// followed by `.` or `)`, and the space after it, stripped.
-fn list_item(line: &str) -> Option<&str> {
+pub(crate) fn list_item(line: &str) -> Option<&str> {
     if let Some(item) = ["- ", "* ", "+ "]
         .iter()
         .find_map(|marker| line.strip_prefix(marker))

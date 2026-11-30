@@ -14242,3 +14242,76 @@ setting and its default (`in-review`); the contract text awaits the planner who 
   "bundle_versions": {"events": "2.9.0"}
 }
 ```
+
+## 169. Acceptance criteria that name their verifier — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording what this build decided beyond
+the amendment it records** — *Acceptance criteria that name their verifier*, on the manager's
+rulings `a0` and `a1` of the plan's first planning run, `a0` of its revision and `a2` of its
+second revision.
+
+- **The store moves to onetaskgraph 0.17.4**, the release that adds the list item type `any`
+  refined by the variable's `schema`. It is breaking for `ItemType::Any`, and for what this crate
+  re-exports from the family (`onepipeline::human_items::Priority`, `taskgraph`'s `config`).
+- **The base's template digest moves, its bodies do not.** Every answer written before renders
+  byte-identical, so no stored body digest moves; the base's own source changed, so C7's
+  `require_rendered` reads a task rendered before this release as `template changed since
+  rendering` until it is rendered again.
+- **An empty string is no longer a criterion.** The entry schema requires every value non-empty,
+  so `acceptance_criteria: [""]`, which the earlier base rendered as a blank item C6b then
+  refused, is now refused by onetaskgraph before anything renders.
+- **C6a holds an override to exactly the base's entry schema**, not only to `items: any`: an
+  override may redeclare a variable's `schema`, and one that widened or narrowed it would admit
+  answers the reading was never written for, so it is refused as `acceptance_criteria not a list
+  of criteria`. onetaskgraph takes a redeclared variable's `schema` from the nearer file, so an
+  override that redeclares `acceptance_criteria` — with a `default`, say — restates the base's
+  schema verbatim or is refused, the refusal naming that fix — restate the declaration, or drop
+  it — by the manager's ruling `a0` of this node's run; one that does not redeclare it inherits
+  the whole declaration.
+- **`### Judge-verified` is rendered where the group renders an item**, an extending override's
+  `more_criteria` items included: the base renders `more_criteria` into a variable first and
+  asks whether it is empty, so a list holding only `merge-path` entries beside derived budget
+  criteria still heads those criteria. Where the list holds only `merge-path` entries and no
+  override adds any, the section opens directly with `### Merge-path-verified`.
+- **What an item is, to the reading.** An item is a list line (`-`, `*`, `+`, `N.` or `N)`) no
+  deeper than the item before it; every deeper non-blank line, a nested list line included,
+  continues it, with the item's indent and two spaces removed, so a criterion rendered across
+  lines reads back as it was answered. A merge-path-verified item's last line is its `Check:`
+  line, and an item whose last line is not one well-formed `Check:` line — or that has nothing
+  but it — is `merge-path-verified criterion names no check`. A whole-line bold label other than
+  the two group labels, inside an amendment, ends its merge-path-verified group, as any other
+  sub-heading ends the task's.
+- **An amendment is held as it renders.** Its structural rules read the clauses the dispatch is
+  handed under `### Amendment`, so a merge-path-verified paragraph that rendering turns into a
+  clause with no `Check:` line is refused, and what the judge reads is what was checked. Plan
+  load holds a node's stored amendment to them as well as `plan check`, refusing it under the
+  field `amendment`, since a plan whose stored amendment breaks them would otherwise dispatch.
+- **`plan check` reports the merge-path rule as engine refusals**, one per criterion, under the
+  field that states it (`task`, `steps` or `amendment`), after the release-adoption refusals. A
+  node whose host could not answer is an `unrunnable` entry whose `check` is `onevcs` and whose
+  `stderr` reads `node '<id>': not answered: …`, which exits 2 as an unanswerable check does,
+  while every registered check still runs.
+- **A live edit is held where it compiles**, wherever the run's graph-validation context is
+  present — the reply's checking pass and the pass that applies it alike — so an edit stating a
+  merge-path-verified criterion asks the host each time it is compiled. The first finding
+  refuses the edit; an unanswered one says to send it again once the host answers. A `note`'s
+  refusal is spelled `note: node '<id>': criteria groups are stated in a task or an amendment,
+  not in a note`.
+- **`pre-push` is the hook's whatever the publication.** A checkout whose coverage onevcs reports
+  as a pre-push hook runs `pre-push`; an identity publishing through a change request runs its
+  base's required checks as well, read even where the hook covers the checkout. An identity
+  onevcs does not host contributes no required checks.
+- **The scope given to onevcs** names each wanted repository by its identity key without its
+  host (`owner/name`); every other repository the audit lists is refused a host and so asked
+  nothing, its unreadable answer ignored.
+- **The judge's instructions are placed over the whole composed section.** One merge-path-verified
+  group anywhere in it — the task's or the amendment's — instructs every group, an unheaded
+  judge-verified group taking its instruction as a paragraph of its own ahead of its first
+  item; a section holding none is left byte-identical.
+- **`plan task` composes through the dispatch's own composition**: a direct node's task, or a
+  lifecycle node's first agent step, or the step `--step` names; the boundary section of a mixed
+  plan is included, since it is a fact of the plan at rest. `--step` on a direct node, an unknown
+  step and a human step are refused.
+
+**Ruling:** the task of the node carrying this change directs it; the contract text awaits the
+planner who owns it.

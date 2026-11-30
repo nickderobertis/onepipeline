@@ -8,6 +8,10 @@
 //! [`step`], and the hook gathers those four through [`Inputs::now`] from the same state the
 //! dispatching loop holds — so what the hook is shown is what the next dispatch is given.
 //!
+//! Where the node's task or amendment carries a merge-path-verified group, each group heading
+//! and amendment label of that block is followed by the engine's instruction to the judge
+//! ([`crate::criteria_groups::instructed`]); a task stating none composes as it always did.
+//!
 //! What only the session itself can know — a provisioning failure, a merge left in progress —
 //! is added to the first turn after the session opens, and is no part of this composition.
 
@@ -24,7 +28,8 @@ pub(crate) fn direct(
     references: &[CrossRepoReference],
     boundary: Option<&str>,
 ) -> String {
-    crate::boundary::with_section(node.rendered_task_with(references), boundary)
+    let task = crate::criteria_groups::instructed(&node.rendered_task_with(references));
+    crate::boundary::with_section(task, boundary)
 }
 
 /// The task one step of a lifecycle node is given: the step's own prose with the node's
@@ -38,7 +43,8 @@ pub(crate) fn step(
     stack: Option<&crate::stack::Stack>,
     boundary: Option<&str>,
 ) -> String {
-    let task = step.rendered_task_carrying(node, references, notes);
+    let task =
+        crate::criteria_groups::instructed(&step.rendered_task_carrying(node, references, notes));
     let task = match stack {
         Some(stack) => format!("{task}\n\n{}", stack.task_section()),
         None => task,
@@ -144,6 +150,53 @@ impl Inputs {
             None => node.rendered_task(),
         }
     }
+}
+
+/// The task a fresh dispatch of `node` — or of its step `step` — would be composed with from
+/// the plan at rest: no reference block, notes or stack, which exist only inside a run, and
+/// the boundary section where the plan is a mixed one. What `onepipeline plan task` prints.
+///
+/// Without `step` it is the node's first dispatch: a direct node's own task, or the first
+/// agent step of a lifecycle node, as [`Inputs::next_task`] picks it.
+///
+/// # Errors
+///
+/// A `step` the node does not hold, one that is not an agent's, a `step` on a node that
+/// dispatches no steps, or steps that cannot be ordered.
+pub(crate) fn at_rest(
+    node: &Node,
+    step_id: Option<&str>,
+    boundary: Option<&str>,
+) -> std::result::Result<String, String> {
+    let Some(step_id) = step_id else {
+        return Ok(Inputs {
+            node: node.clone(),
+            references: Vec::new(),
+            notes: Vec::new(),
+            stack: None,
+            boundary: boundary.map(str::to_owned),
+            completed: Vec::new(),
+        }
+        .next_task());
+    };
+    if node.repo.is_none() {
+        return Err(format!(
+            "node '{}' is a direct node, which dispatches its own task and no step",
+            node.id
+        ));
+    }
+    let steps = crate::lifecycle::ordered_steps(node)?;
+    let found = steps
+        .iter()
+        .find(|candidate| candidate.id == step_id)
+        .ok_or_else(|| format!("node '{}' has no step '{step_id}'", node.id))?;
+    if found.kind != NodeKind::Agent {
+        return Err(format!(
+            "node '{}': step '{step_id}' is not an agent's, so nothing is dispatched for it",
+            node.id
+        ));
+    }
+    Ok(step(found, node, &[], &[], None, boundary))
 }
 
 /// The task `node`'s next dispatch would be given by a driver starting on the run now: its
