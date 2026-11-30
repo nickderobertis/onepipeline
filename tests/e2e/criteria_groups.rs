@@ -677,13 +677,15 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
     .err_has("Resource not accessible by integration");
     // A registered check still runs beside an unanswered merge path, and the answer stays
     // not answered.
+    // Written in this platform's spelling: Windows starts no `#!` script, so there the
+    // check is a batch file handing the same body to git for Windows' `bash`.
     let ran = world.root.join("registered-check.ran");
-    let registered = world.root.join("registered-check.sh");
-    onepipeline_testfakes::executable(
-        &registered,
-        format!(
-            "#!/bin/sh\ncat > /dev/null\ntouch '{}'\necho '{{\"refusals\": []}}'\n",
-            ran.display()
+    let registered = crate::harness::posix_script(
+        &world.root,
+        "registered-check",
+        &format!(
+            "cat > /dev/null\ntouch '{}'\necho '{{\"refusals\": []}}'",
+            crate::harness::shell_path(&ran)
         ),
     );
     let project = world.plan(
