@@ -117,8 +117,15 @@ fn run(world: &World, args: &[&str]) -> crate::harness::Run {
     world.run_on(cmd(world, args), &args.join(" "))
 }
 
-/// As a person acting in their own name: no manager session acts for them.
-fn own(world: &World, args: &[&str]) -> crate::harness::Run {
+/// As the manager session `session` acting for the person.
+fn as_session(world: &World, session: &str, args: &[&str]) -> crate::harness::Run {
+    let mut command = cmd(world, args);
+    command.env("ONEPIPELINE_LAUNCHER_SESSION", session);
+    world.run_on(command, &args.join(" "))
+}
+
+/// With no manager session: what a command run outside any session does.
+fn outside_any_session(world: &World, args: &[&str]) -> crate::harness::Run {
     let mut command = cmd(world, args);
     command.env_remove("ONEPIPELINE_LAUNCHER_SESSION");
     world.run_on(command, &args.join(" "))
@@ -408,90 +415,37 @@ fn a_users_answers_are_recorded_into_each_session_the_item_concerns_once() {
         nothing,
     );
 
-    own(
-        &world,
-        &[
-            "human-items",
-            "answer",
-            &own_item,
-            "--text",
-            "Own words A.",
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
+    // Every answer is relayed `--as user` by a manager session — S, T or U — quoting
+    // what the person said there; whose session relays it decides nothing about which
+    // sessions it reaches.
+    let answer = |session: &str, id: &str, text: &str| {
+        as_session(
+            &world,
+            session,
+            &["human-items", "answer", id, "--text", text, "--as", "user"],
+        )
+        .exited(0);
+    };
+    answer(&s, &own_item, "Rename the release flag");
     let batch = world.root.join("batch.json");
     std::fs::write(
         &batch,
-        json!({"answers": [{"id": by_node, "text": "Batch words B."}]}).to_string(),
+        json!({"answers": [{"id": by_node, "text": "to ship-it."}]}).to_string(),
     )
     .unwrap();
-    own(
-        &world,
-        &[
-            "human-items",
-            "answer-batch",
-            "--input",
-            batch.to_str().unwrap(),
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
-    own(
-        &world,
-        &[
-            "human-items",
-            "answer",
-            &holds_run,
-            "--choice",
-            "c1",
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
-    // On the user's behalf, under S: the text must be S's words.
-    run(
-        &world,
-        &[
-            "human-items",
-            "answer",
-            &holds_plan,
-            "--text",
-            "the old spelling working",
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
-    own(
-        &world,
-        &[
-            "human-items",
-            "answer",
-            &holds_host,
-            "--text",
-            "Host words E.",
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
-    own(
-        &world,
-        &[
-            "human-items",
-            "answer",
-            &host_raised,
-            "--text",
-            "Host-raised words F.",
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
+    let batched = [
+        "human-items",
+        "answer-batch",
+        "--input",
+        batch.to_str().unwrap(),
+        "--as",
+        "user",
+    ];
+    run(&world, &batched).exited(0);
+    answer(&s, &holds_run, "Keep the old spelling");
+    answer(&s, &holds_plan, "the old spelling working");
+    answer(&u, &holds_host, "Ship nothing");
+    answer(&t, &host_raised, "every branch named scratch");
     run(
         &world,
         &[
@@ -507,33 +461,9 @@ fn a_users_answers_are_recorded_into_each_session_the_item_concerns_once() {
         ],
     )
     .exited(0);
-    own(
-        &world,
-        &[
-            "human-items",
-            "answer",
-            &two_paths,
-            "--text",
-            "Two-path words H.",
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
-    own(
-        &world,
-        &[
-            "human-items",
-            "answer",
-            &theirs,
-            "--text",
-            "Their own words I.",
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
-    own(
+    answer(&s, &two_paths, "working for a minor.");
+    answer(&t, &theirs, "Delete every branch");
+    run(
         &world,
         &[
             "human-items",
@@ -549,52 +479,29 @@ fn a_users_answers_are_recorded_into_each_session_the_item_concerns_once() {
     // An identical repeat, single or batched, is answered with the receipt it already
     // has and adds nothing to any session.
     let before_repeat = texts(&world, &s);
-    own(
-        &world,
-        &[
-            "human-items",
-            "answer",
-            &own_item,
-            "--text",
-            "Own words A.",
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
-    own(
-        &world,
-        &[
-            "human-items",
-            "answer-batch",
-            "--input",
-            batch.to_str().unwrap(),
-            "--as",
-            "user",
-        ],
-    )
-    .exited(0);
+    answer(&s, &own_item, "Rename the release flag");
+    run(&world, &batched).exited(0);
     assert_eq!(texts(&world, &s), before_repeat);
 
     let seeded = 4; // the prompt, the two answers, and nothing for the turn end
     let of_s = texts(&world, &s);
     let recorded: Vec<(String, Option<String>)> = of_s[seeded - 1..].to_vec();
     let expected: Vec<(String, Option<String>)> = [
-        ("Own words A.", &own_item),
-        ("Batch words B.", &by_node),
-        ("Option one of uw-holds-run", &holds_run),
+        ("Rename the release flag", &own_item),
+        ("to ship-it.", &by_node),
+        ("Keep the old spelling", &holds_run),
         ("the old spelling working", &holds_plan),
-        ("Host words E.", &holds_host),
-        ("Host-raised words F.", &host_raised),
+        ("Ship nothing", &holds_host),
+        ("every branch named scratch", &host_raised),
         (TYPED, &relayed),
-        ("Two-path words H.", &two_paths),
+        ("working for a minor.", &two_paths),
     ]
     .into_iter()
     .map(|(text, id)| (text.to_owned(), Some(id.clone())))
     .collect();
     assert_eq!(recorded, expected, "{of_s:#?}");
     for absent in [
-        "Their own words I.",
+        "Delete every branch",
         "Manager words J.",
         "Option two of uw-relayed",
     ] {
@@ -604,20 +511,15 @@ fn a_users_answers_are_recorded_into_each_session_the_item_concerns_once() {
         );
     }
     let labelled = read_user_turns(&history(&world), &s).unwrap();
-    let halves: Vec<Value> = labelled[seeded - 1..]
-        .iter()
-        .map(|turn| serde_json::to_value(&turn.labels).unwrap()["onepipeline.answer"].clone())
-        .collect();
-    assert_eq!(
-        halves,
-        ["text", "text", "choice", "text", "text", "text", "text", "text"].map(|half| json!(half))
-    );
+    assert!(labelled[seeded - 1..].iter().all(|turn| {
+        serde_json::to_value(&turn.labels).unwrap()["onepipeline.answer"] == json!("text")
+    }));
 
     for session in [&t, &u] {
         let of = texts(&world, session);
         for (text, id) in [
-            ("Host words E.", &holds_host),
-            ("Host-raised words F.", &host_raised),
+            ("Ship nothing", &holds_host),
+            ("every branch named scratch", &host_raised),
         ] {
             assert!(
                 of.contains(&(text.to_owned(), Some(id.clone()))),
@@ -625,9 +527,7 @@ fn a_users_answers_are_recorded_into_each_session_the_item_concerns_once() {
             );
         }
     }
-    assert!(texts(&world, &t)
-        .iter()
-        .any(|(text, _)| text == "Their own words I."));
+    assert!(texts(&world, &t).contains(&("Delete every branch".to_owned(), Some(theirs.clone()))));
     // A session the runs root names that recorded nothing is given no history.
     assert!(texts(&world, "session-uw-sub-worker").is_empty());
     assert!(oneharness_core::io::history::find_session_path(
@@ -676,14 +576,15 @@ fn an_answer_the_history_cannot_take_is_still_recorded_and_the_failure_named() {
         let mode = if path.is_dir() { 0o555 } else { 0o444 };
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
-    let answered = own(
+    let before = texts(&world, &s);
+    let answered = run(
         &world,
         &[
             "human-items",
             "answer",
             &id,
             "--text",
-            "Kept anyway.",
+            "Keep the old spelling",
             "--as",
             "user",
         ],
@@ -698,76 +599,165 @@ fn an_answer_the_history_cannot_take_is_still_recorded_and_the_failure_named() {
         .err_has(&dir.display().to_string());
     let held = item(&world, &id);
     assert_eq!(held["state"], "answered");
-    assert_eq!(held["resolution"]["text"], "Kept anyway.");
+    assert_eq!(held["resolution"]["text"], "Keep the old spelling");
     assert_eq!(held["resolution"]["provenance"], "user");
-    assert!(texts(&world, &s)
-        .iter()
-        .all(|(text, _)| text != "Kept anyway."));
+    assert_eq!(texts(&world, &s), before);
+}
 
-    // A store that cannot even be listed is said the same way, the answer kept.
-    let listed = raise(
+/// **A store the CLI cannot read refuses the user's words as could-not-check.** A history
+/// directory that cannot be listed, and one whose oneharness config does not parse where
+/// the command runs, each refuse `--as user` with exit 2, the item left open.
+#[cfg(unix)]
+#[test]
+fn a_history_the_cli_cannot_read_refuses_the_users_words_as_could_not_check() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new("uw-unreadable-cli");
+    enabled(&world);
+    let s = world.session.clone();
+    seed_s(&world, &s);
+    let id = raise(
         &world,
         "uw-unlisted",
         "question",
         owner(&s, None, None),
         json!({"scope": "nothing"}),
     );
+    let args = [
+        "human-items",
+        "answer",
+        id.as_str(),
+        "--text",
+        PICKED,
+        "--as",
+        "user",
+    ];
+    let dir = history(&world);
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let answered = own(
+    let refused = run(&world, &args);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    refused
+        .exited(REFUSED)
+        .err_has("could not be checked")
+        .err_has(&dir.display().to_string());
+    assert_eq!(item(&world, &id)["state"], "open");
+
+    let elsewhere = world.root.join("bad-oneharness-config");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("oneharness.toml"), "this is = = not toml").unwrap();
+    let mut command = cmd(&world, &args);
+    command.current_dir(&elsewhere);
+    world
+        .run_on(command, &args.join(" "))
+        .exited(REFUSED)
+        .err_has("could not be checked");
+    assert_eq!(item(&world, &id)["state"], "open");
+}
+
+/// **With no acting session the CLI cannot say whose words it relays.** Every
+/// human-items action that records text `--as user` — `answer`, `answer-batch`, `note` and
+/// `dismiss --reason` — is refused as could-not-check, exit 2, with the item as it was,
+/// even for words the person did say.
+#[test]
+fn a_human_item_text_as_the_user_with_no_acting_session_is_refused_as_could_not_check() {
+    let world = World::new("uw-no-session");
+    enabled(&world);
+    let s = world.session.clone();
+    seed_s(&world, &s);
+    let raised = |key: &str| {
+        raise(
+            &world,
+            key,
+            "question",
+            owner(&s, None, None),
+            json!({"scope": "nothing"}),
+        )
+    };
+    let answered = raised("uw-nosession-answer");
+    let batched = raised("uw-nosession-batch");
+    let dismissed = raised("uw-nosession-dismiss");
+    let noted = raised("uw-nosession-note");
+    // The note's item is dismissed first, as the manager's own action, so a note applies.
+    run(
+        &world,
+        &["human-items", "dismiss", &noted, "--reason", "Superseded."],
+    )
+    .exited(0);
+    let batch = world.root.join("nosession.json");
+    std::fs::write(
+        &batch,
+        json!({"answers": [{"id": batched, "text": PICKED}]}).to_string(),
+    )
+    .unwrap();
+    let cases: [(&str, Vec<&str>); 4] = [
+        (
+            &answered,
+            vec![
+                "human-items",
+                "answer",
+                &answered,
+                "--text",
+                PICKED,
+                "--as",
+                "user",
+            ],
+        ),
+        (
+            &batched,
+            vec![
+                "human-items",
+                "answer-batch",
+                "--input",
+                batch.to_str().unwrap(),
+                "--as",
+                "user",
+            ],
+        ),
+        (
+            &dismissed,
+            vec![
+                "human-items",
+                "dismiss",
+                &dismissed,
+                "--reason",
+                PICKED,
+                "--as",
+                "user",
+            ],
+        ),
+        (
+            &noted,
+            vec![
+                "human-items",
+                "note",
+                &noted,
+                "--text",
+                PICKED,
+                "--as",
+                "user",
+            ],
+        ),
+    ];
+    for (id, args) in cases {
+        let before = item(&world, id);
+        outside_any_session(&world, &args)
+            .exited(REFUSED)
+            .err_has("could not be checked")
+            .err_has("ONEPIPELINE_LAUNCHER_SESSION");
+        assert_eq!(item(&world, id), before, "{args:?}");
+    }
+    assert_eq!(item(&world, &noted)["resolution"]["reason"], "Superseded.");
+    // Without `--as user` the same command records the manager's own words, as before.
+    outside_any_session(
         &world,
         &[
             "human-items",
             "answer",
-            &listed,
+            &answered,
             "--text",
-            "Kept too.",
-            "--as",
-            "user",
+            "Manager's own.",
         ],
-    );
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    answered
-        .exited(0)
-        .err_has(&format!("session {s}"))
-        .err_has(&dir.display().to_string());
-    assert_eq!(item(&world, &listed)["resolution"]["text"], "Kept too.");
-
-    // And a history directory that does not resolve — a oneharness config that does not
-    // parse where the command runs — leaves the answer recorded and says so.
-    let unresolved = raise(
-        &world,
-        "uw-unresolved",
-        "question",
-        owner(&s, None, None),
-        json!({"scope": "nothing"}),
-    );
-    let elsewhere = world.root.join("bad-oneharness-config");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    std::fs::write(elsewhere.join("oneharness.toml"), "this is = = not toml").unwrap();
-    let args = [
-        "human-items",
-        "answer",
-        unresolved.as_str(),
-        "--text",
-        "Kept as well.",
-        "--as",
-        "user",
-    ];
-    let mut command = cmd(&world, &args);
-    command
-        .env_remove("ONEPIPELINE_LAUNCHER_SESSION")
-        .current_dir(&elsewhere);
-    world
-        .run_on(command, &args.join(" "))
-        .exited(0)
-        .err_has(&format!("the answer to {unresolved} was recorded"));
-    assert_eq!(
-        item(&world, &unresolved)["resolution"]["text"],
-        "Kept as well."
-    );
-    assert!(texts(&world, &s)
-        .iter()
-        .all(|(text, _)| text != "Kept as well."));
+    )
+    .exited(0);
 }
 
 /// **What a human-item action records as the user's words, on their behalf, is theirs.**

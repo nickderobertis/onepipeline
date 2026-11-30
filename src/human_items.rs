@@ -2696,7 +2696,7 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
         }
         HumanItemsCommand::AnswerBatch { input, provenance } => {
             let answers = batch_file(&input)?;
-            if on_the_users_behalf(&actor, provenance) {
+            if records_the_users_words(provenance) {
                 let entries: Vec<(String, Option<&str>)> = answers
                     .iter()
                     .map(|entry| (entry.id.clone(), entry.text.as_deref()))
@@ -2725,7 +2725,7 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
             text,
             provenance,
         } => {
-            if on_the_users_behalf(&actor, provenance) {
+            if records_the_users_words(provenance) {
                 users_words(&[(id.clone(), text.as_deref())])?;
             }
             HumanItemAction::Answer {
@@ -2750,7 +2750,7 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
         } => {
             // A dismissal states its reason or nothing: only a reason is text to check.
             if let Some(reason) = reason.as_deref() {
-                if on_the_users_behalf(&actor, provenance) {
+                if records_the_users_words(provenance) {
                     users_words(&[(id.clone(), Some(reason))])?;
                 }
             }
@@ -2773,7 +2773,7 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
             text,
             provenance,
         } => {
-            if on_the_users_behalf(&actor, provenance) {
+            if records_the_users_words(provenance) {
                 users_words(&[(id.clone(), Some(text.as_str()))])?;
             }
             HumanItemAction::Note {
@@ -2790,11 +2790,12 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
     Ok(0)
 }
 
-/// Whether the CLI records this action as the user's words on the user's behalf: under
-/// `--as user`, by a manager session acting for the person. A person's own action, with
-/// no one acting for them, is recorded as it always was.
-fn on_the_users_behalf(actor: &Actor, provenance: Provenance) -> bool {
-    provenance == Provenance::User && actor.on_behalf_of.is_some()
+/// Whether the CLI records this action's text as the user's words: under `--as user`,
+/// always on the person's behalf, so the text is held to the acting session's user turns
+/// and, with no acting session, refused as could-not-check. A person's own action — the
+/// library call onepipeline-ui makes, with no `on_behalf_of` — never reaches this.
+fn records_the_users_words(provenance: Provenance) -> bool {
+    provenance == Provenance::User
 }
 
 /// Hold each `(item, text)` a manager records as the user's words to the acting

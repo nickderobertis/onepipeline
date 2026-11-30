@@ -14053,93 +14053,9 @@ fn the_user_words_amendment_is_what_the_binary_and_oneharness_answer() {
         "the plan author's claim is no write-back key"
     );
 
-    // The labels an answer turn carries are the ones the binary writes: a person's own
-    // answer with a text and a choice leaves one turn of each half in the history of the
-    // session that raised the item, labelled exactly as the block says.
+    // The labels the block names are the ones an answer turn is written with: held to
+    // what the library writes by `tests/user_words_ui.rs`, which reads this same block.
     assert!(named.contains("onepipeline.answer=text|choice"));
-    let labels = block["answer_labels"]
-        .as_object()
-        .expect("the block names its labels");
-    let halves: Vec<&str> = labels["onepipeline.answer"]
-        .as_array()
-        .expect("the answer halves")
-        .iter()
-        .map(|half| half.as_str().expect("a half"))
-        .collect();
-    let scratch =
-        std::env::temp_dir().join(format!("contract-user-words-answer-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(scratch.join("xdg/onepipeline")).expect("a config home");
-    std::fs::create_dir_all(scratch.join("runs")).expect("a runs root");
-    std::fs::write(
-        scratch.join("xdg/onepipeline/config.yaml"),
-        "human_items:\n  enabled: true\n",
-    )
-    .expect("human items enabled");
-    let history = scratch.join("history");
-    let session = "contract-session";
-    oneharness_core::io::history::record_user_turn(
-        &history,
-        "claude-code",
-        session,
-        "The session's own words.",
-        oneharness_core::domain::history::HistoryLabels::default(),
-    )
-    .expect("the session records");
-    std::fs::write(
-        scratch.join("item.json"),
-        json!({"schema_version": 1, "dedup_key": "contract-answer", "kind": "question",
-            "title": "Which?", "body": "Pick one.", "priority": "high",
-            "owner": {"session": session, "run": null, "plan": null},
-            "block": {"scope": "nothing"}, "approval": null,
-            "choices": [{"id": "c1", "title": "The picked label", "description": "One way."}]})
-        .to_string(),
-    )
-    .expect("an item input");
-    let human_items = |args: &[&str]| {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_onepipeline"))
-            .arg("human-items")
-            .args(args)
-            .current_dir(&scratch)
-            .env("ONEPIPELINE_RUNS_DIR", scratch.join("runs"))
-            .env("XDG_CONFIG_HOME", scratch.join("xdg"))
-            .env("ONEHARNESS_HISTORY_DIR", &history)
-            .env("USER", "operator")
-            .env_remove("ONEPIPELINE_CONFIG")
-            .env_remove("ONEPIPELINE_LAUNCHER_SESSION")
-            .output()
-            .expect("the binary runs");
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        serde_json::from_slice::<Value>(&output.stdout).expect("a JSON receipt")
-    };
-    let raised = human_items(&["raise", "--input", "item.json"]);
-    let id = raised["item"]["item"]["id"].as_str().expect("an item id");
-    human_items(&[
-        "answer", id, "--text", "Ship it.", "--choice", "c1", "--as", "user",
-    ]);
-    let written: Vec<Value> = oneharness_core::io::history::read_user_turns(&history, session)
-        .expect("the history reads")
-        .into_iter()
-        .skip(1)
-        .map(|turn| serde_json::to_value(&turn.labels).expect("labels serialize"))
-        .collect();
-    let _ = std::fs::remove_dir_all(&scratch);
-    assert_eq!(written.len(), halves.len(), "{written:?}");
-    for (labelled, half) in written.iter().zip(&halves) {
-        let keys: BTreeSet<&str> = labelled
-            .as_object()
-            .expect("labels are a map")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(
-            keys,
-            labels.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-            "{labelled}"
-        );
-        assert_eq!(labelled["onepipeline.item"], json!(id), "{labelled}");
-        assert_eq!(labelled["onepipeline.answer"], json!(half), "{labelled}");
-    }
 
     // What the binary prints for a run recording no launching session names every
     // hook event and the command the block states.
