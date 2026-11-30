@@ -801,46 +801,46 @@ fn a_human_item_action_on_the_users_behalf_records_only_their_verbatim_words() {
         run(&world, &all).exited(REFUSED).err_has(said);
         assert_eq!(item(&world, &id)["state"], "open");
     }
-    // The same refusals through `answer-batch`, nothing recorded.
+    // The same refusals through `answer-batch`, naming every entry refused and
+    // recording none of them.
+    let second = raised("uw-items-second");
     let batch = world.root.join("refused.json");
-    std::fs::write(
-        &batch,
-        json!({"answers": [{"id": id, "text": "Not said."}]}).to_string(),
-    )
-    .unwrap();
-    run(
-        &world,
-        &[
-            "human-items",
-            "answer-batch",
-            "--input",
-            batch.to_str().unwrap(),
-            "--as",
-            "user",
-        ],
-    )
-    .exited(REFUSED)
-    .err_has("Not said.");
-    assert_eq!(item(&world, &id)["state"], "open");
-    std::fs::write(
-        &batch,
-        json!({"answers": [{"id": id, "choice": "c1"}]}).to_string(),
-    )
-    .unwrap();
-    run(
-        &world,
-        &[
-            "human-items",
-            "answer-batch",
-            "--input",
-            batch.to_str().unwrap(),
-            "--as",
-            "user",
-        ],
-    )
-    .exited(REFUSED)
-    .err_has("states no `--text`");
-    assert_eq!(item(&world, &id)["state"], "open");
+    for (answers, said) in [
+        (
+            json!([{"id": id, "text": "Not said."}, {"id": second, "text": "Nor this."}]),
+            vec![
+                format!("the text given for {id}, {second}"),
+                "\"Not said.\", \"Nor this.\"".to_owned(),
+            ],
+        ),
+        (
+            json!([{"id": id, "choice": "c1"}, {"id": second, "choice": "c2"}]),
+            vec![format!("{id}, {second} states no `--text`")],
+        ),
+        (
+            json!([{"id": id, "text": TYPED}, {"id": second, "choice": "c2"}]),
+            vec![format!("{second} states no `--text`")],
+        ),
+    ] {
+        std::fs::write(&batch, json!({"answers": answers}).to_string()).unwrap();
+        let refused = run(
+            &world,
+            &[
+                "human-items",
+                "answer-batch",
+                "--input",
+                batch.to_str().unwrap(),
+                "--as",
+                "user",
+            ],
+        );
+        refused.exited(REFUSED);
+        for said in &said {
+            refused.err_has(said);
+        }
+        assert_eq!(item(&world, &id)["state"], "open");
+        assert_eq!(item(&world, &second)["state"], "open");
+    }
     // A verified text beside a choice the session never typed is recorded with both.
     run(
         &world,
@@ -1070,6 +1070,24 @@ fn plan_check_and_start_refuse_a_claim_its_session_does_not_hold() {
             None,
             "is not",
         ),
+        (
+            "uwextrakey",
+            Some(json!({"session": s, "quotes": [PICKED], "said_by": "the user"})),
+            None,
+            "is not",
+        ),
+        (
+            "uwblanksession",
+            Some(json!({"session": "  ", "quotes": [PICKED]})),
+            None,
+            "is not",
+        ),
+        (
+            "uwnumberquote",
+            Some(claim(json!([PICKED, 7]))),
+            None,
+            "is not",
+        ),
     ];
     for (name, project, task, said) in cases {
         let mut node = agent("build", &[]);
@@ -1092,6 +1110,30 @@ fn plan_check_and_start_refuse_a_claim_its_session_does_not_hold() {
             "{name} launched"
         );
     }
+    // A refusal names every quote no claim's session holds, on the project and on a task.
+    let mut node = agent("build", &[]);
+    node["user_words"] = claim(json!([PICKED, "Never typed three."]));
+    let several = world.plan(
+        "uwseveral",
+        &json!({"schema_version": schema, "name": "uwseveral",
+            "user_words": claim(json!(["Never typed one.", TYPED, "Never typed two."])),
+            "tasks": [node]}),
+    );
+    let refused = run(&world, &["plan", "check", &several]);
+    refused.exited(REFUSED);
+    for (record, quote) in [
+        (format!("project {several}"), "Never typed one."),
+        (format!("project {several}"), "Never typed two."),
+        ("task build".to_owned(), "Never typed three."),
+    ] {
+        refused.err_has(&format!(
+            "{record}: session {s}'s recorded user turns hold no verbatim excerpt matching {quote:?}"
+        ));
+    }
+    refused
+        .err_lacks(&format!("{TYPED:?}"))
+        .err_lacks(&format!("{PICKED:?}"));
+
     // A launch config registering no checks refuses it too.
     let config = world.root.join("launch.yaml");
     std::fs::write(&config, "schema_version: 11\n").unwrap();
