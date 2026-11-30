@@ -622,6 +622,39 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
 }
 
 #[test]
+fn a_hosted_merge_path_with_a_hook_runs_both_and_a_partial_answer_holds_only_what_it_names() {
+    let world = World::new("groups-union");
+    world.repository("change-auto", &["true"]);
+    world.script(
+        "gh.checks",
+        &format!("{REQUIRED} completed success required"),
+    );
+    let check = |name: &str, merge_path: &str| {
+        let project = world.plan(
+            name,
+            &plan_of(
+                name,
+                vec![shipping("ship", &grouped("ship", merge_path), &[])],
+            ),
+        );
+        world.run(&["plan", "check", &project])
+    };
+    check("required", REQUIRED).exited(0);
+    check("hooked", "pre-push").exited(0);
+    check("unrun", "lint")
+        .exited(HAS_REFUSALS)
+        .out_has(&format!("it runs `pre-push`, `{REQUIRED}`"));
+    // One protection source unread: the name it did answer with is still accepted, and one
+    // it did not is not answered rather than refused.
+    world.script("gh.protection.classic-unreadable", "");
+    check("partial-required", REQUIRED).exited(0);
+    check("partial-unrun", "lint").exited(NOT_ANSWERED).err_has(
+        "names `lint`, which the merge path of `service` was not seen to run, and its \
+                  answer is incomplete",
+    );
+}
+
+#[test]
 fn a_local_merge_path_runs_its_pre_push_hook_and_no_required_check() {
     let world = World::new("groups-pre-push");
     world.repository("local-direct", &["true"]);

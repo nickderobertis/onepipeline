@@ -63,7 +63,7 @@ pub(crate) struct Stated {
     /// The criterion's text.
     pub(crate) criterion: String,
     /// The merge-path check it names.
-    pub(crate) merge_path: String,
+    pub(crate) merge_path: crate::criteria_groups::CheckName,
 }
 
 /// What became of one criterion the rule could not accept.
@@ -114,7 +114,7 @@ pub(crate) fn stated(node: &Node, scope: Scope) -> Vec<Stated> {
                     field,
                     repo: node.repo.clone(),
                     criterion: criterion.criterion,
-                    merge_path: merge_path.as_str().to_owned(),
+                    merge_path,
                 });
             }
         }
@@ -224,7 +224,7 @@ fn judge(criterion: &Stated, answers: &Answers) -> Option<Finding> {
             format!("{named}, and the merge path of `{repo}` could not be read: {reason}"),
             Verdict::NotAnswered,
         ),
-        Some(Ok(runs)) if runs.names.contains(&criterion.merge_path) => None,
+        Some(Ok(runs)) if runs.names.contains(criterion.merge_path.as_str()) => None,
         Some(Ok(Runs {
             incomplete: Some(reason),
             ..

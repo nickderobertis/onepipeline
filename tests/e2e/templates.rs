@@ -3291,6 +3291,7 @@ fn criteria_naming_their_verifier_render_through_the_released_onetaskgraph_and_r
     let extending = verb(&world, &dir, &root, &["resolve", BUILT_IN, "--json"]).stdout;
     create("extended-strings", &extending, &strings);
     create("extended-mixed", &extending, &mixed);
+    create("extended-only-merge", &extending, &only_merge);
 
     let tasks = world.store_tasks(&plan);
     let content = |node: &str| {
@@ -3325,6 +3326,14 @@ fn criteria_naming_their_verifier_render_through_the_released_onetaskgraph_and_r
         "## Acceptance criteria\n\n### Merge-path-verified\n\n- A refused plan names its node.\n  \
          Check: `tests/e2e/plan.rs`, run on the merge path by `test-linux`.\n"
     );
+    // Merge-path-verified entries alone beside an override's derived criterion: that
+    // criterion is the judge-verified group, under its heading.
+    assert_eq!(
+        content("extended-only-merge"),
+        "## What\n\nBuild it.\n\n## Acceptance criteria\n\n### Judge-verified\n\n- The \
+         derived budget holds.\n\n### Merge-path-verified\n\n- A refused plan names its \
+         node.\n  Check: `tests/e2e/plan.rs`, run on the merge path by `test-linux`.\n"
+    );
     // The public reader reads each rendering back into what it was answered with.
     for (node, criteria, derived) in [
         ("strings", &strings, &[][..]),
@@ -3336,6 +3345,11 @@ fn criteria_naming_their_verifier_render_through_the_released_onetaskgraph_and_r
             &["The derived budget holds."][..],
         ),
         ("extended-mixed", &mixed, &["The derived budget holds."][..]),
+        (
+            "extended-only-merge",
+            &only_merge,
+            &["The derived budget holds."][..],
+        ),
     ] {
         assert_eq!(
             onepipeline::plan::read_criteria(&content(node)),

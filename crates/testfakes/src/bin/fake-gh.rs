@@ -391,6 +391,14 @@ fn protection(args: &[String], dir: &Path, path: &str) -> ExitCode {
             println!("{rules}");
             ExitCode::SUCCESS
         }
+        // `gh.protection.classic-unreadable` refuses the classic protection read alone, so the
+        // rulesets answer and the host's list is incomplete rather than unread.
+        ["repos", _, _, "branches", _, "protection", "required_status_checks"]
+            if dir.join("gh.protection.classic-unreadable").exists() =>
+        {
+            eprintln!("gh: Resource not accessible by integration (HTTP 403)");
+            ExitCode::from(1)
+        }
         ["repos", _, _, "branches", _, "protection", "required_status_checks"] => {
             eprintln!("gh: Branch not protected (HTTP 404)");
             ExitCode::from(1)
