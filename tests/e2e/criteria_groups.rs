@@ -353,6 +353,28 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
         ])
         .exited(REFUSED)
         .err_has("step 'approve' is not an agent's");
+    world
+        .run(&[
+            "plan",
+            "task",
+            &project,
+            "--node",
+            "plain",
+            "--step",
+            "implement",
+        ])
+        .exited(REFUSED)
+        .err_has("node 'plain' is a direct node, which dispatches its own task and no step");
+    world
+        .run(&[
+            "plan", "task", &project, "--node", "ship", "--step", "nowhere",
+        ])
+        .exited(REFUSED)
+        .err_has("node 'ship' has no step 'nowhere'");
+    world
+        .run(&["plan", "task", &project, "--node", "nowhere"])
+        .exited(REFUSED)
+        .err_has("holds no node 'nowhere'");
 
     world.run(&["start", &project, "--detach"]).exited(0);
     world.until("the direct nodes to be dispatched", |world| {
@@ -516,6 +538,17 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
     check("amended-no-check", vec![amended])
         .exited(HAS_REFUSALS)
         .out_has("`amendment`: node 'ship': merge-path-verified criterion names no check");
+    // A repository onevcs has not registered has no merge path it can read: not answered.
+    check(
+        "unregistered",
+        vec![
+            json!({"id": "ship", "repo": "nowhere", "persona": "engineer",
+                    "title": "feat: ship", "task": grouped("ship", REQUIRED)}),
+        ],
+    )
+    .exited(NOT_ANSWERED)
+    .err_has("node 'ship': not answered: merge-path-verified criterion")
+    .err_has("the merge path of `nowhere` could not be read");
     // A host that cannot be read: not answered, neither accepted nor refused.
     world.script("gh.protection.unreadable", "");
     check(

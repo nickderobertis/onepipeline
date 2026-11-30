@@ -217,6 +217,18 @@ struct Open {
 }
 
 impl Open {
+    /// A line indented past the item's marker continues it, unindented by the item's indent
+    /// and the two spaces a rendered continuation line carries.
+    fn continued(&mut self, line: &str, indent: usize) {
+        let strip = indent.min(self.indent + 2);
+        let line = line.trim_end();
+        self.lines.push(
+            line.get(strip..)
+                .unwrap_or_else(|| line.trim_start())
+                .to_owned(),
+        );
+    }
+
     fn close(mut self) -> Result<Option<GroupedCriterion>, CriteriaGroupRule> {
         while self.lines.last().is_some_and(String::is_empty) {
             self.lines.pop();
@@ -323,23 +335,26 @@ pub fn read_criteria(body: &str) -> Result<Vec<GroupedCriterion>, CriteriaGroupR
                     item.lines.push(String::new());
                 }
             }
-            Line::Item(indent, text) if open.as_ref().is_none_or(|item| indent <= item.indent) => {
-                close(&mut open, &mut read)?;
-                open = Some(Open {
-                    indent,
-                    group,
-                    origin,
-                    lines: vec![text.to_owned()],
-                });
+            Line::Item(indent, text) => {
+                if let Some(item) = open.as_mut().filter(|item| indent > item.indent) {
+                    item.continued(line, indent);
+                } else {
+                    close(&mut open, &mut read)?;
+                    open = Some(Open {
+                        indent,
+                        group,
+                        origin,
+                        lines: vec![text.to_owned()],
+                    });
+                }
             }
-            Line::Item(indent, _) | Line::Text(indent)
-                if open.as_ref().is_some_and(|item| indent > item.indent) =>
-            {
-                let item = open.as_mut().expect("the guard found it");
-                let strip = indent.min(item.indent + 2);
-                item.lines.push(line.trim_end()[strip..].to_owned());
+            Line::Text(indent) => {
+                if let Some(item) = open.as_mut().filter(|item| indent > item.indent) {
+                    item.continued(line, indent);
+                } else {
+                    close(&mut open, &mut read)?;
+                }
             }
-            Line::Item(..) | Line::Text(..) => close(&mut open, &mut read)?,
         }
     }
     close(&mut open, &mut read)?;

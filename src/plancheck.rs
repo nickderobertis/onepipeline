@@ -354,7 +354,9 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
                     let (answered, unanswered): (Vec<_>, Vec<_>) =
                         crate::merge_path::check(&stated)
                             .into_iter()
-                            .partition(|finding| finding.answered);
+                            .partition(|finding| {
+                                finding.verdict == crate::merge_path::Verdict::Refused
+                            });
                     if !answered.is_empty() {
                         return Ok(Answered::LoaderRefused {
                             refusals: answered
@@ -362,7 +364,7 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
                                 .map(|finding| Reported {
                                     source: Source::Engine,
                                     node: Some(finding.node),
-                                    field: Some(finding.field.to_owned()),
+                                    field: Some(finding.field.as_str().to_owned()),
                                     reason: Reason(finding.reason),
                                 })
                                 .collect(),

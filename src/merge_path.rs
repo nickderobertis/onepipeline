@@ -20,6 +20,35 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::criteria_groups::{CriterionOrigin, GroupedCriterion, Verifier, PRE_PUSH};
 use crate::plan::{Node, NodeKind};
 
+/// The node field that states a criterion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Field {
+    Task,
+    Steps,
+    Amendment,
+}
+
+impl Field {
+    /// The field as a plan names it, and as a refusal reports it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Steps => "steps",
+            Self::Amendment => "amendment",
+        }
+    }
+}
+
+/// Whether the merge path answered about one criterion it did not accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// It answered, and does not run the name: a refusal.
+    Refused,
+    /// A host that could not be read, or whose answer was incomplete and did not hold the
+    /// name: neither an accept nor a refusal.
+    NotAnswered,
+}
+
 /// One merge-path-verified criterion of a node, and where the node states it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stated {
@@ -27,8 +56,8 @@ pub(crate) struct Stated {
     pub(crate) node: String,
     /// The step whose task states it, where a step's does.
     pub(crate) step: Option<String>,
-    /// The node field that states it: `task`, `steps` or `amendment`.
-    pub(crate) field: &'static str,
+    /// The node field that states it.
+    pub(crate) field: Field,
     /// The node's repository, which owns the merge path; `None` for a node naming none.
     pub(crate) repo: Option<String>,
     /// The criterion's text.
@@ -43,13 +72,12 @@ pub(crate) struct Finding {
     /// The node it belongs to.
     pub(crate) node: String,
     /// The node field that states it.
-    pub(crate) field: &'static str,
+    pub(crate) field: Field,
     /// Why, beginning with the step where a step states it; never the node, which a caller
     /// renders as its refusals render one.
     pub(crate) reason: String,
-    /// Whether the merge path answered. `false` is a host that could not be read, or whose
-    /// answer was incomplete and did not hold the name: neither an accept nor a refusal.
-    pub(crate) answered: bool,
+    /// Whether the merge path answered.
+    pub(crate) verdict: Verdict,
 }
 
 /// Every merge-path-verified criterion `node` states — in its task, each agent step's task
@@ -63,7 +91,7 @@ pub(crate) fn stated(node: &Node, amendment_only: bool) -> Vec<Stated> {
     }
     let mut stated = Vec::new();
     let mut take = |criteria: Vec<GroupedCriterion>,
-                    field: &'static str,
+                    field: Field,
                     step: Option<&str>,
                     origin: CriterionOrigin| {
         for criterion in criteria {
@@ -86,7 +114,7 @@ pub(crate) fn stated(node: &Node, amendment_only: bool) -> Vec<Stated> {
         if let Some(task) = &node.task {
             take(
                 crate::criteria_groups::read_criteria(task).unwrap_or_default(),
-                "task",
+                Field::Task,
                 None,
                 CriterionOrigin::Task,
             );
@@ -98,7 +126,7 @@ pub(crate) fn stated(node: &Node, amendment_only: bool) -> Vec<Stated> {
             if let Some(task) = &step.task {
                 take(
                     crate::criteria_groups::read_criteria(task).unwrap_or_default(),
-                    "steps",
+                    Field::Steps,
                     Some(&step.id),
                     CriterionOrigin::Task,
                 );
@@ -108,7 +136,7 @@ pub(crate) fn stated(node: &Node, amendment_only: bool) -> Vec<Stated> {
     if let Some(amendment) = &node.amendment {
         take(
             crate::criteria_groups::task_criteria("", Some(amendment)).unwrap_or_default(),
-            "amendment",
+            Field::Amendment,
             None,
             CriterionOrigin::Amendment,
         );
@@ -164,28 +192,28 @@ fn judge(criterion: &Stated, answers: &Answers) -> Option<Finding> {
         criterion.criterion.replace('\n', " "),
         criterion.merge_path
     );
-    let finding = |reason: String, answered: bool| {
+    let finding = |reason: String, verdict: Verdict| {
         Some(Finding {
             node: criterion.node.clone(),
             field: criterion.field,
             reason: format!("{step}{reason}"),
-            answered,
+            verdict,
         })
     };
     let Some(repo) = &criterion.repo else {
         return finding(
             format!("{named}, and the node names no repository, so it has no merge path to run it"),
-            true,
+            Verdict::Refused,
         );
     };
     match answers.get(repo) {
         None => finding(
             format!("{named}, and the merge path of `{repo}` was not asked"),
-            false,
+            Verdict::NotAnswered,
         ),
         Some(Err(reason)) => finding(
             format!("{named}, and the merge path of `{repo}` could not be read: {reason}"),
-            false,
+            Verdict::NotAnswered,
         ),
         Some(Ok(runs)) if runs.names.contains(&criterion.merge_path) => None,
         Some(Ok(Runs {
@@ -196,7 +224,7 @@ fn judge(criterion: &Stated, answers: &Answers) -> Option<Finding> {
                 "{named}, which the merge path of `{repo}` was not seen to run, and its answer \
                  is incomplete: {reason}"
             ),
-            false,
+            Verdict::NotAnswered,
         ),
         Some(Ok(runs)) => {
             let run = if runs.names.is_empty() {
@@ -210,7 +238,7 @@ fn judge(criterion: &Stated, answers: &Answers) -> Option<Finding> {
             };
             finding(
                 format!("{named}, which the merge path of `{repo}` does not run; it runs {run}"),
-                true,
+                Verdict::Refused,
             )
         }
     }
@@ -339,10 +367,11 @@ pub(crate) fn refuse_edit(stated: &[Stated], prefix: &str) -> crate::error::Resu
     let Some(finding) = check(stated).into_iter().next() else {
         return Ok(());
     };
-    let resend = if finding.answered {
-        ""
-    } else {
-        "; nothing was applied, so send the edit again once the host answers"
+    let resend = match finding.verdict {
+        Verdict::Refused => "",
+        Verdict::NotAnswered => {
+            "; nothing was applied, so send the edit again once the host answers"
+        }
     };
     Err(crate::error::Error::Refused(format!(
         "{prefix}node '{}': {}{resend}",
