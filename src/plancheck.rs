@@ -349,7 +349,9 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
                         .plan
                         .tasks
                         .iter()
-                        .flat_map(|node| crate::merge_path::stated(node, false))
+                        .flat_map(|node| {
+                            crate::merge_path::stated(node, crate::merge_path::Scope::Whole)
+                        })
                         .collect();
                     let (answered, unanswered): (Vec<_>, Vec<_>) =
                         crate::merge_path::check(&stated)

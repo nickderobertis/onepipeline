@@ -71,6 +71,29 @@ const CHECK_RUN_BY: &str = "`, run on the merge path by `";
 /// What closes that line.
 const CHECK_CLOSE: &str = "`.";
 
+/// A name a merge-path-verified criterion states, as its `check` or its `merge_path`: never
+/// blank, and never holding a backtick, which would close the `Check:` line's code span early.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CheckName(String);
+
+impl CheckName {
+    /// `name`, where it is one a `Check:` line can state.
+    pub fn new(name: &str) -> Option<Self> {
+        (!name.trim().is_empty() && !name.contains('`')).then(|| Self(name.to_owned()))
+    }
+
+    /// The name as stated.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for CheckName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Who verifies one criterion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verifier {
@@ -79,12 +102,11 @@ pub enum Verifier {
     /// A committed check the repository's merge path runs.
     MergePath {
         /// The committed test, lint or other check that asserts the criterion, as the
-        /// repository names it. Never empty, and never holding a backtick.
-        check: String,
+        /// repository names it.
+        check: CheckName,
         /// The merge-path check that runs `check` on the change: a required check name as
-        /// onevcs reports it for the repository's base, or [`PRE_PUSH`]. Never empty, and
-        /// never holding a backtick.
-        merge_path: String,
+        /// onevcs reports it for the repository's base, or [`PRE_PUSH`].
+        merge_path: CheckName,
     },
 }
 
@@ -144,14 +166,15 @@ pub fn check_line(check: &str, merge_path: &str) -> String {
 }
 
 /// The check and merge-path check a `Check:` line names, for a line that is one.
-fn parse_check_line(line: &str) -> Option<(String, String)> {
+fn parse_check_line(line: &str) -> Option<(CheckName, CheckName)> {
     let rest = line.trim().strip_prefix(CHECK_OPEN)?;
     let (check, rest) = rest.split_once('`')?;
     let rest = rest.strip_prefix(&CHECK_RUN_BY[1..])?;
     let (merge_path, rest) = rest.split_once('`')?;
-    let named = |value: &str| !value.trim().is_empty();
-    (rest == &CHECK_CLOSE[1..] && named(check) && named(merge_path))
-        .then(|| (check.to_owned(), merge_path.to_owned()))
+    if rest != &CHECK_CLOSE[1..] {
+        return None;
+    }
+    Some((CheckName::new(check)?, CheckName::new(merge_path)?))
 }
 
 /// Which group an item is read into.
@@ -180,7 +203,7 @@ enum Line<'a> {
     Text(usize),
 }
 
-fn classify(line: &str, in_amendment: bool) -> Line<'_> {
+fn classify(line: &str, block: CriterionOrigin) -> Line<'_> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return Line::Blank;
@@ -194,7 +217,11 @@ fn classify(line: &str, in_amendment: bool) -> Line<'_> {
             _ => Line::OtherHeading,
         };
     }
-    if in_amendment && trimmed.len() > 4 && trimmed.starts_with("**") && trimmed.ends_with("**") {
+    if block == CriterionOrigin::Amendment
+        && trimmed.len() > 4
+        && trimmed.starts_with("**")
+        && trimmed.ends_with("**")
+    {
         return match trimmed {
             JUDGE_VERIFIED_LABEL => Line::JudgeGroup,
             MERGE_PATH_VERIFIED_LABEL => Line::MergePathGroup,
@@ -285,7 +312,8 @@ pub fn read_criteria(body: &str) -> Result<Vec<GroupedCriterion>, CriteriaGroupR
     }
     let mut read = Vec::new();
     let mut open: Option<Open> = None;
-    let (mut group, mut origin, mut in_amendment) = (Group::Judge, CriterionOrigin::Task, false);
+    // Which block a line is in decides both whose criterion it is and how a bold label reads.
+    let (mut group, mut origin) = (Group::Judge, CriterionOrigin::Task);
     // Which group headings each block has stated: the task's section, and its amendment.
     let mut task_seen = (false, false);
     let mut amendment_seen = (false, false);
@@ -299,13 +327,12 @@ pub fn read_criteria(body: &str) -> Result<Vec<GroupedCriterion>, CriteriaGroupR
         if crate::plan::is_section_heading(line.trim_end()) {
             break;
         }
-        match classify(line, in_amendment) {
+        match classify(line, origin) {
             kind @ (Line::JudgeGroup | Line::MergePathGroup) => {
                 close(&mut open, &mut read)?;
-                let seen = if in_amendment {
-                    &mut amendment_seen
-                } else {
-                    &mut task_seen
+                let seen = match origin {
+                    CriterionOrigin::Amendment => &mut amendment_seen,
+                    CriterionOrigin::Task => &mut task_seen,
                 };
                 let (judge, merge_path) = seen;
                 let (flag, next) = match kind {
@@ -320,11 +347,11 @@ pub fn read_criteria(body: &str) -> Result<Vec<GroupedCriterion>, CriteriaGroupR
             }
             Line::Amendment => {
                 close(&mut open, &mut read)?;
-                (group, origin, in_amendment) = (Group::Judge, CriterionOrigin::Amendment, true);
+                (group, origin) = (Group::Judge, CriterionOrigin::Amendment);
             }
             Line::OtherHeading => {
                 close(&mut open, &mut read)?;
-                (group, origin, in_amendment) = (Group::Judge, CriterionOrigin::Task, false);
+                (group, origin) = (Group::Judge, CriterionOrigin::Task);
             }
             Line::OtherLabel => {
                 close(&mut open, &mut read)?;
@@ -434,29 +461,29 @@ pub(crate) fn instructed(task: &str) -> String {
         .iter()
         .position(|line| crate::plan::is_section_heading(line.trim_end()))
         .map_or(lines.len(), |at| start + 1 + at);
-    // The blocks of the section: (the line it opens after, whether it is the amendment).
-    let mut blocks: Vec<(usize, usize, bool)> = Vec::new();
+    // The blocks of the section: the lines each spans, and whose criteria it states.
+    let mut blocks: Vec<(usize, usize, CriterionOrigin)> = Vec::new();
     let mut block_start = start + 1;
-    let mut in_amendment = false;
+    let mut block = CriterionOrigin::Task;
     for (at, line) in lines.iter().enumerate().take(end).skip(start + 1) {
-        match classify(line, in_amendment) {
+        match classify(line, block) {
             Line::Amendment => {
-                blocks.push((block_start, at, in_amendment));
-                (block_start, in_amendment) = (at + 1, true);
+                blocks.push((block_start, at, block));
+                (block_start, block) = (at + 1, CriterionOrigin::Amendment);
             }
             Line::OtherHeading => {
-                blocks.push((block_start, at, in_amendment));
-                (block_start, in_amendment) = (at, false);
+                blocks.push((block_start, at, block));
+                (block_start, block) = (at, CriterionOrigin::Task);
             }
             _ => {}
         }
     }
-    blocks.push((block_start, end, in_amendment));
+    blocks.push((block_start, end, block));
     let mut insert_after: Vec<(usize, &str)> = Vec::new();
     let mut insert_before: Vec<(usize, &str)> = Vec::new();
-    for (from, to, amendment) in blocks {
+    for (from, to, block) in blocks {
         let kinds: Vec<(usize, Line<'_>)> = (from..to)
-            .map(|at| (at, classify(lines[at], amendment)))
+            .map(|at| (at, classify(lines[at], block)))
             .collect();
         if !kinds
             .iter()
@@ -521,8 +548,8 @@ mod tests {
         GroupedCriterion {
             criterion: criterion.to_owned(),
             verifier: Verifier::MergePath {
-                check: check.to_owned(),
-                merge_path: merge_path.to_owned(),
+                check: CheckName::new(check).expect("a check name"),
+                merge_path: CheckName::new(merge_path).expect("a merge-path name"),
             },
             origin: CriterionOrigin::Task,
         }

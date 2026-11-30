@@ -80,12 +80,21 @@ pub(crate) struct Finding {
     pub(crate) verdict: Verdict,
 }
 
-/// Every merge-path-verified criterion `node` states — in its task, each agent step's task
-/// and its stored amendment — or, with `amendment_only`, only its amendment's.
+/// Which of a node's criteria a check is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    /// Its task's, each agent step's and its stored amendment's: what a plan and an edit
+    /// stating task text carry.
+    Whole,
+    /// Its stored amendment's alone: what an `amend` states.
+    Amendment,
+}
+
+/// Every merge-path-verified criterion `node` states within `scope`.
 ///
 /// A body that breaks the structural rules states none here: those rules are checked first,
 /// and refuse it under their own spelling.
-pub(crate) fn stated(node: &Node, amendment_only: bool) -> Vec<Stated> {
+pub(crate) fn stated(node: &Node, scope: Scope) -> Vec<Stated> {
     if matches!(node.kind, NodeKind::Human | NodeKind::Command) {
         return Vec::new();
     }
@@ -105,12 +114,12 @@ pub(crate) fn stated(node: &Node, amendment_only: bool) -> Vec<Stated> {
                     field,
                     repo: node.repo.clone(),
                     criterion: criterion.criterion,
-                    merge_path,
+                    merge_path: merge_path.as_str().to_owned(),
                 });
             }
         }
     };
-    if !amendment_only {
+    if scope == Scope::Whole {
         if let Some(task) = &node.task {
             take(
                 crate::criteria_groups::read_criteria(task).unwrap_or_default(),

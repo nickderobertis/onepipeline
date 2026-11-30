@@ -123,7 +123,7 @@ pub(crate) fn node_field_is_newer(field: &str, declared: u32) -> String {
 }
 
 pub use crate::criteria_groups::{
-    check_amendment_groups, check_line, check_task_groups, read_criteria, task_criteria,
+    check_amendment_groups, check_line, check_task_groups, read_criteria, task_criteria, CheckName,
     CriteriaGroupRule, CriterionOrigin, GroupedCriterion, Verifier, JUDGE_VERIFIED_HEADING,
     JUDGE_VERIFIED_INSTRUCTION, JUDGE_VERIFIED_LABEL, MERGE_PATH_VERIFIED_HEADING,
     MERGE_PATH_VERIFIED_INSTRUCTION, MERGE_PATH_VERIFIED_LABEL, PRE_PUSH, RULE_GROUPS_IN_NOTE,

@@ -877,11 +877,14 @@ pub fn compile(
             // And whether every merge-path-verified criterion the edit states names a check
             // its node's repository's merge path runs, as the linked onevcs answers it —
             // asked only where the edit states one, so no other edit reaches a host.
-            if let Some((id, amendment_only)) = criteria_stated_by(command) {
+            if let Some((id, scope)) = criteria_stated_by(command) {
                 if let Some(node) = candidate.get(id) {
-                    let prefix = if amendment_only { "amend: " } else { "" };
+                    let prefix = match scope {
+                        crate::merge_path::Scope::Amendment => "amend: ",
+                        crate::merge_path::Scope::Whole => "",
+                    };
                     crate::merge_path::refuse_edit(
-                        &crate::merge_path::stated(node, amendment_only),
+                        &crate::merge_path::stated(node, scope),
                         prefix,
                     )?;
                 }
@@ -1815,12 +1818,15 @@ fn compile_into(
     }
 }
 
-/// The node whose criteria an edit states, and whether it states only its amendment's: the
+/// The node whose criteria an edit states, and which of them it states: the
 /// node an `add` or `retry` carries, the node a `requeue` produces where its `amend` states
 /// `task`, `steps` or `kind`, and the node an `amend` amends. Every other edit states none.
-fn criteria_stated_by(command: &Command) -> Option<(&str, bool)> {
+fn criteria_stated_by(command: &Command) -> Option<(&str, crate::merge_path::Scope)> {
+    use crate::merge_path::Scope;
     match command {
-        Command::Add { node } | Command::Retry { node, .. } => Some((node.id.as_str(), false)),
+        Command::Add { node } | Command::Retry { node, .. } => {
+            Some((node.id.as_str(), Scope::Whole))
+        }
         Command::Requeue {
             id,
             amend: Some(amend),
@@ -1828,9 +1834,9 @@ fn criteria_stated_by(command: &Command) -> Option<(&str, bool)> {
             .iter()
             .any(|key| amend.contains_key(*key)) =>
         {
-            Some((id.as_str(), false))
+            Some((id.as_str(), Scope::Whole))
         }
-        Command::Amend { id, .. } => Some((id.as_str(), true)),
+        Command::Amend { id, .. } => Some((id.as_str(), Scope::Amendment)),
         _ => None,
     }
 }

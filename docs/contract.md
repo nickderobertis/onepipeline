@@ -902,8 +902,6 @@ The criteria groups, as the reader and the composition answer them:
     "refusal": "node '<id>': <rule>",
     "step_refusal": "node '<id>': step '<step>': <rule>",
     "amend_refusal": "amend: node '<id>': <rule>",
-    "structure_checked_at": ["start", "plan check", "adopt", "add", "retry", "requeue", "amend"],
-    "merge_path_checked_at": ["plan check", "add", "retry", "requeue", "amend"],
     "instructions": {
       "judge": "The engine added this instruction because this node's criteria name their verifiers. Each criterion below is judge-verified: it is proven by evidence this dispatch itself produces, which nothing committed re-runs, and is held to the worker's own evidence.",
       "merge_path": "The engine added this instruction because this node's criteria name their verifiers. Each criterion below is merge-path-verified: it is proven by the committed check it names, which the repository's merge path runs on this change after this dispatch settles, and a failure there comes back to this node as a retry onto the same branch. Hold a criterion below met when the check it names is committed on the branch, asserts the property stated, and is wired into the merge-path check named. Never require that the worker ran that check or show its output."

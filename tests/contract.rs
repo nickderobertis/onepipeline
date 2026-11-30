@@ -3196,13 +3196,42 @@ fn criteria_groups_are_what_the_contract_names() {
                         }
                         Verifier::MergePath { check, merge_path } => json!({
                             "criterion": criterion.criterion, "verifier": "merge-path",
-                            "check": check, "merge_path": merge_path
+                            "check": check.as_str(), "merge_path": merge_path.as_str()
                         }),
                     })
                     .collect();
                 assert_eq!(json!(read), example["criteria"], "{task:?}");
             }
         }
+    }
+    // The refusals render as C6b's do, and the read verb parses as the block spells it.
+    let c6b: Value = serde_json::from_str(&fenced_block_naming("json", "\"criteria_rule\": {"))
+        .expect("the C6b block is JSON");
+    assert_eq!(block["refusal"], c6b["criteria_rule"]["refusal"]);
+    assert_eq!(block["step_refusal"], c6b["criteria_rule"]["step_refusal"]);
+    let verb = block["read_verb"].as_str().expect("the read verb");
+    assert!(
+        backticked().contains(verb),
+        "the prose no longer spells `{verb}`"
+    );
+    let whole: Vec<String> = verb
+        .replace(['[', ']'], "")
+        .replace("<PLAN>", "plans:plan")
+        .replace("<ID>", "node")
+        .split(' ')
+        .map(str::to_owned)
+        .collect();
+    let bare: Vec<String> = verb
+        .split(" [")
+        .next()
+        .expect("the verb's required part")
+        .replace("<PLAN>", "plans:plan")
+        .replace("<ID>", "node")
+        .split(' ')
+        .map(str::to_owned)
+        .collect();
+    for argv in [&whole, &bare] {
+        Cli::try_parse_from(argv).unwrap_or_else(|error| panic!("{argv:?} parses: {error}"));
     }
     // The base's entry schema admits, for each verifier, exactly the keys the block names.
     let base = onetaskgraph_core::LoaderDocument::new(

@@ -19,9 +19,35 @@ use serde_json::{json, Value};
 
 use crate::harness::{agent, human, plan_of, World, REFUSED};
 use onepipeline::plan::{
-    read_criteria, CriterionOrigin, Verifier, JUDGE_VERIFIED_INSTRUCTION,
+    read_criteria, CheckName, CriterionOrigin, Verifier, JUDGE_VERIFIED_INSTRUCTION,
     MERGE_PATH_VERIFIED_INSTRUCTION, MERGE_PATH_VERIFIED_LABEL, RULE_GROUPS_IN_NOTE,
 };
+
+/// The contract's criteria-groups block, which the refusals these journeys expect and the read
+/// verb's keys are taken from, so the shapes it states are the ones the binary answers in.
+fn contract_block() -> Value {
+    let contract = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/contract.md"),
+    )
+    .expect("the contract ships");
+    let block = contract
+        .split("```json\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("\n```").next())
+        .find(|body| body.contains("\"criteria_groups\": {"))
+        .expect("the contract carries the criteria-groups block");
+    serde_json::from_str::<Value>(block).expect("the block is JSON")["criteria_groups"].clone()
+}
+
+/// A refusal in the block's `key` shape, for node `id`, step `step` and `rule`.
+fn refused(key: &str, id: &str, step: &str, rule: &str) -> String {
+    contract_block()[key]
+        .as_str()
+        .expect("the block states the refusal")
+        .replace("<id>", id)
+        .replace("<step>", step)
+        .replace("<rule>", rule)
+}
 
 /// `plan check`'s exit when the loader refused the plan.
 const HAS_REFUSALS: i32 = 1;
@@ -135,7 +161,7 @@ fn plan_load_refuses_a_merge_path_criterion_naming_no_check_or_a_repeated_group(
         world
             .run(&["start", &project, "--detach"])
             .exited(REFUSED)
-            .err_has(&format!("node 'build': {rule}"));
+            .err_has(&refused("refusal", "build", "", rule));
         assert!(
             !world.runs.join(&name).exists(),
             "a refused launch minted the run '{name}'"
@@ -144,17 +170,17 @@ fn plan_load_refuses_a_merge_path_criterion_naming_no_check_or_a_repeated_group(
             .run(&["plan", "check", &project])
             .exited(HAS_REFUSALS)
             .out_has("`task`")
-            .out_has(&format!("node 'build': {rule}"));
+            .out_has(&refused("refusal", "build", "", rule));
         let name = format!("steps{index}");
         let project = world.plan(&name, &plan_of(&name, vec![stepped("ship", task, &[])]));
         world
             .run(&["start", &project, "--detach"])
             .exited(REFUSED)
-            .err_has(&format!("node 'ship': step 'implement': {rule}"));
+            .err_has(&refused("step_refusal", "ship", "implement", rule));
         world
             .run(&["plan", "check", &project])
             .exited(HAS_REFUSALS)
-            .out_has(&format!("step 'implement': {rule}"));
+            .out_has(&refused("step_refusal", "ship", "implement", rule));
     }
     // C6b's own rules come first and are spelled as they always were.
     let project = world.plan(
@@ -342,6 +368,26 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
     let plain_at_rest = at_rest("plain", None);
     let ship_at_rest = at_rest("ship", Some("implement"));
     assert_eq!(at_rest("ship", None), ship_at_rest);
+    let keys: Vec<String> = serde_json::from_str::<Value>(
+        &world
+            .run(&["plan", "task", &project, "--node", "plain", "--json"])
+            .stdout,
+    )
+    .expect("one JSON object")
+    .as_object()
+    .expect("an object")
+    .keys()
+    .cloned()
+    .collect();
+    let mut stated: Vec<String> = contract_block()["read_verb_json_keys"]
+        .as_array()
+        .expect("the keys")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    stated.sort();
+    assert_eq!(keys, stated);
     // Without `--json`, the task itself.
     world
         .run(&["plan", "task", &project, "--node", "plain"])
@@ -448,8 +494,8 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
     assert_eq!(
         from_amendment[1].verifier,
         Verifier::MergePath {
-            check: "clippy::doc_markdown".to_owned(),
-            merge_path: "pre-push".to_owned()
+            check: CheckName::new("clippy::doc_markdown").expect("a check name"),
+            merge_path: CheckName::new("pre-push").expect("a merge-path name"),
         }
     );
 }
@@ -524,6 +570,21 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
     .exited(HAS_REFUSALS)
     .out_has("node 'build': `task`: merge-path-verified criterion")
     .out_has("the node names no repository, so it has no merge path to run it");
+    // A nested list line continues the criterion it is under, so the `Check:` line after it is
+    // still that criterion's; and an amendment's label other than the two group labels ends
+    // its merge-path-verified group, so the clause after it owes no `Check:` line.
+    let nested = "## What\nDo nested.\n\n## Acceptance criteria\n\n### Merge-path-verified\n\n- \
+                  A refused plan names\n  - its node\n  - and its step.\n  Check: `t`, run on \
+                  the merge path by `lint`.\n";
+    check("nested", vec![shipping("ship", nested, &[])])
+        .exited(HAS_REFUSALS)
+        .out_has("criterion 'A refused plan names - its node - and its step.' names `lint`");
+    let mut labelled = shipping("ship", &grouped("ship", REQUIRED), &[]);
+    labelled["amendment"] = json!(format!(
+        "### Merge-path-verified\n\n- Every rule is linted.\n  Check: `clippy::doc_markdown`, \
+         run on the merge path by `{REQUIRED}`.\n\n### Also\n\n- The changelog names it.\n"
+    ));
+    check("labelled", vec![labelled]).exited(0);
     // A stored amendment is held to the same rules as the task it amends.
     let mut amended = shipping("ship", &grouped("ship", REQUIRED), &[]);
     amended["amendment"] = json!(
@@ -653,7 +714,12 @@ fn live_edits_hold_merge_path_criteria_to_the_merge_path_and_a_note_states_no_gr
         ));
     edit(json!({"op": "amend", "id": "ship", "text": "### Merge-path-verified\n\n- Every rule is linted.\n"}))
         .exited(REFUSED)
-        .err_has("amend: node 'ship': merge-path-verified criterion names no check");
+        .err_has(&refused(
+            "amend_refusal",
+            "ship",
+            "",
+            "merge-path-verified criterion names no check",
+        ));
     // A note's criterion is judge-verified, always.
     edit(json!({
         "op": "note", "id": "ship", "addressee": "both", "text": "Hold the lint.",

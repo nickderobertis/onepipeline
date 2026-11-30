@@ -3207,11 +3207,14 @@ fn answered_as(criteria: &Value, derived: &[&str]) -> Vec<onepipeline::plan::Gro
         entry => (
             entry["criterion"].as_str().expect("a criterion").to_owned(),
             Verifier::MergePath {
-                check: entry["check"].as_str().expect("a check").to_owned(),
+                check: entry["check"]
+                    .as_str()
+                    .and_then(onepipeline::plan::CheckName::new)
+                    .expect("a check"),
                 merge_path: entry["merge_path"]
                     .as_str()
-                    .expect("a merge path")
-                    .to_owned(),
+                    .and_then(onepipeline::plan::CheckName::new)
+                    .expect("a merge path"),
             },
         ),
     };
