@@ -439,16 +439,20 @@ pub(crate) fn states_a_group(text: &str) -> bool {
         .any(|line| line == JUDGE_VERIFIED_HEADING || line == MERGE_PATH_VERIFIED_HEADING)
 }
 
-/// A composed task with the engine's instruction directly under each group heading and
-/// amendment label, in each block — the task's section, and its amendment — that holds a
+/// A composed task with the engine's instruction to the judge beside every group of its
+/// `## Acceptance criteria` section, where the task or its amendment holds a
 /// merge-path-verified group.
 ///
-/// In such a block the judge-verified instruction goes under its heading or label, or ahead
-/// of the block's first item where the heading is omitted and judge-verified items stand
-/// before the merge-path-verified group, and the merge-path-verified instruction under
-/// that group's. A block with no merge-path-verified group is left exactly as it is, so a
-/// task and amendment stating none compose byte-identical to before. The stored body is
-/// never changed: this is applied to what a dispatch is handed.
+/// The trigger is the whole composed section: one merge-path-verified group — in the task's
+/// own criteria or under `### Amendment` — and every group of the section is instructed. The
+/// merge-path-verified instruction goes under each `### Merge-path-verified` heading and
+/// `**Merge-path-verified**` label. The judge-verified instruction goes under each
+/// `### Judge-verified` heading and `**Judge-verified**` label, and ahead of the first item of
+/// every judge-verified group that has no such heading: the items opening the section, those
+/// under `### Amendment` before any label, and those under any other sub-heading or label,
+/// `### Merge resolution` among them. A section holding no merge-path-verified group is left
+/// exactly as it is, so a task and amendment stating none compose byte-identical to before.
+/// The stored body is never changed: this is applied to what a dispatch is handed.
 pub(crate) fn instructed(task: &str) -> String {
     let lines: Vec<&str> = task.split_inclusive('\n').collect();
     let Some(start) = lines
@@ -461,57 +465,47 @@ pub(crate) fn instructed(task: &str) -> String {
         .iter()
         .position(|line| crate::plan::is_section_heading(line.trim_end()))
         .map_or(lines.len(), |at| start + 1 + at);
-    // The blocks of the section: the lines each spans, and whose criteria it states.
-    let mut blocks: Vec<(usize, usize, CriterionOrigin)> = Vec::new();
-    let mut block_start = start + 1;
+    // Every line of the section, read in the block — the task's, or its amendment's — it
+    // stands in, since a bold label is a group label only inside an amendment.
     let mut block = CriterionOrigin::Task;
-    for (at, line) in lines.iter().enumerate().take(end).skip(start + 1) {
-        match classify(line, block) {
-            Line::Amendment => {
-                blocks.push((block_start, at, block));
-                (block_start, block) = (at + 1, CriterionOrigin::Amendment);
-            }
-            Line::OtherHeading => {
-                blocks.push((block_start, at, block));
-                (block_start, block) = (at, CriterionOrigin::Task);
-            }
-            _ => {}
-        }
-    }
-    blocks.push((block_start, end, block));
-    let mut insert_after: Vec<(usize, &str)> = Vec::new();
-    let mut insert_before: Vec<(usize, &str)> = Vec::new();
-    for (from, to, block) in blocks {
-        let kinds: Vec<(usize, Line<'_>)> = (from..to)
-            .map(|at| (at, classify(lines[at], block)))
-            .collect();
-        if !kinds
-            .iter()
-            .any(|(_, kind)| matches!(kind, Line::MergePathGroup))
-        {
-            continue;
-        }
-        let mut judged = false;
-        for (at, kind) in &kinds {
+    let kinds: Vec<(usize, Line<'_>)> = (start + 1..end)
+        .map(|at| {
+            let kind = classify(lines[at], block);
             match kind {
-                Line::JudgeGroup => {
-                    judged = true;
-                    insert_after.push((*at, JUDGE_VERIFIED_INSTRUCTION));
-                }
-                Line::MergePathGroup => {
-                    insert_after.push((*at, MERGE_PATH_VERIFIED_INSTRUCTION));
-                }
+                Line::Amendment => block = CriterionOrigin::Amendment,
+                Line::OtherHeading => block = CriterionOrigin::Task,
                 _ => {}
             }
-        }
-        if !judged {
-            let first_item = kinds
-                .iter()
-                .take_while(|(_, kind)| !matches!(kind, Line::MergePathGroup | Line::OtherLabel))
-                .find(|(_, kind)| matches!(kind, Line::Item(..)));
-            if let Some((at, _)) = first_item {
-                insert_before.push((*at, JUDGE_VERIFIED_INSTRUCTION));
+            (at, kind)
+        })
+        .collect();
+    if !kinds
+        .iter()
+        .any(|(_, kind)| matches!(kind, Line::MergePathGroup))
+    {
+        return task.to_owned();
+    }
+    let mut insert_after: Vec<(usize, &str)> = Vec::new();
+    let mut insert_before: Vec<(usize, &str)> = Vec::new();
+    // Whether the group being walked is a judge-verified one with no heading of its own whose
+    // first item has not been reached yet: the section opens with one.
+    let mut unheaded_judge = true;
+    for (at, kind) in &kinds {
+        match kind {
+            Line::JudgeGroup => {
+                insert_after.push((*at, JUDGE_VERIFIED_INSTRUCTION));
+                unheaded_judge = false;
             }
+            Line::MergePathGroup => {
+                insert_after.push((*at, MERGE_PATH_VERIFIED_INSTRUCTION));
+                unheaded_judge = false;
+            }
+            Line::Amendment | Line::OtherHeading | Line::OtherLabel => unheaded_judge = true,
+            Line::Item(..) if unheaded_judge => {
+                insert_before.push((*at, JUDGE_VERIFIED_INSTRUCTION));
+                unheaded_judge = false;
+            }
+            Line::Item(..) | Line::Text(..) | Line::Blank => {}
         }
     }
     if insert_after.is_empty() && insert_before.is_empty() {
@@ -520,6 +514,10 @@ pub(crate) fn instructed(task: &str) -> String {
     let mut composed = String::with_capacity(task.len() + 1024);
     for (at, line) in lines.iter().enumerate() {
         if let Some((_, instruction)) = insert_before.iter().find(|(before, _)| *before == at) {
+            // A paragraph of its own, so a heading or sentence directly above it stays apart.
+            if !composed.ends_with("\n\n") {
+                composed.push('\n');
+            }
             composed.push_str(instruction);
             composed.push_str("\n\n");
         }
@@ -650,5 +648,22 @@ mod tests {
         assert!(instructed(headless).starts_with(&format!(
             "## Acceptance criteria\n\n{JUDGE_VERIFIED_INSTRUCTION}\n\n- derived\n"
         )));
+        // A plain task whose amendment holds the merge-path group: the task's criteria, the
+        // amendment's own judge clauses and a `### Merge resolution` item are all instructed.
+        let across = "## Acceptance criteria\n\n- it ships\n\n### Amendment\nPrecedence.\n\n- \
+                      relaxed\n\n**Merge-path-verified**\n\n- held\n  Check: `t`, run on the \
+                      merge path by `pre-push`.\n\n### Merge resolution\nPreamble.\n\n- \
+                      merged\n";
+        assert_eq!(
+            instructed(across),
+            format!(
+                "## Acceptance criteria\n\n{JUDGE_VERIFIED_INSTRUCTION}\n\n- it ships\n\n### \
+                 Amendment\nPrecedence.\n\n{JUDGE_VERIFIED_INSTRUCTION}\n\n- relaxed\n\n\
+                 **Merge-path-verified**\n\n{MERGE_PATH_VERIFIED_INSTRUCTION}\n\n- held\n  \
+                 Check: `t`, run on the merge path by `pre-push`.\n\n### Merge \
+                 resolution\nPreamble.\n\n{JUDGE_VERIFIED_INSTRUCTION}\n\n- merged\n"
+            )
+        );
+        assert_eq!(read_criteria(&instructed(across)), read_criteria(across));
     }
 }

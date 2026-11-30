@@ -14304,6 +14304,10 @@ second revision.
 - **The scope given to onevcs** names each wanted repository by its identity key without its
   host (`owner/name`); every other repository the audit lists is refused a host and so asked
   nothing, its unreadable answer ignored.
+- **The judge's instructions are placed over the whole composed section.** One merge-path-verified
+  group anywhere in it — the task's or the amendment's — instructs every group, an unheaded
+  judge-verified group taking its instruction as a paragraph of its own ahead of its first
+  item; a section holding none is left byte-identical.
 - **`plan task` composes through the dispatch's own composition**: a direct node's task, or a
   lifecycle node's first agent step, or the step `--step` names; the boundary section of a mixed
   plan is included, since it is a fact of the plan at rest. `--step` on a direct node, an unknown

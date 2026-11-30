@@ -349,6 +349,7 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
                     "## What\nDo amended.\n\n## Acceptance criteria\n- It ships.\n",
                     &["slow"],
                 ),
+                shipping("reversed", &grouped("reversed", "pre-push"), &["slow"]),
             ],
         ),
     );
@@ -437,9 +438,19 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
         )
         .exited(0)
         .out_has("\"applied\"");
+    // The reverse: a task holding the merge-path group, amended with a plain clause.
+    world
+        .run_with_stdin(
+            &["reply", name],
+            &envelope(json!({"op": "amend", "id": "reversed", "text": "The changelog names it."})),
+        )
+        .exited(0)
+        .out_has("\"applied\"");
     world.release("slow.go");
     world.until("the lifecycle nodes to be dispatched", |world| {
-        !handed(world, "ship").is_empty() && !handed(world, "amended").is_empty()
+        !handed(world, "ship").is_empty()
+            && !handed(world, "amended").is_empty()
+            && !handed(world, "reversed").is_empty()
     });
 
     // A direct node with groups: each instruction under its heading, the stored body kept.
@@ -483,6 +494,38 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
              linted.\n  Check: `clippy::doc_markdown`, run on the merge path by `pre-push`.\n"
         )),
         "{amended_task}"
+    );
+    // The plain task's own criterion, beside that amendment, is instructed as well.
+    assert!(
+        amended_task.contains(&format!(
+            "## Acceptance criteria\n\n{JUDGE_VERIFIED_INSTRUCTION}\n\n- It ships.\n"
+        )),
+        "{amended_task}"
+    );
+    assert_eq!(amended_task.matches(JUDGE_VERIFIED_INSTRUCTION).count(), 2);
+    assert_eq!(
+        amended_task
+            .matches(MERGE_PATH_VERIFIED_INSTRUCTION)
+            .count(),
+        1
+    );
+    // The reverse: the task's groups are instructed under their headings, and the plain
+    // amendment's clause, a judge-verified group with no heading, ahead of its item.
+    let reversed_task = &handed(&world, "reversed")[0];
+    for placed in [
+        format!("### Judge-verified\n\n{JUDGE_VERIFIED_INSTRUCTION}\n\n- The preview renders."),
+        format!("### Merge-path-verified\n\n{MERGE_PATH_VERIFIED_INSTRUCTION}\n\n- A refused"),
+        format!("{JUDGE_VERIFIED_INSTRUCTION}\n\n- The changelog names it.\n"),
+    ] {
+        assert!(
+            reversed_task.contains(&placed),
+            "{placed}\n---\n{reversed_task}"
+        );
+    }
+    assert_eq!(reversed_task.matches(JUDGE_VERIFIED_INSTRUCTION).count(), 2);
+    assert!(
+        reversed_task.find("### Amendment") < reversed_task.rfind(JUDGE_VERIFIED_INSTRUCTION),
+        "{reversed_task}"
     );
     let read = read_criteria(amended_task).expect("the amended task reads");
     let from_amendment: Vec<_> = read
