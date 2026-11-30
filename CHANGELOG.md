@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.122.0](https://github.com/nickderobertis/onepipeline/compare/v0.121.2...v0.122.0) - 2026-11-30
+
+### Added
+
+- *(plan)* [**breaking**] acceptance criteria that name their verifier, merge-path-verified ones held to the merge path's checks ([#1915](https://github.com/nickderobertis/onepipeline/pull/1915))
+
 ## [0.121.2](https://github.com/nickderobertis/onepipeline/compare/v0.121.1...v0.121.2) - 2026-11-27
 
 ### Fixed
