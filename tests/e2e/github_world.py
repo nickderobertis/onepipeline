@@ -914,6 +914,11 @@ class Query(Node):
                 return Board(self.world, number)
         return None
 
+    def f_rateLimit(self, _):
+        """What GitHub charged the request, answered as a flat one point: this world models
+        no rate limit, and no journey driving it reads the figure."""
+        return Plain({"cost": 1})
+
     def f_search(self, arguments):
         """GitHub's issue search, over the qualifiers the store scopes it with: `project:`,
         `is:issue`, `in:title` and `in:body`, and quoted phrases, each of which must be held."""
@@ -1036,9 +1041,15 @@ schema = Schema(pathlib.Path(sys.argv[3]).read_text())
 # key, and its `schema.graphql` defines no `Repository.issues`. This is GitHub's own definition
 # of it (docs.github.com/en/graphql/reference/objects#repository), reduced to the arguments that
 # document passes. A fixture that defines any of these names keeps its own definition, so once
-# the fixture carries the field this adds nothing.
+# the fixture carries the field this adds nothing. `Query.rateLimit` is the second such field:
+# onetaskgraph-github-projects 0.17's `graphql::with_reported_cost` selects
+# `actualCost:rateLimit(dryRun:false){cost}` on every read it sends, and that release's fixture
+# defines no `rateLimit`. This is GitHub's own definition of it
+# (docs.github.com/en/graphql/reference/queries#ratelimit), reduced to the one field it reads.
 SUPPLEMENT = Schema("""
 type Repository { issues(first: Int, after: String, orderBy: IssueOrder): IssueConnection! }
+type Query { rateLimit(dryRun: Boolean): RateLimit }
+type RateLimit { cost: Int! }
 input IssueOrder { field: IssueOrderField! direction: OrderDirection! }
 enum IssueOrderField { CREATED_AT UPDATED_AT COMMENTS }
 """)
