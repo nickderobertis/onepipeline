@@ -227,6 +227,7 @@
         "tests/e2e/plan_edit_hook.rs",
         "tests/e2e/configured_host.rs",
         "tests/e2e/human_items_expiry.rs",
+        "tests/e2e/user_words.rs",
         "tests/fixtures/human-items-v0.115/**"
       ],
       "crates": [
@@ -244,6 +245,7 @@
         "holds",
         "human_items",
         "human_items_expiry",
+        "user_words",
         "continuation",
         "redo",
         "crossdag",
