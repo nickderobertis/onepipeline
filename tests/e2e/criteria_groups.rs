@@ -349,7 +349,14 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
                     "## What\nDo amended.\n\n## Acceptance criteria\n- It ships.\n",
                     &["slow"],
                 ),
-                shipping("reversed", &grouped("reversed", "pre-push"), &["slow"]),
+                shipping(
+                    "reversed",
+                    &grouped("reversed", "pre-push").replace(
+                        "\n## Additional info",
+                        "\n### Notes\n\n- The notice is kept.\n\n## Additional info",
+                    ),
+                    &["slow"],
+                ),
             ],
         ),
     );
@@ -442,7 +449,10 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
     world
         .run_with_stdin(
             &["reply", name],
-            &envelope(json!({"op": "amend", "id": "reversed", "text": "The changelog names it."})),
+            &envelope(json!({
+                "op": "amend", "id": "reversed",
+                "text": "The changelog names it.\n\n### Also\n\n- The release note names it."
+            })),
         )
         .exited(0)
         .out_has("\"applied\"");
@@ -509,20 +519,23 @@ fn a_dispatch_is_handed_the_instructions_under_each_group_and_plan_task_prints_i
             .count(),
         1
     );
-    // The reverse: the task's groups are instructed under their headings, and the plain
-    // amendment's clause, a judge-verified group with no heading, ahead of its item.
+    // The reverse: the task's groups are instructed under their headings, its judge items
+    // under another sub-heading ahead of their first, and the plain amendment's clauses —
+    // before any label, and under a label that is no group's — likewise.
     let reversed_task = &handed(&world, "reversed")[0];
     for placed in [
         format!("### Judge-verified\n\n{JUDGE_VERIFIED_INSTRUCTION}\n\n- The preview renders."),
         format!("### Merge-path-verified\n\n{MERGE_PATH_VERIFIED_INSTRUCTION}\n\n- A refused"),
+        format!("### Notes\n\n{JUDGE_VERIFIED_INSTRUCTION}\n\n- The notice is kept.\n"),
         format!("{JUDGE_VERIFIED_INSTRUCTION}\n\n- The changelog names it.\n"),
+        format!("**Also**\n\n{JUDGE_VERIFIED_INSTRUCTION}\n\n- The release note names it.\n"),
     ] {
         assert!(
             reversed_task.contains(&placed),
             "{placed}\n---\n{reversed_task}"
         );
     }
-    assert_eq!(reversed_task.matches(JUDGE_VERIFIED_INSTRUCTION).count(), 2);
+    assert_eq!(reversed_task.matches(JUDGE_VERIFIED_INSTRUCTION).count(), 4);
     assert!(
         reversed_task.find("### Amendment") < reversed_task.rfind(JUDGE_VERIFIED_INSTRUCTION),
         "{reversed_task}"
