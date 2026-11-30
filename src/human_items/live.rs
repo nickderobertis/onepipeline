@@ -402,6 +402,60 @@ impl HumanItems {
         asker
     }
 
+    /// Every session an item concerns, as `report` scopes it — the session that raised
+    /// it, the one that launched the run it was raised by, and those that launched a run
+    /// or plan it holds — and, for an item holding all work on the host or one the host
+    /// itself raised, every session this runs root names: by its runs' launch records
+    /// and by `items`' raisers.
+    pub(crate) fn concerned(
+        &self,
+        item: &HumanItem,
+        items: &BTreeMap<String, HumanItem>,
+    ) -> BTreeSet<String> {
+        let mut askers: BTreeMap<String, super::present::Asker> = BTreeMap::new();
+        let mut named = |session: &str| {
+            askers
+                .entry(session.to_owned())
+                .or_insert_with(|| super::present::Asker {
+                    session: session.to_owned(),
+                    ..Default::default()
+                })
+                .session
+                .clone()
+        };
+        let mut launched = Vec::new();
+        for paths in crate::ledger::all_runs(&self.root).runs {
+            let Ok(launch) =
+                crate::ledger::read_json::<crate::ledger::LaunchRecord>(&paths.launch())
+            else {
+                continue;
+            };
+            if crate::ledger::attributed(&launch.session) {
+                named(&launch.session);
+                launched.push((launch.session, launch.project, paths.run));
+            }
+        }
+        for raised in items.values().chain(std::iter::once(item)) {
+            if crate::ledger::attributed(&raised.owner.session) {
+                named(&raised.owner.session);
+            }
+        }
+        for (session, plan, run) in launched {
+            if let Some(asker) = askers.get_mut(&session) {
+                asker.plans.insert(plan);
+                asker.runs.insert(run);
+            }
+        }
+        let host_raised = (!crate::ledger::attributed(&item.owner.session)
+            && item.owner.run.is_none())
+            || item.dedup_key.starts_with(HOST_CONDITION_PREFIX);
+        askers
+            .into_values()
+            .filter(|asker| host_raised || asker.sees(item))
+            .map(|asker| asker.session)
+            .collect()
+    }
+
     /// Raise what a configured phase's hook expands to against `context`.
     /// Answers the receipt of the item raised, or `None` when the phase raised
     /// nothing (a review with no tickets).
@@ -2177,6 +2231,7 @@ impl<'a> Writer<'a> {
                     Answerable::Open(item) => {
                         let answered = answered(&item, &actor, choice, text);
                         let event = self.append(&answered, HumanItemEventAction::Answered)?;
+                        self.record_user_words(&item, &answered);
                         Ok(self.receipt(&answered, event))
                     }
                 };
@@ -2263,6 +2318,20 @@ impl<'a> Writer<'a> {
         self.resolve(&item, state, action, &actor, None, reason)
     }
 
+    /// Append a user's answer — `answered`, recorded on the open item `open` — to the
+    /// history of every session the item concerns. Every answer path reaches this once
+    /// per answer it newly records; an identical repeat records nothing.
+    fn record_user_words(&self, open: &HumanItem, answered: &HumanItem) {
+        let user = answered
+            .resolution
+            .as_ref()
+            .is_some_and(|resolution| resolution.provenance == super::Provenance::User);
+        if user {
+            let sessions = self.store.concerned(open, &self.snapshot.items);
+            crate::user_words::record_answer(answered, &sessions);
+        }
+    }
+
     /// Whether one answer may be recorded: the item it may be recorded on, or the receipt
     /// an identical repeat is answered with.
     fn judge_answer(
@@ -2310,6 +2379,7 @@ impl<'a> Writer<'a> {
         actor: &Actor,
     ) -> Result<HumanItemBatchReceipt, HumanItemRefusal> {
         let mut accepted = Vec::new();
+        let mut opened = Vec::new();
         let mut slots = Vec::with_capacity(answers.len());
         for entry in answers {
             let judged = self.judge_answer(
@@ -2321,6 +2391,7 @@ impl<'a> Writer<'a> {
             slots.push(match judged {
                 Ok(Answerable::Open(item)) => {
                     accepted.push(answered(&item, actor, entry.choice, entry.text));
+                    opened.push(*item);
                     Slot::New(accepted.len() - 1)
                 }
                 Ok(Answerable::Repeat(receipt)) => Slot::Repeat(receipt),
@@ -2331,6 +2402,9 @@ impl<'a> Writer<'a> {
             (None, Vec::new())
         } else {
             let (batch, events) = self.append_batch(&accepted)?;
+            for (open, answered) in opened.iter().zip(&accepted) {
+                self.record_user_words(open, answered);
+            }
             (Some(batch), events)
         };
         let mut receipt = HumanItemBatchReceipt {

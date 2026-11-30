@@ -6491,6 +6491,101 @@ pub fn transcript(view: &RunView, only: Option<&str>) -> String {
     out
 }
 
+/// What `transcript --launching-session` says of a run whose launching session has
+/// no history to show: how that history comes to be recorded.
+const LAUNCHING_SESSION_UNRECORDED: &str = "The launching session is recorded by oneharness's \
+     hooks: `[[sync.hooks]]` entries with `event` `user-prompt`, `user-answer`, `post-tool` and \
+     `turn-end`, each running `oneharness history record {harness}`, installed with \
+     `oneharness sync`.";
+
+/// `onepipeline transcript RUN --launching-session` — the session the run was
+/// launched from, read off the regular oneharness session file its hooks recorded.
+///
+/// Each turn is laid out exactly as [`transcript`] lays out a dispatch's: `turn N`,
+/// its prompt under `instruction`, and each tool event under it. A run recording no
+/// launcher session, and a session with no recorded history, say how one is recorded.
+///
+/// Crate-visible: the verb and its output are the contract, not this function.
+///
+/// # Errors
+///
+/// The launch record unreadable, or a history directory or session file that
+/// cannot be read, naming it.
+pub(crate) fn launching_session(paths: &RunPaths) -> crate::Result<String> {
+    let launch: LaunchRecord = ledger::read_json(&paths.launch())?;
+    if !ledger::attributed(&launch.session) {
+        return Ok(format!(
+            "run '{}' records no launching session.\n{LAUNCHING_SESSION_UNRECORDED}\n",
+            paths.run
+        ));
+    }
+    let session = launch.session;
+    let dir = crate::user_words::history_dir()?;
+    let unreadable = |what: &Path, why: String| {
+        crate::Error::Refused(format!(
+            "the launching session's history cannot be read: {}: {why}",
+            what.display()
+        ))
+    };
+    let path = match oneharness_core::io::history::find_session_path(&dir, None, &session) {
+        Ok(Some(path)) => path,
+        Ok(None) => {
+            return Ok(format!(
+                "run '{}' was launched from session {session}, which has no recorded history \
+                 in {}.\n{LAUNCHING_SESSION_UNRECORDED}\n",
+                paths.run,
+                dir.display()
+            ))
+        }
+        Err(why) => return Err(unreadable(&dir, why.to_string())),
+    };
+    let text = std::fs::read_to_string(&path).map_err(|why| unreadable(&path, why.to_string()))?;
+    let mut out = format!("{}  launching session {}\n", paths.run, one_line(&session));
+    let mut turn = 0_u64;
+    // A last line still being written is not a line yet.
+    let complete = text.rfind('\n').map_or("", |end| &text[..end]);
+    for line in complete.lines() {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        match entry.get("type").and_then(serde_json::Value::as_str) {
+            Some("run-started") => {
+                turn += 1;
+                out.push_str(&format!("  turn {turn}\n    instruction\n"));
+                let prompt = entry
+                    .get("prompt")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                for line in prompt.lines() {
+                    out.push_str(&format!("      {}\n", one_line(line)));
+                }
+            }
+            Some("event") => {
+                let Some(event) = entry.get("event") else {
+                    continue;
+                };
+                let field = |key: &str| {
+                    event
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                };
+                out.push_str(&activity_lines(
+                    "    ",
+                    field("kind"),
+                    field("name"),
+                    &ActivityText::of(field("kind"), |key| event.get(key)),
+                    // The history holds the whole of each text, as a dispatch's
+                    // referenced activity does, so neither is cut.
+                    usize::MAX,
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 /// The nodes this run's merged store carries an `oneagentgraph` record for, in
 /// id order.
 ///

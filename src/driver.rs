@@ -907,6 +907,10 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             );
             Ok(EXIT_SUCCESS)
         }
+        Verb::Transcript(args) if args.launching_session => {
+            print!("{}", views::launching_session(&resolve(&args.run)?)?);
+            Ok(EXIT_SUCCESS)
+        }
         Verb::Transcript(args) => {
             let transcript = verbs::transcript(&resolve(&args.run)?, args.node.as_deref())?;
             print!("{}", verbs::render_transcript(&transcript));
@@ -1816,6 +1820,10 @@ fn start(args: &StartArgs) -> Result<i32> {
     // answers it: a plan onevcs says can never complete is refused here, before any run
     // exists, with onevcs's rule and reason; one it could not answer about is a notice.
     crate::adoptable::load(&read.plan)?;
+
+    // Every claim the plan makes to the user's words, held to the session it names,
+    // whatever this launch config registers.
+    crate::user_words::plan_claims(&read, &args.project)?;
 
     // The checks this launch registered — the config's, then each `--check` — offered the
     // loaded plan exactly as `plan check --check` offers it, after the engine's own loader
