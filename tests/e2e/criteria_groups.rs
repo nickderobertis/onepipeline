@@ -675,6 +675,96 @@ fn plan_check_holds_each_merge_path_to_the_checks_its_repository_runs() {
     .exited(NOT_ANSWERED)
     .err_has("node 'ship': not answered: merge-path-verified criterion")
     .err_has("Resource not accessible by integration");
+    // A registered check still runs beside an unanswered merge path, and the answer stays
+    // not answered.
+    let ran = world.root.join("registered-check.ran");
+    let registered = world.root.join("registered-check.sh");
+    onepipeline_testfakes::executable(
+        &registered,
+        format!(
+            "#!/bin/sh\ncat > /dev/null\ntouch '{}'\necho '{{\"refusals\": []}}'\n",
+            ran.display()
+        ),
+    );
+    let project = world.plan(
+        "unreadable-checked",
+        &plan_of(
+            "unreadable-checked",
+            vec![shipping("ship", &grouped("ship", REQUIRED), &[])],
+        ),
+    );
+    world
+        .run(&[
+            "plan",
+            "check",
+            &project,
+            "--check",
+            registered.to_str().expect("a path"),
+        ])
+        .exited(NOT_ANSWERED)
+        .err_has("node 'ship': not answered: merge-path-verified criterion");
+    assert!(ran.exists(), "the registered check was not run");
+}
+
+#[test]
+fn a_merge_path_no_host_answers_for_runs_no_required_check() {
+    let world = World::new("groups-unhosted");
+    world.repository("change-auto", &[]);
+    world.script(
+        "gh.checks",
+        &format!("{REQUIRED} completed success required"),
+    );
+    // A second checkout whose origin no host this build answers for names.
+    let origin = world.root.join("elsewhere.git");
+    let checkout = world.root.join("elsewhere");
+    for dir in [&origin, &checkout] {
+        std::fs::create_dir_all(dir).expect("a scratch directory");
+    }
+    crate::harness::git(&world, &origin, &["init", "-q", "--bare", "-b", "main"]);
+    crate::harness::git(&world, &checkout, &["init", "-q", "-b", "main"]);
+    std::fs::write(checkout.join("README.md"), "elsewhere\n").expect("a file");
+    crate::harness::git(&world, &checkout, &["add", "-A"]);
+    crate::harness::git(&world, &checkout, &["commit", "-qm", "chore: seed"]);
+    crate::harness::git(
+        &world,
+        &checkout,
+        &["remote", "add", "origin", origin.to_str().expect("a path")],
+    );
+    crate::harness::git(&world, &checkout, &["push", "-q", "origin", "main"]);
+    world.register(
+        &checkout,
+        Some("https://git.example.org/owner/elsewhere.git"),
+    );
+    let before = world
+        .invocations()
+        .into_iter()
+        .filter(|call| call["tool"] == "gh")
+        .count();
+    let project = world.plan(
+        "unhosted",
+        &plan_of(
+            "unhosted",
+            vec![
+                json!({"id": "ship", "repo": "elsewhere", "persona": "engineer",
+                        "title": "feat: ship", "task": grouped("ship", REQUIRED)}),
+            ],
+        ),
+    );
+    world
+        .run(&["plan", "check", &project])
+        .exited(HAS_REFUSALS)
+        .out_has(&format!(
+            "names `{REQUIRED}`, which the merge path of `elsewhere` does not run; it runs nothing"
+        ));
+    assert_eq!(
+        world
+            .invocations()
+            .into_iter()
+            .filter(|call| call["tool"] == "gh")
+            .count(),
+        before,
+        "a host was asked about an identity none answers for"
+    );
 }
 
 #[test]
