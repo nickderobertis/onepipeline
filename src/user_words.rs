@@ -175,18 +175,58 @@ pub fn not_verbatim(what: &str, session: &str, unverified: &[&str]) -> String {
     )
 }
 
-/// One record's claim to the user's words, as the plan states it.
+/// Which record of a plan states a claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Record {
+    /// The project, by the qualified id it was read as.
+    Project(String),
+    /// A task, by its node id.
+    Task(String),
+}
+
+impl std::fmt::Display for Record {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Project(id) => write!(out, "project {id}"),
+            Self::Task(node) => write!(out, "task {node}"),
+        }
+    }
+}
+
+/// Text that is not blank: a claim's session, or one of its quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Nonblank(String);
+
+impl Nonblank {
+    fn of(value: &Value) -> Option<Self> {
+        value
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| Self(text.to_owned()))
+    }
+}
+
+/// One record's claim to the user's words, as the plan states it: never without
+/// a session, and never without a quote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Claim {
-    /// Which record holds it: `project <id>` or `task <node>`.
-    record: String,
-    session: String,
-    quotes: Vec<String>,
+    record: Record,
+    session: Nonblank,
+    first: Nonblank,
+    rest: Vec<Nonblank>,
+}
+
+impl Claim {
+    fn quotes(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.first)
+            .chain(&self.rest)
+            .map(|quote| quote.0.as_str())
+    }
 }
 
 /// The claim a record's `onepipeline.user_words` states, or why it is not the
 /// stated shape.
-fn claim(record: String, value: &Value) -> Result<Claim, String> {
+fn claim(record: Record, value: &Value) -> Result<Claim, String> {
     let shape = || {
         format!(
             "{record}: `{PLAN_KEY}` is not {{\"session\": \"<harness session id>\", \"quotes\": \
@@ -202,27 +242,23 @@ fn claim(record: String, value: &Value) -> Result<Claim, String> {
     }
     let session = map
         .get("session")
-        .and_then(Value::as_str)
-        .filter(|session| !session.trim().is_empty())
+        .and_then(Nonblank::of)
         .ok_or_else(shape)?;
-    let quotes = map
+    let mut quotes = map
         .get("quotes")
         .and_then(Value::as_array)
-        .filter(|quotes| !quotes.is_empty())
         .ok_or_else(shape)?
         .iter()
-        .map(|quote| {
-            quote
-                .as_str()
-                .filter(|quote| !quote.trim().is_empty())
-                .map(str::to_owned)
-        })
+        .map(Nonblank::of)
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(shape)?;
+        .ok_or_else(shape)?
+        .into_iter();
+    let first = quotes.next().ok_or_else(shape)?;
     Ok(Claim {
         record,
-        session: session.to_owned(),
-        quotes,
+        session,
+        first,
+        rest: quotes.collect(),
     })
 }
 
@@ -241,16 +277,16 @@ pub(crate) fn plan_claims(
 ) -> crate::error::Result<()> {
     let mut claims = Vec::new();
     let mut refusals = Vec::new();
-    let mut stated = |record: String, value: &Value| match claim(record, value) {
+    let mut stated = |record: Record, value: &Value| match claim(record, value) {
         Ok(claim) => claims.push(claim),
         Err(why) => refusals.push(why),
     };
     if let Some(value) = read.project_metadata.get(PLAN_KEY) {
-        stated(format!("project {project}"), value);
+        stated(Record::Project(project.to_owned()), value);
     }
     for (node, metadata) in &read.metadata {
         if let Some(value) = metadata.get(PLAN_KEY) {
-            stated(format!("task {node}"), value);
+            stated(Record::Task(node.clone()), value);
         }
     }
     if claims.is_empty() && refusals.is_empty() {
@@ -260,15 +296,16 @@ pub(crate) fn plan_claims(
         let dir = history_dir()?;
         let mut sessions: BTreeMap<&str, Turns> = BTreeMap::new();
         for claim in &claims {
-            if !sessions.contains_key(claim.session.as_str()) {
-                sessions.insert(&claim.session, Turns::of(&dir, &claim.session)?);
+            let session = claim.session.0.as_str();
+            if !sessions.contains_key(session) {
+                sessions.insert(session, Turns::of(&dir, session)?);
             }
-            let turns = &sessions[claim.session.as_str()];
-            for quote in turns.unverified(claim.quotes.iter().map(String::as_str)) {
+            let turns = &sessions[session];
+            for quote in turns.unverified(claim.quotes()) {
                 refusals.push(format!(
                     "{}: session {}'s recorded user turns hold no verbatim excerpt matching \
                      {quote:?}",
-                    claim.record, claim.session
+                    claim.record, session
                 ));
             }
         }
@@ -417,14 +454,12 @@ fn harness_of(path: &Path) -> Result<String, String> {
     std::io::BufReader::new(file)
         .read_line(&mut first)
         .map_err(|why| why.to_string())?;
-    serde_json::from_str::<Value>(&first)
-        .ok()
-        .and_then(|line| {
-            line.get("harness_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| "its opening line names no harness".to_owned())
+    match serde_json::from_str::<oneharness_core::domain::history::HistoryLine>(&first) {
+        Ok(oneharness_core::domain::history::HistoryLine::RunStarted(started)) => {
+            Ok(started.harness_id.as_str().to_owned())
+        }
+        _ => Err("its opening line is not a turn's opening".to_owned()),
+    }
 }
 
 /// Append a user's answer to `item` — the item as answered — as turns of the
@@ -525,7 +560,7 @@ mod tests {
     #[test]
     fn a_claim_is_a_nonblank_session_and_a_nonempty_list_of_nonblank_quotes() {
         let ok = serde_json::json!({"session": "s", "quotes": ["a"]});
-        assert!(claim("task t".into(), &ok).is_ok());
+        assert!(claim(Record::Task("t".into()), &ok).is_ok());
         for bad in [
             serde_json::json!({"session": "s", "quotes": []}),
             serde_json::json!({"quotes": ["a"]}),
@@ -535,7 +570,7 @@ mod tests {
             serde_json::json!({"session": "s", "quotes": ["a"], "extra": 1}),
             serde_json::json!("s"),
         ] {
-            let why = claim("task t".into(), &bad).unwrap_err();
+            let why = claim(Record::Task("t".into()), &bad).unwrap_err();
             assert!(why.starts_with("task t: `onepipeline.user_words`"), "{why}");
         }
     }

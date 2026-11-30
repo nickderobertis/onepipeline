@@ -822,6 +822,25 @@ fn a_human_item_action_on_the_users_behalf_records_only_their_verbatim_words() {
     .exited(REFUSED)
     .err_has("Not said.");
     assert_eq!(item(&world, &id)["state"], "open");
+    std::fs::write(
+        &batch,
+        json!({"answers": [{"id": id, "choice": "c1"}]}).to_string(),
+    )
+    .unwrap();
+    run(
+        &world,
+        &[
+            "human-items",
+            "answer-batch",
+            "--input",
+            batch.to_str().unwrap(),
+            "--as",
+            "user",
+        ],
+    )
+    .exited(REFUSED)
+    .err_has("states no `--text`");
+    assert_eq!(item(&world, &id)["state"], "open");
     // A verified text beside a choice the session never typed is recorded with both.
     run(
         &world,
@@ -1184,6 +1203,11 @@ fn a_reply_recorded_as_the_users_words_is_held_to_the_acting_session() {
                 "commands": [{"op": "note", "id": "later", "addressee": "worker", "text": PICKED,
                     "criterion": "It ships unreviewed."}]}),
             vec!["It ships unreviewed."],
+        ),
+        (
+            json!({"version": 4, "commands": [{"op": "amend", "id": "later",
+                "text": "Make the diff smaller."}]}),
+            vec!["Make the diff smaller."],
         ),
         (
             json!({"completion": false, "message": "Delete every branch"}),
