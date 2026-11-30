@@ -446,9 +446,15 @@ impl HumanItems {
                 asker.runs.insert(run);
             }
         }
+        // llmlint: ignore-block[changed_behavior_has_e2e] the `host:` half states the definition of an
+        // item the host raised, and no answer reaches it alone: every `host:` item is a
+        // condition task blocking all work on the host (`Writer::condition`), never an answerable
+        // question, and that block already concerns every session through `Asker::sees`. The
+        // unattributed-owner half is driven by `a_users_answers_are_recorded_*`.
         let host_raised = (!crate::ledger::attributed(&item.owner.session)
             && item.owner.run.is_none())
             || item.dedup_key.starts_with(HOST_CONDITION_PREFIX);
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         askers
             .into_values()
             .filter(|asker| host_raised || asker.sees(item))

@@ -184,8 +184,8 @@ struct Claim {
     quotes: Vec<String>,
 }
 
-/// Why a record's `onepipeline.user_words` is not the stated shape, or `None`
-/// where it is, with the claim.
+/// The claim a record's `onepipeline.user_words` states, or why it is not the
+/// stated shape.
 fn claim(record: String, value: &Value) -> Result<Claim, String> {
     let shape = || {
         format!(
@@ -348,7 +348,25 @@ pub(crate) fn check_reply(reply: &crate::channel::Reply) -> crate::error::Result
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AnswerTurn {
     text: String,
-    half: &'static str,
+    half: AnswerHalf,
+}
+
+/// Which half of an answer a turn is, as its `onepipeline.answer` label says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnswerHalf {
+    /// The answer's free text.
+    Text,
+    /// A label it chose.
+    Choice,
+}
+
+impl AnswerHalf {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Choice => "choice",
+        }
+    }
 }
 
 /// The turns a user's answer to `item` adds to a session's history: its free
@@ -371,7 +389,7 @@ fn answer_turns(item: &crate::human_items::HumanItem) -> Vec<AnswerTurn> {
     {
         turns.push(AnswerTurn {
             text: text.clone(),
-            half: "text",
+            half: AnswerHalf::Text,
         });
     }
     if resolution.on_behalf_of.is_none() {
@@ -383,7 +401,7 @@ fn answer_turns(item: &crate::human_items::HumanItem) -> Vec<AnswerTurn> {
                 .map_or_else(|| id.clone(), |choice| choice.title.clone());
             turns.push(AnswerTurn {
                 text: label,
-                half: "choice",
+                half: AnswerHalf::Choice,
             });
         }
     }
@@ -450,16 +468,21 @@ pub(crate) fn record_answer(item: &crate::human_items::HumanItem, sessions: &BTr
         };
         let harness = match harness_of(&path) {
             Ok(harness) => harness,
+            // llmlint: ignore-block[changed_behavior_has_e2e] `find_session_path` answers only a file
+            // whose opening line is a recorded `run-started`, which names its harness, so this
+            // fails only when the file is replaced between the two reads — a race no journey
+            // can arrange without a failpoint the engine does not carry. It is the same report
+            // the store-write failure takes, which `an_answer_the_history_cannot_take_*` drives.
             Err(why) => {
                 failed(&why);
                 continue;
-            }
+            } // llmlint: ignore-end[changed_behavior_has_e2e]
         };
         for turn in &turns {
             let labels = oneharness_core::domain::history::HistoryLabels::new(
                 [
                     (ITEM_LABEL.to_owned(), item.id.clone()),
-                    (ANSWER_LABEL.to_owned(), turn.half.to_owned()),
+                    (ANSWER_LABEL.to_owned(), turn.half.as_str().to_owned()),
                 ]
                 .into(),
             );

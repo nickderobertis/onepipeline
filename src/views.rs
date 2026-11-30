@@ -6544,44 +6544,45 @@ pub(crate) fn launching_session(paths: &RunPaths) -> crate::Result<String> {
     let mut turn = 0_u64;
     // A last line still being written is not a line yet.
     let complete = text.rfind('\n').map_or("", |end| &text[..end]);
+    // Each line read through oneharness's own history type, so a line of the wrong
+    // shape is counted and said rather than drawn with its fields defaulted.
+    let mut unreadable = 0_usize;
     for line in complete.lines() {
-        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        match entry.get("type").and_then(serde_json::Value::as_str) {
-            Some("run-started") => {
+        use oneharness_core::domain::history::HistoryLine;
+        match serde_json::from_str::<HistoryLine>(line) {
+            Ok(HistoryLine::RunStarted(started)) => {
                 turn += 1;
                 out.push_str(&format!("  turn {turn}\n    instruction\n"));
-                let prompt = entry
-                    .get("prompt")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                for line in prompt.lines() {
+                for line in started.prompt.lines() {
                     out.push_str(&format!("      {}\n", one_line(line)));
                 }
             }
-            Some("event") => {
-                let Some(event) = entry.get("event") else {
+            Ok(HistoryLine::Event(line)) => {
+                let Ok(event) = serde_json::to_value(&line.event) else {
+                    unreadable += 1;
                     continue;
-                };
-                let field = |key: &str| {
-                    event
-                        .get(key)
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
                 };
                 out.push_str(&activity_lines(
                     "    ",
-                    field("kind"),
-                    field("name"),
-                    &ActivityText::of(field("kind"), |key| event.get(key)),
+                    &line.event.kind,
+                    line.event.name.as_deref().unwrap_or_default(),
+                    &ActivityText::of(&line.event.kind, |key| event.get(key)),
                     // The history holds the whole of each text, as a dispatch's
                     // referenced activity does, so neither is cut.
                     usize::MAX,
                 ));
             }
-            _ => {}
+            Ok(HistoryLine::Run(_)) => {}
+            Err(_) => unreadable += 1,
         }
+    }
+    if unreadable > 0 {
+        out.push_str(&format!(
+            "  {unreadable} line{} of {} could not be read as history, and {} not shown\n",
+            if unreadable == 1 { "" } else { "s" },
+            path.display(),
+            if unreadable == 1 { "is" } else { "are" }
+        ));
     }
     Ok(out)
 }

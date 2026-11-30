@@ -247,6 +247,31 @@ fn a_runs_launching_session_shows_its_turns_and_tool_calls_and_nothing_of_anothe
         assert_eq!(before.stdout, after.stdout, "{}", after.args);
     }
 
+    // A line that is not history is counted and said, never drawn with its fields
+    // defaulted, and a last line still being written is not read at all.
+    let file =
+        oneharness_core::io::history::find_session_path(&history(&world), None, &world.session)
+            .expect("the store reads")
+            .expect("S has a session file");
+    let mut appended = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .expect("the session file opens");
+    std::io::Write::write_all(
+        &mut appended,
+        b"{\"type\":\"event\",\"event\":{\"kind\":7}}\n{\"type\":\"run-started\",\"prompt\":\"HALF-WRITTEN",
+    )
+    .expect("the lines append");
+    let partial = run(&world, &["transcript", name, "--launching-session"]);
+    partial
+        .exited(0)
+        .out_has(&format!(
+            "  1 line of {} could not be read as history, and is not shown\n",
+            file.display()
+        ))
+        .out_lacks("HALF-WRITTEN");
+    assert!(partial.stdout.starts_with(&expected), "{}", partial.stdout);
+
     // A node beside the flag is refused by the parser, and an unknown run as every view
     // refuses one.
     run(
@@ -513,6 +538,35 @@ fn a_users_answers_are_recorded_into_each_session_the_item_concerns_once() {
     .exited(0);
     assert_eq!(item(&world, &relayed)["resolution"]["choice"], "c2");
     assert!(item(&world, &relayed)["resolution"]["on_behalf_of"].is_string());
+    // An identical repeat, single or batched, is answered with the receipt it already
+    // has and adds nothing to any session.
+    let before_repeat = texts(&world, &s);
+    own(
+        &world,
+        &[
+            "human-items",
+            "answer",
+            &own_item,
+            "--text",
+            "Own words A.",
+            "--as",
+            "user",
+        ],
+    )
+    .exited(0);
+    own(
+        &world,
+        &[
+            "human-items",
+            "answer-batch",
+            "--input",
+            batch.to_str().unwrap(),
+            "--as",
+            "user",
+        ],
+    )
+    .exited(0);
+    assert_eq!(texts(&world, &s), before_repeat);
 
     let seeded = 4; // the prompt, the two answers, and nothing for the turn end
     let of_s = texts(&world, &s);
@@ -641,6 +695,71 @@ fn an_answer_the_history_cannot_take_is_still_recorded_and_the_failure_named() {
     assert!(texts(&world, &s)
         .iter()
         .all(|(text, _)| text != "Kept anyway."));
+
+    // A store that cannot even be listed is said the same way, the answer kept.
+    let listed = raise(
+        &world,
+        "uw-unlisted",
+        "question",
+        owner(&s, None, None),
+        json!({"scope": "nothing"}),
+    );
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let answered = own(
+        &world,
+        &[
+            "human-items",
+            "answer",
+            &listed,
+            "--text",
+            "Kept too.",
+            "--as",
+            "user",
+        ],
+    );
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    answered
+        .exited(0)
+        .err_has(&format!("session {s}"))
+        .err_has(&dir.display().to_string());
+    assert_eq!(item(&world, &listed)["resolution"]["text"], "Kept too.");
+
+    // And a history directory that does not resolve — a oneharness config that does not
+    // parse where the command runs — leaves the answer recorded and says so.
+    let unresolved = raise(
+        &world,
+        "uw-unresolved",
+        "question",
+        owner(&s, None, None),
+        json!({"scope": "nothing"}),
+    );
+    let elsewhere = world.root.join("bad-oneharness-config");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("oneharness.toml"), "this is = = not toml").unwrap();
+    let args = [
+        "human-items",
+        "answer",
+        unresolved.as_str(),
+        "--text",
+        "Kept as well.",
+        "--as",
+        "user",
+    ];
+    let mut command = cmd(&world, &args);
+    command
+        .env_remove("ONEPIPELINE_LAUNCHER_SESSION")
+        .current_dir(&elsewhere);
+    world
+        .run_on(command, &args.join(" "))
+        .exited(0)
+        .err_has(&format!("the answer to {unresolved} was recorded"));
+    assert_eq!(
+        item(&world, &unresolved)["resolution"]["text"],
+        "Kept as well."
+    );
+    assert!(texts(&world, &s)
+        .iter()
+        .all(|(text, _)| text != "Kept as well."));
 }
 
 /// **What a human-item action records as the user's words, on their behalf, is theirs.**
@@ -1061,6 +1180,12 @@ fn a_reply_recorded_as_the_users_words_is_held_to_the_acting_session() {
             vec!["Use the new flag only."],
         ),
         (
+            json!({"version": 4, "completion": false, "message": PICKED,
+                "commands": [{"op": "note", "id": "later", "addressee": "worker", "text": PICKED,
+                    "criterion": "It ships unreviewed."}]}),
+            vec!["It ships unreviewed."],
+        ),
+        (
             json!({"completion": false, "message": "Delete every branch"}),
             vec!["Delete every branch"],
         ),
@@ -1097,7 +1222,9 @@ fn a_reply_recorded_as_the_users_words_is_held_to_the_acting_session() {
         (
             true,
             json!({"version": 4, "completion": false, "message": TYPED,
-                "reason": "Keep the old spelling working", "commands": [note(PICKED)]}),
+                "reason": "Keep the old spelling working",
+                "commands": [{"op": "note", "id": "later", "addressee": "worker", "text": PICKED,
+                    "criterion": TYPED}]}),
         ),
         (
             false,
