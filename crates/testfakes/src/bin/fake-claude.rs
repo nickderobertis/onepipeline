@@ -10,12 +10,12 @@
 //!
 //! It speaks Claude Code's headless surface — `claude -p [PROMPT]
 //! [--input-format text|stream-json] --permission-mode M --output-format json|stream-json
-//! [--json-schema S] [--verbose]` — and answers in the shape oneharness
-//! normalizes: for a streaming run, Anthropic content-block lines and a terminal
-//! `{"type":"result",…}`; for a buffered one, that result document alone. A run
-//! that named a schema gets its validated answer in that document's
-//! `structured_output`, which is where the change request body a `pr-author`
-//! dispatch drafts comes from.
+//! [--json-schema S] [--verbose] [--include-partial-messages]` — and answers
+//! in the shape oneharness normalizes: for a streaming run, Anthropic
+//! content-block lines and a terminal `{"type":"result",…}`; for a buffered
+//! one, that result document alone. A run that named a schema gets its
+//! validated answer in that document's `structured_output`, which is where the
+//! change request body a `pr-author` dispatch drafts comes from.
 //!
 //! What it *does* with the turn is what a real agent would do with the same
 //! prompt: an orchestrator member is told to drive a run with the engine verbs,
@@ -142,7 +142,7 @@ enum Takes {
 /// The flags the headless surface above is made of, and what follows each.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the same gate as
 // `MODES` below, and for the same reason.
-const FLAGS: [(&str, Takes); 8] = [
+const FLAGS: [(&str, Takes); 9] = [
     ("-p", Takes::ThePromptIfItIsHere),
     ("--input-format", Takes::AValue),
     ("--permission-mode", Takes::AValue),
@@ -158,6 +158,11 @@ const FLAGS: [(&str, Takes); 8] = [
     // over anything it could extract from the turn's text.
     ("--json-schema", Takes::AValue),
     ("--verbose", Takes::Nothing),
+    // Since `oneharness-core` 0.36 a streaming run also asks for each model
+    // call's `message_delta`, the only event carrying that call's final
+    // `output_tokens`. The real CLI takes it as a switch beside `--verbose`;
+    // this double streams no partial events.
+    ("--include-partial-messages", Takes::Nothing),
 ];
 
 /// Refuses an argv the real `claude` would not take.

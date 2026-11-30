@@ -3858,6 +3858,13 @@ fn act(world: &World, args: &[&str], user: bool) {
     all.extend_from_slice(args);
     if user {
         all.extend(["--as", "user"]);
+        // The manager relays the person's words, so the session holds them.
+        let texts: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| matches!(pair[0], "--text" | "--reason"))
+            .map(|pair| pair[1])
+            .collect();
+        world.said(&texts);
     }
     world.run(&all).exited(0);
 }
@@ -3901,6 +3908,9 @@ fn each_human_item_action_records_whose_words_it_was_and_reaches_the_items_histo
             json!({"answers": [{"id": batched, "text": "No."}]}).to_string(),
         )
         .unwrap();
+        if user {
+            world.said(&["No."]);
+        }
         act(
             &world,
             &["answer-batch", "--input", batch.to_str().unwrap()],
@@ -4220,6 +4230,17 @@ fn an_attested_steps_record_says_who_resolved_its_item_and_what_they_said() {
             .env("USER", "ada");
         world.run_on(command, &args.join(" ")).exited(0);
     };
+    // What the person said in the desk session, which the manager relays.
+    for text in ["Start on Monday.", "eu-west, not a listed one"] {
+        oneharness_core::io::history::record_user_turn(
+            &world.history_store(),
+            "claude-code",
+            "desk",
+            text,
+            oneharness_core::domain::history::HistoryLabels::default(),
+        )
+        .expect("the desk session's words record");
+    }
     let rollout = id("rollout");
     as_person(&[
         "human-items",

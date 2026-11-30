@@ -732,7 +732,10 @@ impl Reader {
 
         let mut document = Map::new();
         for (key, value) in &held.item.metadata {
-            if PROJECT_PROJECTION_ONLY.contains(&key.as_str()) {
+            // The plan author's claim to the user's words is no plan field: it is
+            // read off `Read::project_metadata` by `user_words::plan_claims`.
+            if PROJECT_PROJECTION_ONLY.contains(&key.as_str()) || key == crate::user_words::PLAN_KEY
+            {
                 continue;
             }
             let Some(field) = key.strip_prefix(RESERVED) else {
@@ -913,7 +916,8 @@ impl Reader {
         let whole = task.id.to_string();
         let mut node = Map::new();
         for (key, value) in &task.item.metadata {
-            if PROJECTION_ONLY.contains(&key.as_str()) {
+            // As on the project: the author's claim, read off `Read::metadata`.
+            if PROJECTION_ONLY.contains(&key.as_str()) || key == crate::user_words::PLAN_KEY {
                 continue;
             }
             let Some(field) = key.strip_prefix(RESERVED) else {

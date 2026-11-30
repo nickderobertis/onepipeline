@@ -427,6 +427,12 @@ mod unreadable_sessions;
 // `summary` and `views`, which any change under `src/` can move.
 mod unwatched;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] six journeys over the
+// user's recorded words, each launching at most two short runs: what they exercise is
+// `user_words` through `views`, `human_items`, `plancheck`, `driver` and `verbs` — the
+// verbs of this binary — so the narrowest edge they can honestly sit behind is the crate's.
+mod user_words;
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 mod views;
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the wake budget is
 // decided by `watchers`, `unwatched`, `stopguard`, `summary`, `projection` and `driver`'s

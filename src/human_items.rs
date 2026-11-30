@@ -2695,8 +2695,16 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
             });
         }
         HumanItemsCommand::AnswerBatch { input, provenance } => {
+            let answers = batch_file(&input)?;
+            if records_the_users_words(provenance) {
+                let entries: Vec<(String, Option<&str>)> = answers
+                    .iter()
+                    .map(|entry| (entry.id.clone(), entry.text.as_deref()))
+                    .collect();
+                users_words(&entries)?;
+            }
             return batch_answered(store.apply_batch(
-                batch_file(&input)?,
+                answers,
                 Actor {
                     provenance,
                     ..actor
@@ -2716,14 +2724,19 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
             choice,
             text,
             provenance,
-        } => HumanItemAction::Answer {
-            id,
-            choice,
-            text,
-            actor: actor.actor,
-            on_behalf_of: actor.on_behalf_of,
-            provenance,
-        },
+        } => {
+            if records_the_users_words(provenance) {
+                users_words(&[(id.clone(), text.as_deref())])?;
+            }
+            HumanItemAction::Answer {
+                id,
+                choice,
+                text,
+                actor: actor.actor,
+                on_behalf_of: actor.on_behalf_of,
+                provenance,
+            }
+        }
         HumanItemsCommand::Complete { id, provenance } => HumanItemAction::Complete {
             id,
             actor: actor.actor,
@@ -2734,13 +2747,21 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
             id,
             reason,
             provenance,
-        } => HumanItemAction::Dismiss {
-            id,
-            reason,
-            actor: actor.actor,
-            on_behalf_of: actor.on_behalf_of,
-            provenance,
-        },
+        } => {
+            // A dismissal states its reason or nothing: only a reason is text to check.
+            if let Some(reason) = reason.as_deref() {
+                if records_the_users_words(provenance) {
+                    users_words(&[(id.clone(), Some(reason))])?;
+                }
+            }
+            HumanItemAction::Dismiss {
+                id,
+                reason,
+                actor: actor.actor,
+                on_behalf_of: actor.on_behalf_of,
+                provenance,
+            }
+        }
         HumanItemsCommand::Reopen { id, provenance } => HumanItemAction::Reopen {
             id,
             actor: actor.actor,
@@ -2751,17 +2772,73 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
             id,
             text,
             provenance,
-        } => HumanItemAction::Note {
-            id,
-            text,
-            actor: actor.actor,
-            on_behalf_of: actor.on_behalf_of,
-            provenance,
-        },
+        } => {
+            if records_the_users_words(provenance) {
+                users_words(&[(id.clone(), Some(text.as_str()))])?;
+            }
+            HumanItemAction::Note {
+                id,
+                text,
+                actor: actor.actor,
+                on_behalf_of: actor.on_behalf_of,
+                provenance,
+            }
+        }
     };
     let receipt = store.apply(action).map_err(|e| refused(&e))?;
     println!("{}", to_json(&receipt)?);
     Ok(0)
+}
+
+/// Whether the CLI records this action's text as the user's words: under `--as user`,
+/// always on the person's behalf, so the text is held to the acting session's user turns
+/// and, with no acting session, refused as could-not-check. A person's own action — the
+/// library call onepipeline-ui makes, with no `on_behalf_of` — never reaches this.
+fn records_the_users_words(provenance: Provenance) -> bool {
+    provenance == Provenance::User
+}
+
+/// Hold each `(item, text)` a manager records as the user's words to the acting
+/// session's user turns: a text is required — a choice alone is the relayer's pick,
+/// not words the user gave — and must be a verbatim excerpt of one of them.
+///
+/// # Errors
+///
+/// A refusal naming each item whose text is missing or does not verify, and
+/// could-not-check where the acting session's history cannot be read.
+fn users_words(entries: &[(String, Option<&str>)]) -> crate::error::Result<()> {
+    let missing: Vec<&str> = entries
+        .iter()
+        .filter(|(_, text)| text.is_none_or(|text| text.trim().is_empty()))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(crate::error::Error::Refused(format!(
+            "recorded as the user's words (`--as user`) on the user's behalf, {} states no \
+             `--text`: a choice alone is the relayer's pick, not words the user gave. Quote \
+             the user in `--text`, or record it as the manager's (`--as manager`). Nothing \
+             was recorded",
+            missing.join(", ")
+        )));
+    }
+    let (session, turns) = crate::user_words::Turns::acting()?;
+    let unverified: Vec<(&str, &str)> = entries
+        .iter()
+        .filter_map(|(id, text)| text.map(|text| (id.as_str(), text)))
+        .filter(|(_, text)| !turns.verifies(text))
+        .collect();
+    if unverified.is_empty() {
+        return Ok(());
+    }
+    let items: Vec<&str> = unverified.iter().map(|(id, _)| *id).collect();
+    let texts: Vec<&str> = unverified.iter().map(|(_, text)| *text).collect();
+    Err(crate::error::Error::Refused(
+        crate::user_words::not_verbatim(
+            &format!("the text given for {}", items.join(", ")),
+            &session,
+            &texts,
+        ),
+    ))
 }
 
 impl HumanItemInput {

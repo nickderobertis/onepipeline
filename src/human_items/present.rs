@@ -54,7 +54,8 @@ impl Asker {
             }
     }
 
-    fn sees(&self, item: &HumanItem) -> bool {
+    /// Whether `report` shows this session the item: it owns it, or it holds its work.
+    pub(crate) fn sees(&self, item: &HumanItem) -> bool {
         self.owns(item) || self.held_by(item)
     }
 }

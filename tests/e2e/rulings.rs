@@ -73,12 +73,26 @@ fn reply(world: &World, run: &str, body: &str, user: bool) -> u64 {
     let mut args = vec!["reply", run];
     if user {
         args.extend(["--as", "user"]);
+        said_all(world, body);
     }
     let replied = world.run_with_stdin(&args, body);
     replied.exited(0);
     replied.json()["reply"]
         .as_u64()
         .unwrap_or_else(|| panic!("the receipt names no envelope: {}", replied.stdout))
+}
+
+/// Record every text `body` relays as the user's — its verdict and each command's
+/// text — as said in the world's launching session, so the reply is the user's words.
+fn said_all(world: &World, body: &str) {
+    let envelope: Value = serde_json::from_str(body).expect("an envelope");
+    let commands = envelope["commands"].as_array().cloned().unwrap_or_default();
+    let texts: Vec<&str> = [&envelope["message"], &envelope["reason"]]
+        .into_iter()
+        .chain(commands.iter().map(|command| &command["text"]))
+        .filter_map(Value::as_str)
+        .collect();
+    world.said(&texts);
 }
 
 /// Every `--task` this crate handed a dispatch of `node`, in dispatch order.
@@ -548,6 +562,7 @@ fn an_envelope_stating_one_provenance_sent_as_the_other_is_refused_with_nothing_
 
     // Stating the same thing twice is no conflict, and a verdict carries it to
     // `planner-replied`.
+    world.said(&["carry on"]);
     world
         .run_with_stdin(
             &["reply", &run, "--as", "user"],
@@ -576,21 +591,16 @@ fn an_envelope_stating_one_provenance_sent_as_the_other_is_refused_with_nothing_
         onepipeline::provenance::Provenance::User
     )
     .is_err());
-    let receipt = onepipeline::verbs::reply_as(
+    // And holds the user's words to the acting session as the verb does: this test
+    // process's session — if it has one — never said them, so nothing is queued.
+    assert!(onepipeline::verbs::reply_as(
         &paths,
         None,
         &amended,
         onepipeline::provenance::Provenance::User,
     )
-    .expect("the library takes the user's amendment");
-    world.until("the library's amendment to commit", |world| {
-        world
-            .events_of(&run, "edit-committed")
-            .iter()
-            .any(|event| event["payload"]["envelope"] == json!(receipt.reply()))
-    });
-    let committed = committed_of(&world, &run, "amend", receipt.reply());
-    assert_eq!(provenance_of(&committed), "user", "{committed}");
+    .is_err());
+    assert_eq!(std::fs::read_to_string(&queue).unwrap_or_default(), before);
 
     let replied: Vec<String> = world
         .events_of(&run, "planner-replied")
@@ -748,6 +758,7 @@ fn an_answer_to_a_question_says_whose_it_is_and_a_managers_can_be_declined() {
         let mut args = vec!["reply", run, "--correlation", correlation];
         if user {
             args.extend(["--as", "user"]);
+            world.said(&[text]);
         }
         world
             .run_with_stdin(
@@ -887,6 +898,7 @@ fn a_live_note_and_its_continuation(name: &str, user: bool) {
     let mut args = vec!["reply", name];
     if user {
         args.extend(["--as", "user"]);
+        world.said(&[NOTE]);
     }
     let replied = world.run_with_stdin_on(
         world.agentgraph_cmd(&args),
@@ -1119,6 +1131,7 @@ fn a_spent_note(name: &str, user: bool) {
     let mut args = vec!["reply", name];
     if user {
         args.extend(["--as", "user"]);
+        world.said(&[NOTE]);
     }
     let replied = world.run_with_stdin_on(
         world.agentgraph_cmd(&args),

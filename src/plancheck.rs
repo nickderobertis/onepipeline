@@ -305,6 +305,9 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
         Err(Load::Unreadable(error)) => return Err(error),
         Err(Load::Refused(refusal)) => refusal,
         Ok(read) => {
+            // A claim to the user's words that its named session does not hold refuses
+            // the plan before any rule or check reads it, exiting 2 as `start` does.
+            crate::user_words::plan_claims(&read, &args.project)?;
             // A node the read could not ask a private source about loads, and `start` holds
             // it: said here as `start` says it, on stderr, so this verb's stdout stays the one
             // document a consumer parses.

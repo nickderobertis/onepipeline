@@ -2189,6 +2189,23 @@ impl World {
         self.state_home().join("oneharness").join("history")
     }
 
+    /// Record `texts` as words the person behind this world's launching session said
+    /// there, in the history store its commands read with nothing configured
+    /// ([`history_store`](World::history_store)): what a reply or a human-item action
+    /// recorded as the user's words is held to.
+    pub fn said(&self, texts: &[&str]) {
+        for text in texts {
+            oneharness_core::io::history::record_user_turn(
+                &self.history_store(),
+                "claude-code",
+                &self.session,
+                text,
+                oneharness_core::domain::history::HistoryLabels::default(),
+            )
+            .unwrap_or_else(|why| panic!("the session's words record: {why}"));
+        }
+    }
+
     /// The state root `onevcs` keeps everything under.
     ///
     /// Per world, so a journey's registry, sessions, streams, and locks are its

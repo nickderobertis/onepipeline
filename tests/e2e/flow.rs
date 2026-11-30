@@ -768,6 +768,30 @@ fn a_flow_that_launches_no_run_reports_and_asks_on_its_own_channel() {
         )
         .exited(REFUSED)
         .err_has("--as");
+    // The user's words are held to the acting session on a flow's channel as on a
+    // run's: an answer the session never said is refused — under `--as user` or the
+    // envelope's own `provenance` — naming it, and the question still stands.
+    for (flagged, envelope) in [
+        (
+            true,
+            json!({"version": 2, "completion": false, "message": "promote it"}),
+        ),
+        (
+            false,
+            json!({"version": 4, "provenance": "user", "completion": false,
+                "message": "promote it"}),
+        ),
+    ] {
+        let mut args = vec!["reply", "--flow", "deploy", "--correlation", correlation];
+        if flagged {
+            args.extend(["--as", "user"]);
+        }
+        world
+            .run_with_stdin(&args, &envelope.to_string())
+            .exited(REFUSED)
+            .err_has("\"promote it\"");
+    }
+    world.said(&["promote it"]);
     world
         .run_with_stdin(
             &[

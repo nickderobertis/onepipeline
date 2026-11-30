@@ -1160,6 +1160,9 @@ pub fn reply(
             .unwrap_or_else(|| e.to_string());
         Error::Refused(format!("the reply is malformed: {why}"))
     })?;
+    // Under `user` provenance, every text a dispatch would be shown as the user's
+    // words must be in the acting session's user turns before anything is queued.
+    crate::user_words::check_reply(&envelope)?;
     submit(paths, correlation, &envelope)
 }
 

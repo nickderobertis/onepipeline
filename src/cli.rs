@@ -1922,6 +1922,10 @@ pub struct TranscriptArgs {
     pub run: String,
     /// The node whose transcript to read. Omitted, every node that dispatched.
     pub node: Option<String>,
+    /// Read the session the run was launched from instead: its turns and tool
+    /// events, from the history oneharness's hooks recorded for it.
+    #[arg(long, conflicts_with = "node")]
+    pub launching_session: bool,
 }
 
 /// `onepipeline agents`.

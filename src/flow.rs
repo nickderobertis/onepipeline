@@ -1499,6 +1499,8 @@ pub(crate) fn reply(
 ) -> Result<crate::verbs::Receipt> {
     let envelope: crate::channel::Reply = serde_json::from_str(envelope_json.trim())
         .map_err(|error| Error::Refused(format!("the reply is malformed: {error}")))?;
+    // The same rule a run's reply meets: the user's words are held to the acting session.
+    crate::user_words::check_reply(&envelope)?;
     if !envelope.commands.is_empty() {
         return Err(Error::Refused(format!(
             "flow '{}' has no graph, so a reply to it carries a verdict alone — `completion`, \
