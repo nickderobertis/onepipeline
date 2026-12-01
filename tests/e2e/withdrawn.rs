@@ -1011,8 +1011,9 @@ fn a_restored_task_whose_run_stops_before_it_settles_is_restored_again() {
         .is_none());
 }
 
-/// A withdrawal record a launch did not write — not the shape it writes — refuses the launch
-/// naming the task and the key, before anything is closed or dispatched.
+/// A withdrawal record a launch did not write — a field missing, a close word for a landed
+/// change, a run that is no run id, a change request that is no URL — refuses the launch naming
+/// the task and the key, before anything is closed or dispatched.
 #[test]
 fn a_malformed_withdrawal_record_refuses_the_launch() {
     let world = crate::continuation::team_world("withdrawn-malformed-record");
@@ -1022,23 +1023,48 @@ fn a_malformed_withdrawal_record_refuses_the_launch() {
     let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
     relaunch(&world, name, &project).exited(0);
     let task = withdraw(&world, &project, "a");
-    let id = crate::harness::global(&task);
-    let key = onetaskgraph_plugin_api::MetadataKey::new("onepipeline.withdrawal")
-        .expect("a metadata key");
-    // llmlint: ignore[tests_mirror_real_usage] a record nothing of this build writes, which is exactly what the store boundary must refuse; it reaches the launch the way any stray board edit does.
-    world
-        .store_call(|engine| async move {
-            engine
-                .set_task_metadata(&id, &key, &json!({"run": "r1", "closed": "yes"}))
-                .await
-        })
-        .expect("write external metadata");
-    let refused = world.run_from(&world.project, &["start", &project, "--attach"]);
-    assert_ne!(refused.code, 0, "{}", refused.stdout);
-    refused.err_has(&task);
-    refused.err_has("`onepipeline.withdrawal` is not a withdrawal");
-    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
-    assert!(!world
-        .run_file(&format!("{name}-2"), "events.jsonl")
-        .exists());
+    let valid = json!({"run": "r1", "change_url": "https://github.com/owner/service/pull/1",
+                       "closed": "closed", "branch": "deleted"});
+    let with = |key: &str, value: Value| {
+        let mut record = valid.clone();
+        record[key] = value;
+        record
+    };
+    for (case, record, says) in [
+        (
+            "missing",
+            json!({"run": "r1", "closed": "closed"}),
+            "missing field",
+        ),
+        ("landed", with("closed", json!("landed")), "unknown variant"),
+        ("run", with("run", json!("../elsewhere")), "not a run id"),
+        (
+            "change",
+            with("change_url", json!("not a url")),
+            "not a change request",
+        ),
+    ] {
+        let id = crate::harness::global(&task);
+        let key = onetaskgraph_plugin_api::MetadataKey::new("onepipeline.withdrawal")
+            .expect("a metadata key");
+        // llmlint: ignore[tests_mirror_real_usage] a record nothing of this build writes, which is exactly what the store boundary must refuse; it reaches the launch the way any stray board edit does.
+        world
+            .store_call(|engine| async move { engine.set_task_metadata(&id, &key, &record).await })
+            .expect("write external metadata");
+        let refused = world.run_from(&world.project, &["start", &project, "--attach"]);
+        assert_ne!(refused.code, 0, "{case}: {}", refused.stdout);
+        refused.err_has(&task);
+        refused.err_has("`onepipeline.withdrawal` is not a withdrawal");
+        refused.err_has(says);
+        assert!(
+            !world.fakes.join("gh.close-comments.jsonl").exists(),
+            "{case}"
+        );
+        assert!(
+            !world
+                .run_file(&format!("{name}-2"), "events.jsonl")
+                .exists(),
+            "{case}"
+        );
+    }
 }

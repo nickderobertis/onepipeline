@@ -765,3 +765,69 @@ fn redone_drafts_that_worked_in_one_slot_take_it_in_turn_each_continuing_its_con
         );
     }
 }
+
+/// A run reworking a draft in place is shut down mid-turn, the session it left open is closed,
+/// and it is adopted after its launch config is gone: the adoption's dispatch reopens the earlier
+/// directory and continues the same earlier conversation, compacted above the threshold its
+/// launch recorded, reading no launch config.
+#[test]
+fn an_adopted_rework_replays_the_compaction_its_launch_recorded() {
+    let (world, project, _earlier, _calls, _prompts) = settled_then_edited("conv-adopted");
+    world.script("oneharness.context-tokens", "5000");
+    let config = compacting_above(&world, "1000");
+    world.script("turn.hold", "hold");
+    let run = "conv-adopted-2";
+    world
+        .run_on(
+            world.agentgraph_cmd(&["start", &project, "--detach", "--launch-config", &config]),
+            "start --detach",
+        )
+        .exited(0);
+    world.until("the reworked draft's turn to start", |world| {
+        !continued_envelopes(world, run).is_empty()
+    });
+    let first = continued_envelopes(&world, run);
+    assert_eq!(first[0]["status"], "compacted", "{first:#?}");
+    let shutdown = world.run_on(
+        world.agentgraph_cmd(&["shutdown", run, "--grace", "1"]),
+        "shutdown",
+    );
+    assert!([0, 2].contains(&shutdown.code), "{}", shutdown.stderr);
+    std::fs::remove_file(&config).expect("the launch config is removed");
+    world.unscript("turn.hold");
+    // The shutdown leaves the dispatch's session open for an adoption to resume, and a resumed
+    // session keeps its own directory rather than reopening the earlier one; an operator closing
+    // it first is what lets the adopted dispatch reopen that directory.
+    let token = session_opened(&world, run, "a")["token"]
+        .as_str()
+        .expect("the abandoned session's token")
+        .to_owned();
+    let closed = world
+        .cmd_on(
+            &crate::harness::onevcs_binary(),
+            &["session", "close", &token],
+        )
+        .output()
+        .expect("onevcs runs");
+    assert!(
+        closed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+
+    world
+        .run_on(world.agentgraph_cmd(&["adopt", run, "--attach"]), "adopt")
+        .exited(0);
+    assert_eq!(
+        world.run_json(run, "launch.json")["resume_compact_above_tokens"],
+        1000
+    );
+    let envelopes = continued_envelopes(&world, run);
+    assert!(
+        envelopes.len() >= 2,
+        "the adoption continued nothing: {envelopes:#?}"
+    );
+    let adopted = envelopes.last().expect("the adoption's envelope");
+    assert_eq!(adopted["status"], "compacted", "{envelopes:#?}");
+    assert_eq!(adopted["from_run"], first[0]["from_run"], "{envelopes:#?}");
+}

@@ -970,9 +970,19 @@ pub(crate) struct StoredWithdrawal {
     pub(crate) change_url: String,
     // llmlint: ignore-end[invalid_states_unrepresentable]
     /// What the close found to do.
-    pub(crate) closed: crate::ledger::WithdrawnClose,
+    pub(crate) closed: StoredClose,
     /// What deleting the branch found to do.
     pub(crate) branch: crate::ledger::BranchRemoved,
+}
+
+/// What a recorded close found to do: a landed change is never closed, so never recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum StoredClose {
+    /// It was open, and the launch closed it.
+    Closed,
+    /// It was closed already.
+    AlreadyClosed,
 }
 
 /// Task `task`'s withdrawal record: `None` where it carries none, and a refusal naming the task
@@ -987,11 +997,6 @@ fn withdrawal_of(task: &str, metadata: &Map<String, Value>) -> Result<Option<Sto
         |why: String| Error::Invalid(format!("{task}: `{key}` is not a withdrawal: {why}"));
     let read: StoredWithdrawal =
         serde_json::from_value(recorded.clone()).map_err(|why| refused(why.to_string()))?;
-    if read.closed == crate::ledger::WithdrawnClose::Landed {
-        return Err(refused(
-            "it records a landed change, which nothing closes".to_owned(),
-        ));
-    }
     if !crate::ledger::is_valid_run_id(&read.run) {
         return Err(refused(format!(
             "its `run` is {:?}, not a run id",
