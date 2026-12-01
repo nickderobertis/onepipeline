@@ -71,16 +71,36 @@ pub struct Launch {
     /// term scope, which every check its closeout asks derives its terms from, and in a
     /// mixed plan its side of the boundary.
     pub(crate) boundary: crate::boundary::Dispatching,
-    /// What a node its launch redid because its task changed carries on — the `## Task change`
-    /// section its task ends with, and for a draft reworked in place the change request and the
-    /// earlier dispatch — on every dispatch of it but a restack.
-    pub(crate) carried: Option<crate::ledger::Carried>,
+    /// What the node's launch decided it carries on from earlier work.
+    pub(crate) carrying: Carrying,
     /// The launch config's `resume_compact_above_tokens`, which a continued worker
     /// conversation is compacted above.
     pub(crate) compact_above_tokens: Option<std::num::NonZeroU64>,
-    /// Whether the node is a task put back after its draft was closed as withdrawn, which runs
-    /// as new work on a branch of its own beside the deleted one.
-    pub(crate) restored: bool,
+}
+
+/// What a lifecycle node's dispatch carries on from work published before its run.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Carrying {
+    /// Nothing: its work as the plan states it.
+    #[default]
+    Nothing,
+    /// A node its launch redid because its task changed — the `## Task change` section its task
+    /// ends with, and for a draft reworked in place the change request and the earlier dispatch
+    /// — on every dispatch of it but a restack.
+    Carried(crate::ledger::Carried),
+    /// A task put back after its draft was closed as withdrawn, which runs as new work on a
+    /// branch of its own beside the deleted one.
+    Restored,
+}
+
+impl Carrying {
+    /// What a node redone because its task changed carries on, where it is one.
+    fn carried(&self) -> Option<&crate::ledger::Carried> {
+        match self {
+            Self::Carried(carried) => Some(carried),
+            Self::Nothing | Self::Restored => None,
+        }
+    }
 }
 
 /// Run one lifecycle node to settlement, re-dispatching it while its
@@ -766,7 +786,7 @@ fn attempt_once(
     // its task. A draft reworked in place opens its session here, before its first step, so the
     // section can give the branch's net diff against its base as the session holds it — and so
     // the session names the earlier dispatch's directory, where its conversation was filed.
-    let carried = launch.carried.as_ref().filter(|_| !restacking);
+    let carried = launch.carrying.carried().filter(|_| !restacking);
     let mut task_change: Option<String> =
         carried.map(|carried| carried.task_change.trim_end().to_owned());
     let mut opening_merge: Option<crate::plan::MergeInProgress> = None;
@@ -881,16 +901,10 @@ fn attempt_once(
                     // the name it proposes says so rather than taking that branch's name again
                     // once it is gone.
                     Ok(mut opening) => {
-                        let beside = if launch.restored {
-                            Some("restored")
-                        } else if launch
-                            .carried
-                            .as_ref()
-                            .is_some_and(|carried| !carried.in_place())
-                        {
-                            Some("follow-on")
-                        } else {
-                            None
+                        let beside = match &launch.carrying {
+                            Carrying::Restored => Some("restored"),
+                            Carrying::Carried(carried) if !carried.in_place() => Some("follow-on"),
+                            Carrying::Carried(_) | Carrying::Nothing => None,
                         };
                         if let (Some(beside), Some(proposed)) = (beside, &opening.branch_name) {
                             opening.branch_name = Some(format!("{proposed}-{beside}"));

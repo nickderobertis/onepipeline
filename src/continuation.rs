@@ -889,37 +889,138 @@ pub(crate) struct Continuation {
 /// reads it to close that change request — or to leave it, where its work landed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Withdrawing {
-    // llmlint: ignore-block[invalid_states_unrepresentable] a node id and a repository are the plain `String`s the plan's own `Node` carries them as, read through the same mapping; the change request is the `change_url` `settlement_of` held to `vcs::usable`.
+    // llmlint: ignore-block[invalid_states_unrepresentable] a node id and a repository are the plain `String`s the plan's own `Node` carries them as, read through the same mapping.
     /// The task's node id.
     pub(crate) node: String,
     /// The repository its node named: the task's first repository.
     pub(crate) repo: Option<String>,
-    /// The change request its settlement records: always present on one to close.
-    pub(crate) change_url: Option<String>,
-    /// The commit its change reached its base at, where it landed and the record names one.
-    pub(crate) landing_commit: Option<String>,
     /// The task's whole qualified id, which the record of the close is written onto.
     pub(crate) task: String,
     // llmlint: ignore-end[invalid_states_unrepresentable]
-    /// Whether its settlement records its work landed, which leaves it alone.
-    pub(crate) landed: bool,
+    /// Whether its change is open to close, or landed.
+    pub(crate) state: WithdrawnState,
+}
+
+/// What a withdrawn task's settlement says of its change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WithdrawnState {
+    /// Unlanded, on the change request a launch closes.
+    Open {
+        /// The change request, held to `vcs::usable`.
+        change_url: String,
+    },
+    /// Landed, said by every landing reference its record holds (ruling a13).
+    Landed(LandingReferences),
+}
+
+/// The landing references a landed withdrawn task records: at least one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LandingReferences {
+    /// The change request alone.
+    Change(String),
+    /// The commit it landed at alone: a change landed through its change request settles
+    /// naming no URL.
+    Commit(String),
+    /// Both.
+    Both {
+        /// The change request.
+        change_url: String,
+        /// The commit it landed at.
+        commit: String,
+    },
+}
+
+impl LandingReferences {
+    /// The references `change_url` and `commit` make, or `None` where neither is recorded.
+    fn of(change_url: Option<String>, commit: Option<String>) -> Option<Self> {
+        match (change_url, commit) {
+            (Some(change_url), Some(commit)) => Some(Self::Both { change_url, commit }),
+            (Some(change_url), None) => Some(Self::Change(change_url)),
+            (None, Some(commit)) => Some(Self::Commit(commit)),
+            (None, None) => None,
+        }
+    }
+
+    /// The change request, where recorded.
+    pub(crate) fn change_url(&self) -> Option<&str> {
+        match self {
+            Self::Change(change_url) | Self::Both { change_url, .. } => Some(change_url),
+            Self::Commit(_) => None,
+        }
+    }
+
+    /// The landing commit, where recorded.
+    pub(crate) fn commit(&self) -> Option<&str> {
+        match self {
+            Self::Commit(commit) | Self::Both { commit, .. } => Some(commit),
+            Self::Change(_) => None,
+        }
+    }
+}
+
+/// A task's [`WITHDRAWAL_KEY`](crate::taskgraph::WITHDRAWAL_KEY), read at the store boundary:
+/// the record a launch wrote of the close it made.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StoredWithdrawal {
+    // llmlint: ignore-block[invalid_states_unrepresentable] the run id and the change request are the wire strings the record carries, held by `withdrawal_of` to `ledger::is_valid_run_id` and to a parseable URL before anything reads them.
+    /// The run that closed it.
+    pub(crate) run: String,
+    /// The change request it closed.
+    pub(crate) change_url: String,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
+    /// What the close found to do.
+    pub(crate) closed: crate::ledger::WithdrawnClose,
+    /// What deleting the branch found to do.
+    pub(crate) branch: crate::ledger::BranchRemoved,
+}
+
+/// Task `task`'s withdrawal record: `None` where it carries none, and a refusal naming the task
+/// where it carries anything that is not one this build writes — so a stray value neither stops
+/// a close nor makes a task restored work.
+fn withdrawal_of(task: &str, metadata: &Map<String, Value>) -> Result<Option<StoredWithdrawal>> {
+    let key = crate::taskgraph::WITHDRAWAL_KEY;
+    let Some(recorded) = metadata.get(key).filter(|recorded| !recorded.is_null()) else {
+        return Ok(None);
+    };
+    let refused =
+        |why: String| Error::Invalid(format!("{task}: `{key}` is not a withdrawal: {why}"));
+    let read: StoredWithdrawal =
+        serde_json::from_value(recorded.clone()).map_err(|why| refused(why.to_string()))?;
+    if read.closed == crate::ledger::WithdrawnClose::Landed {
+        return Err(refused(
+            "it records a landed change, which nothing closes".to_owned(),
+        ));
+    }
+    if !crate::ledger::is_valid_run_id(&read.run) {
+        return Err(refused(format!(
+            "its `run` is {:?}, not a run id",
+            read.run
+        )));
+    }
+    if crate::vcs::usable(&read.change_url).is_none()
+        || onevcs::Url::parse(&read.change_url).is_err()
+    {
+        return Err(refused(format!(
+            "its `change_url` is {:?}, not a change request",
+            read.change_url
+        )));
+    }
+    Ok(Some(read))
 }
 
 /// Each withdrawn task of `read` a continuing launch closes the change request of, in store
 /// order: one whose stored settlement records a change request, and that carries no
 /// [`WITHDRAWAL_KEY`](crate::taskgraph::WITHDRAWAL_KEY) — a close already recorded is never
-/// made again. A task carrying no node id never ran, and has nothing to close.
+/// made again, and a record that is not one refuses the launch. A task carrying no node id never
+/// ran, and has nothing to close.
 pub(crate) fn withdrawing_of(read: &Read) -> Result<Vec<Withdrawing>> {
     let mut withdrawing = Vec::new();
     for task in &read.withdrawn {
         let Some(node) = &task.node else {
             continue;
         };
-        if task
-            .metadata
-            .get(crate::taskgraph::WITHDRAWAL_KEY)
-            .is_some_and(|recorded| !recorded.is_null())
-        {
+        if withdrawal_of(&task.id, &task.metadata)?.is_some() {
             continue;
         }
         let Some(settlement) = settlement_of(node, Some(&task.metadata))? else {
@@ -932,28 +1033,30 @@ pub(crate) fn withdrawing_of(read: &Read) -> Result<Vec<Withdrawing>> {
             .or_else(|| task.metadata.get(crate::taskgraph::CHANGE_URL_KEY))
             .and_then(Value::as_str)
             .and_then(crate::vcs::usable);
-        let landed = settlement.landed();
-        // A landed change is said by every landing reference its record holds — the change
-        // request and the commit it landed at — and one landed through its change request
-        // settles naming no URL; one with neither recorded has nothing to say (ruling a13).
-        let landing_commit = landed
-            .then(|| {
-                task.metadata
-                    .get(crate::taskgraph::LANDING_COMMIT_KEY)
-                    .and_then(Value::as_str)
-                    .and_then(crate::vcs::usable)
-            })
-            .flatten();
-        if change_url.is_none() && landing_commit.is_none() {
-            continue;
-        }
+        let state = if settlement.landed() {
+            // A landed change is said by every landing reference its record holds — the change
+            // request and the commit it landed at — and one landed through its change request
+            // settles naming no URL; one with neither recorded has nothing to say (ruling a13).
+            let commit = task
+                .metadata
+                .get(crate::taskgraph::LANDING_COMMIT_KEY)
+                .and_then(Value::as_str)
+                .and_then(crate::vcs::usable);
+            match LandingReferences::of(change_url, commit) {
+                Some(references) => WithdrawnState::Landed(references),
+                None => continue,
+            }
+        } else {
+            match change_url {
+                Some(change_url) => WithdrawnState::Open { change_url },
+                None => continue,
+            }
+        };
         withdrawing.push(Withdrawing {
             node: node.clone(),
             repo: task.repo.clone(),
-            change_url,
-            landing_commit,
             task: task.id.clone(),
-            landed,
+            state,
         });
     }
     Ok(withdrawing)
@@ -1002,23 +1105,15 @@ pub(crate) fn continuation_of(
     } = redone_of(read, redo, redoing)?;
     continued.kept = kept;
     continued.restacked = restacked;
-    let restored = restored_nodes(read);
+    let restored = restored_nodes(read)?;
     let from = json!({"source": "store", "run": claim.map(|claim| claim.run.clone())});
     for node in &read.plan.tasks {
         // A task put back after its draft was closed is new work: its stale settlement is
         // neither continued nor redone, and it is pinned to no branch.
-        if restored.contains(node.id.as_str()) {
-            let withdrawn_change_url = read
-                .metadata
-                .get(&node.id)
-                .and_then(|metadata| metadata.get(crate::taskgraph::WITHDRAWAL_KEY))
-                .and_then(|withdrawal| withdrawal.get("change_url"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
+        if let Some(withdrawal) = restored.get(node.id.as_str()) {
             continued.restored.push(crate::ledger::Restored {
                 node: node.id.clone(),
-                withdrawn_change_url,
+                withdrawn_change_url: withdrawal.change_url.clone(),
             });
             continue;
         }
@@ -1146,7 +1241,7 @@ fn carried_of(
             crate::ledger::Carried {
                 task_change: crate::edits::task_change_section(
                     crate::edits::TaskChangeOf::Landed { commit },
-                    earlier.task.as_deref(),
+                    earlier.task(),
                     &now,
                 ),
                 on: crate::ledger::CarriedOn::FollowOn,
@@ -1154,27 +1249,29 @@ fn carried_of(
         }
         CarriedOn::InPlace => {
             use crate::ledger::Conversation;
-            let conversation = match (&settlement.run, earlier.found) {
+            let conversation = match (&settlement.run, &earlier) {
                 (None, _) => Conversation::Fresh(
                     "the node's settlement names no run that settled it".to_owned(),
                 ),
-                (Some(run), false) => Conversation::Fresh(format!(
+                (Some(run), Earlier::NotHere) => Conversation::Fresh(format!(
                     "the run that settled the node, '{run}', is not on this host"
                 )),
-                (Some(run), true) => match (earlier.session.clone(), earlier.graph_run.clone()) {
-                    (Some(session), Some(graph_run)) => {
-                        Conversation::Resumes(crate::ledger::Resumes { session, graph_run })
-                    }
-                    _ => Conversation::Fresh(format!(
-                        "the journal of run '{run}' names no worker dispatch, session or graph \
+                (
+                    Some(_),
+                    Earlier::Kept {
+                        dispatch: Some(resumes),
+                        ..
+                    },
+                ) => Conversation::Resumes(resumes.clone()),
+                (Some(run), Earlier::Kept { dispatch: None, .. }) => Conversation::Fresh(format!(
+                    "the journal of run '{run}' names no worker dispatch, session or graph \
                          run for the node"
-                    )),
-                },
+                )),
             };
             crate::ledger::Carried {
                 task_change: crate::edits::task_change_section(
                     crate::edits::TaskChangeOf::Draft,
-                    earlier.task.as_deref(),
+                    earlier.task(),
                     &now,
                 ),
                 on: crate::ledger::CarriedOn::InPlace {
@@ -1205,20 +1302,29 @@ pub(crate) struct Redoing<'a> {
 }
 
 /// What the run that settled a node keeps of it on this host, read for a node redone because
-/// its task changed: the task its dispatch read, and the last worker dispatch's session and
-/// graph run.
+/// its task changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Earlier {
-    /// Whether that run's record is on this host at all.
-    pub(crate) found: bool,
-    /// The node's task as that run launched it, rendered.
-    pub(crate) task: Option<String>,
-    // llmlint: ignore-block[invalid_states_unrepresentable] a session token and a graph run id are the wire strings `onevcs`'s `session-opened` and `oneagentgraph`'s envelope labels carry, read through `vcs::usable`; each is handed back to the sibling that minted it.
-    /// The `onevcs` session its last worker dispatch opened.
-    pub(crate) session: Option<String>,
-    /// The `oneagentgraph` run that dispatch started.
-    pub(crate) graph_run: Option<String>,
-    // llmlint: ignore-end[invalid_states_unrepresentable]
+pub(crate) enum Earlier {
+    /// That run's record is not on this host.
+    #[default]
+    NotHere,
+    /// That run's record, and what it keeps of the node.
+    Kept {
+        /// The node's task as that run launched it, rendered, where its plan holds the node.
+        task: Option<String>,
+        /// Its last worker dispatch, where its journal names both halves of one.
+        dispatch: Option<crate::ledger::Resumes>,
+    },
+}
+
+impl Earlier {
+    /// The node's task as the settling run launched it, where this host keeps it.
+    fn task(&self) -> Option<&str> {
+        match self {
+            Self::Kept { task, .. } => task.as_deref(),
+            Self::NotHere => None,
+        }
+    }
 }
 
 /// What run `run` keeps of node `node` under this host's runs root: its launched plan's task for
@@ -1252,13 +1358,11 @@ fn earlier_under(root: &std::path::Path, run: &str, node: &str) -> Earlier {
         .ok()
         .and_then(|plan| plan.tasks.into_iter().find(|planned| planned.id == node))
         .map(|planned| planned.rendered_task());
-    let (session, graph_run) = last_worker_dispatch(&dir.join("events.jsonl"), node);
-    Earlier {
-        found: true,
-        task,
-        session,
-        graph_run,
-    }
+    let dispatch = match last_worker_dispatch(&dir.join("events.jsonl"), node) {
+        (Some(session), Some(graph_run)) => Some(crate::ledger::Resumes { session, graph_run }),
+        _ => None,
+    };
+    Earlier::Kept { task, dispatch }
 }
 
 /// The session token and graph run of `node`'s last worker dispatch, off a run's journal: the
@@ -1389,10 +1493,10 @@ fn redone_of(
     redoing: &Redoing<'_>,
 ) -> Result<Decided> {
     use crate::ledger::{RedoReason, Redone, Restacked};
-    let restored = restored_nodes(read);
+    let restored = restored_nodes(read)?;
     let mut done = BTreeMap::new();
     for node in &read.plan.tasks {
-        if restored.contains(node.id.as_str()) {
+        if restored.contains_key(node.id.as_str()) {
             continue;
         }
         if let Some(settlement) = settlement_of(&node.id, read.metadata.get(&node.id))?
@@ -1431,7 +1535,7 @@ fn redone_of(
     // is compared against is the `run` its dependency's standing settlement names.
     let mut stored = BTreeMap::new();
     for node in &read.plan.tasks {
-        if restored.contains(node.id.as_str()) {
+        if restored.contains_key(node.id.as_str()) {
             continue;
         }
         if let Some(settlement) = settlement_of(&node.id, read.metadata.get(&node.id))? {
@@ -1644,21 +1748,20 @@ fn redone_of(
 }
 
 /// The members of the plan a person put back after a launch closed their draft as withdrawn:
-/// each task carrying a [`WITHDRAWAL_KEY`](crate::taskgraph::WITHDRAWAL_KEY). Each is new work,
-/// and its stale settlement is read for nothing.
-fn restored_nodes(read: &Read) -> std::collections::BTreeSet<&str> {
-    read.plan
-        .tasks
-        .iter()
-        .filter(|node| {
-            read.metadata.get(&node.id).is_some_and(|metadata| {
-                metadata
-                    .get(crate::taskgraph::WITHDRAWAL_KEY)
-                    .is_some_and(|recorded| !recorded.is_null())
-            })
-        })
-        .map(|node| node.id.as_str())
-        .collect()
+/// each task carrying a [`WITHDRAWAL_KEY`](crate::taskgraph::WITHDRAWAL_KEY), with that record.
+/// Each is new work, and its stale settlement is read for nothing. A record that is not one
+/// refuses the launch, naming the node.
+fn restored_nodes(read: &Read) -> Result<BTreeMap<&str, StoredWithdrawal>> {
+    let mut restored = BTreeMap::new();
+    for node in &read.plan.tasks {
+        let Some(metadata) = read.metadata.get(&node.id) else {
+            continue;
+        };
+        if let Some(withdrawal) = withdrawal_of(&format!("node '{}'", node.id), metadata)? {
+            restored.insert(node.id.as_str(), withdrawal);
+        }
+    }
+    Ok(restored)
 }
 
 /// What a driver knows about its project's claim.
@@ -3357,11 +3460,12 @@ mod tests {
             &read,
             None,
             &named(&[]),
-            &changing(&|run, node| Earlier {
-                found: true,
+            &changing(&|run, node| Earlier::Kept {
                 task: Some(format!("the task {node} read in {run}")),
-                session: Some("s-earlier".to_owned()),
-                graph_run: Some("node-scope-1-2".to_owned()),
+                dispatch: Some(crate::ledger::Resumes {
+                    session: "s-earlier".to_owned(),
+                    graph_run: "node-scope-1-2".to_owned(),
+                }),
             }),
         )
         .expect("continued");
@@ -3420,11 +3524,9 @@ mod tests {
             (Some("r1"), Earlier::default(), "'r1', is not on this host"),
             (
                 Some("r1"),
-                Earlier {
-                    found: true,
+                Earlier::Kept {
                     task: None,
-                    session: Some("s-earlier".into()),
-                    graph_run: None,
+                    dispatch: None,
                 },
                 "names no worker dispatch, session or graph run",
             ),
@@ -3599,15 +3701,16 @@ mod tests {
         let direct = earlier_under(&root, "run-a", "a");
         assert_eq!(
             direct,
-            Earlier {
-                found: true,
+            Earlier::Kept {
                 task: Some("Ship a.".into()),
-                session: Some("s-new".into()),
-                graph_run: Some("g-new".into()),
+                dispatch: Some(crate::ledger::Resumes {
+                    session: "s-new".into(),
+                    graph_run: "g-new".into(),
+                }),
             }
         );
         assert_eq!(earlier_under(&root, "pub-a", "a"), direct);
-        assert_eq!(earlier_under(&root, "run-a", "z").task, None);
+        assert_eq!(earlier_under(&root, "run-a", "z").task(), None);
         assert_eq!(earlier_under(&root, "nowhere", "a"), Earlier::default());
         assert_eq!(earlier_under(&root, "../escape", "a"), Earlier::default());
         std::fs::remove_dir_all(&root).expect("the scratch root is removed");

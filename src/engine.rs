@@ -10583,16 +10583,22 @@ fn spawn(
         review_change,
         readjusting,
         boundary,
-        // A restack of a redone node brings its branch onto its parents and is no dispatch of
-        // its changed task.
-        carried: (!matches!(course, Coursed::Restack))
-            .then(|| launch.carried(&node.id).cloned())
-            .flatten(),
+        carrying: match launch.carried(&node.id) {
+            // A restack of a redone node brings its branch onto its parents and is no dispatch
+            // of its changed task.
+            Some(carried) if !matches!(course, Coursed::Restack) => {
+                crate::lifecycle::Carrying::Carried(carried.clone())
+            }
+            _ if launch
+                .restored
+                .iter()
+                .any(|restored| restored.node == node.id) =>
+            {
+                crate::lifecycle::Carrying::Restored
+            }
+            _ => crate::lifecycle::Carrying::Nothing,
+        },
         compact_above_tokens: launch.resume_compact_above_tokens,
-        restored: launch
-            .restored
-            .iter()
-            .any(|restored| restored.node == node.id),
     };
     std::thread::Builder::new()
         .name(format!("dispatch-{}", node.id))

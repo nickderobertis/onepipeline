@@ -17,7 +17,7 @@
 
 use serde_json::{json, Value};
 
-use crate::continuation::Withdrawing;
+use crate::continuation::{Withdrawing, WithdrawnState};
 use crate::ledger::{BranchRemoved, WithdrawnClose, WithdrawnNode};
 
 /// How long the record of a close on its task may take to be answered.
@@ -63,25 +63,20 @@ pub(crate) fn close_one(
     withdrawing: &Withdrawing,
     close: &dyn Fn(&onevcs::CloseRequest) -> onevcs::Result<onevcs::Closed>,
 ) -> Closing {
-    if withdrawing.landed {
-        return Closing::Settled {
-            entry: WithdrawnNode {
-                node: withdrawing.node.clone(),
-                change_url: withdrawing.change_url.clone(),
-                landing_commit: withdrawing.landing_commit.clone(),
-                closed: WithdrawnClose::Landed,
-                branch: None,
-            },
-            record: None,
-        };
-    }
-    let Some(change_url) = &withdrawing.change_url else {
-        // llmlint: ignore[changed_behavior_has_e2e] `withdrawing_of` names no unlanded node without a change request, so this arm is the type's and not a state a launch reaches.
-        return Closing::Refused {
-            node: withdrawing.node.clone(),
-            change_url: String::new(),
-            why: "its settlement records no change request to close".to_owned(),
-        };
+    let change_url = match &withdrawing.state {
+        WithdrawnState::Landed(references) => {
+            return Closing::Settled {
+                entry: WithdrawnNode {
+                    node: withdrawing.node.clone(),
+                    change_url: references.change_url().map(str::to_owned),
+                    landing_commit: references.commit().map(str::to_owned),
+                    closed: WithdrawnClose::Landed,
+                    branch: None,
+                },
+                record: None,
+            };
+        }
+        WithdrawnState::Open { change_url } => change_url,
     };
     let refused = |why: String| Closing::Refused {
         node: withdrawing.node.clone(),
@@ -177,13 +172,16 @@ mod tests {
     use super::*;
 
     fn withdrawing(landed: bool) -> Withdrawing {
+        let change_url = "https://github.com/owner/service/pull/3".to_owned();
         Withdrawing {
             node: "spike".to_owned(),
             repo: Some("github.com/owner/service".to_owned()),
-            change_url: Some("https://github.com/owner/service/pull/3".to_owned()),
-            landing_commit: None,
             task: "plans:t-spike".to_owned(),
-            landed,
+            state: if landed {
+                WithdrawnState::Landed(crate::continuation::LandingReferences::Change(change_url))
+            } else {
+                WithdrawnState::Open { change_url }
+            },
         }
     }
 

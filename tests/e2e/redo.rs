@@ -2201,3 +2201,106 @@ fn an_edited_preserve_node_keeps_its_redo_beside_an_unchanged_draft() {
         .get("carried")
         .is_none());
 }
+
+/// Each `conversation-fresh` `run` journalled, its payload.
+fn fresh_conversations(world: &World, run: &str) -> Vec<Value> {
+    world
+        .events_of(run, "conversation-fresh")
+        .into_iter()
+        .map(|event| event["payload"].clone())
+        .collect()
+}
+
+/// A reworked draft whose settling run's record names no dispatch to continue: its journal gone
+/// but its plan kept, and — on a further edit — a settlement naming no run at all. Each relaunch
+/// reworks the draft in place with a fresh conversation, journals `conversation-fresh` saying
+/// why, names no earlier directory and passes no `continues`; the first still gives the task
+/// diff, the second says the earlier task is unavailable.
+#[test]
+fn a_reworked_draft_whose_earlier_dispatch_cannot_be_named_starts_a_fresh_conversation() {
+    let world = team_world("redo-unnamed");
+    world.script("a.work-anew", "a's change");
+    let name = "unnamed";
+    let project = author(&world, name, vec![lifecycle("a", &[])]);
+    launch(&world, name, &project, &[]).exited(0);
+    std::fs::remove_file(world.run_file(name, "events.jsonl")).expect("the journal is removed");
+
+    edit_sentence(
+        &world,
+        &project,
+        "a",
+        "Users need it.",
+        "Users need it today.",
+    );
+    let journalless = format!("{name}-2");
+    let config = compact_config(&world);
+    launch(
+        &world,
+        &journalless,
+        &project,
+        &["--launch-config", &config],
+    )
+    .exited(0);
+    assert_eq!(dispatched(&world, &journalless), vec!["a".to_owned()]);
+    let fresh = fresh_conversations(&world, &journalless);
+    assert_eq!(fresh.len(), 1, "{fresh:#?}");
+    assert_eq!(fresh[0]["node"], "a");
+    assert!(
+        fresh[0]["reason"].as_str().is_some_and(|reason| {
+            reason.contains(&format!(
+                "the journal of run '{name}' names no worker dispatch"
+            ))
+        }),
+        "{fresh:#?}"
+    );
+    continued_nothing(&world, &journalless, "a");
+    let section = task_change(&handed(&world, &journalless, "a", "engineer")[0]).to_owned();
+    assert!(section.contains("\n+Users need it today.\n"), "{section}");
+
+    // llmlint: ignore-block[tests_mirror_real_usage] a settlement naming no run is one an earlier
+    // build stored, which no verb of this build writes; the store is where such a record reaches a
+    // launch, and the launch that reads it is the compiled CLI's own.
+    let mut runless = stored_settlements(&world, &project)["a"].clone();
+    runless.as_object_mut().expect("a settlement").remove("run");
+    update_task(
+        &world,
+        &project,
+        "a",
+        onetaskgraph_plugin_api::TaskUpdate {
+            metadata_set: [(metadata_key("onepipeline.settlement"), runless)]
+                .into_iter()
+                .collect(),
+            ..onetaskgraph_plugin_api::TaskUpdate::default()
+        },
+    );
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    edit_sentence(
+        &world,
+        &project,
+        "a",
+        "Users need it today.",
+        "Users need it now.",
+    );
+    let runless_run = format!("{name}-3");
+    launch(
+        &world,
+        &runless_run,
+        &project,
+        &["--launch-config", &config],
+    )
+    .exited(0);
+    let fresh = fresh_conversations(&world, &runless_run);
+    assert_eq!(fresh.len(), 1, "{fresh:#?}");
+    assert!(
+        fresh[0]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("names no run that settled it")),
+        "{fresh:#?}"
+    );
+    continued_nothing(&world, &runless_run, "a");
+    let section = task_change(&handed(&world, &runless_run, "a", "engineer")[0]).to_owned();
+    assert!(
+        section.contains("The earlier task text is unavailable on this host"),
+        "{section}"
+    );
+}

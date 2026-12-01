@@ -647,11 +647,16 @@ fn withdrawing_a_draft_a_retained_draft_is_stacked_on_is_refused() {
     let world = crate::continuation::team_world("withdrawn-stacked");
     world.script("a.work-anew", "a's change");
     world.script("b.work-anew", "b's change");
+    world.script("c.work-anew", "c's change");
     let name = "withdrawn-stacked";
     let project = drafted_plan(
         &world,
         name,
-        vec![lifecycle("a", &[]), lifecycle("b", &["a"])],
+        vec![
+            lifecycle("a", &[]),
+            lifecycle("b", &["a"]),
+            lifecycle("c", &["a"]),
+        ],
     );
     relaunch(&world, name, &project).exited(0);
     let stored = crate::continuation::stored_settlements(&world, &project);
@@ -663,23 +668,29 @@ fn withdrawing_a_draft_a_retained_draft_is_stacked_on_is_refused() {
     let origin = world.root.join("origin.git");
 
     let parent = withdraw(&world, &project, "a");
-    let dependent = world
-        .store_tasks(&project)
-        .into_iter()
-        .find(|task| task["item"]["metadata"]["onepipeline.id"] == "b")
-        .and_then(|task| task["id"].as_str().map(str::to_owned))
-        .expect("b's item");
+    let item = |node: &str| {
+        world
+            .store_tasks(&project)
+            .into_iter()
+            .find(|task| task["item"]["metadata"]["onepipeline.id"] == node)
+            .and_then(|task| task["id"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| panic!("{node}'s item"))
+    };
+    let (b, c) = (item("b"), item("c"));
     let refused = world.run_from(&world.project, &["start", &project, "--attach"]);
     assert_ne!(
         refused.code, 0,
         "the launch was not refused: {}",
         refused.stdout
     );
+    // Every retained dependent is named in the one refusal, not only the first.
+    for dependent in [&b, &c] {
+        refused.err_has(&format!(
+            "'{dependent}' depends on '{parent}', which is withdrawn"
+        ));
+    }
     refused.err_has(&format!(
-        "'{dependent}' depends on '{parent}', which is withdrawn"
-    ));
-    refused.err_has(&format!(
-        "To proceed, withdraw '{dependent}' too, or keep '{parent}': moving a stacked draft off \
+        "To proceed, withdraw '{b}', '{c}' too, or keep '{parent}': moving a stacked draft off \
          a removed parent is not supported"
     ));
     assert!(!world
@@ -878,4 +889,156 @@ fn nodes_added_after_the_run_ended_run_as_new_work_stacked_where_they_belong() {
         crate::continuation::changes_from(&world, &a_branch).len(),
         1
     );
+}
+
+/// Make a person's move on the doubled host: `move_args` after `__person`.
+fn person(world: &World, move_args: &[&str]) {
+    let output = std::process::Command::new(crate::harness::double("fake-gh"))
+        .arg("__person")
+        .args(move_args)
+        .env(onepipeline_testfakes::SCRIPT_DIR_ENV, &world.fakes)
+        .output()
+        .expect("the host double runs");
+    assert!(
+        output.status.success(),
+        "the person's move was refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A draft a person already closed on the host, its branch deleted everywhere, is then withdrawn:
+/// the launch's close finds both done, records them as `already-closed` and `already-gone` on the
+/// launch record and on the task, posts no reason, and a further launch closes nothing again.
+#[test]
+fn a_withdrawn_draft_already_closed_and_gone_is_recorded_as_found() {
+    let world = crate::continuation::team_world("withdrawn-found");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "withdrawn-found";
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let branch = stored["a"]["branch"]
+        .as_str()
+        .expect("a's branch")
+        .to_owned();
+    let number = crate::continuation::changes_from(&world, &branch)[0]["number"].to_string();
+    person(&world, &["close", "owner/service", &number]);
+    for repo in [world.root.join("origin.git"), world.root.join("service")] {
+        if holds_branch(&world, &repo, &branch) {
+            crate::harness::git(&world, &repo, &["branch", "-D", &branch]);
+        }
+    }
+
+    withdraw(&world, &project, "a");
+    let again = format!("{name}-2");
+    let launched = relaunch(&world, &again, &project);
+    launched.exited(0);
+    launched.err_has("closes the change request of withdrawn node 'a'");
+    let change_url = stored["a"]["change_url"].clone();
+    assert_eq!(
+        world.run_json(&again, "launch.json")["withdrawn"],
+        json!([{"node": "a", "change_url": change_url, "closed": "already-closed",
+                "branch": "already-gone"}])
+    );
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.withdrawal"],
+        json!({"run": again, "change_url": change_url, "closed": "already-closed",
+               "branch": "already-gone"})
+    );
+    assert!(
+        !world.fakes.join("gh.close-comments.jsonl").exists(),
+        "a reason was posted on a change request already closed"
+    );
+    let third = format!("{name}-3");
+    relaunch(&world, &third, &project).exited(0);
+    assert!(world
+        .run_json(&third, "launch.json")
+        .get("withdrawn")
+        .is_none());
+}
+
+/// A restored task's run stopped before its dispatch settles: the task keeps its stale settlement
+/// and its withdrawal record, so the next launch runs it as restored work again.
+#[test]
+fn a_restored_task_whose_run_stops_before_it_settles_is_restored_again() {
+    let world = crate::continuation::team_world("withdrawn-interrupted");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "withdrawn-interrupted";
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stale = crate::continuation::stored_settlements(&world, &project)["a"].clone();
+    withdraw(&world, &project, "a");
+    relaunch(&world, &format!("{name}-2"), &project).exited(0);
+    let withdrawal = task_metadata(&world, &project, "a")["onepipeline.withdrawal"].clone();
+    assert!(withdrawal.is_object(), "{withdrawal}");
+
+    put_back(&world, &project, "a");
+    world.script("a.wait", "hold");
+    let stopped = format!("{name}-3");
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    world.until("the restored task to be dispatched", |world| {
+        !dispatched(world, &stopped).is_empty()
+    });
+    world.run(&["stop", &stopped]).exited(0);
+    // The stop signals the driver, which journals `run-stopped` and projects nothing more; the
+    // held turn is let go only after it.
+    assert!(!world.events_of(&stopped, "run-stopped").is_empty());
+    world.release("a.go");
+    let metadata = task_metadata(&world, &project, "a");
+    assert_eq!(
+        metadata["onepipeline.withdrawal"], withdrawal,
+        "{metadata:#}"
+    );
+    assert_eq!(metadata["onepipeline.settlement"], stale, "{metadata:#}");
+
+    world.unscript("a.wait");
+    let again = format!("{name}-4");
+    let launched = relaunch(&world, &again, &project);
+    launched.exited(0);
+    launched.err_has(&format!(
+        "onepipeline: launch '{again}' runs restored node 'a'"
+    ));
+    assert_eq!(
+        world.run_json(&again, "launch.json")["restored"][0]["node"],
+        "a"
+    );
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+}
+
+/// A withdrawal record a launch did not write — not the shape it writes — refuses the launch
+/// naming the task and the key, before anything is closed or dispatched.
+#[test]
+fn a_malformed_withdrawal_record_refuses_the_launch() {
+    let world = crate::continuation::team_world("withdrawn-malformed-record");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "withdrawn-malformed-record";
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let task = withdraw(&world, &project, "a");
+    let id = crate::harness::global(&task);
+    let key = onetaskgraph_plugin_api::MetadataKey::new("onepipeline.withdrawal")
+        .expect("a metadata key");
+    // llmlint: ignore[tests_mirror_real_usage] a record nothing of this build writes, which is exactly what the store boundary must refuse; it reaches the launch the way any stray board edit does.
+    world
+        .store_call(|engine| async move {
+            engine
+                .set_task_metadata(&id, &key, &json!({"run": "r1", "closed": "yes"}))
+                .await
+        })
+        .expect("write external metadata");
+    let refused = world.run_from(&world.project, &["start", &project, "--attach"]);
+    assert_ne!(refused.code, 0, "{}", refused.stdout);
+    refused.err_has(&task);
+    refused.err_has("`onepipeline.withdrawal` is not a withdrawal");
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    assert!(!world
+        .run_file(&format!("{name}-2"), "events.jsonl")
+        .exists());
 }
