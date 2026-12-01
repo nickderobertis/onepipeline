@@ -135,6 +135,14 @@ pub struct RunPaths {
     pub dir: PathBuf,
 }
 
+/// The longest run id the engine can mint, in characters.
+///
+/// A run id is one directory name under the runs root, and no filesystem this ships on
+/// (`NAME_MAX` on Linux and macOS, a path component on Windows) holds a name longer than 255,
+/// so a longer id never becomes a run. A label value may be as long, so a run launched for
+/// another can carry `parent=<that run's id>` whatever its length.
+pub(crate) const MAX_RUN_ID_CHARS: usize = 255;
+
 /// Whether a run id names one directory under the runs root and nothing else.
 ///
 /// A run id is external input on every verb that takes one, and — since
@@ -714,9 +722,47 @@ fn codec_required_empties() -> &'static serde_json::Map<String, serde_json::Valu
     })
 }
 
+/// The `launch.json` version written where a label value is longer than the 64 characters
+/// every release through 0.123.0 reads.
+///
+/// A record written before this version existed declares none, and reads as version 1: the
+/// field is omitted wherever every label value fits that bound, so such a record is written
+/// byte for byte as before. Where a value is longer the record says so with `2`. This build
+/// reads both and refuses any other version at the read, naming the two it reads.
+pub(crate) const LAUNCH_LONG_LABEL_SCHEMA_VERSION: u32 = 2;
+
+/// The version a launch record carrying `labels` declares: none while every value fits the
+/// 64-character rule, [`LAUNCH_LONG_LABEL_SCHEMA_VERSION`] where one does not.
+pub(crate) fn launch_version_for(labels: &BTreeMap<String, String>) -> Option<u32> {
+    crate::labels::outgrows_v1(labels.values().map(String::as_str))
+        .then_some(LAUNCH_LONG_LABEL_SCHEMA_VERSION)
+}
+
+/// Read a launch record's declared version, refusing one this build does not read.
+fn launch_version<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> std::result::Result<Option<u32>, D::Error> {
+    match Option::<u32>::deserialize(reader)? {
+        version @ (None | Some(1 | LAUNCH_LONG_LABEL_SCHEMA_VERSION)) => Ok(version),
+        Some(found) => Err(serde::de::Error::custom(format!(
+            "unsupported launch schema_version {found}: this build reads \
+             {LAUNCH_LONG_LABEL_SCHEMA_VERSION} and 1"
+        ))),
+    }
+}
+
 /// What `start` recorded about a run, and what `adopt` replays it from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LaunchRecord {
+    /// The record's declared version: absent (version 1) on every record whose label values
+    /// all fit 64 characters, and [`LAUNCH_LONG_LABEL_SCHEMA_VERSION`] where one is longer —
+    /// see [`launch_version_for`]. Any other version is refused at the read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "launch_version"
+    )]
+    pub schema_version: Option<u32>,
     /// The run id.
     pub run_id: String,
     /// The qualified onetaskgraph project id the run was launched with.
@@ -4048,9 +4094,33 @@ mod tests {
         assert_eq!(read, record);
     }
 
+    /// A launch record holding a label value past 64 characters declares version 2, and the
+    /// checked-in golden is exactly what this build writes for one.
+    #[test]
+    fn a_version_2_launch_record_is_the_golden_and_round_trips_byte_for_byte() {
+        const GOLDEN: &str = include_str!("../tests/golden/launch-v2.json");
+        let read: LaunchRecord = serde_json::from_str(GOLDEN).expect("version 2 reads");
+        assert_eq!(read.schema_version, Some(LAUNCH_LONG_LABEL_SCHEMA_VERSION));
+        assert_eq!(read.schema_version, launch_version_for(&read.labels));
+        assert_eq!(read.labels["parent"].chars().count(), MAX_RUN_ID_CHARS);
+        assert_eq!(
+            serde_json::to_string_pretty(&read)
+                .expect("it serialises")
+                .trim(),
+            GOLDEN.trim(),
+            "launch.json version 2 changed shape. If that was deliberate, bump its version \
+             and update tests/golden/launch-v2.json together"
+        );
+        assert_eq!(
+            launch_version_for(&BTreeMap::from([("parent".into(), "r".repeat(64))])),
+            None
+        );
+    }
+
     /// A launch record with nothing said about its events.
     fn a_record() -> LaunchRecord {
         LaunchRecord {
+            schema_version: None,
             run_id: "demo".into(),
             project: "plans:demo".into(),
             labels: Default::default(),
@@ -5001,6 +5071,7 @@ mod tests {
     #[test]
     fn an_unknown_launch_is_nobodys_run() {
         let record = LaunchRecord {
+            schema_version: None,
             run_id: "demo".into(),
             project: "plans:demo".into(),
             labels: Default::default(),
@@ -5064,6 +5135,7 @@ mod tests {
     #[test]
     fn a_foreign_owner_is_labelled_without_naming_the_session() {
         let record = LaunchRecord {
+            schema_version: None,
             run_id: "demo".into(),
             project: "plans:demo".into(),
             labels: Default::default(),

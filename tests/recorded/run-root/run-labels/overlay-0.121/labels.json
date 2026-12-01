@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "labels": {
+    "parent": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+    "title": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+  },
+  "unlabel": [
+    "kind"
+  ],
+  "group": "authoring:example",
+  "set_at": "2026-12-01T02:06:07.772Z",
+  "set_by": {
+    "launcher": "claude-code",
+    "session": "1c9014b6-7940-5fbc-8d37-371dc15cfae2"
+  }
+}

@@ -7479,6 +7479,7 @@ mod tests {
 
     pub(super) fn launch(pid: u32) -> LaunchRecord {
         LaunchRecord {
+            schema_version: None,
             run_id: "demo".into(),
             project: "plans:demo".into(),
             labels: Default::default(),

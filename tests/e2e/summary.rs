@@ -214,7 +214,8 @@ fn a_summary_this_build_cannot_read_folds_rather_than_taking_the_run_away() {
     // the CLI, and every claim is read through the public reader over the store it wrote.
     let document = std::fs::read_to_string(paths.summary()).expect("the document");
     let mut later: serde_json::Value = serde_json::from_str(&document).expect("a summary");
-    later["schema_version"] = serde_json::json!(SUMMARY_SCHEMA_VERSION + 1);
+    // 12 is the version this build writes where a label outgrows 11, so it reads it.
+    later["schema_version"] = serde_json::json!(SUMMARY_SCHEMA_VERSION + 2);
     std::fs::write(paths.summary(), later.to_string()).expect("a later build's document");
     // llmlint: ignore-end[tests_mirror_real_usage]
     let listing = Listing::of(&world.runs);

@@ -1037,7 +1037,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("170.")["bundle_versions"]["events"],
+        divergence_block("171.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -2405,7 +2405,7 @@ fn the_review_stop_setting_is_what_the_divergence_record_names() {
     );
 }
 
-/// The launch config entry 170 writes is one this build loads at its current schema version,
+/// The launch config entry 171 writes is one this build loads at its current schema version,
 /// carrying the threshold a redone draft's continued conversation is compacted above — loaded
 /// through `LaunchConfig::load`, the boundary an operator's file is read at — and a threshold
 /// that is not a positive whole number is refused naming the key.
@@ -2415,14 +2415,14 @@ fn the_compaction_threshold_is_what_the_divergence_record_names() {
         .expect("the divergence record reads");
     let entry = record
         .split("\n## ")
-        .find(|entry| entry.starts_with("170."))
-        .expect("the divergence record carries entry 170");
+        .find(|entry| entry.starts_with("171."))
+        .expect("the divergence record carries entry 171");
     let example = entry
         .split("```yaml")
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap_or_default())
         .find(|block| block.contains("resume_compact_above_tokens"))
-        .expect("entry 170 carries the launch config example this test loads");
+        .expect("entry 171 carries the launch config example this test loads");
     let dir = std::env::temp_dir().join(format!(
         "onepipeline-contract-compaction-{}",
         std::process::id()
@@ -2438,7 +2438,7 @@ fn the_compaction_threshold_is_what_the_divergence_record_names() {
     .expect("the refused example is written");
     let refused = LaunchConfig::load(&path);
     std::fs::remove_dir_all(&dir).expect("the scratch directory is removed");
-    let config = loaded.expect("entry 170's example loads");
+    let config = loaded.expect("entry 171's example loads");
     assert_eq!(config.schema_version, LAUNCH_CONFIG_SCHEMA_VERSION);
     assert_eq!(
         config
@@ -7872,8 +7872,8 @@ fn the_removed_reset_names_every_approved_passage_it_supersedes() {
         .is_some_and(|heading| heading.ends_with("— ACCEPTED")));
     let lines: Vec<&str> = CONTRACT.lines().collect();
     for (line, superseded) in [
-        (534, "`oneagentgraph reset-timer RUN MEMBER` for each"),
-        (534, "That is the whole check-in reset contract."),
+        (536, "`oneagentgraph reset-timer RUN MEMBER` for each"),
+        (536, "That is the whole check-in reset contract."),
         (296, "beside a resettable-cron `check-in` member"),
     ] {
         assert!(
@@ -12341,6 +12341,21 @@ fn the_label_overlay_is_the_contract_document() {
     assert_eq!(serde_json::to_value(clear).unwrap(), cleared);
     assert!(LabelKey::try_from("Kind".to_owned()).is_err());
     assert!(LabelValue::try_from("two\nlines".to_owned()).is_err());
+    // Entry 170: a value is as long as the longest run id, the bound the amendment names.
+    assert!(CONTRACT.contains("one line of 1 to **255** Unicode characters"));
+    assert!(LabelValue::try_from("é".repeat(255)).is_ok());
+    let refused = LabelValue::try_from("é".repeat(256)).unwrap_err();
+    assert!(CONTRACT.contains(&format!("`{refused}`")), "{refused}");
+    assert!(CONTRACT.contains("`labels.json` is at `schema_version` **2**"));
+    assert!(CONTRACT.contains("summary schema version 11 while every label value"));
+    assert!(CONTRACT.contains("and at **12** where one is longer"));
+    assert!(CONTRACT.contains("declares `\"schema_version\": 2`"));
+    assert!(CONTRACT.contains("`unsupported launch schema_version N: this build reads 2 and 1`"));
+    let mut v2 = example.clone();
+    v2["schema_version"] = json!(2);
+    v2["labels"] = json!({"parent": "r".repeat(255)});
+    let v2: LabelOverlay = serde_json::from_value(v2.clone()).unwrap();
+    assert_eq!(v2.schema_version, 2);
     assert!(RunGroup::try_from("unqualified".to_owned()).is_err());
     let mut bad_time = example.clone();
     bad_time["set_at"] = json!("not-a-time");

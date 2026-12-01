@@ -132,14 +132,37 @@ use crate::telemetry::RunTelemetry;
 /// once rather than served as a run whose kept branches nobody can find.
 ///
 /// **11** adds effective labels and project grouping, including copy origins and overlays.
+///
+/// A document is still written at 11 wherever its every label value fits the 64 characters
+/// that version holds; a document holding a longer value is written at 12, which is 11's shape.
 pub const SUMMARY_SCHEMA_VERSION: u32 = 11;
+
+/// **12** is 11 holding a label value longer than 64 characters — one as long as any run id,
+/// so a child run's `parent` label can name its parent.
+///
+/// The shape is 11's; what moves is what a value may hold, and a build reading 11 alone
+/// refuses such a value, so the document says so by its version: that build then refuses it
+/// by number and folds, rather than failing on one of its values. Written only where a value
+/// needs it ([`summary_version_for`]), so every document a build reading 11 could read is
+/// still written at 11. This build reads both.
+pub(crate) const SUMMARY_LONG_LABEL_SCHEMA_VERSION: u32 = 12;
+
+/// The version a summary carrying `labels` is written at: the lowest that holds them.
+pub(crate) fn summary_version_for(labels: &BTreeMap<String, String>) -> u32 {
+    if crate::labels::outgrows_v1(labels.values().map(String::as_str)) {
+        SUMMARY_LONG_LABEL_SCHEMA_VERSION
+    } else {
+        SUMMARY_SCHEMA_VERSION
+    }
+}
 
 /// Read the version, refusing a document this build cannot honestly read.
 fn this_version<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<u32, D::Error> {
     let found = u32::deserialize(reader)?;
-    if found != SUMMARY_SCHEMA_VERSION {
+    if found != SUMMARY_SCHEMA_VERSION && found != SUMMARY_LONG_LABEL_SCHEMA_VERSION {
         return Err(serde::de::Error::custom(format!(
-            "summary schema_version {found}, and this build reads {SUMMARY_SCHEMA_VERSION}"
+            "summary schema_version {found}, and this build reads \
+             {SUMMARY_LONG_LABEL_SCHEMA_VERSION} and {SUMMARY_SCHEMA_VERSION}"
         )));
     }
     Ok(found)
@@ -583,6 +606,9 @@ impl RunSummary {
 
     fn with_labels(mut self, paths: &RunPaths) -> crate::Result<Self> {
         (self.labels, self.group) = crate::labels::apply(paths, self.labels, self.group)?;
+        // The document served is the effective one, so it states the version its own labels
+        // need — an overlay can lengthen a value the stored launch labels did not.
+        self.schema_version = summary_version_for(&self.labels);
         Ok(self)
     }
 
@@ -680,7 +706,7 @@ impl RunSummary {
                 .collect()
         };
         Self {
-            schema_version: SUMMARY_SCHEMA_VERSION,
+            schema_version: summary_version_for(&launch.labels),
             run_id: run.to_string(),
             last_write_at: state.last_write_at,
             last_event_kind,
@@ -1123,6 +1149,7 @@ mod tests {
         let paths = RunPaths::under(root, run);
         paths.create().expect("the run directory");
         let mut record = LaunchRecord {
+            schema_version: None,
             run_id: run.to_string(),
             project: "plans:demo".into(),
             labels: Default::default(),
@@ -1893,6 +1920,37 @@ mod tests {
         );
     }
 
+    /// A summary holding a label value past 64 characters: version 11's shape at 12.
+    const GOLDEN_LONG_LABEL: &str = include_str!("../tests/golden/run-summary-v12.json");
+
+    #[test]
+    fn a_schema_12_document_is_the_golden_and_is_what_a_long_label_writes() {
+        let long = BTreeMap::from([("parent".to_string(), "r".repeat(255))]);
+        assert_eq!(
+            summary_version_for(&long),
+            SUMMARY_LONG_LABEL_SCHEMA_VERSION
+        );
+        assert_eq!(
+            summary_version_for(&BTreeMap::from([("parent".to_string(), "r".repeat(64))])),
+            SUMMARY_SCHEMA_VERSION
+        );
+        let pinned = RunSummary {
+            schema_version: summary_version_for(&long),
+            labels: long,
+            ..golden()
+        };
+        assert_eq!(
+            serde_json::to_string_pretty(&pinned)
+                .expect("it serialises")
+                .trim(),
+            GOLDEN_LONG_LABEL.trim(),
+            "the version-12 summary changed shape. If that was deliberate, bump its version \
+             and update tests/golden/run-summary-v12.json together"
+        );
+        let read: RunSummary = serde_json::from_str(GOLDEN_LONG_LABEL).expect("12 reads");
+        assert_eq!(read, pinned);
+    }
+
     /// The document a build before the bounded listing wrote is **refused**.
     ///
     /// The whole compatibility statement, exercised on a real document rather
@@ -1939,7 +1997,7 @@ mod tests {
         // rather than read as one it does — which is a run that folds, not a run
         // that vanishes.
         let mut later: serde_json::Value = serde_json::from_str(GOLDEN).expect("it parses");
-        later["schema_version"] = json!(SUMMARY_SCHEMA_VERSION + 1);
+        later["schema_version"] = json!(SUMMARY_LONG_LABEL_SCHEMA_VERSION + 1);
         let refused = serde_json::from_value::<RunSummary>(later).expect_err("it is refused");
         assert!(
             refused.to_string().contains("schema_version"),
@@ -1956,7 +2014,7 @@ mod tests {
         let mut document: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(paths.summary()).expect("the document"))
                 .expect("a summary");
-        document["schema_version"] = json!(SUMMARY_SCHEMA_VERSION + 1);
+        document["schema_version"] = json!(SUMMARY_LONG_LABEL_SCHEMA_VERSION + 1);
         std::fs::write(paths.summary(), document.to_string()).expect("a later build's summary");
 
         let served = RunSummary::of(&paths).expect("the run reads");
