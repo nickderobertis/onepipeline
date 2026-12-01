@@ -4639,6 +4639,60 @@ pub fn ordered_steps(node: &Node) -> std::result::Result<Vec<Step>, String> {
 mod tests {
     use super::*;
 
+    /// A draft reworked in place continues its earlier conversation only where its launch found
+    /// one and `onevcs` reused the directory it was filed under; otherwise it says why it does
+    /// not, quoting `onevcs`'s reason for a declined directory.
+    #[test]
+    fn a_reworked_draft_continues_only_a_conversation_whose_directory_was_reused() {
+        let carried = |resumes: Option<&str>| crate::ledger::Carried {
+            task_change: "## Task change".into(),
+            change_url: Some("https://host/pull/1".into()),
+            resumes: resumes.map(|graph_run| crate::ledger::Resumes {
+                session: "s-earlier".into(),
+                graph_run: graph_run.into(),
+            }),
+            fresh: resumes
+                .is_none()
+                .then(|| "the run is not on this host".into()),
+        };
+        let session = |reuse: Option<onevcs::WorktreeReuse>| onevcs::Session {
+            token: onevcs::SessionToken("s-now".into()),
+            worktree: "/work".into(),
+            branch: "me/a".into(),
+            base: "main".into(),
+            conflict: None,
+            worktree_reuse: reuse,
+        };
+        let reused = Some(onevcs::WorktreeReuse::Reused {
+            session: onevcs::SessionToken("s-earlier".into()),
+            worktree: "/work".into(),
+        });
+        let continues = continues_from(
+            &carried(Some("node-scope-1-2")),
+            &session(reused.clone()),
+            std::num::NonZeroU64::new(9000),
+        )
+        .expect("continued");
+        assert_eq!(continues.run.as_str(), "node-scope-1-2");
+        assert_eq!(continues.compact_above_tokens, Some(9000));
+        let fresh =
+            |carried, session| continues_from(&carried, &session, None).expect_err("a fresh start");
+        assert_eq!(
+            fresh(carried(None), session(reused.clone())),
+            "the run is not on this host"
+        );
+        let declined = fresh(
+            carried(Some("node-scope-1-2")),
+            session(Some(onevcs::WorktreeReuse::Declined {
+                session: onevcs::SessionToken("s-earlier".into()),
+                reason: "the pool is 0".into(),
+            })),
+        );
+        assert!(declined.ends_with(": the pool is 0"), "{declined}");
+        assert!(fresh(carried(Some("node-scope-1-2")), session(None)).contains("did not say"));
+        assert!(fresh(carried(Some("../not a run")), session(reused)).contains("not one this run"));
+    }
+
     fn redispatch_scratch(name: &str) -> RunPaths {
         let root = std::env::temp_dir().join(format!(
             "onepipeline-redispatch-{name}-{}",

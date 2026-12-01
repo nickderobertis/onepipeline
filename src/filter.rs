@@ -1561,6 +1561,57 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    /// `resume_compact_above_tokens` is a positive whole number of tokens from schema 17 on:
+    /// every other value — zero, negative, fractional, a word, a boolean, blank — is refused by
+    /// the key's name, and an earlier schema naming it is refused by its version.
+    #[test]
+    fn the_compaction_threshold_is_a_positive_whole_number_from_schema_17() {
+        let root = std::env::temp_dir().join(format!(
+            "onepipeline-compaction-threshold-{}",
+            crate::sys::pid()
+        ));
+        std::fs::create_dir_all(&root).expect("a scratch directory");
+        let load = |name: &str, body: &str| {
+            let path = root.join(name);
+            std::fs::write(&path, body).expect("the config is written");
+            LaunchConfig::load(&path)
+        };
+        let read = load(
+            "set.yaml",
+            "schema_version: 17\nresume_compact_above_tokens: 4000\n",
+        )
+        .expect("a positive threshold reads");
+        assert_eq!(read.resume_compact_above_tokens, NonZeroU64::new(4000));
+        for (name, value) in [
+            ("zero", "0"),
+            ("negative", "-3"),
+            ("fraction", "1.5"),
+            ("word", "many"),
+            ("flag", "true"),
+            ("blank", "\"\""),
+            ("null", "~"),
+        ] {
+            let refused = load(
+                &format!("{name}.yaml"),
+                &format!("schema_version: 17\nresume_compact_above_tokens: {value}\n"),
+            )
+            .expect_err("refused")
+            .to_string();
+            assert!(
+                refused.contains("`resume_compact_above_tokens`"),
+                "{name}: {refused}"
+            );
+        }
+        let early = load(
+            "early.yaml",
+            "schema_version: 16\nresume_compact_above_tokens: 4000\n",
+        )
+        .expect_err("a schema before the key's is refused")
+        .to_string();
+        assert!(early.contains("schema 17 key"), "{early}");
+        std::fs::remove_dir_all(&root).expect("the scratch directory is removed");
+    }
+
     /// The checked-in shape of a launch config, one file per version this build
     /// reads.
     ///
