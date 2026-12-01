@@ -4243,6 +4243,7 @@ mod tests {
             branch: branch.into(),
             base: "main".into(),
             conflict: None,
+            worktree_reuse: None,
         };
         Envelope {
             seq,

@@ -295,6 +295,7 @@ fn the_dispatch_request_carries_every_field_the_contract_declares() {
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         }),
         cancel: CancellationToken::new(),
         attempt: NonZeroU32::new(2).expect("two is an attempt"),
@@ -3621,6 +3622,7 @@ fn the_branch_name_template_is_what_the_contract_names() {
         labels: Default::default(),
         refuse_conflicts: false,
         caller_merges_base: false,
+        worktree_of: None,
     })
     .expect("a request serializes");
     let field = block["session_request_field"]

@@ -1583,9 +1583,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneagentgraph"
-version = "0.13.3"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "034f511a64041369c147ac1ca3ab965f1233cc60b1ae8c5af6909cbd051c89f2"
+checksum = "f10b4cad69ee127ffb8bd74edd8aa1dcfa9a69a4fcb4d532c56d1b61c0a4db3e"
 dependencies = [
  "clap",
  "libc",
@@ -1876,9 +1876,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs"
-version = "0.69.2"
+version = "0.70.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf27e30fe71488809933f5177a370b2670351b81dc3ff8c6e076626a95de4c96"
+checksum = "1a081cb493b2e8b2aab9e208f02cf5549319ba3fd8b72c5311e5d2df8291d6ae"
 dependencies = [
  "clap",
  "dunce",
@@ -1911,9 +1911,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs-testing"
-version = "0.21.12"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "587c643acdea4679f2cf2a688b69b87bf3fbb35e7b1057c6dfcfae20f96abf0b"
+checksum = "9a49bfd88816a96b7c73e28b9da7216fe915e33b2d9942f160ea1e49f7395def"
 dependencies = [
  "flate2",
  "onevcs",

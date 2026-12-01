@@ -1065,6 +1065,7 @@ mod tests {
                 labels: Default::default(),
                 refuse_conflicts: false,
                 caller_merges_base: false,
+                worktree_of: None,
             }),
             cancel: CancellationToken::new(),
             attempt: NonZeroU32::MIN,

@@ -1814,6 +1814,7 @@ impl GraphRun {
             state_dir,
             oneharness_bin: oneharness_bin(&run_env),
             follow_events: follow_events.map(Path::to_path_buf),
+            continues: None,
         };
         let running = crate::spans::within("oneagentgraph:run::start", || {
             oneagentgraph::run::start(&request, &run_env)
@@ -3411,6 +3412,7 @@ mod tests {
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         };
         let opened = crate::vcs::session_open(&request).expect("a session opens on the checkout");
 

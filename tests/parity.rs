@@ -1489,6 +1489,7 @@ fn unpublished_host(root: &Path) -> Vec<(&'static str, String)> {
                 .collect(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         })
         .expect("a session opens");
     std::fs::write(session.worktree.join("work.txt"), "work\n").expect("the work");
