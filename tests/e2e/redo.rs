@@ -1791,3 +1791,327 @@ fn an_edited_review_draft_is_reworked_in_place_on_its_branch_and_change_request(
     assert_eq!(a["change_url"], before["change_url"], "{a}");
     assert_ne!(a["head"], before["head"], "the redo committed nothing: {a}");
 }
+
+/// Whether `run` journalled any publication of `node`'s branch.
+fn published(world: &World, run: &str, node: &str) -> bool {
+    world
+        .journal(run)
+        .iter()
+        .any(|event| event["kind"] == "published" && event["labels"]["node"] == node)
+}
+
+/// Two stacked drafts of one repository, `b` on `a`, settled; then only `a`'s task is edited.
+/// The relaunch dispatches a worker for `a` alone: `b` keeps its change request and is
+/// restacked onto `a`'s new head with no worker, named in the launch record's `restacked` and
+/// on stderr, and not in `redone`.
+#[test]
+fn an_unchanged_draft_stacked_on_an_edited_one_is_restacked_rather_than_redone() {
+    let world = team_world("redo-restacked");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "restacked";
+    let project = author(
+        &world,
+        name,
+        vec![lifecycle("a", &[]), lifecycle("b", &["a"])],
+    );
+    launch(&world, name, &project, &[]).exited(0);
+    let before = stored_settlements(&world, &project);
+    assert_eq!(
+        before["b"]["stack"]["parents"][0]["node"], "a",
+        "{}",
+        before["b"]
+    );
+
+    edit_sentence(
+        &world,
+        &project,
+        "a",
+        "Users need it.",
+        "Users need it today.",
+    );
+    let again = format!("{name}-2");
+    let launched = launch(&world, &again, &project, &[]);
+    launched.exited(0);
+    launched.err_has(&format!(
+        "onepipeline: launch '{again}' restacks node 'b' onto redone node 'a'"
+    ));
+    assert_eq!(dispatched(&world, &again), vec!["a".to_owned()]);
+    assert!(
+        handed(&world, &again, "b", "engineer").is_empty(),
+        "b's restack spent a worker"
+    );
+    let record = world.run_json(&again, "launch.json");
+    assert_eq!(record["restacked"], json!([{"node": "b", "of": "a"}]));
+    assert_eq!(
+        record["redone"],
+        json!([{"node": "a", "reason": "changed"}])
+    );
+    let (a, b) = (settled(&world, &again, "a"), settled(&world, &again, "b"));
+    assert!(b.get("continued").is_none(), "b was not restacked: {b}");
+    assert_eq!(b["status"], "done", "{b}");
+    assert_eq!(b["change_url"], before["b"]["change_url"], "{b}");
+    let origin = world.root.join("origin.git");
+    assert!(
+        descends(
+            &world,
+            &origin,
+            a["head"].as_str().expect("a's head"),
+            b["head"].as_str().expect("b's head")
+        ),
+        "b's branch does not descend from a's new head: {a} {b}"
+    );
+
+    // A further launch with nothing changed redoes nothing: the restacked draft's record of
+    // `a`'s result moved with its restack.
+    let third = format!("{name}-3");
+    launch(&world, &third, &project, &[]).exited(0);
+    assert!(
+        dispatched(&world, &third).is_empty(),
+        "{:?}",
+        dispatched(&world, &third)
+    );
+    assert!(
+        redone(&world, &third).is_empty(),
+        "{:?}",
+        redone(&world, &third)
+    );
+}
+
+/// Both stacked drafts edited: each is a changed node of its own, so each is dispatched.
+#[test]
+fn stacked_drafts_both_edited_are_both_redone() {
+    let world = team_world("redo-both");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "both";
+    let project = author(
+        &world,
+        name,
+        vec![lifecycle("a", &[]), lifecycle("b", &["a"])],
+    );
+    launch(&world, name, &project, &[]).exited(0);
+    edit_sentence(
+        &world,
+        &project,
+        "a",
+        "Users need it.",
+        "Users need it today.",
+    );
+    edit_sentence(
+        &world,
+        &project,
+        "b",
+        "Users need it.",
+        "Users need it tomorrow.",
+    );
+    let again = format!("{name}-2");
+    launch(&world, &again, &project, &[]).exited(0);
+    assert_eq!(
+        dispatched(&world, &again),
+        vec!["a".to_owned(), "b".to_owned()]
+    );
+    assert!(world
+        .run_json(&again, "launch.json")
+        .get("restacked")
+        .is_none());
+    assert_eq!(
+        redone(&world, &again),
+        [
+            json!({"node": "a", "reason": "changed"}),
+            json!({"node": "b", "reason": "changed"}),
+        ]
+    );
+}
+
+/// A draft edited whose `done` dependent is in another repository: that dependent is no draft
+/// stacked on it, so it is dispatched a worker and named in `redone` as a dependent, and nothing
+/// restacks it.
+#[test]
+fn a_done_dependent_in_another_repository_is_redone_not_restacked() {
+    let world = team_world("redo-elsewhere");
+    world.extra_repository("engine");
+    world.script("a.work-anew", "a's change");
+    world.script("x.work-anew", "x's change");
+    let name = "elsewhere";
+    let mut x = lifecycle("x", &["a"]);
+    x["repo"] = json!("engine");
+    let project = author(&world, name, vec![lifecycle("a", &[]), x]);
+    launch(&world, name, &project, &[]).exited(0);
+    assert_eq!(
+        stored_settlements(&world, &project)["x"]["landing"],
+        "unlanded"
+    );
+    edit_sentence(
+        &world,
+        &project,
+        "a",
+        "Users need it.",
+        "Users need it today.",
+    );
+    let again = format!("{name}-2");
+    let launched = launch(&world, &again, &project, &[]);
+    launched.exited(0);
+    launched.err_has("redoes node 'x', as a done dependent of redone node 'a'");
+    assert!(
+        !launched.stderr.contains("restacks node"),
+        "{}",
+        launched.stderr
+    );
+    let mut ran = dispatched(&world, &again);
+    ran.sort();
+    assert_eq!(ran, ["a", "x"]);
+    assert_eq!(
+        redone(&world, &again),
+        [
+            json!({"node": "a", "reason": "changed"}),
+            json!({"node": "x", "reason": "dependent", "of": "a"}),
+        ]
+    );
+    assert!(world
+        .run_json(&again, "launch.json")
+        .get("restacked")
+        .is_none());
+}
+
+/// A node whose change landed is edited: the relaunch carries it on as a follow-on change, on a
+/// branch other than the one that landed and descending from the commit it landed at, opening a
+/// new change request; its `redone` entry says so, and its task's `## Task change` names the
+/// landing commit and gives no net diff. `--redo` naming it with its task unchanged is still
+/// refused, before any run exists.
+#[test]
+fn an_edited_node_whose_change_landed_is_carried_on_as_a_follow_on_change() {
+    let world = World::new("redo-follow-on");
+    world.repository("change-auto", &[]);
+    world.script("gh.checks", crate::draft_lifecycle::GREEN);
+    world.script("gh.merged", "");
+    world.script("gh.real-merge-commit", "");
+    world.script("a.work-anew", "a's change");
+    let name = "follow-on";
+    let project = author(&world, name, vec![lifecycle("a", &[])]);
+    launch(&world, name, &project, &[]).exited(0);
+    let before = stored_settlements(&world, &project)["a"].clone();
+    assert_eq!(before["landing"], "landed", "{before}");
+    let earlier = before["branch"].as_str().expect("a branch").to_owned();
+    let landed_at = task_of(&world, &project, "a")["item"]["metadata"]
+        ["onepipeline.landing_commit"]
+        .as_str()
+        .expect("a landing commit")
+        .to_owned();
+    let created = created_from(&world);
+    assert_eq!(created.len(), 1, "{created:?}");
+
+    edit_sentence(
+        &world,
+        &project,
+        "a",
+        "Users need it.",
+        "Users need it today.",
+    );
+    let again = format!("{name}-2");
+    let launched = launch(&world, &again, &project, &[]);
+    launched.exited(0);
+    launched.err_has(&format!(
+        "onepipeline: launch '{again}' redoes node 'a' as a follow-on change, because its task \
+         changed after its change landed"
+    ));
+    assert_eq!(dispatched(&world, &again), vec!["a".to_owned()]);
+    assert_eq!(
+        redone(&world, &again),
+        [json!({"node": "a", "reason": "changed", "follow_on": true})]
+    );
+    let sessions = sessions_opened(&world, &again);
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    assert_ne!(
+        sessions[0], earlier,
+        "the follow-on reused the landed branch"
+    );
+    let a = settled(&world, &again, "a");
+    let origin = world.root.join("origin.git");
+    assert!(
+        descends(
+            &world,
+            &origin,
+            &landed_at,
+            a["head"].as_str().expect("a head")
+        ),
+        "the follow-on does not descend from the landing commit {landed_at}: {a}"
+    );
+    let now = created_from(&world);
+    assert_eq!(now.len(), 2, "no new change request was opened: {now:?}");
+    assert_eq!(now[1], sessions[0]);
+    let tasks = handed(&world, &again, "a", "engineer");
+    let section = task_change(&tasks[0]);
+    assert!(
+        section.contains("landed") && section.contains(&landed_at),
+        "the section names no landing commit: {section}"
+    );
+    assert!(section.contains("\n+Users need it today.\n"), "{section}");
+    assert!(
+        !section.contains("against its base"),
+        "a follow-on carried a net diff: {section}"
+    );
+
+    edit_sentence(
+        &world,
+        &project,
+        "a",
+        "Users need it today.",
+        "Users need it today.",
+    );
+    let runs = run_dirs(&world);
+    world
+        .run_from(&world.project, &["start", &project, "--redo", "a"])
+        .exited(2)
+        .err_has("--redo refused: node 'a'")
+        .err_has("settled `done` and landed");
+    assert_eq!(run_dirs(&world), runs, "a refused redo minted a run");
+}
+
+/// A launch with an unchanged review draft and an edited `publish: preserve` node: the draft is
+/// continued with no dispatch and no publication, and the preserve node is redone on its kept
+/// branch exactly as before — no `## Task change`.
+#[test]
+fn an_edited_preserve_node_keeps_its_redo_beside_an_unchanged_draft() {
+    let world = team_world("redo-preserve");
+    world.script("d.work-anew", "d's change");
+    world.script("p.work-anew", "p's change");
+    let name = "preserve";
+    let project = author(&world, name, vec![lifecycle("d", &[]), kept("p")]);
+    launch(&world, name, &project, &[]).exited(0);
+    let before = stored_settlements(&world, &project);
+    assert_eq!(before["p"]["outcome"], "preserved", "{}", before["p"]);
+
+    edit_sentence(
+        &world,
+        &project,
+        "p",
+        "Users need it.",
+        "Users need it today.",
+    );
+    let again = format!("{name}-2");
+    launch(&world, &again, &project, &[]).exited(0);
+    assert_eq!(dispatched(&world, &again), vec!["p".to_owned()]);
+    assert!(settled(&world, &again, "d").get("continued").is_some());
+    assert!(
+        !published(&world, &again, "d"),
+        "the unchanged draft was published"
+    );
+    assert_eq!(
+        sessions_opened(&world, &again),
+        vec![before["p"]["branch"]
+            .as_str()
+            .expect("p's branch")
+            .to_owned()]
+    );
+    let tasks = handed(&world, &again, "p", "engineer");
+    assert!(
+        !tasks[0].contains(onepipeline::plan::TASK_CHANGE_HEADING),
+        "the preserve node's redo carried a task change: {}",
+        tasks[0]
+    );
+    assert!(world
+        .run_json(&again, "launch.json")
+        .get("carried")
+        .is_none());
+}
