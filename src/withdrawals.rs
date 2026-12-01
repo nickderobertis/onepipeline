@@ -15,8 +15,6 @@
 //! said on stderr and raised as a `check-in`, the launch goes on, and — no record having been
 //! written — the next launch tries again.
 
-use serde_json::{json, Value};
-
 use crate::continuation::{Withdrawing, WithdrawnState};
 use crate::ledger::{BranchRemoved, WithdrawnClose, WithdrawnNode};
 
@@ -26,23 +24,43 @@ pub(crate) const RECORD_DEADLINE: std::time::Duration = std::time::Duration::fro
 /// What closing one withdrawn node's change request came to.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Closing {
-    /// The launch closed it, found it closed, or left it because its change landed: what the
-    /// launch record keeps, and the record written on the task where anything was closed.
-    Settled {
+    /// Its change landed, so nothing was closed and nothing is recorded on the task: the launch
+    /// record's entry.
+    Landed(WithdrawnNode),
+    /// The launch closed it or found it closed: the launch record's entry, and the record
+    /// written on the task.
+    Closed {
         /// The launch record's entry.
         entry: WithdrawnNode,
-        /// What is written on the task as its withdrawal, absent for a landed change.
-        record: Option<Value>,
+        /// What is written on the task as its withdrawal.
+        record: WithdrawalRecord,
     },
     /// The close was refused or not answered, and why.
     Refused {
+        // llmlint: ignore[invalid_states_unrepresentable] a node id is the plain `String` the plan's own `Node::id` is, which every map of the run keys by; `Withdrawing::node` carries the same reason.
         /// The withdrawn node.
         node: String,
         /// The change request that stays open.
-        change_url: String,
+        change_url: onevcs::Url,
         /// The refusal, in the sibling's words.
         why: String,
     },
+}
+
+/// The record of a close written on a withdrawn task as its
+/// [`WITHDRAWAL_KEY`](crate::taskgraph::WITHDRAWAL_KEY): what `continuation::StoredWithdrawal`
+/// reads back.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct WithdrawalRecord {
+    // llmlint: ignore[invalid_states_unrepresentable] a run id is the `String` every record of this crate carries it as — `src/error.rs` records why there is no `RunId` newtype — and the one written here is the run's own, held to `ledger::is_valid_run_id` where it was minted and again where it is read back.
+    /// The run that closed it.
+    run: String,
+    /// The change request.
+    change_url: onevcs::Url,
+    /// What the close found to do.
+    closed: crate::continuation::StoredClose,
+    /// What deleting its head branch found to do.
+    branch: BranchRemoved,
 }
 
 /// The words a closed change request is told why it was closed in: the plan, and that the
@@ -65,22 +83,19 @@ pub(crate) fn close_one(
 ) -> Closing {
     let change_url = match &withdrawing.state {
         WithdrawnState::Landed(references) => {
-            return Closing::Settled {
-                entry: WithdrawnNode {
-                    node: withdrawing.node.clone(),
-                    change_url: references.change_url().map(ToString::to_string),
-                    landing_commit: references.commit().map(|commit| commit.0.clone()),
-                    closed: WithdrawnClose::Landed,
-                    branch: None,
-                },
-                record: None,
-            };
+            return Closing::Landed(WithdrawnNode {
+                node: withdrawing.node.clone(),
+                change_url: references.change_url().map(ToString::to_string),
+                landing_commit: references.commit().map(|commit| commit.0.clone()),
+                closed: WithdrawnClose::Landed,
+                branch: None,
+            });
         }
         WithdrawnState::Open { change_url } => change_url,
     };
     let refused = |why: String| Closing::Refused {
         node: withdrawing.node.clone(),
-        change_url: change_url.to_string(),
+        change_url: change_url.clone(),
         why,
     };
     let Some(repo) = &withdrawing.repo else {
@@ -96,8 +111,8 @@ pub(crate) fn close_one(
         Err(why) => return refused(why.to_string()),
     };
     let outcome = match closed.outcome {
-        onevcs::CloseOutcome::Closed => WithdrawnClose::Closed,
-        onevcs::CloseOutcome::AlreadyClosed => WithdrawnClose::AlreadyClosed,
+        onevcs::CloseOutcome::Closed => crate::continuation::StoredClose::Closed,
+        onevcs::CloseOutcome::AlreadyClosed => crate::continuation::StoredClose::AlreadyClosed,
         // llmlint: ignore[changed_behavior_has_e2e] `CloseOutcome` is the sibling's non-exhaustive enum, and 0.70.0 answers only the two arms above; a newer word is refused rather than recorded as one of them.
         other => return refused(format!("onevcs answered the close as {other:?}")),
     };
@@ -111,18 +126,20 @@ pub(crate) fn close_one(
         node: withdrawing.node.clone(),
         change_url: Some(closed.change.to_string()),
         landing_commit: None,
-        closed: outcome,
+        closed: match outcome {
+            crate::continuation::StoredClose::Closed => WithdrawnClose::Closed,
+            crate::continuation::StoredClose::AlreadyClosed => WithdrawnClose::AlreadyClosed,
+        },
         branch: Some(branch),
     };
-    let record = json!({
-        "run": run,
-        "change_url": entry.change_url,
-        "closed": outcome,
-        "branch": branch,
-    });
-    Closing::Settled {
+    Closing::Closed {
         entry,
-        record: Some(record),
+        record: WithdrawalRecord {
+            run: run.to_owned(),
+            change_url: closed.change,
+            closed: outcome,
+            branch,
+        },
     }
 }
 
@@ -166,6 +183,7 @@ pub(crate) fn refused_surface(node: &str, change_url: &str, why: &str) -> crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn withdrawing(landed: bool) -> Withdrawing {
         let change_url =
@@ -187,12 +205,11 @@ mod tests {
         let closing = close_one("plans:p", "run-1", &withdrawing(true), &|_| {
             panic!("a landed change is never closed")
         });
-        let Closing::Settled { entry, record } = closing else {
-            panic!("a landed withdrawal settles");
+        let Closing::Landed(entry) = closing else {
+            panic!("a landed withdrawal is left alone");
         };
         assert_eq!(entry.closed, WithdrawnClose::Landed);
         assert_eq!(entry.branch, None);
-        assert_eq!(record, None);
         assert_eq!(
             serde_json::to_value(&entry).expect("an entry"),
             json!({"node": "spike", "change_url": "https://github.com/owner/service/pull/3", "closed": "landed"})

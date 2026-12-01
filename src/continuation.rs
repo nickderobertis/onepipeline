@@ -976,7 +976,7 @@ pub(crate) struct StoredWithdrawal {
 }
 
 /// What a recorded close found to do: a landed change is never closed, so never recorded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum StoredClose {
     /// It was open, and the launch closed it.

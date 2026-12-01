@@ -1628,6 +1628,7 @@ pub(crate) struct WithdrawnTask {
     // llmlint: ignore[invalid_states_unrepresentable] a node id is the plain `String` every map of `Read` keys by, read here through the same `node_id` the plan's own tasks are.
     pub(crate) node: Option<String>,
     /// Its first repository, the one its node's `repo` would be.
+    // llmlint: ignore[invalid_states_unrepresentable] a repository is the plain `String` the plan's own `Node::repo` is — an identity, alias or path `onevcs` resolves — read here through the same mapping and handed to `onevcs::CloseRequest::repo`, a `String` too.
     pub(crate) repo: Option<String>,
     /// Its metadata, verbatim.
     pub(crate) metadata: Map<String, Value>,

@@ -2169,6 +2169,7 @@ pub(crate) struct TitleUnverified {
 /// conversation, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct ConversationFresh {
+    // llmlint: ignore[invalid_states_unrepresentable] a node id is the `String` every payload of this registry names a node by — `TitleUnverified::node` beside it among them — and the published document declares it so.
     /// The node.
     pub(crate) node: String,
     /// Why the earlier conversation is not continued.

@@ -2305,19 +2305,27 @@ fn start(args: &StartArgs) -> Result<i32> {
             match crate::withdrawals::close_one(project.as_str(), &named, withdrawing, &|request| {
                 onevcs::close_change(&onevcs::Providers::real(), request)
             }) {
-                crate::withdrawals::Closing::Settled {
+                crate::withdrawals::Closing::Landed(entry) => {
+                    eprintln!("{}", crate::withdrawals::said(&run, &entry));
+                    record.withdrawn.push(entry);
+                }
+                crate::withdrawals::Closing::Closed {
                     entry,
                     record: kept,
                 } => {
                     eprintln!("{}", crate::withdrawals::said(&run, &entry));
-                    if let Some(kept) = kept {
-                        let written = store.set_task_metadata_within(
-                            &withdrawing.task,
-                            crate::taskgraph::WITHDRAWAL_KEY,
-                            &kept,
-                            crate::timescale::scaled(crate::withdrawals::RECORD_DEADLINE),
-                            &scope,
-                        );
+                    {
+                        let written = serde_json::to_value(&kept)
+                            .map_err(|why| Error::Invalid(why.to_string()))
+                            .and_then(|kept| {
+                                store.set_task_metadata_within(
+                                    &withdrawing.task,
+                                    crate::taskgraph::WITHDRAWAL_KEY,
+                                    &kept,
+                                    crate::timescale::scaled(crate::withdrawals::RECORD_DEADLINE),
+                                    &scope,
+                                )
+                            });
                         // llmlint: ignore[changed_behavior_has_e2e] the store refusing one metadata write it took a moment before needs the board to fail between two calls; the close stands either way, and the next launch's close of an already closed change request records it then.
                         if let Err(why) = written {
                             eprintln!(
@@ -2343,7 +2351,7 @@ fn start(args: &StartArgs) -> Result<i32> {
                     engine::raise(
                         &paths,
                         &mut open,
-                        crate::withdrawals::refused_surface(&node, &change_url, &why),
+                        crate::withdrawals::refused_surface(&node, change_url.as_str(), &why),
                     )?;
                 }
             }
