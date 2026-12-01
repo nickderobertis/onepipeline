@@ -201,6 +201,16 @@ fn fresh_events(world: &World, run: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The settlement `node` reached in `run`: its last `node-settled`'s payload.
+fn settled(world: &World, run: &str, node: &str) -> Value {
+    world
+        .events_of(run, "node-settled")
+        .into_iter()
+        .rfind(|event| event["labels"]["node"] == node)
+        .map(|event| event["payload"].clone())
+        .unwrap_or_else(|| panic!("{node} never settled in {run}"))
+}
+
 /// What the first run left of node `a`: its worktree, and the session its agent side's
 /// conversation was threaded under.
 struct Earlier {
@@ -551,6 +561,119 @@ fn a_retried_redone_dispatch_continues_the_same_conversation_in_the_same_directo
             .all(|envelope| envelope["status"] == "continued"),
         "{envelopes:#?}"
     );
+}
+
+/// The redone dispatch's worker fails its turn, so the node settles `failed` and is retried by a
+/// `retry` naming a replacement: the replacement reopens the directory the failed attempt worked
+/// in, and its first turn continues the same worker conversation — threaded under the same
+/// session, continued from the same earlier graph run, and so holding the failed attempt's turn
+/// too — compacted again before that turn, its context above the launch's threshold.
+#[test]
+fn a_redone_draft_retried_after_its_worker_failed_continues_the_same_conversation() {
+    let name = "conv-worker-retried";
+    let (world, project, earlier, calls, prompts) = settled_then_edited(name);
+    world.script("oneharness.context-tokens", "5000");
+    // The redone dispatch's worker turn ends without reaching its bar, once.
+    world.script("harness.rejects-once", "");
+    let config = compacting_above(&world, "1000");
+    let run = format!("{name}-2");
+    launch(&world, &run, &project, &["--launch-config", &config]);
+    let failed = settled(&world, &run, "a");
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["outcome"], "task-failed", "{failed}");
+    let attempted = session_opened(&world, &run, "a");
+    assert_eq!(
+        attempted["worktree"],
+        json!(earlier.worktree),
+        "{attempted}"
+    );
+    assert_eq!(
+        attempted["worktree_reuse"]["outcome"], "reused",
+        "{attempted}"
+    );
+
+    world
+        .run_with_stdin(
+            &["reply", &run],
+            &json!({"version": 2, "commands": [
+                {"op": "retry", "id": "a", "node": lifecycle("a-r2", &[])}
+            ]})
+            .to_string(),
+        )
+        .exited(0);
+    world
+        .run_on(
+            world.agentgraph_cmd(&["adopt", &run]),
+            "adopt the retried run",
+        )
+        .exited(0)
+        .out_has("\"settlement\":\"complete\"");
+
+    let retried = session_opened(&world, &run, "a-r2");
+    assert_eq!(retried["worktree"], json!(earlier.worktree), "{retried}");
+    assert_eq!(retried["worktree_reuse"]["outcome"], "reused", "{retried}");
+    assert_eq!(retried["branch"], attempted["branch"], "{retried}");
+
+    let since = calls_from(&world, calls);
+    let turns: Vec<&Call> = since.iter().filter(|call| call.agent_turn()).collect();
+    assert_eq!(
+        turns.len(),
+        2,
+        "the failed attempt and its retry: {turns:#?}"
+    );
+    for turn in &turns {
+        assert_eq!(
+            turn.flag("--session"),
+            Some(earlier.session.as_str()),
+            "{turn:?}"
+        );
+        assert_eq!(
+            turn.flag("--cwd"),
+            Some(earlier.worktree.as_str()),
+            "{turn:?}"
+        );
+    }
+    // Compacted before each attempt's first turn: once before the failed one, and again before
+    // the retry's, whose conversation now also holds the failed attempt's turn.
+    let retry_turn = since
+        .iter()
+        .rposition(Call::agent_turn)
+        .expect("the retry ran a turn");
+    let failed_turn = since
+        .iter()
+        .position(Call::agent_turn)
+        .expect("the failed attempt ran a turn");
+    let compacted_between = since[failed_turn..retry_turn]
+        .iter()
+        .filter(|call| call.verb() == "compact")
+        .count();
+    assert_eq!(compacted_between, 1, "{since:#?}");
+    assert_eq!(
+        since[..failed_turn]
+            .iter()
+            .filter(|call| call.verb() == "compact")
+            .count(),
+        1,
+        "{since:#?}"
+    );
+    let envelopes = continued_envelopes(&world, &run);
+    assert_eq!(envelopes.len(), 2, "{envelopes:#?}");
+    assert!(
+        envelopes
+            .iter()
+            .all(|envelope| envelope["status"] == "compacted"
+                && envelope["from_run"] == envelopes[0]["from_run"]),
+        "the retry did not continue the same earlier graph run: {envelopes:#?}"
+    );
+    assert!(fresh_events(&world, &run).is_empty());
+    // The worker's turns, the supervisor's own prompts aside.
+    let prompts: Vec<String> = agent_prompts_from(&world, prompts)
+        .into_iter()
+        .filter(|prompt| prompt.starts_with("## What"))
+        .collect();
+    assert_eq!(prompts.len(), 2, "{prompts:#?}");
+    carries_the_task_change(&prompts[1]);
+    assert_eq!(settled(&world, &run, "a-r2")["status"], "done");
 }
 
 /// The first run's directory made unusable before the relaunch, so `onevcs` declines it: the

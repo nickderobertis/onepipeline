@@ -14355,6 +14355,13 @@ closed draft's branch is deleted.
   records, beside each dispatch, the `run_id` the graph's own envelopes carry for the node's
   worker, so no new record is written for it; a journal whose event filter kept the graph's
   envelopes out names none, and the redone draft starts fresh, saying so.
+- **A retry is a `retry` replacement, and it takes the rework its lineage began at.** A redone
+  draft's worker that fails settles the node `failed`, as any worker failure does; what retries
+  it is a `retry` naming a replacement. That replacement — pinned to the branch the failed
+  attempt preserved — is carried on exactly as the node it replaced: the same `## Task change`
+  on its task, the same change request adopted, the same earlier session named as `worktree_of`
+  and the same earlier graph run continued, compacted again above the threshold. Only a draft
+  reworked in place is so inherited; a follow-on's replacement is new work as before.
 - **The follow-on's and the restored task's branches are named apart.** Each proposes its
   branch template's name with `-follow-on` or `-restored` after it, so the fresh branch is never
   the landed or deleted one by name — which a closed change request on the host still names.
