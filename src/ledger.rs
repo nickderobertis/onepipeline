@@ -1250,7 +1250,8 @@ pub struct WithdrawnNode {
     /// none recorded, which names its landing commit instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_url: Option<String>,
-    /// The commit a landed change reached its base at, where no change request is recorded.
+    /// The commit a landed change reached its base at, where its record names one: beside the
+    /// change request where both are recorded, and in its place where none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing_commit: Option<String>,
     /// What the launch found to do with it.

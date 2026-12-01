@@ -888,8 +888,7 @@ pub(crate) struct Withdrawing {
     pub(crate) repo: Option<String>,
     /// The change request its settlement records: always present on one to close.
     pub(crate) change_url: Option<String>,
-    /// The commit its change reached its base at, where it landed with no change request
-    /// recorded.
+    /// The commit its change reached its base at, where it landed and the record names one.
     pub(crate) landing_commit: Option<String>,
     /// The task's whole qualified id, which the record of the close is written onto.
     pub(crate) task: String,
@@ -926,9 +925,10 @@ pub(crate) fn withdrawing_of(read: &Read) -> Result<Vec<Withdrawing>> {
             .and_then(Value::as_str)
             .and_then(crate::vcs::usable);
         let landed = settlement.landed();
-        // A change that landed through its change request settles naming none, and is said
-        // by the commit it landed at instead; one with neither recorded has nothing to say.
-        let landing_commit = (landed && change_url.is_none())
+        // A landed change is said by every landing reference its record holds — the change
+        // request and the commit it landed at — and one landed through its change request
+        // settles naming no URL; one with neither recorded has nothing to say (ruling a13).
+        let landing_commit = landed
             .then(|| {
                 task.metadata
                     .get(crate::taskgraph::LANDING_COMMIT_KEY)
