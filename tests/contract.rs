@@ -1037,7 +1037,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("168.")["bundle_versions"]["events"],
+        divergence_block("170.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -2393,7 +2393,9 @@ fn the_review_stop_setting_is_what_the_divergence_record_names() {
     let loaded = LaunchConfig::load(&path);
     std::fs::remove_dir_all(&dir).expect("the scratch directory is removed");
     let config = loaded.expect("entry 168's example loads");
-    assert_eq!(config.schema_version, LAUNCH_CONFIG_SCHEMA_VERSION);
+    // The version that added the block, which every later version still reads.
+    assert_eq!(config.schema_version, 16);
+    assert!(LAUNCH_CONFIG_SCHEMA_VERSION >= 16);
     assert_eq!(
         config.writeback.author_draft_for("<source>"),
         AuthorDraft::InProgress
@@ -2402,6 +2404,53 @@ fn the_review_stop_setting_is_what_the_divergence_record_names() {
         config.writeback.author_draft_for("another-source"),
         AuthorDraft::InReview
     );
+}
+
+/// The launch config entry 170 writes is one this build loads at its current schema version,
+/// carrying the threshold a redone draft's continued conversation is compacted above — loaded
+/// through `LaunchConfig::load`, the boundary an operator's file is read at — and a threshold
+/// that is not a positive whole number is refused naming the key.
+#[test]
+fn the_compaction_threshold_is_what_the_divergence_record_names() {
+    let record = std::fs::read_to_string(repo_root().join("docs/contract-divergences.md"))
+        .expect("the divergence record reads");
+    let entry = record
+        .split("\n## ")
+        .find(|entry| entry.starts_with("170."))
+        .expect("the divergence record carries entry 170");
+    let example = entry
+        .split("```yaml")
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap_or_default())
+        .find(|block| block.contains("resume_compact_above_tokens"))
+        .expect("entry 170 carries the launch config example this test loads");
+    let dir = std::env::temp_dir().join(format!(
+        "onepipeline-contract-compaction-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let path = dir.join("launch.yaml");
+    std::fs::write(&path, example).expect("the example is written");
+    let loaded = LaunchConfig::load(&path);
+    std::fs::write(
+        &path,
+        format!("schema_version: {LAUNCH_CONFIG_SCHEMA_VERSION}\nresume_compact_above_tokens: 0\n"),
+    )
+    .expect("the refused example is written");
+    let refused = LaunchConfig::load(&path);
+    std::fs::remove_dir_all(&dir).expect("the scratch directory is removed");
+    let config = loaded.expect("entry 170's example loads");
+    assert_eq!(config.schema_version, LAUNCH_CONFIG_SCHEMA_VERSION);
+    assert_eq!(
+        config
+            .resume_compact_above_tokens
+            .map(std::num::NonZeroU64::get),
+        Some(120_000)
+    );
+    let refused = refused
+        .expect_err("a zero threshold is refused")
+        .to_string();
+    assert!(refused.contains("resume_compact_above_tokens"), "{refused}");
 }
 
 /// The stacked settlement entry 115 proposes is what this build registers for
@@ -7054,7 +7103,7 @@ fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
     // undocumented wire; a kind the contract lists and the enum does not carry is
     // a promise nothing keeps. `PIPELINE_KINDS` is what `Journal::emit` accepts,
     // so this is the emitted set and not a second copy of it.
-    assert_eq!(PIPELINE_KINDS.len(), 73, "the closed set changed size");
+    assert_eq!(PIPELINE_KINDS.len(), 74, "the closed set changed size");
     // The paragraph's closed list is the enum's, kind for kind and in its order — entry
     // 159 brought it up to date, and this keeps it there.
     let paragraph = CONTRACT

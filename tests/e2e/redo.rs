@@ -1792,6 +1792,74 @@ fn an_edited_review_draft_is_reworked_in_place_on_its_branch_and_change_request(
     assert_ne!(a["head"], before["head"], "the redo committed nothing: {a}");
 }
 
+/// A launch config setting `resume_compact_above_tokens`, so a journey proves a dispatch that
+/// is no redone draft continues nothing even with continuation configured.
+pub(crate) fn compact_config(world: &World) -> String {
+    let path = world.root.join("resume-compact.yaml");
+    std::fs::write(
+        &path,
+        "schema_version: 17\nresume_compact_above_tokens: 1000\n",
+    )
+    .expect("the launch config is written");
+    path.to_string_lossy().into_owned()
+}
+
+/// The argv of each graph run launched for `node` of run `run`, in order.
+pub(crate) fn graph_launches(world: &World, run: &str, node: &str) -> Vec<Vec<String>> {
+    // Each label is spelled `<namespace>.<key>=<value>` on the double's argv.
+    let (run, node) = (format!(".run_id={run}"), format!(".node={node}"));
+    world
+        .invocations()
+        .into_iter()
+        .filter(|call| call["tool"] == "oneagentgraph")
+        .map(|call| {
+            call["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|args| {
+            args.iter().any(|arg| arg.ends_with(&run))
+                && args.iter().any(|arg| arg.ends_with(&node))
+        })
+        .collect()
+}
+
+/// Assert `node` of run `run` named no earlier session's directory and continued no
+/// conversation: what every dispatch but a redone draft's does.
+pub(crate) fn continued_nothing(world: &World, run: &str, node: &str) {
+    for event in world.journal(run) {
+        if event["source"] == "vcs"
+            && event["kind"] == "session-opened"
+            && event["labels"]["node"] == node
+        {
+            assert!(
+                event["payload"].get("worktree_reuse").is_none(),
+                "{node} named an earlier directory: {event}"
+            );
+        }
+    }
+    let launches = graph_launches(world, run, node);
+    let ran = world
+        .events_of(run, "node-dispatched")
+        .iter()
+        .any(|event| event["labels"]["node"] == node);
+    assert_eq!(
+        ran,
+        !launches.is_empty(),
+        "{node}'s graph launches are not the dispatches the run recorded: {launches:#?}"
+    );
+    assert!(
+        launches
+            .iter()
+            .all(|args| !args.iter().any(|arg| arg == "--continues")),
+        "{node} continued a conversation: {launches:#?}"
+    );
+}
+
 /// Whether `run` journalled any publication of `node`'s branch.
 fn published(world: &World, run: &str, node: &str) -> bool {
     world
@@ -1831,8 +1899,22 @@ fn an_unchanged_draft_stacked_on_an_edited_one_is_restacked_rather_than_redone()
         "Users need it today.",
     );
     let again = format!("{name}-2");
-    let launched = launch(&world, &again, &project, &[]);
+    let config = compact_config(&world);
+    let launched = launch(&world, &again, &project, &["--launch-config", &config]);
     launched.exited(0);
+    // The reworked draft's graph run was asked to continue its earlier conversation, compacted
+    // above the configured size; the restack started no graph run, so continued nothing.
+    let a_launches = graph_launches(&world, &again, "a");
+    assert!(
+        a_launches.iter().any(|args| {
+            args.iter().any(|arg| arg == "--continues")
+                && args
+                    .windows(2)
+                    .any(|pair| pair[0] == "--compact-above-tokens" && pair[1] == "1000")
+        }),
+        "a's graph run was not asked to continue: {a_launches:#?}"
+    );
+    continued_nothing(&world, &again, "b");
     launched.err_has(&format!(
         "onepipeline: launch '{again}' restacks node 'b' onto redone node 'a'"
     ));
@@ -2009,8 +2091,10 @@ fn an_edited_node_whose_change_landed_is_carried_on_as_a_follow_on_change() {
         "Users need it today.",
     );
     let again = format!("{name}-2");
-    let launched = launch(&world, &again, &project, &[]);
+    let config = compact_config(&world);
+    let launched = launch(&world, &again, &project, &["--launch-config", &config]);
     launched.exited(0);
+    continued_nothing(&world, &again, "a");
     launched.err_has(&format!(
         "onepipeline: launch '{again}' redoes node 'a' as a follow-on change, because its task \
          changed after its change landed"
@@ -2090,7 +2174,9 @@ fn an_edited_preserve_node_keeps_its_redo_beside_an_unchanged_draft() {
         "Users need it today.",
     );
     let again = format!("{name}-2");
-    launch(&world, &again, &project, &[]).exited(0);
+    let config = compact_config(&world);
+    launch(&world, &again, &project, &["--launch-config", &config]).exited(0);
+    continued_nothing(&world, &again, "p");
     assert_eq!(dispatched(&world, &again), vec!["p".to_owned()]);
     assert!(settled(&world, &again, "d").get("continued").is_some());
     assert!(

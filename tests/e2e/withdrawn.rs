@@ -351,7 +351,14 @@ fn drafted_plan(world: &World, name: &str, nodes: Vec<Value>) -> String {
 
 /// Launch `project` attached and wait for run `run` to settle, answering what it said.
 fn relaunch(world: &World, run: &str, project: &str) -> crate::harness::Run {
-    let launched = world.run_from(&world.project, &["start", project, "--attach"]);
+    relaunch_with(world, run, project, &[])
+}
+
+/// [`relaunch`] with `extra` arguments.
+fn relaunch_with(world: &World, run: &str, project: &str, extra: &[&str]) -> crate::harness::Run {
+    let mut args = vec!["start", project, "--attach"];
+    args.extend_from_slice(extra);
+    let launched = world.run_from(&world.project, &args);
     assert!(
         world.run_file(run, "result.json").is_file(),
         "the run did not settle:\n{}\n{}",
@@ -760,7 +767,8 @@ fn a_withdrawn_task_put_back_runs_as_new_work_on_a_new_draft() {
 
     put_back(&world, &project, "a");
     let restoring = format!("{name}-3");
-    let launched = relaunch(&world, &restoring, &project);
+    let config = crate::redo::compact_config(&world);
+    let launched = relaunch_with(&world, &restoring, &project, &["--launch-config", &config]);
     launched.exited(0);
     launched.err_has(&format!(
         "onepipeline: launch '{restoring}' runs restored node 'a' as new work; its withdrawn \
@@ -802,6 +810,8 @@ fn a_withdrawn_task_put_back_runs_as_new_work_on_a_new_draft() {
         "a restored task carried a task change: {}",
         tasks[0]
     );
+    // No earlier directory, and no earlier conversation: its worker starts a new one.
+    crate::redo::continued_nothing(&world, &restoring, "a");
     let metadata = task_metadata(&world, &project, "a");
     assert!(
         metadata.get("onepipeline.withdrawal").is_none(),
@@ -838,7 +848,10 @@ fn nodes_added_after_the_run_ended_run_as_new_work_stacked_where_they_belong() {
     world.add_task(name, "001-x", &lifecycle("x", &["a"]), &[("a", "000-a")]);
     world.add_task(name, "002-y", &lifecycle("y", &[]), &[]);
     let again = format!("{name}-2");
-    relaunch(&world, &again, &project).exited(0);
+    let config = crate::redo::compact_config(&world);
+    relaunch_with(&world, &again, &project, &["--launch-config", &config]).exited(0);
+    crate::redo::continued_nothing(&world, &again, "x");
+    crate::redo::continued_nothing(&world, &again, "y");
     let mut ran = dispatched(&world, &again);
     ran.sort();
     assert_eq!(ran, ["x", "y"]);

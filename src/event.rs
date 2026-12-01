@@ -476,6 +476,11 @@ pub enum PipelineKind {
     /// where it exited with one, and how long it ran. Journalled before any settlement or
     /// dispatch the verdict leads to.
     GuardEvaluated,
+    /// A draft its launch reworked in place starts its worker in a new conversation rather
+    /// than continuing the one its earlier dispatch held: the `node`, and the `reason` — the
+    /// settling run not on this host, its journal naming no dispatch to continue, or `onevcs`
+    /// declining the earlier directory in its own words.
+    ConversationFresh,
 }
 
 impl PipelineKind {
@@ -555,6 +560,7 @@ impl PipelineKind {
             Self::CommandExited => "command-exited",
             Self::GuardStarted => "guard-started",
             Self::GuardEvaluated => "guard-evaluated",
+            Self::ConversationFresh => "conversation-fresh",
         }
     }
 
@@ -668,6 +674,7 @@ pub const PIPELINE_KINDS: &[PipelineKind] = &[
     PipelineKind::CommandExited,
     PipelineKind::GuardStarted,
     PipelineKind::GuardEvaluated,
+    PipelineKind::ConversationFresh,
 ];
 
 /// The id of a stored artifact.

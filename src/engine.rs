@@ -571,6 +571,8 @@ pub(crate) enum Message {
     WorkspaceExhausted(Box<WorkspaceRefusal>),
     /// A configured drafting dispatch produced no change request body.
     BodyNotDrafted(Box<UndraftedBody>),
+    /// A draft reworked in place starts its worker in a new conversation, and why.
+    ConversationFresh(Box<crate::payload::ConversationFresh>),
     /// One acceptance criterion was compared against the branch its node is
     /// settling on.
     CriterionChecked(Box<CriterionChecked>),
@@ -2839,6 +2841,11 @@ fn converge(
                 // Emitted rather than relayed: it is this crate's own kind, so it
                 // belongs in this crate's own stream, numbered by the writer that
                 // owns it.
+                Message::ConversationFresh(fresh) => journal.emit(
+                    journal::PipelineKind::ConversationFresh,
+                    journal::labels(&paths.run, Some(&fresh.node)),
+                    payload_of(&*fresh)?,
+                )?,
                 Message::BodyNotDrafted(undrafted) => journal.emit(
                     journal::PipelineKind::BodyNotDrafted,
                     journal::labels(&paths.run, Some(&undrafted.node)),
@@ -9469,7 +9476,14 @@ fn start_ready(
         let opens = resume
             .as_deref()
             .map_or(&node, |continuation| &continuation.node);
-        if let Some(request) = crate::vcs::request_for(opens) {
+        if let Some(mut request) = crate::vcs::request_for(opens) {
+            // A draft its launch reworks in place reopens the earlier dispatch's directory, so
+            // the capacity read is asked about that directory: where another session holds its
+            // slot, the node is held under `workspace` until the slot frees.
+            request.worktree_of = launch
+                .carried(&node.id)
+                .and_then(|carried| carried.resumes.as_ref())
+                .map(|resumes| onevcs::SessionToken(resumes.session.clone()));
             // A `retry`'s replacement that opens a session waits for the
             // dispatch it superseded to settle. The retry raised that dispatch's
             // cancellation, but a raised token is a request: until the old

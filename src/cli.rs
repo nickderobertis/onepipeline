@@ -1665,6 +1665,14 @@ pub struct DriveArgs {
     /// retained launch is told anything.
     #[arg(long)]
     pub await_ending: bool,
+    /// An earlier graph run whose two-party members' conversations this graph continues,
+    /// spelled as `oneagentgraph run` spells it: what a redone draft's dispatch passes.
+    #[arg(long, value_name = "RUN")]
+    pub continues: Option<String>,
+    /// With `--continues`: the context size above which an earlier conversation is compacted
+    /// before the member's first turn, spelled as `oneagentgraph run` spells it.
+    #[arg(long, value_name = "N", requires = "continues")]
+    pub compact_above_tokens: Option<u64>,
 }
 
 /// `onepipeline channel queue`: one run's channel, or one flow's.

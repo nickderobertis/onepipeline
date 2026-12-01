@@ -770,9 +770,29 @@ fn attempt_once(
     let mut task_change: Option<String> =
         carried.map(|carried| carried.task_change.trim_end().to_owned());
     let mut opening_merge: Option<crate::plan::MergeInProgress> = None;
+    // Held for the attempt: its worker dispatches continue the earlier conversation until it
+    // ends, whichever way it ends.
+    let mut _continuing: Option<Continuing> = None;
     if let Some(carried) = carried.filter(|carried| carried.in_place() && worktree.is_none()) {
         match open_in_place(node, run, carried, tx) {
             Ok(opened) => {
+                match continues_from(carried, &opened.session, launch.compact_above_tokens) {
+                    Ok(continues) => {
+                        crate::executor::continue_conversation(run, &node.id, Some(continues));
+                        _continuing = Some(Continuing {
+                            run: run.to_owned(),
+                            node: node.id.clone(),
+                        });
+                    }
+                    Err(reason) => {
+                        let _ = tx.send(Message::ConversationFresh(Box::new(
+                            crate::payload::ConversationFresh {
+                                node: node.id.clone(),
+                                reason,
+                            },
+                        )));
+                    }
+                }
                 worktree = Some(opened.session.worktree.clone());
                 base = Some(opened.session.base.clone());
                 placed.base = base.clone();
@@ -1197,6 +1217,60 @@ pub(crate) enum Course<'a> {
     /// A restack: its branch brought onto its stack parents' new heads by a
     /// merge, an agent dispatched only to conclude a conflict.
     Restack,
+}
+
+/// A draft reworked in place's worker dispatches continuing its earlier conversation, for as
+/// long as this is held.
+struct Continuing {
+    run: String,
+    node: String,
+}
+
+impl Drop for Continuing {
+    fn drop(&mut self) {
+        crate::executor::continue_conversation(&self.run, &self.node, None);
+    }
+}
+
+/// The earlier conversation a draft reworked in place continues, or why its worker starts a new
+/// one: its launch found no earlier dispatch to continue, or `onevcs` did not reopen that
+/// dispatch's directory — a conversation is continued only from the directory it was filed
+/// under.
+fn continues_from(
+    carried: &crate::ledger::Carried,
+    session: &onevcs::Session,
+    compact_above_tokens: Option<std::num::NonZeroU64>,
+) -> std::result::Result<oneagentgraph::run::Continues, String> {
+    let Some(resumes) = &carried.resumes else {
+        return Err(carried.fresh.clone().unwrap_or_else(|| {
+            "the launch found no earlier dispatch of the node to continue".to_owned()
+        }));
+    };
+    match &session.worktree_reuse {
+        Some(onevcs::WorktreeReuse::Reused { .. }) => {}
+        Some(onevcs::WorktreeReuse::Declined { reason, .. }) => {
+            return Err(format!(
+                "onevcs declined to reopen the earlier dispatch's directory: {reason}"
+            ));
+        }
+        // llmlint: ignore[changed_behavior_has_e2e] `onevcs` 0.70.0 answers every open naming `worktree_of` with one of the two arms above; an answer naming neither is a sibling that did not take the field, said rather than guessed at.
+        None => {
+            return Err(
+                "onevcs did not say whether it reopened the earlier dispatch's directory"
+                    .to_owned(),
+            );
+        }
+    }
+    let run = oneagentgraph::run::RunId::parse(&resumes.graph_run).map_err(|why| {
+        format!(
+            "the earlier dispatch's graph run {:?} is not one this run can continue: {why}",
+            resumes.graph_run
+        )
+    })?;
+    Ok(oneagentgraph::run::Continues {
+        run,
+        compact_above_tokens: compact_above_tokens.map(std::num::NonZeroU64::get),
+    })
 }
 
 /// The session a draft reworked in place opened before its first step, and the branch's net

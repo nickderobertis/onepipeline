@@ -1,5 +1,5 @@
 {
-  "version": "2.9.0",
+  "version": "2.10.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -6541,6 +6541,29 @@
             "description": "The word a `guard-evaluated` record's `verdict` carries."
           }
         }
+      }
+    },
+    {
+      "id": "agent.pipeline.conversation-fresh@2",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "node": {
+            "type": "string",
+            "description": "The node."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the earlier conversation is not continued."
+          }
+        },
+        "required": [
+          "node",
+          "reason"
+        ],
+        "description": "`conversation-fresh`: a draft its launch reworked in place starts its worker in a new\nconversation, and why.",
+        "title": "ConversationFresh",
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
       }
     }
   ]

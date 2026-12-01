@@ -2165,6 +2165,16 @@ pub(crate) struct TitleUnverified {
     pub(crate) reason: String,
 }
 
+/// `conversation-fresh`: a draft its launch reworked in place starts its worker in a new
+/// conversation, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct ConversationFresh {
+    /// The node.
+    pub(crate) node: String,
+    /// Why the earlier conversation is not continued.
+    pub(crate) reason: String,
+}
+
 /// One branch a restack brings a draft onto, and the head it brings it onto.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RestackOnto {
@@ -3011,6 +3021,7 @@ payload_messages! {
     CommandExited => "command-exited";
     GuardStarted => "guard-started";
     GuardEvaluated => "guard-evaluated";
+    ConversationFresh => "conversation-fresh";
 }
 
 /// Whether a retained numeric field is the zero a new record leaves it at.
