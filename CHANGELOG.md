@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.123.1](https://github.com/nickderobertis/onepipeline/compare/v0.123.0...v0.123.1) - 2026-12-01
+
+### Added
+
+- *(labels)* let a label value hold any run id the engine mints ([#1922](https://github.com/nickderobertis/onepipeline/pull/1922))
+
 ## [0.123.0](https://github.com/nickderobertis/onepipeline/compare/v0.122.0...v0.123.0) - 2026-11-30
 
 ### Added
