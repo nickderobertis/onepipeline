@@ -7,6 +7,14 @@
 //! `onevcs` linked in process, as the engine runs them; what stands in is below them, at
 //! `oneharness`: the repository's own double, which answers `session context` with the size it
 //! is given and answers `compact`.
+//!
+//! A conversation is continued only from the turn control its earlier run recorded, and
+//! oneharness's turn-control socket is a unix domain socket, which Windows does not provide: there
+//! the earlier run records the control unavailable, and a redone draft starts fresh saying so —
+//! the designed fallback. So each journey that needs a conversation continued is
+//! `#[cfg(unix)]`, and
+//! `a_redone_draft_on_a_platform_with_no_turn_control_starts_fresh_saying_so` holds that
+//! fallback on Windows.
 
 // llmlint: ignore-file[e2e_not_mocked] the crate under test is the compiled binary, and the
 // siblings it links run for real; only the paid harness turn is the repository's own double,
@@ -70,9 +78,15 @@ fn launch_with(
     launched
 }
 
-/// A launch config setting `resume_compact_above_tokens` to `tokens`.
+/// A launch config setting `resume_compact_above_tokens` to `tokens`, written under a name built
+/// from `tokens`' letters and digits alone, so a refused value such as `"many"` still names a
+/// file Windows accepts.
 fn compacting_above(world: &World, tokens: &str) -> String {
-    let path = world.root.join(format!("compact-{tokens}.yaml"));
+    let stem: String = tokens
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let path = world.root.join(format!("compact-{stem}.yaml"));
     std::fs::write(
         &path,
         format!("schema_version: 17\nresume_compact_above_tokens: {tokens}\n"),
@@ -121,6 +135,7 @@ impl Call {
         self.0.first().map(String::as_str) == Some("run") && self.0.iter().any(|a| a == "--events")
     }
 
+    #[cfg(unix)]
     fn verb(&self) -> String {
         match self.0.first().map(String::as_str) {
             Some("session") => format!("session {}", self.0.get(1).cloned().unwrap_or_default()),
@@ -202,6 +217,7 @@ fn fresh_events(world: &World, run: &str) -> Vec<Value> {
 }
 
 /// The settlement `node` reached in `run`: its last `node-settled`'s payload.
+#[cfg(unix)]
 fn settled(world: &World, run: &str, node: &str) -> Value {
     world
         .events_of(run, "node-settled")
@@ -265,6 +281,7 @@ fn settled_then_edited_with(
 }
 
 /// What one relaunch's continuation came to.
+#[cfg(unix)]
 struct Relaunched {
     calls: Vec<Call>,
     prompts: Vec<String>,
@@ -272,6 +289,7 @@ struct Relaunched {
 }
 
 /// Launch the edited project again as run `run`, with `extra` arguments.
+#[cfg(unix)]
 fn relaunched(
     world: &World,
     project: &str,
@@ -290,6 +308,7 @@ fn relaunched(
     }
 }
 
+#[cfg(unix)]
 impl Relaunched {
     /// Whether `verb` ran before the relaunch's first agent turn.
     fn ran_before_the_first_turn(&self, verb: &str) -> usize {
@@ -339,6 +358,10 @@ fn carries_the_task_change(prompt: &str) {
 /// once before the first turn, and that turn continues the first run's conversation carrying the
 /// `## Task change`; the relayed envelope reads `compacted`; and once the run settles, the
 /// reopened directory is reaped as any closed session's is.
+///
+/// Unix only, as every journey here that needs a conversation continued is: see the
+/// module note.
+#[cfg(unix)]
 #[test]
 fn a_redone_drafts_worker_continues_its_conversation_compacted_in_the_directory_it_worked_in() {
     let (world, project, earlier, calls, prompts) = settled_then_edited("conv-compacted");
@@ -375,6 +398,10 @@ fn a_redone_drafts_worker_continues_its_conversation_compacted_in_the_directory_
 
 /// Below the threshold, and again with the key unset, nothing is compacted and the
 /// conversation is continued as it was.
+///
+/// Unix only, as every journey here that needs a conversation continued is: see the
+/// module note.
+#[cfg(unix)]
 #[test]
 fn a_conversation_below_the_threshold_or_with_no_threshold_is_continued_uncompacted() {
     for (case, tokens, config) in [("below", "500", Some("1000")), ("unset", "5000", None)] {
@@ -400,6 +427,10 @@ fn a_conversation_below_the_threshold_or_with_no_threshold_is_continued_uncompac
 
 /// The double reads no context size and the key is set: nothing is compacted, and the
 /// conversation is continued with a reason saying the size could not be read.
+///
+/// Unix only, as every journey here that needs a conversation continued is: see the
+/// module note.
+#[cfg(unix)]
 #[test]
 fn a_conversation_whose_size_cannot_be_read_is_continued_uncompacted_saying_so() {
     let (world, project, earlier, calls, prompts) = settled_then_edited("conv-unsized");
@@ -431,6 +462,10 @@ fn a_conversation_whose_size_cannot_be_read_is_continued_uncompacted_saying_so()
 /// A compaction that fails, and a conversation the double answers unresumable: the worker starts
 /// a new conversation, the envelope reads `fresh` with the reason, and the first turn carries the
 /// `## Task change` and the branch's net diff.
+///
+/// Unix only, as every journey here that needs a conversation continued is: see the
+/// module note.
+#[cfg(unix)]
 #[test]
 fn a_conversation_that_cannot_be_continued_starts_fresh_with_the_task_change_and_net_diff() {
     for case in ["compact-failed", "not-resumable"] {
@@ -491,6 +526,10 @@ fn a_conversation_that_cannot_be_continued_starts_fresh_with_the_task_change_and
 /// dispatched again on its branch: each attempt works in the directory the first run's dispatch
 /// worked in, and each attempt's first turn continues the same worker conversation — the retry's
 /// holding the refused attempt's turns too.
+///
+/// Unix only, as every journey here that needs a conversation continued is: see the
+/// module note.
+#[cfg(unix)]
 #[test]
 fn a_retried_redone_dispatch_continues_the_same_conversation_in_the_same_directory() {
     let name = "conv-retried";
@@ -568,6 +607,10 @@ fn a_retried_redone_dispatch_continues_the_same_conversation_in_the_same_directo
 /// in, and its first turn continues the same worker conversation — threaded under the same
 /// session, continued from the same earlier graph run, and so holding the failed attempt's turn
 /// too — compacted again before that turn, its context above the launch's threshold.
+///
+/// Unix only, as every journey here that needs a conversation continued is: see the
+/// module note.
+#[cfg(unix)]
 #[test]
 fn a_redone_draft_retried_after_its_worker_failed_continues_the_same_conversation() {
     let name = "conv-worker-retried";
@@ -788,7 +831,52 @@ fn a_settling_run_not_on_this_host_reworks_in_place_with_a_fresh_conversation() 
     );
 }
 
+/// On a platform with no turn control the earlier run recorded its worker's control unavailable,
+/// so the redone draft reopens its directory but cannot continue its conversation: the relayed
+/// envelope reads `fresh` quoting the unavailable control, nothing is compacted, and the worker's
+/// first turn starts a new conversation carrying the `## Task change` and the net diff.
+#[cfg(windows)]
+#[test]
+fn a_redone_draft_on_a_platform_with_no_turn_control_starts_fresh_saying_so() {
+    let (world, project, earlier, calls, prompts) = settled_then_edited("conv-no-control");
+    world.script("oneharness.context-tokens", "5000");
+    let config = compacting_above(&world, "1000");
+    let run = "conv-no-control-2";
+    launch(&world, run, &project, &["--launch-config", &config]).exited(0);
+    let opened = session_opened(&world, run, "a");
+    assert_eq!(opened["worktree"], json!(earlier.worktree), "{opened}");
+    assert_eq!(opened["worktree_reuse"]["outcome"], "reused", "{opened}");
+    let envelopes = continued_envelopes(&world, run);
+    assert_eq!(envelopes.len(), 1, "{envelopes:#?}");
+    assert_eq!(envelopes[0]["status"], "fresh", "{envelopes:#?}");
+    assert!(
+        envelopes[0]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("turn control was unavailable")),
+        "{envelopes:#?}"
+    );
+    let since = calls_from(&world, calls);
+    assert!(
+        !since
+            .iter()
+            .any(|call| call.0.first().map(String::as_str) == Some("compact")),
+        "a conversation that was not continued was compacted: {since:#?}"
+    );
+    let first = since
+        .iter()
+        .find(|call| call.agent_turn())
+        .expect("an agent turn");
+    assert_ne!(first.flag("--session"), Some(earlier.session.as_str()));
+    let prompt = agent_prompts_from(&world, prompts)
+        .into_iter()
+        .next()
+        .expect("a prompt");
+    carries_the_task_change(&prompt);
+    assert!(prompt.contains("against its base `main`"), "{prompt}");
+}
+
 /// Each graph run `run` started for `node`, in the order its envelopes first name them.
+#[cfg(unix)]
 fn graph_runs_of(world: &World, run: &str, node: &str) -> Vec<String> {
     let mut runs: Vec<String> = Vec::new();
     for event in world.journal(run) {
@@ -806,6 +894,10 @@ fn graph_runs_of(world: &World, run: &str, node: &str) -> Vec<String> {
 /// Two independent drafts of one repository whose dispatches both worked in its one pool slot,
 /// both edited: the relaunch holds one under `workspace` while the other works in the slot, both
 /// then work in that slot, and each worker continues its own earlier conversation.
+///
+/// Unix only, as every journey here that needs a conversation continued is: see the
+/// module note.
+#[cfg(unix)]
 #[test]
 fn redone_drafts_that_worked_in_one_slot_take_it_in_turn_each_continuing_its_conversation() {
     let name = "conv-slot";
@@ -893,6 +985,10 @@ fn redone_drafts_that_worked_in_one_slot_take_it_in_turn_each_continuing_its_con
 /// and it is adopted after its launch config is gone: the adoption's dispatch reopens the earlier
 /// directory and continues the same earlier conversation, compacted above the threshold its
 /// launch recorded, reading no launch config.
+///
+/// Unix only, as every journey here that needs a conversation continued is: see the
+/// module note.
+#[cfg(unix)]
 #[test]
 fn an_adopted_rework_replays_the_compaction_its_launch_recorded() {
     let (world, project, _earlier, _calls, _prompts) = settled_then_edited("conv-adopted");
