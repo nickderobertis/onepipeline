@@ -8140,6 +8140,61 @@ fn a_child_run_labels_a_parent_whose_id_is_as_long_as_any_minted() {
     }
 }
 
+/// A run's `summary.json` is written at the lowest version that holds its labels — 11 while
+/// every value fits the 64-character rule, so a build reading 11 alone still reads it, and 12
+/// once one is longer, which such a build refuses by number and folds — and `runs` reads both
+/// as they stand rather than folding either again.
+#[test]
+fn a_run_summary_is_written_at_the_version_its_labels_need_and_read_at_either() {
+    let world = World::new("summary-versions");
+    let longest = "r".repeat(255);
+    let fits = "p".repeat(64);
+    for (run, parent, version) in [("fits", &fits, 11), ("outgrows", &longest, 12)] {
+        let project = world.plan(run, &plan_of(run, vec![human("approve", &[])]));
+        world
+            .run(&[
+                "start",
+                &project,
+                "--attach",
+                "--label",
+                &format!("parent={parent}"),
+            ])
+            .exited(0);
+        // The first listing brings each run's summary current with its journal.
+        world.run(&["runs", "--flat"]).exited(0);
+        let path = world.run_file(run, "summary.json");
+        let written = std::fs::read_to_string(&path).unwrap();
+        let summary: Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(summary["schema_version"], version, "{run}");
+        assert!(
+            written.contains(&format!("\"parent\": \"{parent}\"")),
+            "summary.json holds the value byte for byte: {written}"
+        );
+        // A document this build refused would be folded and written again; one it read is
+        // served as it stands, so its bytes and its modification time are both untouched.
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        let listed = world.run(&["runs", "--flat"]);
+        listed.exited(0);
+        assert!(listed.stdout.contains(run), "{}", listed.stdout);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written, "{run}");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            past,
+            "`runs` folded the version-{version} summary rather than reading it"
+        );
+        assert_eq!(
+            world.run(&["status", run, "--json"]).json()["labels"],
+            json!({"parent": parent})
+        );
+    }
+}
+
 /// A label value one character past the longest run id, or on two lines, is refused
 /// naming the bound, at launch and by the label verb alike, before anything is written.
 #[test]

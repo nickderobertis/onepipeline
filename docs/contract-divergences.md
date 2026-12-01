@@ -14341,16 +14341,24 @@ nests a child under its parent by that label, left it unnested.
   reading every overlay they could, and 2 only where a value is longer, which they refuse by
   its version. This build reads 2 and 1, refuses a version-1 overlay holding a longer value
   (`labels schema_version 1 holds label values of 1 to 64 characters; …`), and refuses any
-  other version naming the two it reads. `launch.json` has no version to move, and the
-  summary's (11) is not moved: an earlier engine cannot read a launch label past 64
-  characters whatever either says, so a bump there refuses it nothing it could have read,
-  while it would refuse every summary this build writes. The planner may prefer always
-  writing 2, or versioning `launch.json`; this entry proposes neither.
+  other version naming the two it reads.
+- **`summary.json` moves to summary schema version 12 on the same terms**, as the repair
+  dispatch of node `op-label-cap` directs: a summary holding a label value past 64
+  characters is written at 12, which a build reading 11 alone refuses by number and folds
+  rather than failing on one of its values, and every other summary is still written at 11
+  (`summary::summary_version_for`). 12 is 11's shape, so this build reads both; the public
+  `views::SUMMARY_SCHEMA_VERSION` stays 11, the version the contract names, and 12 is
+  crate-private. A served summary states the version its effective labels need, so an
+  overlay that lengthens a value serves 12 over a stored 11. `launch.json` has no version to
+  move; an earlier engine refuses a launch label past 64 characters by its value. The
+  planner may prefer always writing 2 and 12, or versioning `launch.json`; this entry
+  proposes neither.
 - `a_child_run_labels_a_parent_whose_id_is_as_long_as_any_minted`,
   `a_label_value_past_the_longest_run_id_or_on_two_lines_is_refused_naming_the_bound` and
   `a_labels_overlay_written_under_the_64_character_rule_reads_unchanged`,
   `a_labels_overlay_is_written_at_the_version_its_values_need_and_round_trips`,
-  `a_labels_overlay_at_schema_version_2_reads_unchanged` and
+  `a_labels_overlay_at_schema_version_2_reads_unchanged`,
+  `a_run_summary_is_written_at_the_version_its_labels_need_and_read_at_either` and
   `run_labels_refuse_invalid_inputs_by_name` in `tests/e2e/dispatch.rs` hold it through the
   binary, reading a `labels.json` the released 0.121.0 binary wrote
   (`tests/recorded/run-root/run-labels/overlay-0.121`) and one this build wrote at version 2

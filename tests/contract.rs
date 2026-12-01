@@ -12297,6 +12297,8 @@ fn the_label_overlay_is_the_contract_document() {
     let refused = LabelValue::try_from("é".repeat(256)).unwrap_err();
     assert!(CONTRACT.contains(&format!("`{refused}`")), "{refused}");
     assert!(CONTRACT.contains("`labels.json` is at `schema_version` **2**"));
+    assert!(CONTRACT.contains("summary schema version 11 while every label value"));
+    assert!(CONTRACT.contains("and at **12** where one is longer"));
     let mut v2 = example.clone();
     v2["schema_version"] = json!(2);
     v2["labels"] = json!({"parent": "r".repeat(255)});

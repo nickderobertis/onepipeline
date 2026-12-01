@@ -152,12 +152,18 @@ const V1_VALUE_CHARS: usize = 64;
 /// that release refuses the record by its version rather than by one of its values.
 const READS: [u32; 2] = [2, 1];
 
+/// Whether any of `values` is longer than every release through 0.123.0 reads, so a record
+/// holding it is written at the version that says so: `labels.json` at 2 and `summary.json` at
+/// [`SUMMARY_LONG_LABEL_SCHEMA_VERSION`](crate::summary::SUMMARY_LONG_LABEL_SCHEMA_VERSION).
+pub(crate) fn outgrows_v1<'a>(values: impl IntoIterator<Item = &'a str>) -> bool {
+    values
+        .into_iter()
+        .any(|value| value.chars().count() > V1_VALUE_CHARS)
+}
+
 /// The version an overlay carrying `labels` is written at.
 fn version_for(labels: &BTreeMap<LabelKey, LabelValue>) -> u32 {
-    if labels
-        .values()
-        .any(|value| value.0.chars().count() > V1_VALUE_CHARS)
-    {
+    if outgrows_v1(labels.values().map(LabelValue::as_str)) {
         2
     } else {
         1
