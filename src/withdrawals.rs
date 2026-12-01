@@ -69,7 +69,7 @@ pub(crate) fn close_one(
                 entry: WithdrawnNode {
                     node: withdrawing.node.clone(),
                     change_url: references.change_url().map(ToString::to_string),
-                    landing_commit: references.commit().map(str::to_owned),
+                    landing_commit: references.commit().map(|commit| commit.0.clone()),
                     closed: WithdrawnClose::Landed,
                     branch: None,
                 },

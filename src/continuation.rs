@@ -920,19 +920,19 @@ pub(crate) enum LandingReferences {
     Change(onevcs::Url),
     /// The commit it landed at alone: a change landed through its change request settles
     /// naming no URL.
-    Commit(String),
+    Commit(onevcs::Sha),
     /// Both.
     Both {
         /// The change request.
         change_url: onevcs::Url,
         /// The commit it landed at.
-        commit: String,
+        commit: onevcs::Sha,
     },
 }
 
 impl LandingReferences {
     /// The references `change_url` and `commit` make, or `None` where neither is recorded.
-    fn of(change_url: Option<onevcs::Url>, commit: Option<String>) -> Option<Self> {
+    fn of(change_url: Option<onevcs::Url>, commit: Option<onevcs::Sha>) -> Option<Self> {
         match (change_url, commit) {
             (Some(change_url), Some(commit)) => Some(Self::Both { change_url, commit }),
             (Some(change_url), None) => Some(Self::Change(change_url)),
@@ -950,7 +950,7 @@ impl LandingReferences {
     }
 
     /// The landing commit, where recorded.
-    pub(crate) fn commit(&self) -> Option<&str> {
+    pub(crate) fn commit(&self) -> Option<&onevcs::Sha> {
         match self {
             Self::Commit(commit) | Self::Both { commit, .. } => Some(commit),
             Self::Change(_) => None,
@@ -1055,7 +1055,8 @@ pub(crate) fn withdrawing_of(read: &Read) -> Result<Vec<Withdrawing>> {
                 .metadata
                 .get(crate::taskgraph::LANDING_COMMIT_KEY)
                 .and_then(Value::as_str)
-                .and_then(crate::vcs::usable);
+                .and_then(crate::vcs::usable)
+                .map(onevcs::Sha);
             match LandingReferences::of(change_url, commit) {
                 Some(references) => WithdrawnState::Landed(references),
                 None => continue,
