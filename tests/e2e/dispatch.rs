@@ -8040,8 +8040,19 @@ fn run_labels_refuse_invalid_inputs_by_name() {
         unicode
     );
     let overlay = world.run_json("invalid", "labels.json");
+    // A value past the 64-character rule is written at the version that holds it.
+    assert_eq!(overlay["schema_version"], 2);
     for (field, value, error) in [
-        ("schema_version", json!(2), "schema_version 2"),
+        (
+            "schema_version",
+            json!(3),
+            "unsupported labels schema_version 3: this build reads 2 and 1",
+        ),
+        (
+            "schema_version",
+            json!(1),
+            "labels schema_version 1 holds label values of 1 to 64 characters",
+        ),
         ("labels", json!({"Kind":"spikes"}), "Kind"),
         ("labels", json!({"kind":""}), "label value"),
         ("group", json!("unqualified"), "unqualified"),
@@ -8121,6 +8132,7 @@ fn a_child_run_labels_a_parent_whose_id_is_as_long_as_any_minted() {
             written.contains(&format!("\"parent\": \"{parent}\"")),
             "labels.json holds the value byte for byte: {written}"
         );
+        assert_eq!(world.run_json(child, "labels.json")["schema_version"], 2);
         assert_eq!(
             world.run(&["status", child, "--json"]).json()["labels"]["parent"],
             parent.as_str()
@@ -8159,6 +8171,75 @@ fn a_label_value_past_the_longest_run_id_or_on_two_lines_is_refused_naming_the_b
             .err_has(refusal);
     }
     assert!(!world.run_file("bounded", "labels.json").exists());
+}
+
+/// An overlay is written at the lowest version that holds it, and each round-trips through
+/// the binary: 1 while every value fits the 64-character rule, so a release reading only 1
+/// still reads it, and 2 once a value is longer.
+#[test]
+fn a_labels_overlay_is_written_at_the_version_its_values_need_and_round_trips() {
+    let world = World::new("overlay-versions");
+    let project = world.plan(
+        "versioned",
+        &plan_of("versioned", vec![human("approve", &[])]),
+    );
+    world.run(&["start", &project, "--attach"]).exited(0);
+    let at_v1_bound = "p".repeat(64);
+    let past_it = "é".repeat(65);
+    for (value, version) in [(&at_v1_bound, 1), (&past_it, 2), (&at_v1_bound, 1)] {
+        world
+            .run(&["label", "versioned", "--label", &format!("parent={value}")])
+            .exited(0);
+        let overlay = world.run_json("versioned", "labels.json");
+        assert_eq!(overlay["schema_version"], version, "{value}");
+        assert_eq!(overlay["labels"], json!({"parent": value}));
+        let before = std::fs::read(world.run_file("versioned", "labels.json")).unwrap();
+        assert_eq!(
+            world.run(&["status", "versioned", "--json"]).json()["labels"],
+            json!({"parent": value})
+        );
+        assert_eq!(
+            std::fs::read(world.run_file("versioned", "labels.json")).unwrap(),
+            before,
+            "reading the overlay rewrote it"
+        );
+    }
+}
+
+/// The checked-in version-2 overlay, written by this build's `label` verb, reads unchanged.
+#[test]
+fn a_labels_overlay_at_schema_version_2_reads_unchanged() {
+    let world = World::new("recorded-overlay-v2");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/run-root/run-labels");
+    let run = "nx-heal-removal-revise";
+    let dir = world.runs.join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["launch.json", "plan.json", "events.jsonl", "summary.json"] {
+        std::fs::copy(fixtures.join("ended").join(file), dir.join(file)).unwrap();
+    }
+    let recorded = fixtures.join("overlay-v2/labels.json");
+    std::fs::copy(&recorded, dir.join("labels.json")).unwrap();
+    let overlay: Value =
+        serde_json::from_str(&std::fs::read_to_string(&recorded).unwrap()).unwrap();
+    assert_eq!(overlay["schema_version"], 2);
+    assert_eq!(
+        overlay["labels"]["parent"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        255
+    );
+    let status = world.run(&["status", run, "--json"]);
+    status.exited(0);
+    assert_eq!(status.json()["labels"], overlay["labels"]);
+    assert_eq!(status.json()["group"], overlay["group"]);
+    assert_eq!(
+        std::fs::read(dir.join("labels.json")).unwrap(),
+        std::fs::read(&recorded).unwrap(),
+        "reading the overlay rewrote it"
+    );
 }
 
 /// A `labels.json` the 0.121.0 release wrote under the 64-character rule reads unchanged.

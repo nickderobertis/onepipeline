@@ -14331,16 +14331,30 @@ nests a child under its parent by that label, left it unnested.
   Windows hold to 255. It is one constant beside `is_valid_run_id` (`ledger::MAX_RUN_ID_CHARS`,
   crate-private), so the refusal's message names it.
 - **Everything else is unchanged**: a value is still at least one character and one line, and
-  the refusal keeps its words with the new number. It is a compatible relaxation — every
-  value accepted before is accepted now, a `labels.json` or `launch.json` written under the
-  64-character rule reads unchanged, and no schema version moves. Released engines through
-  v0.123.0 refuse a value of 65 to 255 characters, so a record written by this build that
-  carries one is unreadable to them.
+  the refusal keeps its words with the new number. Every value accepted before is accepted
+  now, and a `labels.json` or `launch.json` written under the 64-character rule reads
+  unchanged.
+- **`labels.json` moves to `schema_version` 2, written only where it must be.** Released
+  engines through v0.123.0 read version 1 alone and refuse a value of 65 to 255 characters,
+  so a record carrying one is a new version of that record. An overlay is written at the
+  lowest version that holds it: 1 while every value fits 64 characters, so those engines keep
+  reading every overlay they could, and 2 only where a value is longer, which they refuse by
+  its version. This build reads 2 and 1, refuses a version-1 overlay holding a longer value
+  (`labels schema_version 1 holds label values of 1 to 64 characters; …`), and refuses any
+  other version naming the two it reads. `launch.json` has no version to move, and the
+  summary's (11) is not moved: an earlier engine cannot read a launch label past 64
+  characters whatever either says, so a bump there refuses it nothing it could have read,
+  while it would refuse every summary this build writes. The planner may prefer always
+  writing 2, or versioning `launch.json`; this entry proposes neither.
 - `a_child_run_labels_a_parent_whose_id_is_as_long_as_any_minted`,
   `a_label_value_past_the_longest_run_id_or_on_two_lines_is_refused_naming_the_bound` and
-  `a_labels_overlay_written_under_the_64_character_rule_reads_unchanged` in
-  `tests/e2e/dispatch.rs` hold it through the binary; the last reads a `labels.json` the
-  released 0.121.0 binary wrote (`tests/recorded/run-root/run-labels/overlay-0.121`).
+  `a_labels_overlay_written_under_the_64_character_rule_reads_unchanged`,
+  `a_labels_overlay_is_written_at_the_version_its_values_need_and_round_trips`,
+  `a_labels_overlay_at_schema_version_2_reads_unchanged` and
+  `run_labels_refuse_invalid_inputs_by_name` in `tests/e2e/dispatch.rs` hold it through the
+  binary, reading a `labels.json` the released 0.121.0 binary wrote
+  (`tests/recorded/run-root/run-labels/overlay-0.121`) and one this build wrote at version 2
+  (`overlay-v2`), and refusing a version 3 and an over-long version 1.
 
 **Ruling:** the task of node `op-label-cap` directs the amendment; it awaits the planner who
 owns the contract.

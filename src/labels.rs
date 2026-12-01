@@ -140,11 +140,53 @@ impl LabelTimestamp {
     }
 }
 
+/// The longest label value a `labels.json` at `schema_version` 1 holds, in characters: the
+/// bound every release through 0.123.0 applied, and refuses past.
+const V1_VALUE_CHARS: usize = 64;
+
+/// The `labels.json` versions this build reads, newest first.
+///
+/// **2** lets a value be as long as any run id (`ledger::MAX_RUN_ID_CHARS`). An overlay is
+/// written at the lowest version that holds it — 1 while every value fits the 64-character
+/// rule, so a release that reads only 1 still reads it, and 2 only where a value does not, so
+/// that release refuses the record by its version rather than by one of its values.
+const READS: [u32; 2] = [2, 1];
+
+/// The version an overlay carrying `labels` is written at.
+fn version_for(labels: &BTreeMap<LabelKey, LabelValue>) -> u32 {
+    if labels
+        .values()
+        .any(|value| value.0.chars().count() > V1_VALUE_CHARS)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+/// Refuse an overlay this build cannot honestly read: a version it never wrote, or a
+/// version-1 record holding a value that version does not.
+fn check_version(overlay: &LabelOverlay) -> Result<()> {
+    if !READS.contains(&overlay.schema_version) {
+        return Err(Error::Refused(format!(
+            "unsupported labels schema_version {}: this build reads 2 and 1",
+            overlay.schema_version
+        )));
+    }
+    if overlay.schema_version < version_for(&overlay.labels) {
+        return Err(Error::Refused(format!(
+            "labels schema_version 1 holds label values of 1 to {V1_VALUE_CHARS} characters; \
+             a longer value is written at schema_version 2"
+        )));
+    }
+    Ok(())
+}
+
 /// The complete `labels.json` overlay written by the label verb.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LabelOverlay {
-    /// Overlay schema version, currently 1.
+    /// Overlay schema version: 1, or 2 where a label value is longer than 64 characters.
     pub schema_version: u32,
     /// Labels applied after removing `unlabel` keys from launch labels.
     pub labels: BTreeMap<LabelKey, LabelValue>,
@@ -221,12 +263,7 @@ pub(crate) fn apply(
     let path = paths.dir.join("labels.json");
     if path.exists() {
         let overlay: LabelOverlay = ledger::read_json(&path)?;
-        if overlay.schema_version != 1 {
-            return Err(Error::Refused(format!(
-                "unsupported labels schema_version {}",
-                overlay.schema_version
-            )));
-        }
+        check_version(&overlay)?;
         for name in &overlay.unlabel {
             labels.remove(name.as_str());
         }
@@ -274,7 +311,7 @@ pub(crate) fn replace(
         });
     }
     let overlay = LabelOverlay {
-        schema_version: 1,
+        schema_version: version_for(request.labels),
         labels: request.labels.clone(),
         unlabel: request.unlabel.to_vec(),
         group: request.group,

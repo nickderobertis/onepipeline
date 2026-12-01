@@ -12296,6 +12296,12 @@ fn the_label_overlay_is_the_contract_document() {
     assert!(LabelValue::try_from("é".repeat(255)).is_ok());
     let refused = LabelValue::try_from("é".repeat(256)).unwrap_err();
     assert!(CONTRACT.contains(&format!("`{refused}`")), "{refused}");
+    assert!(CONTRACT.contains("`labels.json` is at `schema_version` **2**"));
+    let mut v2 = example.clone();
+    v2["schema_version"] = json!(2);
+    v2["labels"] = json!({"parent": "r".repeat(255)});
+    let v2: LabelOverlay = serde_json::from_value(v2.clone()).unwrap();
+    assert_eq!(v2.schema_version, 2);
     assert!(RunGroup::try_from("unqualified".to_owned()).is_err());
     let mut bad_time = example.clone();
     bad_time["set_at"] = json!("not-a-time");
