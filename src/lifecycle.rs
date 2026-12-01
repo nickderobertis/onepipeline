@@ -1354,6 +1354,7 @@ fn open_in_place(
             ))));
             // llmlint: ignore-end[changed_behavior_has_e2e]
         }
+        // llmlint: ignore[changed_behavior_has_e2e] `onevcs` refusing, for any reason but room, an open of the branch this launch just found held is the registry or the repository breaking between the launch's read and this dispatch — the case `restack_open`'s identical arm documents, which no journey can time; it settles as the infrastructure failure every other refused open does, its branch named.
         Err(error) => return Err(failed(error.to_string())),
     };
     let provision_failed = crate::vcs::provision_failure_in(&session.token, &labels);

@@ -1068,3 +1068,44 @@ fn a_malformed_withdrawal_record_refuses_the_launch() {
         );
     }
 }
+
+/// A withdrawn task whose settlement records a change request but which a person since left
+/// naming no repository: its close is refused saying so, raised as a `check-in`, and the launch
+/// goes on with nothing closed or recorded.
+#[test]
+fn a_withdrawn_task_naming_no_repository_is_refused_its_close() {
+    let world = crate::continuation::team_world("withdrawn-no-repo");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "withdrawn-no-repo";
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let task = withdraw(&world, &project, "a");
+    let id = crate::harness::global(&task);
+    let update = onetaskgraph_plugin_api::TaskUpdate {
+        metadata_remove: std::collections::BTreeSet::from([
+            onetaskgraph_plugin_api::MetadataKey::new("onepipeline.repo").expect("a key"),
+        ]),
+        ..onetaskgraph_plugin_api::TaskUpdate::default()
+    };
+    world
+        .store_call(|engine| async move { engine.update_task(&id, &update).await })
+        .expect("the store takes the edit");
+
+    let again = format!("{name}-2");
+    let launched = relaunch(&world, &again, &project);
+    launched.exited(0);
+    launched.err_has("its task names no repository to close its change request in");
+    let surfaces = world.queued_surfaces(&again);
+    assert!(
+        surfaces.iter().any(|surface| surface["kind"] == "check-in"
+            && surface["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("names no repository"))),
+        "{surfaces:#?}"
+    );
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+}
