@@ -522,8 +522,8 @@ fn continuing() -> std::sync::MutexGuard<
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Have node `node` of run `run`'s worker dispatches continue `continues`, until
-/// [`stop_continuing`] — or start fresh again, given `None`.
+/// Have node `node` of run `run`'s worker dispatches continue `continues` — or, given `None`,
+/// start fresh again, which is how the lifecycle clears it when the attempt ends.
 pub(crate) fn continue_conversation(
     run: &str,
     node: &str,

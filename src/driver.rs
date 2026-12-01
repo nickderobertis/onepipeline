@@ -2311,18 +2311,13 @@ fn start(args: &StartArgs) -> Result<i32> {
                 } => {
                     eprintln!("{}", crate::withdrawals::said(&run, &entry));
                     if let Some(kept) = kept {
-                        let written = withdrawing
-                            .task
-                            .parse::<crate::taskgraph::QualifiedId>()
-                            .and_then(|task| {
-                                store.set_task_metadata_within(
-                                    &task,
-                                    crate::taskgraph::WITHDRAWAL_KEY,
-                                    &kept,
-                                    crate::timescale::scaled(crate::withdrawals::RECORD_DEADLINE),
-                                    &scope,
-                                )
-                            });
+                        let written = store.set_task_metadata_within(
+                            &withdrawing.task,
+                            crate::taskgraph::WITHDRAWAL_KEY,
+                            &kept,
+                            crate::timescale::scaled(crate::withdrawals::RECORD_DEADLINE),
+                            &scope,
+                        );
                         // llmlint: ignore[changed_behavior_has_e2e] the store refusing one metadata write it took a moment before needs the board to fail between two calls; the close stands either way, and the next launch's close of an already closed change request records it then.
                         if let Err(why) = written {
                             eprintln!(

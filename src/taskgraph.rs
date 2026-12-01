@@ -772,10 +772,10 @@ struct Reader {
 /// One remaining task depending on a withdrawn one.
 #[derive(Debug, Clone)]
 struct OntoWithdrawn {
-    /// The dependent's whole qualified id.
-    dependent: String,
-    /// The withdrawn task's whole qualified id.
-    withdrawn: String,
+    /// The dependent's qualified id.
+    dependent: QualifiedId,
+    /// The withdrawn task's qualified id.
+    withdrawn: QualifiedId,
     /// The status name the store reports its cancellation under.
     status: String,
 }
@@ -1254,8 +1254,8 @@ impl Reader {
             // would start this task without the work it was written to wait for.
             if let Some(status) = withdrawn.get(&far.id.to_string()) {
                 self.onto_withdrawn.borrow_mut().push(OntoWithdrawn {
-                    dependent: whole.clone(),
-                    withdrawn: far.id.to_string(),
+                    dependent: QualifiedId::from(task),
+                    withdrawn: QualifiedId::from(&far.id),
                     status: status.name.clone(),
                 });
                 continue;
@@ -1619,11 +1619,11 @@ struct WithdrawnStatus {
 }
 
 /// A task a person withdrew from the plan, as a continuing launch reads it to close the change
-/// request its settlement records: see `continuation::withdrawals_of`.
+/// request its settlement records: see `continuation::withdrawing_of`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WithdrawnTask {
-    /// Its whole qualified id.
-    pub(crate) id: String,
+    /// Its qualified id.
+    pub(crate) id: QualifiedId,
     /// The node id it carries, where it carries one.
     // llmlint: ignore[invalid_states_unrepresentable] a node id is the plain `String` every map of `Read` keys by, read here through the same `node_id` the plan's own tasks are.
     pub(crate) node: Option<String>,
@@ -1670,7 +1670,7 @@ fn partition(
             kept.push(task);
         } else {
             let read = WithdrawnTask {
-                id: whole.clone(),
+                id: QualifiedId::from(&task.id),
                 node: node_id(&task.item.metadata).ok(),
                 repo: task
                     .item
@@ -1752,7 +1752,9 @@ fn onto_withdrawn_refusal(edges: &[OntoWithdrawn]) -> Option<Refusal> {
             format!(
                 "'{}' depends on '{}', which is withdrawn — the store reports it cancelled, as \
                  '{}' — so no node is made of it",
-                edge.dependent, edge.withdrawn, edge.status
+                edge.dependent.as_str(),
+                edge.withdrawn.as_str(),
+                edge.status
             )
         })
         .collect();
@@ -1769,7 +1771,7 @@ fn onto_withdrawn_refusal(edges: &[OntoWithdrawn]) -> Option<Refusal> {
     };
     Some(
         refused(
-            &first.dependent,
+            first.dependent.as_str(),
             format!(
                 "{}. To proceed, withdraw {} too, or keep {}: moving a stacked draft off a \
                  removed parent is not supported",

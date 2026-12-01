@@ -68,7 +68,7 @@ pub(crate) fn close_one(
             return Closing::Settled {
                 entry: WithdrawnNode {
                     node: withdrawing.node.clone(),
-                    change_url: references.change_url().map(str::to_owned),
+                    change_url: references.change_url().map(ToString::to_string),
                     landing_commit: references.commit().map(str::to_owned),
                     closed: WithdrawnClose::Landed,
                     branch: None,
@@ -80,19 +80,15 @@ pub(crate) fn close_one(
     };
     let refused = |why: String| Closing::Refused {
         node: withdrawing.node.clone(),
-        change_url: change_url.clone(),
+        change_url: change_url.to_string(),
         why,
     };
     let Some(repo) = &withdrawing.repo else {
         return refused("its task names no repository to close its change request in".to_owned());
     };
-    let change = match onevcs::Url::parse(change_url) {
-        Ok(change) => change,
-        Err(why) => return refused(format!("its change request is not a URL: {why}")),
-    };
     let request = onevcs::CloseRequest {
         repo: repo.clone(),
-        change,
+        change: change_url.clone(),
         reason: reason(project, &withdrawing.node),
     };
     let closed = match close(&request) {
@@ -172,11 +168,12 @@ mod tests {
     use super::*;
 
     fn withdrawing(landed: bool) -> Withdrawing {
-        let change_url = "https://github.com/owner/service/pull/3".to_owned();
+        let change_url =
+            onevcs::Url::parse("https://github.com/owner/service/pull/3").expect("a URL");
         Withdrawing {
             node: "spike".to_owned(),
             repo: Some("github.com/owner/service".to_owned()),
-            task: "plans:t-spike".to_owned(),
+            task: "plans:t-spike".parse().expect("a qualified id"),
             state: if landed {
                 WithdrawnState::Landed(crate::continuation::LandingReferences::Change(change_url))
             } else {

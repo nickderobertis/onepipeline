@@ -894,8 +894,8 @@ pub(crate) struct Withdrawing {
     pub(crate) node: String,
     /// The repository its node named: the task's first repository.
     pub(crate) repo: Option<String>,
-    /// The task's whole qualified id, which the record of the close is written onto.
-    pub(crate) task: String,
+    /// The task's qualified id, which the record of the close is written onto.
+    pub(crate) task: QualifiedId,
     // llmlint: ignore-end[invalid_states_unrepresentable]
     /// Whether its change is open to close, or landed.
     pub(crate) state: WithdrawnState,
@@ -906,8 +906,8 @@ pub(crate) struct Withdrawing {
 pub(crate) enum WithdrawnState {
     /// Unlanded, on the change request a launch closes.
     Open {
-        /// The change request, held to `vcs::usable`.
-        change_url: String,
+        /// The change request.
+        change_url: onevcs::Url,
     },
     /// Landed, said by every landing reference its record holds (ruling a13).
     Landed(LandingReferences),
@@ -917,14 +917,14 @@ pub(crate) enum WithdrawnState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LandingReferences {
     /// The change request alone.
-    Change(String),
+    Change(onevcs::Url),
     /// The commit it landed at alone: a change landed through its change request settles
     /// naming no URL.
     Commit(String),
     /// Both.
     Both {
         /// The change request.
-        change_url: String,
+        change_url: onevcs::Url,
         /// The commit it landed at.
         commit: String,
     },
@@ -932,7 +932,7 @@ pub(crate) enum LandingReferences {
 
 impl LandingReferences {
     /// The references `change_url` and `commit` make, or `None` where neither is recorded.
-    fn of(change_url: Option<String>, commit: Option<String>) -> Option<Self> {
+    fn of(change_url: Option<onevcs::Url>, commit: Option<String>) -> Option<Self> {
         match (change_url, commit) {
             (Some(change_url), Some(commit)) => Some(Self::Both { change_url, commit }),
             (Some(change_url), None) => Some(Self::Change(change_url)),
@@ -942,7 +942,7 @@ impl LandingReferences {
     }
 
     /// The change request, where recorded.
-    pub(crate) fn change_url(&self) -> Option<&str> {
+    pub(crate) fn change_url(&self) -> Option<&onevcs::Url> {
         match self {
             Self::Change(change_url) | Self::Both { change_url, .. } => Some(change_url),
             Self::Commit(_) => None,
@@ -1025,7 +1025,7 @@ pub(crate) fn withdrawing_of(read: &Read) -> Result<Vec<Withdrawing>> {
         let Some(node) = &task.node else {
             continue;
         };
-        if withdrawal_of(&task.id, &task.metadata)?.is_some() {
+        if withdrawal_of(task.id.as_str(), &task.metadata)?.is_some() {
             continue;
         }
         let Some(settlement) = settlement_of(node, Some(&task.metadata))? else {
@@ -1037,7 +1037,16 @@ pub(crate) fn withdrawing_of(read: &Read) -> Result<Vec<Withdrawing>> {
             .get("change_url")
             .or_else(|| task.metadata.get(crate::taskgraph::CHANGE_URL_KEY))
             .and_then(Value::as_str)
-            .and_then(crate::vcs::usable);
+            .and_then(crate::vcs::usable)
+            .map(|change_url| {
+                onevcs::Url::parse(&change_url).map_err(|why| {
+                    Error::Invalid(format!(
+                        "{}: its change request {change_url:?} is not a URL: {why}",
+                        task.id.as_str()
+                    ))
+                })
+            })
+            .transpose()?;
         let state = if settlement.landed() {
             // A landed change is said by every landing reference its record holds — the change
             // request and the commit it landed at — and one landed through its change request
