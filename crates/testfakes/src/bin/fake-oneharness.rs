@@ -64,8 +64,101 @@ fn main() -> ExitCode {
 
     match args.first().map(String::as_str) {
         Some("run") => run(&args, &dir),
+        Some("session") if args.get(1).map(String::as_str) == Some("context") => {
+            session_context(&args[2..], &dir)
+        }
+        Some("compact") => compact(&args[1..], &dir),
         Some(other) => fake::refuse(&format!("unknown oneharness command '{other}'")),
         None => fake::refuse("oneharness takes a command"),
+    }
+}
+
+/// `oneharness session context --session S --cwd W [--session-dir D] --config C --format json`:
+/// how large the earlier conversation's context is, in the core's own [`SessionContext`].
+///
+/// Scripted: `oneharness.context-tokens` holds the size it reports; `oneharness.not-resumable`
+/// answers the conversation unresumable with the reason it holds, as the real CLI does for one
+/// whose transcript is gone. Unscripted, the conversation is resumable and its size cannot be
+/// read, which is what a harness whose transcript records no usage answers.
+fn session_context(args: &[String], dir: &std::path::Path) -> ExitCode {
+    use oneharness_core::domain::context::{ContextStatus, SessionContext, SCHEMA_VERSION};
+    let Some(session) = fake::flag(args, "--session") else {
+        return fake::refuse("oneharness session context requires --session");
+    };
+    if fake::flag(args, "--format").as_deref() != Some("json") {
+        return fake::refuse("oneharness session context was not asked for --format json");
+    }
+    let unresumable = fake::node_script(dir, "oneharness", "not-resumable");
+    let tokens = fake::node_script(dir, "oneharness", "context-tokens").map(|tokens| {
+        tokens
+            .parse::<u64>()
+            .unwrap_or_else(|_| fake::fail("oneharness.context-tokens is not a count"))
+    });
+    let answer = SessionContext {
+        schema_version: SCHEMA_VERSION.to_owned(),
+        session,
+        harness: Some("claude-code".to_owned()),
+        token: None,
+        status: if unresumable.is_some() {
+            ContextStatus::NotResumable
+        } else {
+            ContextStatus::Resumable
+        },
+        context_tokens: tokens.filter(|_| unresumable.is_none()),
+        reason: unresumable.or_else(|| {
+            tokens
+                .is_none()
+                .then(|| "the transcript records no model call's usage".to_owned())
+        }),
+    };
+    println!(
+        "{}",
+        serde_json::to_string(&answer).expect("a session context serializes")
+    );
+    ExitCode::SUCCESS
+}
+
+/// `oneharness compact --session S --cwd W [--session-dir D] --config C --format json`: one
+/// compaction of the earlier conversation, answered in the core's own [`CompactOutcome`] — to a
+/// tenth of the size `oneharness.context-tokens` holds. `oneharness.compact.fail` holds why the
+/// compaction failed, answered `failed` with exit 1, as the real CLI answers one that did not
+/// complete.
+fn compact(args: &[String], dir: &std::path::Path) -> ExitCode {
+    use oneharness_core::domain::compact::{CompactOutcome, CompactStatus};
+    let Some(session) = fake::flag(args, "--session") else {
+        return fake::refuse("oneharness compact requires --session");
+    };
+    let before = fake::node_script(dir, "oneharness", "context-tokens").map(|tokens| {
+        tokens
+            .parse::<u64>()
+            .unwrap_or_else(|_| fake::fail("oneharness.context-tokens is not a count"))
+    });
+    let failed = fake::node_script(dir, "oneharness", "compact.fail");
+    let outcome = CompactOutcome {
+        schema_version: oneharness_core::domain::context::SCHEMA_VERSION.to_owned(),
+        status: if failed.is_some() {
+            CompactStatus::Failed
+        } else {
+            CompactStatus::Completed
+        },
+        session,
+        harness: "claude-code".to_owned(),
+        context_tokens_before: before,
+        context_tokens_after: before
+            .filter(|_| failed.is_none())
+            .map(|tokens| tokens / 10),
+        usage: Usage::default(),
+        token: None,
+        error: failed.clone(),
+    };
+    println!(
+        "{}",
+        serde_json::to_string(&outcome).expect("a compaction outcome serializes")
+    );
+    if failed.is_some() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -769,6 +862,8 @@ mod control {
 
     struct Bound {
         socket: PathBuf,
+        /// The `--session` the socket was derived from, which the report names.
+        session: String,
         /// Written once a redirect is taken, so a hold waiting on its gate wakes.
         marker: PathBuf,
         state: std::sync::Arc<Mutex<State>>,
@@ -780,6 +875,37 @@ mod control {
     /// journey scripted one.
     pub(super) fn open(args: &[String], dir: &Path) {
         let _ = BOUND.set(bind(args, dir));
+    }
+
+    /// What the run's report says of its control, as the real CLI reports it for a run
+    /// given `--control`: the socket it listened on, the harness mechanism behind it, and no
+    /// request served — which is where a later run continuing the conversation finds it. `None`
+    /// for a turn that bound no socket.
+    pub(super) fn reported() -> Option<oneharness_core::domain::control::ControlReport> {
+        use oneharness_core::domain::control::{AbsolutePath, ControlReport, ControlShape};
+        let Some(Some(bound)) = BOUND.get() else {
+            return None;
+        };
+        Some(ControlReport {
+            socket: AbsolutePath::new(bound.socket.clone()).ok()?,
+            mechanism: ControlShape::ClaudeControlRequest,
+            interrupts: Vec::new(),
+            app_server: None,
+        })
+    }
+
+    /// The session the report names beside its control, as the real CLI names the handle
+    /// `--session` gave it.
+    pub(super) fn session_reported() -> Option<oneharness_core::domain::report::SessionReport> {
+        let Some(Some(bound)) = BOUND.get() else {
+            return None;
+        };
+        Some(oneharness_core::domain::report::SessionReport {
+            name: bound.session.clone(),
+            phase: oneharness_core::domain::session::SessionPhase::Create,
+            token: Some(format!("fake-{}", bound.session)),
+            store_file: None,
+        })
     }
 
     /// Unbind it, so a later turn of the same session binds afresh, refusing a
@@ -855,6 +981,7 @@ mod control {
         }
         Some(Bound {
             socket,
+            session,
             marker,
             state,
         })
@@ -1309,7 +1436,10 @@ fn work(
     // pair is what a caller reading the graph's settlement sees. Without it the
     // only failing member this suite could produce was one that refused on the
     // way in, which never reaches a settlement at all.
-    let outcome = if fake::node_script(dir, "harness", "rejects").is_some() {
+    // `harness.rejects-once` is the provider refusing one turn and answering the next: taken
+    // by the turn that meets it, so the dispatch asked again finds it gone.
+    let rejected_once = std::fs::remove_file(dir.join("harness.rejects-once")).is_ok();
+    let outcome = if rejected_once || fake::node_script(dir, "harness", "rejects").is_some() {
         Outcome::ProviderRejected
     } else if fake::node_script(dir, "harness", "fail").is_some()
         || (observing && fake::observe(dir) != ExitCode::SUCCESS)
@@ -2283,7 +2413,7 @@ fn report(
         models: None,
         resume: None,
         fork: false,
-        session: None,
+        session: control::session_reported(),
         permission_mode: mode,
         bypass_permissions: mode == PermissionMode::Bypass,
         dry_run: false,
@@ -2295,7 +2425,7 @@ fn report(
         spy_file: None,
         history_file: None,
         config_files: Vec::new(),
-        control: None,
+        control: control::reported(),
         results: vec![RunResult {
             harness: identity.as_str().into(),
             variant: None,

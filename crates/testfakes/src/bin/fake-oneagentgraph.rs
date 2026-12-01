@@ -1864,6 +1864,7 @@ fn session_records(args: &[String], script: &str) {
             branch: named("branch").unwrap_or("onevcs/scripted").to_owned(),
             base: "main".to_owned(),
             conflict: None,
+            worktree_reuse: None,
         };
         let Ok(serde_json::Value::Object(mut payload)) = serde_json::to_value(&session) else {
             fake::fail("a onevcs session no longer renders as an event payload");

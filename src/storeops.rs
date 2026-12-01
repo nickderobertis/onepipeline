@@ -48,6 +48,8 @@ pub(crate) enum Operation {
     Copy,
     /// One project metadata key set.
     ProjectMetadataSet,
+    /// One task metadata key set, outside the write-back: a withdrawal's record.
+    TaskMetadataSet,
     /// The image assets one task holds.
     TaskAssets,
     /// The items a landing's closed issues stand for, moved to done.
@@ -70,6 +72,7 @@ impl Operation {
             Self::TaskUpdate => "task-update",
             Self::Copy => "copy",
             Self::ProjectMetadataSet => "project-metadata-set",
+            Self::TaskMetadataSet => "task-metadata-set",
             Self::TaskAssets => "task-assets",
             Self::CompleteIssues => "complete-issues",
             Self::ProjectStatusSet => "project-status-set",

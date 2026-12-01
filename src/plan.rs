@@ -132,6 +132,11 @@ pub use crate::criteria_groups::{
 /// The heading a carried planner note is rendered under.
 pub const PLANNER_CONTEXT_HEADING: &str = "## Planner context";
 
+/// The heading of the section a launch appends to the task of a node it redoes because the
+/// task changed, where the node carries on work it already published: declared once, beside the
+/// rework's own heading, and published here so a reader finds the section by this name.
+pub use crate::edits::TASK_CHANGE_HEADING;
+
 /// The heading a node's binding amendment is rendered under.
 ///
 /// A **sub-heading of the task's own `## Acceptance criteria`**, never a section

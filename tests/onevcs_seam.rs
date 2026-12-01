@@ -89,6 +89,7 @@ fn every_operation_this_crate_performs_is_served_by_the_provider_seam() {
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         })
         .expect("the seam opens a session");
     assert_eq!(session.branch, "feature");
@@ -219,6 +220,7 @@ fn every_operation_this_crate_performs_is_served_by_the_provider_seam() {
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         })
         .expect("the seam opens a second session");
     let reason = onevcs::DraftReason::AwaitingRelease {
@@ -311,6 +313,7 @@ fn every_operation_this_crate_performs_is_served_by_the_provider_seam() {
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         })
         .expect("the seam cuts a session at a proposed name");
     assert_eq!(cut.branch, "ENG-123/build");
@@ -327,6 +330,7 @@ fn every_operation_this_crate_performs_is_served_by_the_provider_seam() {
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         })
         .expect_err("a request naming a branch to continue and a name to cut is refused");
     assert!(
@@ -476,6 +480,7 @@ fn published_under_the_rules_default(
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         })
         .expect("the real seam opens a session");
     std::fs::write(session.worktree.join("feature"), "the node's change\n").expect("a change");
@@ -524,6 +529,7 @@ fn published_through_the_lifecycle(
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         })
         .expect("the seam opens a session");
     let published = onevcs::publish(

@@ -571,6 +571,8 @@ pub(crate) enum Message {
     WorkspaceExhausted(Box<WorkspaceRefusal>),
     /// A configured drafting dispatch produced no change request body.
     BodyNotDrafted(Box<UndraftedBody>),
+    /// A draft reworked in place starts its worker in a new conversation, and why.
+    ConversationFresh(Box<crate::payload::ConversationFresh>),
     /// One acceptance criterion was compared against the branch its node is
     /// settling on.
     CriterionChecked(Box<CriterionChecked>),
@@ -2839,6 +2841,11 @@ fn converge(
                 // Emitted rather than relayed: it is this crate's own kind, so it
                 // belongs in this crate's own stream, numbered by the writer that
                 // owns it.
+                Message::ConversationFresh(fresh) => journal.emit(
+                    journal::PipelineKind::ConversationFresh,
+                    journal::labels(&paths.run, Some(&fresh.node)),
+                    payload_of(&*fresh)?,
+                )?,
                 Message::BodyNotDrafted(undrafted) => journal.emit(
                     journal::PipelineKind::BodyNotDrafted,
                     journal::labels(&paths.run, Some(&undrafted.node)),
@@ -9469,7 +9476,13 @@ fn start_ready(
         let opens = resume
             .as_deref()
             .map_or(&node, |continuation| &continuation.node);
-        if let Some(request) = crate::vcs::request_for(opens) {
+        if let Some(mut request) = crate::vcs::request_for(opens) {
+            // A draft its launch reworks in place reopens the earlier dispatch's directory, so
+            // the capacity read is asked about that directory: where another session holds its
+            // slot, the node is held under `workspace` until the slot frees.
+            request.worktree_of = carried_for(launch, state, &node.id)
+                .and_then(crate::ledger::Carried::resumes)
+                .map(|resumes| onevcs::SessionToken(resumes.session.clone()));
             // A `retry`'s replacement that opens a session waits for the
             // dispatch it superseded to settle. The retry raised that dispatch's
             // cancellation, but a raised token is a request: until the old
@@ -9563,7 +9576,9 @@ fn start_ready(
         // is then composed exactly as it always was.
         let references = releases.references(&node);
         // A rework's replacement publishes onto the change request its branch
-        // already holds, and checks its title against the change it now makes.
+        // already holds, and checks its title against the change it now makes — and so does a
+        // draft its launch reworks in place because its task changed, whose title nothing
+        // states.
         let course = match state
             .reworks
             .values()
@@ -9572,6 +9587,13 @@ fn start_ready(
             Some(rework) => Coursed::Rework(crate::lifecycle::Reworking {
                 title_stated: rework.title.is_some(),
             }),
+            None if carried_for(launch, state, &node.id)
+                .is_some_and(crate::ledger::Carried::in_place) =>
+            {
+                Coursed::Rework(crate::lifecycle::Reworking {
+                    title_stated: false,
+                })
+            }
             None => Coursed::Work,
         };
         spawn(
@@ -9587,8 +9609,12 @@ fn start_ready(
             resume,
             notes_in_flight,
             dispatching,
-            review_change_for(state, &node.id),
+            review_change_for(state, &node.id).or_else(|| {
+                carried_for(launch, state, &node.id)
+                    .and_then(|carried| carried.change_url().map(str::to_owned))
+            }),
             readjusting,
+            carried_for(launch, state, &node.id),
         )?;
         let now = crate::timescale::now();
         in_flight.insert(
@@ -9733,6 +9759,7 @@ fn start_restacks(
             dispatching,
             review_change_for(state, &node.id),
             None,
+            carried_for(launch, state, &node.id),
         )?;
         let now = crate::timescale::now();
         in_flight.insert(
@@ -10148,6 +10175,7 @@ fn repair_red_verdicts(
             dispatching,
             review_change_for(state, &id),
             None,
+            carried_for(launch, state, &id),
         )?;
         let now = crate::timescale::now();
         in_flight.insert(
@@ -10466,6 +10494,7 @@ fn start_readjustments(
             dispatching,
             review_change_for(state, &id),
             retarget.map(Box::new),
+            carried_for(launch, state, &id),
         )?;
         let now = crate::timescale::now();
         in_flight.insert(
@@ -10492,8 +10521,8 @@ fn start_readjustments(
 #[allow(
     clippy::too_many_arguments,
     reason = "one dispatch's whole context: the run, the rules, the launch, the node, \
-              its cross-repository references, its cancellation, where to report, and \
-              where a refused re-dispatch resumes from"
+              its cross-repository references, its cancellation, where to report, \
+              where a refused re-dispatch resumes from, and what its launch carries on"
 )]
 fn spawn(
     paths: &RunPaths,
@@ -10510,6 +10539,7 @@ fn spawn(
     boundary: crate::boundary::Dispatching,
     review_change: Option<String>,
     readjusting: Option<Box<crate::readjust::Retarget>>,
+    carried: Option<&crate::ledger::Carried>,
 ) -> Result<()> {
     // The labels a `node_label` rule selects on. An executor is chosen once per
     // node, before its steps run, so a node's own labels are what exists here.
@@ -10555,6 +10585,22 @@ fn spawn(
         review_change,
         readjusting,
         boundary,
+        carrying: match carried {
+            // A restack of a redone node brings its branch onto its parents and is no dispatch
+            // of its changed task.
+            Some(carried) if !matches!(course, Coursed::Restack) => {
+                crate::lifecycle::Carrying::Carried(carried.clone())
+            }
+            _ if launch
+                .restored
+                .iter()
+                .any(|restored| restored.node == node.id) =>
+            {
+                crate::lifecycle::Carrying::Restored
+            }
+            _ => crate::lifecycle::Carrying::Nothing,
+        },
+        compact_above_tokens: launch.resume_compact_above_tokens,
     };
     std::thread::Builder::new()
         .name(format!("dispatch-{}", node.id))
@@ -12788,6 +12834,23 @@ pub(crate) fn result_of(state: &RunState, node: &str) -> Option<String> {
         .and_then(|settled| settled.get(crate::payload::SETTLED_RUN))
         .and_then(Value::as_str)
         .map(str::to_owned)
+}
+
+/// What `node` carries on from its launch: its own redo, or — for a `retry`'s replacement of a
+/// draft its launch reworked in place — that rework, read off the node its lineage began at. A
+/// retry of a redone draft's dispatch so names the same earlier session and the same earlier
+/// graph run, reopening the same directory and continuing the same worker conversation, which
+/// by then also holds the failed attempt's turns.
+fn carried_for<'a>(
+    launch: &'a LaunchRecord,
+    state: &RunState,
+    node: &str,
+) -> Option<&'a crate::ledger::Carried> {
+    launch.carried(node).or_else(|| {
+        launch
+            .carried(&lineage_root(state, node))
+            .filter(|carried| carried.in_place())
+    })
 }
 
 /// The root of the lineage `node` heads: the node a chain of retries began at, which is the id
@@ -17329,6 +17392,11 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            restacked: Vec::new(),
+            withdrawn: Vec::new(),
+            restored: Vec::new(),
+            resume_compact_above_tokens: None,
+            carried: std::collections::BTreeMap::new(),
         }
     }
 

@@ -3581,6 +3581,7 @@ pub fn request_for(node: &crate::plan::Node) -> Option<SessionRequest> {
         // onevcs's session-open rules probe still runs, as it did before the
         // field existed: this crate does not merge a session's base itself.
         caller_merges_base: false,
+        worktree_of: None,
     })
 }
 
@@ -3770,6 +3771,7 @@ mod tests {
             branch: "draft".into(),
             base: "main".into(),
             conflict: None,
+            worktree_reuse: None,
         }
     }
 
@@ -4122,6 +4124,7 @@ mod tests {
                 branch: branch.to_owned(),
                 base: "main".to_owned(),
                 conflict: None,
+                worktree_reuse: None,
             },
             &crate::event::Labels::default(),
         )
@@ -4212,6 +4215,7 @@ mod tests {
                     branch: "feature".to_owned(),
                     base: "main".to_owned(),
                     conflict: None,
+                    worktree_reuse: None,
                 }
             },
             &crate::event::Labels::default(),
@@ -4921,6 +4925,7 @@ mod tests {
                 base_commit: base_commit.clone(),
                 branch_tip: tip.clone(),
             }),
+            worktree_reuse: None,
         };
 
         let merge = merge_in_progress(&session(repo.clone(), &["a.md"])).expect("a conflict");

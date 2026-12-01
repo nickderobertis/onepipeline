@@ -2325,10 +2325,22 @@ fn fold_board_settlement(state: &mut RunState, event: &Envelope) {
                     .all(|key| before.get(*key) == settlement.get(*key))
                     && placed(before) == placed(&settlement)
             };
-            if state.settled_clean.remove(node)
-                && state.board_settlements.get(node).is_some_and(unmoved)
-            {
-                return;
+            if state.settled_clean.remove(node) {
+                if let Some(before) = state
+                    .board_settlements
+                    .get_mut(node)
+                    .filter(|before| unmoved(before))
+                {
+                    // What the draft now stands on is the one thing a clean restack moves that
+                    // the board holds: its record of each dependency's result, which the next
+                    // launch reads to tell whether a dependency settled again since. Left
+                    // stale, a draft restacked onto a reworked parent would be redone by that
+                    // launch as the parent's dependent.
+                    if let Some(inputs) = settlement.get(crate::payload::SETTLED_INPUTS) {
+                        before.insert(crate::payload::SETTLED_INPUTS.to_owned(), inputs.clone());
+                    }
+                    return;
+                }
             }
             state.board_settlements.insert(node.clone(), settlement);
         }
@@ -4243,6 +4255,7 @@ mod tests {
             branch: branch.into(),
             base: "main".into(),
             conflict: None,
+            worktree_reuse: None,
         };
         Envelope {
             seq,

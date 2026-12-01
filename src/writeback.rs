@@ -1399,7 +1399,18 @@ fn continued_metadata(
         .iter()
         .filter(|(node, _)| !state.superseded.contains_key(*node))
         .collect();
-    if continued.is_empty() {
+    // A task put back after its draft was closed as withdrawn keeps the records that say so —
+    // its stale settlement and its withdrawal — until its new dispatch settles: a run ending
+    // before then leaves the next launch reading it as restored again.
+    let restoring: Vec<&str> = launch
+        .restored
+        .iter()
+        .map(|restored| restored.node.as_str())
+        .filter(|node| {
+            !state.superseded.contains_key(*node) && !state.board_settlements.contains_key(*node)
+        })
+        .collect();
+    if continued.is_empty() && restoring.is_empty() {
         return Ok(BTreeMap::new());
     }
     let baseline: LandedBaseline = crate::ledger::read_json(&paths.dir.join(WRITEBACK_LANDED_FILE))
@@ -1410,6 +1421,25 @@ fn continued_metadata(
         return Err("cannot preserve continued rework provenance: baseline is not this project's current schema".to_owned());
     }
     let mut found = BTreeMap::new();
+    for node in restoring {
+        let Some(item) = baseline.items.get(node) else {
+            continue;
+        };
+        let kept: BTreeMap<String, Value> = [
+            crate::taskgraph::SETTLEMENT_KEY,
+            crate::taskgraph::WITHDRAWAL_KEY,
+        ]
+        .into_iter()
+        .filter_map(|key| {
+            item.metadata
+                .get(key)
+                .map(|value| (key.to_owned(), value.clone()))
+        })
+        .collect();
+        if !kept.is_empty() {
+            found.insert(node.to_owned(), kept);
+        }
+    }
     for (node, provenance) in continued {
         let metadata = baseline
             .items

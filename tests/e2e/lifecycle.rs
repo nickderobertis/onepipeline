@@ -8581,6 +8581,7 @@ fn a_node_held_beside_an_idle_slot_it_cannot_take_is_told_which_slot_and_why() {
                 labels: Default::default(),
                 refuse_conflicts: false,
                 caller_merges_base: false,
+                worktree_of: None,
             })
             .expect("a session opens from the second checkout");
         vcs.close_session(&session.token)
@@ -8893,6 +8894,7 @@ fn a_refused_open_holds_the_node_on_a_reading_that_names_the_slot_it_cannot_take
                 labels: Default::default(),
                 refuse_conflicts: false,
                 caller_merges_base: false,
+                worktree_of: None,
             })
             .expect("a session opens from the second checkout");
         vcs.close_session(&session.token)

@@ -78,6 +78,7 @@ fn a_pooled_identity_holds_the_second_node_until_the_first_hands_its_slot_back()
                 labels: Default::default(),
                 refuse_conflicts: false,
                 caller_merges_base: false,
+                worktree_of: None,
             })
             .expect("a session opens on the unread identity");
         let root = session

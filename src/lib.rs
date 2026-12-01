@@ -150,6 +150,7 @@ mod vcs;
 mod watch;
 mod watchers;
 mod withdrawal;
+mod withdrawals;
 mod writeback;
 mod yaml;
 

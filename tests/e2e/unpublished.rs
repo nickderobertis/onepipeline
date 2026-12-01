@@ -145,6 +145,7 @@ fn held_session(world: &World, repository: &Repository, branch: &str) -> onevcs:
                 .collect(),
                 refuse_conflicts: false,
                 caller_merges_base: false,
+                worktree_of: None,
             })
             .expect("a live session opens")
     });
@@ -1767,6 +1768,7 @@ fn a_printed_landing_command_runs_this_hosts_drafter() {
                     .collect(),
                 refuse_conflicts: false,
                 caller_merges_base: false,
+                worktree_of: None,
             })
             .expect("a session opens");
         commit(&world, &session.worktree, "t.txt", "t\n", "feat: third");

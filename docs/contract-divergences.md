@@ -14373,3 +14373,95 @@ nests a child under its parent by that label, left it unnested.
 
 **Ruling:** the task of node `op-label-cap` directs the amendment; it awaits the planner who
 owns the contract.
+
+## 171. A plan's edits carried onto the work it already holds — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording what this build decided beyond
+the two amendments it records** — *A changed draft is reworked in place, and a launch carries a
+plan's edits onto the work it already holds* and *A withdrawn node's draft is closed, and a
+withdrawn task put back is new work* — on the manager's rulings `a0`, `a1` and `a13` of this
+node's run and the user's rulings that a landed node's edit is a follow-on change and that a
+closed draft's branch is deleted.
+
+- **The dependencies move.** `onevcs` 0.70.0 (`SessionRequest.worktree_of`,
+  `Session.worktree_reuse`, `close_change`) with `onevcs-testing` 0.22.0 beside it, and
+  `oneagentgraph` 0.14.0 (`run::Request.continues`, the `conversation-continued` envelope); the
+  `onejudge` and `oneharness-core` requirements already name the releases those link (0.24.1 and
+  0.36), so they do not move. A consumer building `SessionRequest`, `Session` or
+  `oneagentgraph::run::Request` by struct literal names the new fields.
+- **What a launch decides about a carried-on node is kept in its record.** The launch record
+  gains `carried`, by node id, omitted when empty: for each node redone because its task changed
+  that is a draft reworked in place or a follow-on change, the `## Task change` section up to the
+  net diff, the change request a draft republishes onto, and the earlier session and graph run it
+  continues — or why it continues none. Composed once, at the launch, from the store and this
+  host's runs root, and replayed by `adopt`, which reads neither. `redone` keeps the shape the
+  amendment names; `carried` is beside it rather than in its entries.
+- **The net diff is read in the dispatch's own session.** A draft reworked in place opens its
+  session in the lifecycle before its first step, as a restack's first attempt does, so the
+  section can give the branch's net diff as that session holds it; its steps run in that
+  worktree. A merge its open stopped on is handed to its first step as the executor hands one.
+- **An in-place republication's outcome.** It adopts its change request as a rework's
+  replacement does, so its checks' verdict is deferred to the next read and it settles
+  `change-review-draft-unchecked`; a later edit reworks a draft so settled in place too.
+- **`continues` reaches the graph run without changing the executor seam.** `DispatchRequest`
+  is the contract's, so the lifecycle names the conversation a node's worker dispatches continue
+  on a process-wide record the in-process executor reads, keyed by run and node, cleared when the
+  attempt ends; a drafting or reply graph continues none. A retained graph launch spells it
+  `--continues <run> [--compact-above-tokens <n>]`, as `oneagentgraph run` does, on this build's
+  hidden `drive` verb too.
+- **The earlier graph run is read off the relayed envelopes.** The settling run's journal already
+  records, beside each dispatch, the `run_id` the graph's own envelopes carry for the node's
+  worker, so no new record is written for it; a journal whose event filter kept the graph's
+  envelopes out names none, and the redone draft starts fresh, saying so.
+- **A retry is a `retry` replacement, and it takes the rework its lineage began at.** A redone
+  draft's worker that fails settles the node `failed`, as any worker failure does; what retries
+  it is a `retry` naming a replacement. That replacement — pinned to the branch the failed
+  attempt preserved — is carried on exactly as the node it replaced: the same `## Task change`
+  on its task, the same change request adopted, the same earlier session named as `worktree_of`
+  and the same earlier graph run continued, compacted again above the threshold. Only a draft
+  reworked in place is so inherited; a follow-on's replacement is new work as before.
+- **The follow-on's and the restored task's branches are named apart.** Each proposes its
+  branch template's name with `-follow-on` or `-restored` after it, so the fresh branch is never
+  the landed or deleted one by name — which a closed change request on the host still names.
+- **A clean restack carries its `inputs` onto the board.** A restack that left its draft where it
+  was writes nothing else to the board, as before; its record of each dependency's result now
+  moves with it, so the next launch does not redo a draft restacked onto a reworked parent as
+  that parent's dependent.
+- **A draft is restacked through a draft restacked.** A draft stacked on a restacked draft is
+  restacked too, attributed in `restacked` to the draft reworked in place its stack reaches.
+- **The withdrawal record is the launch's write.** A withdrawn task is no node, so no lineage of
+  the run projects it: the launch writes `onepipeline.withdrawal` on the task itself, through the
+  store's one-key metadata write (store operation `task-metadata-set`), right after the close. A
+  close that succeeded and a record the store then refused is said on stderr, and the next
+  launch's close of an already closed change request records it.
+- **A landed withdrawn node's entry names every landing reference recorded** (ruling `a13`): a
+  change that landed through its change request settles naming no URL in this build, so its entry
+  carries `landing_commit` from the task's `onepipeline.landing_commit`, beside `change_url`
+  wherever one is recorded; a withdrawn node recording neither has no entry.
+- **The refusal names every dependent at once.** The read collects each remaining task's edge
+  onto a withdrawn one across the whole project before refusing, rather than stopping at the
+  first.
+- **The doubles.** The repository's `gh` double takes a close — the reason posted as a
+  conversation comment, and `PATCH state=closed` — and refuses one on `gh.close.fail`; its
+  `oneharness` double answers `session context` and `compact` in the core's own types, names its
+  turn control and session in its report as the real CLI does, and refuses one agent turn on
+  `harness.rejects-once`.
+- **The event vocabulary moves to a new minor.** `conversation-fresh` is a new kind of this
+  library's own, so the published bundle moves to `2.10.0`: a stream an earlier build wrote still
+  validates.
+
+The launch config gains `resume_compact_above_tokens` at **schema version 17**:
+
+```yaml
+schema_version: 17
+resume_compact_above_tokens: 120000
+```
+
+**Ruling:** the task of the node carrying this change directs it; the contract text awaits the
+planner who owns it.
+
+```json
+{
+  "bundle_versions": {"events": "2.10.0"}
+}
+```

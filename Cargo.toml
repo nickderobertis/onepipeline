@@ -938,7 +938,9 @@ resolver = "2"
 rust-version = "1.97"
 
 [workspace.dependencies]
-oneagentgraph = "0.13.3"
+# 0.14.0 carries `run::Request.continues` (`Continues { run, compact_above_tokens }`)
+# and the `conversation-continued` envelope a redone draft's worker resumes through.
+oneagentgraph = "0.14.0"
 # 0.60.0 carries full-file exports, accepted opaque content and Git LFS objects;
 # it also carries term replacements and screened sanitizer locators.
 # 0.62 records each `post-checkout` run as `worktree-provisioned` or
@@ -1020,8 +1022,12 @@ oneagentgraph = "0.13.3"
 # through a ReFS path, whose ids fill the high half. A Dev Drive is ReFS, and the
 # Windows e2e tier's checkout and temp directory are one, so below this floor that
 # tier and every real run against a repository on a Dev Drive start git for each
-# layout and immutable read again. onevcs-testing 0.21.12 pins it exactly.
-onevcs = "0.69.2"
+# layout and immutable read again.
+# 0.70.0 carries `SessionRequest.worktree_of`, `Session.worktree_reuse` and
+# `onevcs::close_change`, which a continuing launch reopens a redone draft's
+# directory and closes a withdrawn node's draft through. onevcs-testing 0.22.0 pins
+# it exactly.
+onevcs = "0.70.0"
 # The wire core, and the only bus package in this graph. The agent stack's
 # vocabulary — the envelope, its labels, the three sources, the four phases, the
 # filter grammar, the reader, the merge and the event schema families — is
@@ -1350,7 +1356,7 @@ oneharness-core = "0.36.0"
 # pair to the newest each requirement permits and refuses a lock carrying either
 # twice, so the versions stay on the line below and in the lock rather than being
 # restated here.
-onevcs-testing = "0.21.12"
+onevcs-testing = "0.22.0"
 # The store, linked: `src/taskgraph.rs` says how the engine calls it. `-plugin-api` is
 # named for the values the store answers with, and `-local-md` for the plugin
 # `crates/testfakes` hosts in process.

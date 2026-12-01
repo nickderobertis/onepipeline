@@ -1032,6 +1032,7 @@ struct LibraryLaunch<'a> {
     filter: Option<&'a EventFilter>,
     follow_events: Option<&'a Path>,
     ending: Ending,
+    continues: Option<&'a oneagentgraph::run::Continues>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1066,6 +1067,10 @@ pub struct Launch<'a> {
     /// How this launch's caller learns the graph has stopped, which is what
     /// decides whether the launch is held until its record says so.
     pub ending: Ending,
+    /// An earlier graph run whose two-party members' conversations this launch continues:
+    /// a redone draft's worker, reopened in the directory its conversation was filed under.
+    /// `None` starts every conversation fresh.
+    pub continues: Option<&'a oneagentgraph::run::Continues>,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
@@ -1244,6 +1249,16 @@ fn retained_command(launch: &Launch<'_>) -> Result<Command> {
     // one is.
     if let Some(path) = follow_events {
         command.arg("--follow-events").arg(path);
+    }
+    // Spelled the same to both, as the sibling's `run` spells them, which this build's `drive`
+    // takes too.
+    if let Some(continues) = launch.continues {
+        command.arg("--continues").arg(continues.run.as_str());
+        if let Some(tokens) = continues.compact_above_tokens {
+            command
+                .arg("--compact-above-tokens")
+                .arg(tokens.to_string());
+        }
     }
     Ok(command)
 }
@@ -1772,6 +1787,7 @@ impl GraphRun {
             filter: launch.filter,
             follow_events: launch.follow_events,
             ending: launch.ending,
+            continues: launch.continues,
         })
     }
 
@@ -1787,6 +1803,7 @@ impl GraphRun {
             filter,
             follow_events,
             ending,
+            continues,
         } = *launch;
         let mut run_env = process_env();
         run_env.extend(env.iter().cloned());
@@ -1814,6 +1831,7 @@ impl GraphRun {
             state_dir,
             oneharness_bin: oneharness_bin(&run_env),
             follow_events: follow_events.map(Path::to_path_buf),
+            continues: continues.cloned(),
         };
         let running = crate::spans::within("oneagentgraph:run::start", || {
             oneagentgraph::run::start(&request, &run_env)
@@ -2146,6 +2164,20 @@ pub fn drive(args: &crate::cli::DriveArgs) -> Result<i32> {
         true => Ending::Recorded,
         false => Ending::Announced,
     };
+    // The earlier run a retained launch continues, read back off its argv into the sibling's
+    // own type: a run id it refuses is refused here, before a graph starts.
+    let continues = args
+        .continues
+        .as_deref()
+        .map(|run| {
+            oneagentgraph::run::RunId::parse(run)
+                .map(|run| oneagentgraph::run::Continues {
+                    run,
+                    compact_above_tokens: args.compact_above_tokens,
+                })
+                .map_err(|error| sibling(format!("`--continues`: {error}")))
+        })
+        .transpose()?;
     let mut run = GraphRun::in_library(&LibraryLaunch {
         graph: &args.graph,
         task: &args.task,
@@ -2156,6 +2188,7 @@ pub fn drive(args: &crate::cli::DriveArgs) -> Result<i32> {
         filter: filter.as_ref(),
         follow_events: args.follow_events.as_deref(),
         ending,
+        continues: continues.as_ref(),
     })?;
     let mut out = std::io::stdout();
     for envelope in run.events() {
@@ -2866,6 +2899,7 @@ mod tests {
             follow_events: None,
             output: GraphOutput::Relayed,
             ending: Ending::Announced,
+            continues: None,
         });
         if let Ok(mut run) = started {
             run.cancel();
@@ -3411,6 +3445,7 @@ mod tests {
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         };
         let opened = crate::vcs::session_open(&request).expect("a session opens on the checkout");
 

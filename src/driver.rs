@@ -1617,6 +1617,7 @@ fn start(args: &StartArgs) -> Result<i32> {
     let redoing = crate::continuation::Redoing {
         keep_changed,
         held: &crate::continuation::branch_held,
+        earlier: &crate::continuation::earlier_of,
     };
     // What the project's last driver left on it, which a launch continues rather than runs
     // again — unless it is told `--fresh`.
@@ -2156,6 +2157,11 @@ fn start(args: &StartArgs) -> Result<i32> {
         task_digests: crate::taskgraph::task_digests(&read),
         authored,
         inputs: continuation.inputs.clone(),
+        restacked: continuation.restacked.clone(),
+        withdrawn: Vec::new(),
+        restored: continuation.restored.clone(),
+        resume_compact_above_tokens: declared.resume_compact_above_tokens,
+        carried: continuation.carried.clone(),
     };
     record.driven_by_this_process();
     // The record is durable *before* anything that reads it exists. The engine
@@ -2288,11 +2294,98 @@ fn start(args: &StartArgs) -> Result<i32> {
             settlement.payload(),
         )?;
     }
+    // Each withdrawn node's open draft closed, and its branch deleted, before the first
+    // dispatch: see `crate::withdrawals`.
+    if !continuation.withdrawing.is_empty() {
+        let named = if store.source_declared_private(project.source()) {
+            run.clone()
+        } else {
+            record.public_id.clone()
+        };
+        let scope = crate::boundary::of_run(&plan).scope;
+        for withdrawing in &continuation.withdrawing {
+            match crate::withdrawals::close_one(project.as_str(), &named, withdrawing, &|request| {
+                onevcs::close_change(&onevcs::Providers::real(), request)
+            }) {
+                crate::withdrawals::Closing::Landed(entry) => {
+                    eprintln!("{}", crate::withdrawals::said(&run, &entry));
+                    record.withdrawn.push(entry);
+                }
+                crate::withdrawals::Closing::Closed {
+                    entry,
+                    record: kept,
+                } => {
+                    eprintln!("{}", crate::withdrawals::said(&run, &entry));
+                    {
+                        let written = serde_json::to_value(&kept)
+                            .map_err(|why| Error::Invalid(why.to_string()))
+                            .and_then(|kept| {
+                                store.set_task_metadata_within(
+                                    &withdrawing.task,
+                                    crate::taskgraph::WITHDRAWAL_KEY,
+                                    &kept,
+                                    crate::timescale::scaled(crate::withdrawals::RECORD_DEADLINE),
+                                    &scope,
+                                )
+                            });
+                        // llmlint: ignore[changed_behavior_has_e2e] the store refusing one metadata write it took a moment before needs the board to fail between two calls; the close stands either way, and the next launch's close of an already closed change request records it then.
+                        if let Err(why) = written {
+                            eprintln!(
+                                "onepipeline: launch '{run}' closed the change request of \
+                                 withdrawn node '{}' but could not record that on its task: \
+                                 {why}; the next launch records it",
+                                withdrawing.node
+                            );
+                        }
+                    }
+                    record.withdrawn.push(entry);
+                }
+                crate::withdrawals::Closing::Refused {
+                    node,
+                    change_url,
+                    why,
+                } => {
+                    eprintln!(
+                        "onepipeline: launch '{run}' could not close the change request \
+                         {change_url} of withdrawn node '{node}': {why}; the next launch tries \
+                         again"
+                    );
+                    engine::raise(
+                        &paths,
+                        &mut open,
+                        crate::withdrawals::refused_surface(&node, change_url.as_str(), &why),
+                    )?;
+                }
+            }
+        }
+        ledger::write_json(&paths.launch(), &record)?;
+    }
     for redone in &continuation.redone {
+        if redone.follow_on {
+            eprintln!(
+                "onepipeline: launch '{run}' redoes node '{}' as a follow-on change, because \
+                 its task changed after its change landed",
+                redone.node
+            );
+        } else {
+            eprintln!(
+                "onepipeline: launch '{run}' redoes node '{}', {}",
+                redone.node,
+                redone_because(&redone.reason)
+            );
+        }
+    }
+    for restacked in &continuation.restacked {
         eprintln!(
-            "onepipeline: launch '{run}' redoes node '{}', {}",
-            redone.node,
-            redone_because(&redone.reason)
+            "onepipeline: launch '{run}' restacks node '{}' onto redone node '{}'",
+            restacked.node, restacked.of
+        );
+    }
+    for restored in &continuation.restored {
+        eprintln!(
+            "onepipeline: launch '{run}' runs restored node '{}' as new work; its withdrawn \
+             change request stays closed",
+            restored.node
         );
     }
     for kept in &continuation.kept {
@@ -3231,6 +3324,7 @@ fn launch_graph(
     let journal_to_follow = std::path::absolute(paths.journal())
         .map_err(|error| Error::Invalid(format!("the run's journal has no path: {error}")))?;
     let mut launched = agentgraph::GraphRun::start(&agentgraph::Launch {
+        continues: None,
         graph: &record.graph,
         task: &task,
         dir: &recorded_dir(record)?,
@@ -6003,6 +6097,11 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            restacked: Vec::new(),
+            withdrawn: Vec::new(),
+            restored: Vec::new(),
+            resume_compact_above_tokens: None,
+            carried: std::collections::BTreeMap::new(),
         }
     }
 

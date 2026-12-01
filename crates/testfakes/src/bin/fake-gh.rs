@@ -3599,6 +3599,12 @@ fn post_reply(args: &[String], dir: &Path, path: &str) -> ExitCode {
     let Some(text) = body.strip_prefix("body=") else {
         return fake::refuse(&format!("gh api {path} posted no body field"));
     };
+    // A conversation comment that answers no comment is the reason `onevcs change close`
+    // posts before it closes the pull request: kept where a journey reads it back, and
+    // refused with what `gh.close.fail` holds, as a host refusing the close would.
+    if path.split('/').nth(3) == Some("issues") && !text.starts_with("Re:") {
+        return close_comment(dir, path, text);
+    }
     if let Some(said) = fake::node_script(dir, "gh", "reply.fail") {
         eprintln!("{said}");
         return ExitCode::from(1);
@@ -3960,6 +3966,27 @@ fn own_standing_list(
     Ok(standings)
 }
 
+/// The file each reason `onevcs` posted before closing a pull request is appended to, one
+/// JSON line `{"route", "body"}` each.
+const CLOSE_COMMENTS: &str = "gh.close-comments.jsonl";
+
+/// `gh api repos/O/N/issues/<n>/comments --method POST -f body=<reason>`: the comment a
+/// close posts, recorded and answered with its body; `gh.close.fail` refuses it with what it
+/// holds, before anything is written.
+fn close_comment(dir: &Path, path: &str, text: &str) -> ExitCode {
+    if let Some(said) = fake::node_script(dir, "gh", "close.fail") {
+        eprintln!("{said}");
+        return ExitCode::from(1);
+    }
+    let line = serde_json::json!({"route": path, "body": text}).to_string();
+    let mut held = std::fs::read_to_string(dir.join(CLOSE_COMMENTS)).unwrap_or_default();
+    held.push_str(&line);
+    held.push('\n');
+    write_file(&dir.join(CLOSE_COMMENTS), &held);
+    println!("{}", serde_json::json!({"id": 1, "body": text}));
+    ExitCode::SUCCESS
+}
+
 /// `gh api repos/O/N/pulls/<n> --method PATCH -f base=B [-f body=…]` and
 /// `… --method PATCH -f state=open`: a retarget writing the description with it, and a
 /// reopen — each answered with the pull request as this host now holds it.
@@ -3997,7 +4024,17 @@ fn patch_pull(args: &[String], dir: &Path, path: &str) -> ExitCode {
     };
     let id = change_key(dir, &held);
     let state = state_of_opened(dir, &held);
-    if let Some(open) = fields.get("state") {
+    if fields.get("state") == Some(&"closed") {
+        if fields.len() != 1 {
+            return fake::refuse("a close writes state=closed alone");
+        }
+        let closed = match state {
+            Change::Open => Change::Closed,
+            Change::Draft => Change::ClosedDraft,
+            _ => return fake::refuse(&format!("pull request {number} is not open")),
+        };
+        record(dir, &id, closed);
+    } else if let Some(open) = fields.get("state") {
         if *open != "open" || fields.len() != 1 {
             return fake::refuse("a reopen writes state=open alone");
         }
@@ -4042,6 +4079,7 @@ fn patch_pull(args: &[String], dir: &Path, path: &str) -> ExitCode {
         let mirrored =
             onevcs_testing::FileHost::create(dir.join("review-host.json")).and_then(|host| {
                 match fields.get("state") {
+                    Some(&"closed") => host.close_change(&change, "closed").map(|_| ()),
                     Some(_) => host.reopen_change(&change).map(|_| ()),
                     None => host
                         .retarget_change(&change, &now.base, fields.get("body").copied())

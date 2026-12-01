@@ -382,7 +382,11 @@ impl Executor for LocalExecutor {
                 },
             )?);
         }
+        // The conversation a redone draft's worker continues, where its lifecycle found one to
+        // continue: see [`continue_conversation`]. A drafting or reply graph continues none.
+        let continues = continued_by(&req.labels);
         let mut run = GraphRun::start(&Launch {
+            continues: continues.as_ref(),
             graph: &req.graph.0,
             task: &task,
             dir: &dir,
@@ -495,6 +499,58 @@ pub(crate) fn open_session(request: &SessionRequest, labels: &Labels) -> Result<
     let session = crate::vcs::session_open(&request)?;
     remember_worktree(&session);
     Ok(session)
+}
+
+/// The earlier graph run each node's worker dispatches continue, by run and node, set by the
+/// lifecycle for a draft its launch reworks in place and cleared when that dispatch ends.
+///
+/// A process-wide side channel rather than a field of [`DispatchRequest`], whose shape the
+/// approved contract fixes: the executor seam stays as written, and only this executor — the
+/// one that starts graph runs in this process — reads it.
+fn continuing() -> std::sync::MutexGuard<
+    'static,
+    std::collections::BTreeMap<(String, String), oneagentgraph::run::Continues>,
+> {
+    static CONTINUING: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::BTreeMap<(String, String), oneagentgraph::run::Continues>,
+        >,
+    > = std::sync::OnceLock::new();
+    CONTINUING
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Have node `node` of run `run`'s worker dispatches continue `continues` — or, given `None`,
+/// start fresh again, which is how the lifecycle clears it when the attempt ends.
+pub(crate) fn continue_conversation(
+    run: &str,
+    node: &str,
+    continues: Option<oneagentgraph::run::Continues>,
+) {
+    let key = (run.to_owned(), node.to_owned());
+    match continues {
+        Some(continues) => {
+            continuing().insert(key, continues);
+        }
+        None => {
+            continuing().remove(&key);
+        }
+    }
+}
+
+/// What a dispatch labelled `labels` continues: its node's worker conversation where the
+/// lifecycle asked for one, and nothing for a drafting or reply graph's.
+fn continued_by(labels: &Labels) -> Option<oneagentgraph::run::Continues> {
+    if matches!(
+        labels.persona.as_deref(),
+        Some(crate::lifecycle::PR_AUTHOR_PERSONA | crate::reply::PERSONA)
+    ) {
+        return None;
+    }
+    let (run, node) = (labels.run_id.clone()?, labels.node.clone()?);
+    continuing().get(&(run, node)).cloned()
 }
 
 fn remember_worktree(session: &onevcs::Session) {
@@ -1065,6 +1121,7 @@ mod tests {
                 labels: Default::default(),
                 refuse_conflicts: false,
                 caller_merges_base: false,
+                worktree_of: None,
             }),
             cancel: CancellationToken::new(),
             attempt: NonZeroU32::MIN,
