@@ -17278,6 +17278,7 @@ mod tests {
     /// own channel and journal.
     fn bare_launch(root: &std::path::Path, launcher: &str) -> LaunchRecord {
         LaunchRecord {
+            schema_version: None,
             run_id: "demo".into(),
             project: "plans:demo".into(),
             labels: Default::default(),

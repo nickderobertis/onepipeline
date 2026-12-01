@@ -1149,6 +1149,7 @@ mod tests {
         let paths = RunPaths::under(root, run);
         paths.create().expect("the run directory");
         let mut record = LaunchRecord {
+            schema_version: None,
             run_id: run.to_string(),
             project: "plans:demo".into(),
             labels: Default::default(),
@@ -1912,6 +1913,37 @@ mod tests {
             "the summary document changed shape. If that was deliberate, bump \
              SUMMARY_SCHEMA_VERSION and update tests/golden/run-summary-v11.json together"
         );
+    }
+
+    /// A summary holding a label value past 64 characters: version 11's shape at 12.
+    const GOLDEN_LONG_LABEL: &str = include_str!("../tests/golden/run-summary-v12.json");
+
+    #[test]
+    fn a_schema_12_document_is_the_golden_and_is_what_a_long_label_writes() {
+        let long = BTreeMap::from([("parent".to_string(), "r".repeat(255))]);
+        assert_eq!(
+            summary_version_for(&long),
+            SUMMARY_LONG_LABEL_SCHEMA_VERSION
+        );
+        assert_eq!(
+            summary_version_for(&BTreeMap::from([("parent".to_string(), "r".repeat(64))])),
+            SUMMARY_SCHEMA_VERSION
+        );
+        let pinned = RunSummary {
+            schema_version: summary_version_for(&long),
+            labels: long,
+            ..golden()
+        };
+        assert_eq!(
+            serde_json::to_string_pretty(&pinned)
+                .expect("it serialises")
+                .trim(),
+            GOLDEN_LONG_LABEL.trim(),
+            "the version-12 summary changed shape. If that was deliberate, bump its version \
+             and update tests/golden/run-summary-v12.json together"
+        );
+        let read: RunSummary = serde_json::from_str(GOLDEN_LONG_LABEL).expect("12 reads");
+        assert_eq!(read, pinned);
     }
 
     /// The document a build before the bounded listing wrote is **refused**.

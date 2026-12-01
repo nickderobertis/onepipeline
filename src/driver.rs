@@ -2063,10 +2063,12 @@ fn start(args: &StartArgs) -> Result<i32> {
     // Before anything could project: the first projection carries the difference from this.
     crate::writeback::seed_landed(&paths.dir, &project, &read);
 
+    let labels = crate::labels::raw(&labels);
     let mut record = LaunchRecord {
+        schema_version: ledger::launch_version_for(&labels),
         run_id: run.clone(),
         project: args.project.clone(),
-        labels: crate::labels::raw(&labels),
+        labels,
         group: group.map(|group| group.as_str().to_owned()),
         project_origin,
         // Absolute, once, here: this is the only process that knows where the
@@ -5950,6 +5952,7 @@ mod tests {
     /// it means something on, and the stamp that says it is still that process.
     fn launched_by(pid: u32, host: &str, started: &str) -> LaunchRecord {
         LaunchRecord {
+            schema_version: None,
             run_id: "stopped".into(),
             project: "plans:demo".into(),
             labels: Default::default(),

@@ -1108,6 +1108,7 @@ mod tests {
         let paths = RunPaths::under(root, run);
         paths.create().expect("the run directory");
         let record = LaunchRecord {
+            schema_version: None,
             run_id: run.to_string(),
             project: "plans:demo".into(),
             labels: Default::default(),

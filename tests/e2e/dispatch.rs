@@ -8195,6 +8195,154 @@ fn a_run_summary_is_written_at_the_version_its_labels_need_and_read_at_either() 
     }
 }
 
+/// The recorded pre-label run, planted under a fresh runs root: a real `launch.json` a
+/// released build wrote, which declares no version, with the plan and journal beside it.
+fn planted_recorded_run(world: &World) -> (&'static str, std::path::PathBuf) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/recorded/run-root/run-labels/ended");
+    let run = "nx-heal-removal-revise";
+    let dir = world.runs.join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["launch.json", "plan.json", "events.jsonl"] {
+        std::fs::copy(fixtures.join(file), dir.join(file)).unwrap();
+    }
+    (run, dir)
+}
+
+/// A golden record, read off `tests/golden`.
+fn golden(name: &str) -> String {
+    std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(name),
+    )
+    .unwrap()
+}
+
+/// `launch.json` declares the version its labels need: none — version 1, the shape every
+/// earlier release wrote — while every value fits 64 characters, and 2 once one is longer.
+/// A legacy record and the version-2 golden both read through the binary unchanged, and a
+/// version this build does not read is refused at the read, naming the two it does.
+#[test]
+fn a_launch_record_declares_the_version_its_labels_need_and_an_unsupported_one_is_refused() {
+    let world = World::new("launch-versions");
+    for (run, parent, version) in [
+        ("fits", "p".repeat(64), Value::Null),
+        ("outgrows", "r".repeat(255), json!(2)),
+    ] {
+        let project = world.plan(run, &plan_of(run, vec![human("approve", &[])]));
+        world
+            .run(&[
+                "start",
+                &project,
+                "--attach",
+                "--label",
+                &format!("parent={parent}"),
+            ])
+            .exited(0);
+        let launch = world.run_json(run, "launch.json");
+        assert_eq!(launch["schema_version"], version, "{run}");
+        assert_eq!(launch["labels"], json!({"parent": parent}));
+        assert_eq!(
+            world.run(&["status", run, "--json"]).json()["labels"],
+            json!({"parent": parent})
+        );
+    }
+
+    // A legacy record, as a released build wrote it: no version, read unchanged.
+    let (run, dir) = planted_recorded_run(&world);
+    let legacy = std::fs::read(dir.join("launch.json")).unwrap();
+    assert!(!String::from_utf8_lossy(&legacy).contains("schema_version"));
+    world.run(&["status", run, "--json"]).exited(0);
+    assert_eq!(std::fs::read(dir.join("launch.json")).unwrap(), legacy);
+
+    // The version-2 golden, read unchanged and its long label served byte for byte.
+    let v2 = golden("launch-v2.json");
+    std::fs::write(dir.join("launch.json"), &v2).unwrap();
+    let status = world.run(&["status", run, "--json"]);
+    status.exited(0);
+    let golden_v2: Value = serde_json::from_str(&v2).unwrap();
+    assert_eq!(status.json()["labels"], golden_v2["labels"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("launch.json")).unwrap(),
+        v2
+    );
+
+    // A version this build never wrote is refused rather than read as one it did.
+    let mut ahead = golden_v2.clone();
+    ahead["schema_version"] = json!(3);
+    std::fs::write(dir.join("launch.json"), ahead.to_string()).unwrap();
+    let refused = world.run(&["status", run, "--json"]);
+    assert_ne!(refused.code, 0, "{}", refused.stdout);
+    refused.err_has("unsupported launch schema_version 3: this build reads 2 and 1");
+}
+
+/// The summary goldens at 11 and at 12, current for a real run's journal, are each served
+/// by `runs` as they stand; one at a version this build does not read is folded again.
+#[test]
+fn summary_goldens_at_11_and_12_are_read_by_runs_and_an_unsupported_version_is_folded() {
+    let world = World::new("summary-goldens");
+    let (run, dir) = planted_recorded_run(&world);
+    let journal = std::fs::metadata(dir.join("events.jsonl")).unwrap();
+    let mtime_ms = u64::try_from(
+        journal
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let path = dir.join("summary.json");
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    // Planted as current for this run: the golden's own fields, with its run and its
+    // journal stamp made this run's — what the writer would have stamped it with.
+    let plant = |document: &Value| {
+        let mut current = document.clone();
+        current["run_id"] = json!(run);
+        current["journal_len"] = json!(journal.len());
+        current["journal_mtime_ms"] = json!(mtime_ms);
+        let text = serde_json::to_string_pretty(&current).unwrap();
+        std::fs::write(&path, &text).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        text
+    };
+    for (name, version) in [("run-summary-v11.json", 11), ("run-summary-v12.json", 12)] {
+        let document: Value = serde_json::from_str(&golden(name)).unwrap();
+        assert_eq!(document["schema_version"], version);
+        let text = plant(&document);
+        let listed = world.run(&["runs", "--flat"]);
+        listed.exited(0);
+        assert!(listed.stdout.contains(run), "{}", listed.stdout);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{name}");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            past,
+            "`runs` folded the version-{version} golden rather than reading it"
+        );
+    }
+
+    let mut ahead: Value = serde_json::from_str(&golden("run-summary-v12.json")).unwrap();
+    ahead["schema_version"] = json!(13);
+    plant(&ahead);
+    world.run(&["runs", "--flat"]).exited(0);
+    let folded: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        folded["schema_version"], 11,
+        "a version-13 summary was served rather than refused and folded"
+    );
+    assert_eq!(
+        folded["labels"],
+        json!({}),
+        "the fold reads the run's own launch"
+    );
+}
+
 /// A label value one character past the longest run id, or on two lines, is refused
 /// naming the bound, at launch and by the label verb alike, before anything is written.
 #[test]

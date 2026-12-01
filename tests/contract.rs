@@ -12299,6 +12299,8 @@ fn the_label_overlay_is_the_contract_document() {
     assert!(CONTRACT.contains("`labels.json` is at `schema_version` **2**"));
     assert!(CONTRACT.contains("summary schema version 11 while every label value"));
     assert!(CONTRACT.contains("and at **12** where one is longer"));
+    assert!(CONTRACT.contains("declares `\"schema_version\": 2`"));
+    assert!(CONTRACT.contains("`unsupported launch schema_version N: this build reads 2 and 1`"));
     let mut v2 = example.clone();
     v2["schema_version"] = json!(2);
     v2["labels"] = json!({"parent": "r".repeat(255)});
