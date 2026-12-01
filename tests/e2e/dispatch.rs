@@ -8210,14 +8210,14 @@ fn planted_recorded_run(world: &World) -> (&'static str, std::path::PathBuf) {
 }
 
 /// A golden record, read off `tests/golden`.
-fn golden(name: &str) -> String {
-    std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/golden")
-            .join(name),
-    )
-    .unwrap()
+fn golden(path: std::path::PathBuf) -> String {
+    std::fs::read_to_string(path).unwrap()
 }
+
+/// Each golden these tests read, named whole so the suite that compiles them lists it.
+const LAUNCH_V2: &str = "tests/golden/launch-v2.json";
+const SUMMARY_V11: &str = "tests/golden/run-summary-v11.json";
+const SUMMARY_V12: &str = "tests/golden/run-summary-v12.json";
 
 /// `launch.json` declares the version its labels need: none — version 1, the shape every
 /// earlier release wrote — while every value fits 64 characters, and 2 once one is longer.
@@ -8257,7 +8257,7 @@ fn a_launch_record_declares_the_version_its_labels_need_and_an_unsupported_one_i
     assert_eq!(std::fs::read(dir.join("launch.json")).unwrap(), legacy);
 
     // The version-2 golden, read unchanged and its long label served byte for byte.
-    let v2 = golden("launch-v2.json");
+    let v2 = golden(crate::harness::repo_file(LAUNCH_V2));
     std::fs::write(dir.join("launch.json"), &v2).unwrap();
     let status = world.run(&["status", run, "--json"]);
     status.exited(0);
@@ -8312,14 +8312,20 @@ fn summary_goldens_at_11_and_12_are_read_by_runs_and_an_unsupported_version_is_f
             .unwrap();
         text
     };
-    for (name, version) in [("run-summary-v11.json", 11), ("run-summary-v12.json", 12)] {
-        let document: Value = serde_json::from_str(&golden(name)).unwrap();
+    let v11 = golden(crate::harness::repo_file(SUMMARY_V11));
+    let v12 = golden(crate::harness::repo_file(SUMMARY_V12));
+    for (text, version) in [(&v11, 11), (&v12, 12)] {
+        let document: Value = serde_json::from_str(text).unwrap();
         assert_eq!(document["schema_version"], version);
         let text = plant(&document);
         let listed = world.run(&["runs", "--flat"]);
         listed.exited(0);
         assert!(listed.stdout.contains(run), "{}", listed.stdout);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{name}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            text,
+            "the version-{version} golden"
+        );
         assert_eq!(
             std::fs::metadata(&path).unwrap().modified().unwrap(),
             past,
@@ -8327,7 +8333,7 @@ fn summary_goldens_at_11_and_12_are_read_by_runs_and_an_unsupported_version_is_f
         );
     }
 
-    let mut ahead: Value = serde_json::from_str(&golden("run-summary-v12.json")).unwrap();
+    let mut ahead: Value = serde_json::from_str(&v12).unwrap();
     ahead["schema_version"] = json!(13);
     plant(&ahead);
     world.run(&["runs", "--flat"]).exited(0);

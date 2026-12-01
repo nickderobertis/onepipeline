@@ -134,7 +134,7 @@ use crate::telemetry::RunTelemetry;
 /// **11** adds effective labels and project grouping, including copy origins and overlays.
 ///
 /// A document is still written at 11 wherever its every label value fits the 64 characters
-/// that version holds; see [`SUMMARY_LONG_LABEL_SCHEMA_VERSION`] for the one that does not.
+/// that version holds; a document holding a longer value is written at 12, which is 11's shape.
 pub const SUMMARY_SCHEMA_VERSION: u32 = 11;
 
 /// **12** is 11 holding a label value longer than 64 characters — one as long as any run id,

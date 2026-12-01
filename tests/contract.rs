@@ -7822,8 +7822,8 @@ fn the_removed_reset_names_every_approved_passage_it_supersedes() {
         .is_some_and(|heading| heading.ends_with("— ACCEPTED")));
     let lines: Vec<&str> = CONTRACT.lines().collect();
     for (line, superseded) in [
-        (534, "`oneagentgraph reset-timer RUN MEMBER` for each"),
-        (534, "That is the whole check-in reset contract."),
+        (536, "`oneagentgraph reset-timer RUN MEMBER` for each"),
+        (536, "That is the whole check-in reset contract."),
         (296, "beside a resettable-cron `check-in` member"),
     ] {
         assert!(
