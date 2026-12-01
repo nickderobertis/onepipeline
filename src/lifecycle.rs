@@ -78,6 +78,9 @@ pub struct Launch {
     /// The launch config's `resume_compact_above_tokens`, which a continued worker
     /// conversation is compacted above.
     pub(crate) compact_above_tokens: Option<std::num::NonZeroU64>,
+    /// Whether the node is a task put back after its draft was closed as withdrawn, which runs
+    /// as new work on a branch of its own beside the deleted one.
+    pub(crate) restored: bool,
 }
 
 /// Run one lifecycle node to settlement, re-dispatching it while its
@@ -853,21 +856,27 @@ fn attempt_once(
             None => {
                 match crate::vcs::opening_for(request.clone(), node, launch.branch_naming.as_ref())
                 {
-                    // A follow-on change is a branch of its own beside the one whose work
-                    // landed, so the name it proposes says so rather than taking that branch's
-                    // name again once it is gone.
-                    Ok(mut opening)
-                        if launch
+                    // A follow-on change, and a task put back after its draft was closed, is a
+                    // branch of its own beside the one whose work landed or was withdrawn, so
+                    // the name it proposes says so rather than taking that branch's name again
+                    // once it is gone.
+                    Ok(mut opening) => {
+                        let beside = if launch.restored {
+                            Some("restored")
+                        } else if launch
                             .carried
                             .as_ref()
-                            .is_some_and(|carried| !carried.in_place()) =>
-                    {
-                        if let Some(proposed) = opening.branch_name.take() {
-                            opening.branch_name = Some(format!("{proposed}-follow-on"));
+                            .is_some_and(|carried| !carried.in_place())
+                        {
+                            Some("follow-on")
+                        } else {
+                            None
+                        };
+                        if let (Some(beside), Some(proposed)) = (beside, &opening.branch_name) {
+                            opening.branch_name = Some(format!("{proposed}-{beside}"));
                         }
                         opening
                     }
-                    Ok(opening) => opening,
                     Err(why) => {
                         return Attempt::settled(Settlement {
                             detail: Some(why),

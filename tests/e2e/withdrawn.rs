@@ -682,3 +682,187 @@ fn withdrawing_a_draft_a_retained_draft_is_stacked_on_is_refused() {
     assert!(holds_branch(&world, &origin, &a_branch));
     assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
 }
+
+/// Put the task carrying node `node` back in the plan, as a person reopening it would.
+fn put_back(world: &World, project: &str, node: &str) {
+    let task = world
+        .store_tasks(project)
+        .into_iter()
+        .find(|task| task["item"]["metadata"]["onepipeline.id"] == node)
+        .unwrap_or_else(|| panic!("the board holds no item for {node}"));
+    let id = crate::harness::global(task["id"].as_str().expect("an item id"));
+    let update = onetaskgraph_plugin_api::TaskUpdate {
+        status: Some(onetaskgraph_plugin_api::Status {
+            category: onetaskgraph_plugin_api::StatusCategory::Todo,
+            name: "todo".to_owned(),
+        }),
+        ..onetaskgraph_plugin_api::TaskUpdate::default()
+    };
+    world
+        .store_call(|engine| async move { engine.update_task(&id, &update).await })
+        .unwrap_or_else(|why| panic!("the store refused putting {node} back: {why}"));
+}
+
+/// The comments, reopens and updates the doubled host was asked to make on change request
+/// `number`.
+fn writes_to(world: &World, number: &Value) -> Vec<Value> {
+    let number = number.to_string();
+    world
+        .invocations()
+        .into_iter()
+        .filter(|call| call["tool"] == "gh")
+        .filter(|call| {
+            let args: Vec<&str> = call["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let names = args.iter().any(|arg| {
+                arg.ends_with(&format!("/pulls/{number}"))
+                    || arg.ends_with(&format!("/issues/{number}/comments"))
+                    || *arg == number
+            });
+            let writes = args
+                .iter()
+                .any(|arg| matches!(*arg, "PATCH" | "POST" | "edit" | "ready" | "reopen"));
+            names && writes
+        })
+        .collect()
+}
+
+/// A draft withdrawn and closed, then its task put back: the relaunch runs it as new work on a
+/// branch other than the deleted one, opening a new draft and leaving the closed change request
+/// closed and untouched; no `## Task change` is composed for it; the launch record's `restored`
+/// and stderr say so; and once it settles, its task holds the new settlement and no record of the
+/// withdrawal. A further launch with nothing changed leaves the new draft as it is.
+#[test]
+fn a_withdrawn_task_put_back_runs_as_new_work_on_a_new_draft() {
+    let world = crate::continuation::team_world("withdrawn-restored");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "withdrawn-restored";
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let deleted = stored["a"]["branch"]
+        .as_str()
+        .expect("a's branch")
+        .to_owned();
+    let closed_url = stored["a"]["change_url"].clone();
+    let closed = crate::continuation::changes_from(&world, &deleted)[0]["number"].clone();
+
+    withdraw(&world, &project, "a");
+    let closing = format!("{name}-2");
+    relaunch(&world, &closing, &project).exited(0);
+    assert_eq!(host_state(&world, &closed), "closed-draft");
+    let before = writes_to(&world, &closed).len();
+
+    put_back(&world, &project, "a");
+    let restoring = format!("{name}-3");
+    let launched = relaunch(&world, &restoring, &project);
+    launched.exited(0);
+    launched.err_has(&format!(
+        "onepipeline: launch '{restoring}' runs restored node 'a' as new work; its withdrawn \
+         change request stays closed"
+    ));
+    assert_eq!(
+        world.run_json(&restoring, "launch.json")["restored"],
+        json!([{"node": "a", "withdrawn_change_url": closed_url}])
+    );
+    assert!(world
+        .run_json(&restoring, "launch.json")
+        .get("redone")
+        .is_none());
+    assert_eq!(dispatched(&world, &restoring), ["a"]);
+    let a = crate::continuation::settled(&world, &restoring, "a");
+    assert!(a.get("continued").is_none(), "{a}");
+    let branch = a["branch"].as_str().expect("a's new branch").to_owned();
+    assert_ne!(
+        branch, deleted,
+        "the restored task reused the deleted branch"
+    );
+    assert!(
+        branch.contains("withdrawn-restored/a"),
+        "not cut from the template: {branch}"
+    );
+    let opened = crate::continuation::changes_from(&world, &branch);
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_ne!(opened[0]["number"], closed);
+    assert_eq!(host_state(&world, &opened[0]["number"]), "draft");
+    assert_eq!(host_state(&world, &closed), "closed-draft");
+    assert_eq!(
+        writes_to(&world, &closed).len(),
+        before,
+        "the closed change request was written to"
+    );
+    let tasks = crate::stacked_drafts::tasks_of(&world, &restoring, "a", "engineer");
+    assert!(
+        !tasks[0].contains(onepipeline::plan::TASK_CHANGE_HEADING),
+        "a restored task carried a task change: {}",
+        tasks[0]
+    );
+    let metadata = task_metadata(&world, &project, "a");
+    assert!(
+        metadata.get("onepipeline.withdrawal").is_none(),
+        "{metadata:#}"
+    );
+    assert_eq!(metadata["onepipeline.settlement"]["branch"], json!(branch));
+
+    let quiet = format!("{name}-4");
+    relaunch(&world, &quiet, &project).exited(0);
+    assert!(dispatched(&world, &quiet).is_empty());
+    assert_eq!(host_state(&world, &opened[0]["number"]), "draft");
+}
+
+/// Two tasks added after the run ended: `x` on the continued draft `a`, `y` on nothing. Only
+/// the two are dispatched, each opening its own change request; `x`'s session starts from `a`'s
+/// recorded head and its change request is based on `a`'s branch, `y`'s on the repository's
+/// base; `a` is continued untouched.
+#[test]
+fn nodes_added_after_the_run_ended_run_as_new_work_stacked_where_they_belong() {
+    let world = crate::continuation::team_world("added-nodes");
+    for id in ["a", "x", "y"] {
+        world.script(&format!("{id}.work-anew"), &format!("{id}'s change"));
+    }
+    let name = "added-nodes";
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let a_branch = stored["a"]["branch"]
+        .as_str()
+        .expect("a's branch")
+        .to_owned();
+    let created = crate::continuation::created_from(&world);
+
+    world.add_task(name, "001-x", &lifecycle("x", &["a"]), &[("a", "000-a")]);
+    world.add_task(name, "002-y", &lifecycle("y", &[]), &[]);
+    let again = format!("{name}-2");
+    relaunch(&world, &again, &project).exited(0);
+    let mut ran = dispatched(&world, &again);
+    ran.sort();
+    assert_eq!(ran, ["x", "y"]);
+    let a = crate::continuation::settled(&world, &again, "a");
+    assert!(a.get("continued").is_some(), "{a}");
+    let (x, y) = (
+        crate::continuation::settled(&world, &again, "x"),
+        crate::continuation::settled(&world, &again, "y"),
+    );
+    assert_eq!(x["stack"]["parents"][0]["node"], "a", "{x}");
+    assert_eq!(x["stack"]["parents"][0]["head"], stored["a"]["head"], "{x}");
+    let x_change = crate::continuation::changes_from(&world, x["branch"].as_str().expect("x"));
+    let y_change = crate::continuation::changes_from(&world, y["branch"].as_str().expect("y"));
+    assert_eq!(x_change.len(), 1, "{x_change:?}");
+    assert_eq!(y_change.len(), 1, "{y_change:?}");
+    assert_eq!(x_change[0]["base"], json!(a_branch), "{x_change:?}");
+    assert_eq!(y_change[0]["base"], "main", "{y_change:?}");
+    assert_eq!(
+        crate::continuation::created_from(&world).len(),
+        created.len() + 2,
+        "not one change request per added node"
+    );
+    assert_eq!(
+        crate::continuation::changes_from(&world, &a_branch).len(),
+        1
+    );
+}

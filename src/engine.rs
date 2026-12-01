@@ -10575,6 +10575,10 @@ fn spawn(
             .then(|| launch.carried(&node.id).cloned())
             .flatten(),
         compact_above_tokens: launch.resume_compact_above_tokens,
+        restored: launch
+            .restored
+            .iter()
+            .any(|restored| restored.node == node.id),
     };
     std::thread::Builder::new()
         .name(format!("dispatch-{}", node.id))
