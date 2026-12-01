@@ -924,8 +924,22 @@ fn a_withdrawn_draft_already_closed_and_gone_is_recorded_as_found() {
         .to_owned();
     let number = crate::continuation::changes_from(&world, &branch)[0]["number"].to_string();
     person(&world, &["close", "owner/service", &number]);
-    for repo in [world.root.join("origin.git"), world.root.join("service")] {
-        if holds_branch(&world, &repo, &branch) {
+    // Everywhere includes the pool clone the run's sessions worked in: `a` and `b` share
+    // its one slot, which keeps the local head of whichever ran last, and that order is
+    // the scheduler's, so a fixture deleting only the origin and the publication checkout
+    // leaves `a` held there whenever `a` ran second.
+    let clones: Vec<std::path::PathBuf> = world
+        .journal(name)
+        .iter()
+        .filter(|event| event["source"] == "vcs" && event["kind"] == "session-opened")
+        .filter_map(|event| event["payload"]["clone"].as_str().map(Into::into))
+        .collect();
+    assert!(!clones.is_empty(), "the run named no clone it worked in");
+    for repo in [world.root.join("origin.git"), world.root.join("service")]
+        .into_iter()
+        .chain(clones)
+    {
+        if repo.exists() && holds_branch(&world, &repo, &branch) {
             crate::harness::git(&world, &repo, &["branch", "-D", &branch]);
         }
     }
