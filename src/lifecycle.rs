@@ -1284,6 +1284,7 @@ fn continues_from(
             );
         }
     }
+    // llmlint: ignore[changed_behavior_has_e2e] the graph run is the `run_id` `oneagentgraph` itself stamped on the settling run's relayed envelopes, which its own `RunId` minted, so only a journal edited by hand names one it refuses; `a_reworked_draft_continues_only_a_conversation_whose_directory_was_reused` holds the fresh start it falls back to.
     let run = oneagentgraph::run::RunId::parse(&resumes.graph_run).map_err(|why| {
         format!(
             "the earlier dispatch's graph run {:?} is not one this run can continue: {why}",

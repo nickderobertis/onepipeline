@@ -2304,3 +2304,60 @@ fn a_reworked_draft_whose_earlier_dispatch_cannot_be_named_starts_a_fresh_conver
         "{section}"
     );
 }
+
+/// A draft reworked in place whose base moved with a change conflicting with its branch: the
+/// session it opens before its first step stops on the merge, its worker is handed the conflict
+/// to conclude beside the `## Task change`, and the draft settles on its change request.
+#[test]
+fn a_reworked_draft_whose_base_conflicts_hands_its_worker_the_merge() {
+    let world = team_world("redo-conflicted");
+    world.script("a.work-anew", "a's change");
+    let name = "conflicted";
+    let project = author(&world, name, vec![lifecycle("a", &[])]);
+    launch(&world, name, &project, &[]).exited(0);
+    let before = stored_settlements(&world, &project)["a"].clone();
+
+    // The base takes the file the draft wrote another way.
+    let checkout = world.root.join("service");
+    git(&world, &checkout, &["checkout", "main"]);
+    git(&world, &checkout, &["pull", "--ff-only", "origin", "main"]);
+    std::fs::write(checkout.join("a.md"), "the base wrote this instead\n")
+        .expect("the base's version");
+    git(&world, &checkout, &["add", "-A"]);
+    git(
+        &world,
+        &checkout,
+        &["commit", "-m", "feat: take a another way"],
+    );
+    git(&world, &checkout, &["push", "origin", "main"]);
+    world.script("a.resolves-merge", "reconciled with the base");
+
+    edit_sentence(
+        &world,
+        &project,
+        "a",
+        "Users need it.",
+        "Users need it today.",
+    );
+    let again = format!("{name}-2");
+    launch(&world, &again, &project, &[]).exited(0);
+    let tasks = handed(&world, &again, "a", "engineer");
+    assert!(
+        tasks[0].contains(onepipeline::plan::MERGE_RESOLUTION_HEADING),
+        "the worker was not handed the merge: {}",
+        tasks[0]
+    );
+    assert!(
+        tasks[0].contains("opened with a merge in progress"),
+        "{}",
+        tasks[0]
+    );
+    assert!(
+        tasks[0].contains(onepipeline::plan::TASK_CHANGE_HEADING),
+        "{}",
+        tasks[0]
+    );
+    let a = settled(&world, &again, "a");
+    assert_eq!(a["status"], "done", "{a}");
+    assert_eq!(a["change_url"], before["change_url"], "{a}");
+}

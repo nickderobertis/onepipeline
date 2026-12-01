@@ -128,8 +128,11 @@ fn compact(args: &[String], dir: &std::path::Path) -> ExitCode {
     let Some(session) = fake::flag(args, "--session") else {
         return fake::refuse("oneharness compact requires --session");
     };
-    let before = fake::node_script(dir, "oneharness", "context-tokens")
-        .and_then(|tokens| tokens.parse::<u64>().ok());
+    let before = fake::node_script(dir, "oneharness", "context-tokens").map(|tokens| {
+        tokens
+            .parse::<u64>()
+            .unwrap_or_else(|_| fake::fail("oneharness.context-tokens is not a count"))
+    });
     let failed = fake::node_script(dir, "oneharness", "compact.fail");
     let outcome = CompactOutcome {
         schema_version: oneharness_core::domain::context::SCHEMA_VERSION.to_owned(),
