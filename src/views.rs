@@ -7535,6 +7535,7 @@ mod tests {
             withdrawn: Vec::new(),
             restored: Vec::new(),
             resume_compact_above_tokens: None,
+            carried: std::collections::BTreeMap::new(),
         }
     }
 

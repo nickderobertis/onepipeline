@@ -71,6 +71,13 @@ pub struct Launch {
     /// term scope, which every check its closeout asks derives its terms from, and in a
     /// mixed plan its side of the boundary.
     pub(crate) boundary: crate::boundary::Dispatching,
+    /// What a node its launch redid because its task changed carries on — the `## Task change`
+    /// section its task ends with, and for a draft reworked in place the change request and the
+    /// earlier dispatch — on every dispatch of it but a restack.
+    pub(crate) carried: Option<crate::ledger::Carried>,
+    /// The launch config's `resume_compact_above_tokens`, which a continued worker
+    /// conversation is compacted above.
+    pub(crate) compact_above_tokens: Option<std::num::NonZeroU64>,
 }
 
 /// Run one lifecycle node to settlement, re-dispatching it while its
@@ -752,6 +759,43 @@ fn attempt_once(
     }
     let steps_now: &[(Step, NodeControls)] = if restacking { &[] } else { &steps };
 
+    // A node its launch redid because its task changed carries the `## Task change` section on
+    // its task. A draft reworked in place opens its session here, before its first step, so the
+    // section can give the branch's net diff against its base as the session holds it — and so
+    // the session names the earlier dispatch's directory, where its conversation was filed.
+    let carried = launch.carried.as_ref().filter(|_| !restacking);
+    let mut task_change: Option<String> =
+        carried.map(|carried| carried.task_change.trim_end().to_owned());
+    let mut opening_merge: Option<crate::plan::MergeInProgress> = None;
+    if let Some(carried) = carried.filter(|carried| carried.in_place() && worktree.is_none()) {
+        match open_in_place(node, run, carried, tx) {
+            Ok(opened) => {
+                worktree = Some(opened.session.worktree.clone());
+                base = Some(opened.session.base.clone());
+                placed.base = base.clone();
+                branch = Some(opened.session.branch.clone());
+                handed = opened.session.conflict.clone();
+                opening_merge = crate::vcs::merge_in_progress(&opened.session);
+                stream = crate::vcs::follow(
+                    &opened.session.token,
+                    vcs_filter,
+                    relay_into(tx, whose.clone()),
+                );
+                session = Some(opened.session.token.clone());
+                task_change = Some(format!(
+                    "{}\n\n{}",
+                    carried.task_change.trim_end(),
+                    net_diff_said(
+                        &opened.session.base,
+                        &opened.net_diff,
+                        "as the branch stands before this dispatch"
+                    )
+                ));
+            }
+            Err(ended) => return *ended,
+        }
+    }
+
     for (step, controls) in steps_now {
         if declared_steps && completed.iter().any(|id| id == &step.id) {
             // Already on the preserved branch. Re-running it would redo work the
@@ -809,6 +853,20 @@ fn attempt_once(
             None => {
                 match crate::vcs::opening_for(request.clone(), node, launch.branch_naming.as_ref())
                 {
+                    // A follow-on change is a branch of its own beside the one whose work
+                    // landed, so the name it proposes says so rather than taking that branch's
+                    // name again once it is gone.
+                    Ok(mut opening)
+                        if launch
+                            .carried
+                            .as_ref()
+                            .is_some_and(|carried| !carried.in_place()) =>
+                    {
+                        if let Some(proposed) = opening.branch_name.take() {
+                            opening.branch_name = Some(format!("{proposed}-follow-on"));
+                        }
+                        opening
+                    }
                     Ok(opening) => opening,
                     Err(why) => {
                         return Attempt::settled(Settlement {
@@ -851,6 +909,16 @@ fn attempt_once(
             stack,
             launch.boundary.section(),
         );
+        let dispatched = match &task_change {
+            Some(section) => format!("{}\n\n{section}\n", dispatched.trim_end()),
+            None => dispatched,
+        };
+        // The merge the session this node opened itself stopped on, handed to its first step
+        // as the executor hands one it opened.
+        let dispatched = match opening_merge.take() {
+            Some(merge) => crate::plan::with_merge_in_progress(&dispatched, &merge),
+            None => dispatched,
+        };
         // The stack base is assembled before the session that is cut from it
         // opens, and only by the step that opens it: every later step works in
         // that session's worktree.
@@ -1120,6 +1188,74 @@ pub(crate) enum Course<'a> {
     /// A restack: its branch brought onto its stack parents' new heads by a
     /// merge, an agent dispatched only to conclude a conflict.
     Restack,
+}
+
+/// The session a draft reworked in place opened before its first step, and the branch's net
+/// diff against its base as that session holds it.
+struct InPlaceOpened {
+    session: onevcs::Session,
+    net_diff: std::result::Result<String, String>,
+}
+
+/// Open a draft reworked in place's session on the branch it is pinned to, naming the earlier
+/// dispatch's session as `worktree_of` where its launch found one, and read the branch's net
+/// diff there.
+///
+/// Opened by the lifecycle rather than the executor, as a restack's is, because the section
+/// its task ends with gives that diff, and the task is composed before the executor runs. A
+/// refusal for a full identity — or for the earlier directory another session holds — is the
+/// same exhausted refusal the executor answers with, so the node is held under `workspace`.
+fn open_in_place(
+    node: &Node,
+    run: &str,
+    carried: &crate::ledger::Carried,
+    tx: &Sender<Message>,
+) -> std::result::Result<InPlaceOpened, Box<Attempt>> {
+    let failed = |why: String| {
+        Box::new(Attempt::settled(Settlement {
+            detail: Some(crate::views::one_line(&why)),
+            branch: node.branch.clone(),
+            ..Settlement::plain(
+                &node.id,
+                NodeStatus::Failed,
+                Some(engine::INFRASTRUCTURE_FAILURE),
+            )
+        }))
+    };
+    // llmlint: ignore[changed_behavior_has_e2e] a launch reworks in place only a node naming a `repo` it pinned to its settled branch, so the request always exists.
+    let Some(mut request) = crate::vcs::request_for(node) else {
+        return Err(failed("the node names no repository to rework".to_owned()));
+    };
+    request.branch_name = None;
+    request.worktree_of = carried
+        .resumes
+        .as_ref()
+        .map(|resumes| onevcs::SessionToken(resumes.session.clone()));
+    let labels = engine::dispatch_labels(run, &node.id, None, node.persona.as_deref());
+    let session = match crate::executor::open_session(&request, &labels) {
+        Ok(session) => session,
+        Err(error) if crate::vcs::session_open_exhausted(&error) => {
+            // llmlint: ignore-block[changed_behavior_has_e2e] the identity's capacity read admitted this node a pass ago, so only a session another run opened in that instant refuses it here — a race no journey can place.
+            let Some(whose) = crate::graph::NodeRef::of(node) else {
+                return Err(failed(error.to_string()));
+            };
+            return Err(Box::new(Attempt::Exhausted(Box::new(
+                engine::WorkspaceRefusal {
+                    node: whose,
+                    because: error.to_string(),
+                    resume: None,
+                },
+            ))));
+            // llmlint: ignore-end[changed_behavior_has_e2e]
+        }
+        Err(error) => return Err(failed(error.to_string())),
+    };
+    let provision_failed = crate::vcs::provision_failure_in(&session.token, &labels);
+    if let Some(envelope) = provision_failed {
+        let _ = tx.send(Message::Event(Box::new(envelope)));
+    }
+    let net_diff = crate::vcs::net_diff(&session.worktree, &session.base);
+    Ok(InPlaceOpened { session, net_diff })
 }
 
 /// The session a restack's first attempt opened, and what that took.
@@ -3593,30 +3729,43 @@ const CURRENT_TITLE_HEADING: &str = "## Current title";
 const NET_DIFF_HEADING: &str = "## Net diff";
 const TITLE_CHECK_HEADING: &str = "## Title check";
 
+/// A branch's net diff against its base, as a task section says it: the capped patch in a
+/// fenced `diff` block, `standing` saying when it was read, or why it carries none or could not
+/// be read. The one wording a rework's drafting and a redone draft's `## Task change` share.
+fn net_diff_said(
+    base: &str,
+    net_diff: &std::result::Result<String, String>,
+    standing: &str,
+) -> String {
+    match net_diff {
+        // llmlint: ignore[changed_behavior_has_e2e] a branch level with its base is
+        // settled by `publish` before any drafting is composed, so a rework reaches here
+        // with an empty patch only where its worktree changes cancel out uncommitted —
+        // said rather than shown as an empty fence. `a_net_diff_is_the_whole_change_
+        // against_its_base_and_leaves_the_index_alone` holds what the patch is.
+        Ok(patch) if patch.trim().is_empty() => {
+            "The branch carries no change against its base.".to_owned()
+        }
+        Ok(patch) => format!(
+            "The patch this change makes against its base `{base}`, {standing}:\n\n```diff\n{}\n```",
+            patch.trim_end()
+        ),
+        // llmlint: ignore[changed_behavior_has_e2e] a worktree git cannot diff is a
+        // session `onevcs` handed over broken; `a_net_diff_is_the_whole_change_against_
+        // its_base_and_leaves_the_index_alone` holds the refusal it is said from.
+        Err(why) => format!("The net diff could not be read: {why}"),
+    }
+}
+
 impl ReworkDrafting {
     /// The sections a rework's drafting task ends with: the current title, the
     /// net diff, and the `title_check` it is asked to answer.
     fn section(&self) -> String {
-        let diff = match &self.net_diff {
-            // llmlint: ignore[changed_behavior_has_e2e] a branch level with its base is
-            // settled by `publish` before any drafting is composed, so a rework reaches here
-            // with an empty patch only where its worktree changes cancel out uncommitted —
-            // said rather than shown as an empty fence. `a_net_diff_is_the_whole_change_
-            // against_its_base_and_leaves_the_index_alone` holds what the patch is.
-            Ok(patch) if patch.trim().is_empty() => {
-                "The branch carries no change against its base.".to_owned()
-            }
-            Ok(patch) => format!(
-                "The patch this change makes against its base `{}`, as the branch stands \
-                 after this rework:\n\n```diff\n{}\n```",
-                self.base,
-                patch.trim_end()
-            ),
-            // llmlint: ignore[changed_behavior_has_e2e] a worktree git cannot diff is a
-            // session `onevcs` handed over broken; `a_net_diff_is_the_whole_change_against_
-            // its_base_and_leaves_the_index_alone` holds the refusal it is said from.
-            Err(why) => format!("The net diff could not be read: {why}"),
-        };
+        let diff = net_diff_said(
+            &self.base,
+            &self.net_diff,
+            "as the branch stands after this rework",
+        );
         format!(
             "{CURRENT_TITLE_HEADING}\n\n{title}\n\n{NET_DIFF_HEADING}\n\n{diff}\n\n\
              {TITLE_CHECK_HEADING}\n\nThis change request was reworked, so its title may no \

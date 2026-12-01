@@ -1617,6 +1617,7 @@ fn start(args: &StartArgs) -> Result<i32> {
     let redoing = crate::continuation::Redoing {
         keep_changed,
         held: &crate::continuation::branch_held,
+        earlier: &crate::continuation::earlier_of,
     };
     // What the project's last driver left on it, which a launch continues rather than runs
     // again — unless it is told `--fresh`.
@@ -2154,10 +2155,11 @@ fn start(args: &StartArgs) -> Result<i32> {
         task_digests: crate::taskgraph::task_digests(&read),
         authored,
         inputs: continuation.inputs.clone(),
-        restacked: Vec::new(),
+        restacked: continuation.restacked.clone(),
         withdrawn: Vec::new(),
-        restored: Vec::new(),
-        resume_compact_above_tokens: None,
+        restored: continuation.restored.clone(),
+        resume_compact_above_tokens: declared.resume_compact_above_tokens,
+        carried: continuation.carried.clone(),
     };
     record.driven_by_this_process();
     // The record is durable *before* anything that reads it exists. The engine
@@ -2354,10 +2356,31 @@ fn start(args: &StartArgs) -> Result<i32> {
         ledger::write_json(&paths.launch(), &record)?;
     }
     for redone in &continuation.redone {
+        if redone.follow_on {
+            eprintln!(
+                "onepipeline: launch '{run}' redoes node '{}' as a follow-on change, because \
+                 its task changed after its change landed",
+                redone.node
+            );
+        } else {
+            eprintln!(
+                "onepipeline: launch '{run}' redoes node '{}', {}",
+                redone.node,
+                redone_because(&redone.reason)
+            );
+        }
+    }
+    for restacked in &continuation.restacked {
         eprintln!(
-            "onepipeline: launch '{run}' redoes node '{}', {}",
-            redone.node,
-            redone_because(&redone.reason)
+            "onepipeline: launch '{run}' restacks node '{}' onto redone node '{}'",
+            restacked.node, restacked.of
+        );
+    }
+    for restored in &continuation.restored {
+        eprintln!(
+            "onepipeline: launch '{run}' runs restored node '{}' as new work; its withdrawn \
+             change request stays closed",
+            restored.node
         );
     }
     for kept in &continuation.kept {
@@ -6071,6 +6094,7 @@ mod tests {
             withdrawn: Vec::new(),
             restored: Vec::new(),
             resume_compact_above_tokens: None,
+            carried: std::collections::BTreeMap::new(),
         }
     }
 

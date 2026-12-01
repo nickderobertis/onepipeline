@@ -1177,6 +1177,7 @@ mod tests {
             withdrawn: Vec::new(),
             restored: Vec::new(),
             resume_compact_above_tokens: None,
+            carried: std::collections::BTreeMap::new(),
         };
         record.driven_by_this_process();
         ledger::write_json(&paths.launch(), &record).expect("a launch record");

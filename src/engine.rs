@@ -9563,7 +9563,9 @@ fn start_ready(
         // is then composed exactly as it always was.
         let references = releases.references(&node);
         // A rework's replacement publishes onto the change request its branch
-        // already holds, and checks its title against the change it now makes.
+        // already holds, and checks its title against the change it now makes — and so does a
+        // draft its launch reworks in place because its task changed, whose title nothing
+        // states.
         let course = match state
             .reworks
             .values()
@@ -9572,6 +9574,14 @@ fn start_ready(
             Some(rework) => Coursed::Rework(crate::lifecycle::Reworking {
                 title_stated: rework.title.is_some(),
             }),
+            None if launch
+                .carried(&node.id)
+                .is_some_and(crate::ledger::Carried::in_place) =>
+            {
+                Coursed::Rework(crate::lifecycle::Reworking {
+                    title_stated: false,
+                })
+            }
             None => Coursed::Work,
         };
         spawn(
@@ -9587,7 +9597,11 @@ fn start_ready(
             resume,
             notes_in_flight,
             dispatching,
-            review_change_for(state, &node.id),
+            review_change_for(state, &node.id).or_else(|| {
+                launch
+                    .carried(&node.id)
+                    .and_then(|carried| carried.change_url.clone())
+            }),
             readjusting,
         )?;
         let now = crate::timescale::now();
@@ -10555,6 +10569,12 @@ fn spawn(
         review_change,
         readjusting,
         boundary,
+        // A restack of a redone node brings its branch onto its parents and is no dispatch of
+        // its changed task.
+        carried: (!matches!(course, Coursed::Restack))
+            .then(|| launch.carried(&node.id).cloned())
+            .flatten(),
+        compact_above_tokens: launch.resume_compact_above_tokens,
     };
     std::thread::Builder::new()
         .name(format!("dispatch-{}", node.id))
@@ -17332,6 +17352,7 @@ mod tests {
             withdrawn: Vec::new(),
             restored: Vec::new(),
             resume_compact_above_tokens: None,
+            carried: std::collections::BTreeMap::new(),
         }
     }
 

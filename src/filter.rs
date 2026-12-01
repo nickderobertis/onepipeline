@@ -58,9 +58,11 @@ pub const DETAILED_PROFILE: &str = "detailed";
 /// graph a review comment's reply is drafted by, `review_reply_graph`, and **14**
 /// the checks a launch is refused by and the hook a live edit is offered to,
 /// `checks` and `plan_edit_hook`, **15** whether a launch continues a `done` node whose
-/// task changed since it settled rather than redoing it, `keep_changed`, and **16** what the
-/// write-back shows a draft waiting on its author as, `writeback`.
-pub const LAUNCH_CONFIG_SCHEMA_VERSION: u32 = 16;
+/// task changed since it settled rather than redoing it, `keep_changed`, **16** what the
+/// write-back shows a draft waiting on its author as, `writeback`, and **17** the context size
+/// above which a redone draft's continued worker conversation is compacted first,
+/// `resume_compact_above_tokens`.
+pub const LAUNCH_CONFIG_SCHEMA_VERSION: u32 = 17;
 
 /// Every launch-config version this build **reads**, newest first.
 ///
@@ -77,12 +79,14 @@ pub const LAUNCH_CONFIG_SCHEMA_VERSION: u32 = 16;
 /// version-10 one says nothing about a branch-name template, a version-11
 /// one says nothing about templates, a version-12 one says nothing about a
 /// reply drafter, a version-13 one says nothing about launch checks or a
-/// plan-edit hook, a version-14 one says nothing about keeping changed work, and a version-15
-/// one says nothing about the write-back's review stops, which is what a launch naming none of them means — and
+/// plan-edit hook, a version-14 one says nothing about keeping changed work, a version-15
+/// one says nothing about the write-back's review stops, and a version-16 one says nothing about
+/// compacting a continued conversation, which is what a launch naming none of them means — and
 /// naming a later key there is refused by that field's name**, exactly as a key
 /// no version ever had is.
-pub const LAUNCH_CONFIG_SCHEMA_VERSIONS_READ: [u32; 16] = [
+pub const LAUNCH_CONFIG_SCHEMA_VERSIONS_READ: [u32; 17] = [
     LAUNCH_CONFIG_SCHEMA_VERSION,
+    16,
     15,
     14,
     13,
@@ -176,7 +180,89 @@ const KEYS_BY_VERSION: &[(&str, u32, BlankValue)] = &[
         BlankValue::Refused,
     ),
     (WRITEBACK_KEY, WRITEBACK_SCHEMA_VERSION, BlankValue::Refused),
+    (
+        RESUME_COMPACT_KEY,
+        RESUME_COMPACT_SCHEMA_VERSION,
+        BlankValue::Refused,
+    ),
 ];
+
+/// The launch-config version that added `resume_compact_above_tokens`.
+const RESUME_COMPACT_SCHEMA_VERSION: u32 = 17;
+
+/// The launch-config key naming the context size above which a redone draft's continued
+/// worker conversation is compacted before its first turn.
+const RESUME_COMPACT_KEY: &str = "resume_compact_above_tokens";
+
+/// Read `resume_compact_above_tokens` as the positive whole number of tokens it is: zero, a
+/// negative or fractional number, a string and a blank are each refused by the key's name.
+fn compact_above_tokens<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<NonZeroU64>, D::Error> {
+    struct Tokens;
+    impl Tokens {
+        fn refused<E: serde::de::Error>(held: &dyn std::fmt::Display) -> E {
+            E::custom(format!(
+                "`{RESUME_COMPACT_KEY}` holds {held}, which is not a positive whole number of \
+                 tokens — give it one, or leave the key out to compact nothing"
+            ))
+        }
+    }
+    impl<'de> serde::de::Visitor<'de> for Tokens {
+        type Value = Option<NonZeroU64>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a positive whole number of tokens")
+        }
+        fn visit_u64<E: serde::de::Error>(
+            self,
+            tokens: u64,
+        ) -> std::result::Result<Self::Value, E> {
+            NonZeroU64::new(tokens)
+                .map(Some)
+                .ok_or_else(|| Self::refused(&tokens))
+        }
+        fn visit_i64<E: serde::de::Error>(
+            self,
+            tokens: i64,
+        ) -> std::result::Result<Self::Value, E> {
+            match u64::try_from(tokens) {
+                Ok(tokens) => self.visit_u64(tokens),
+                Err(_) => Err(Self::refused(&tokens)),
+            }
+        }
+        fn visit_f64<E: serde::de::Error>(
+            self,
+            tokens: f64,
+        ) -> std::result::Result<Self::Value, E> {
+            Err(Self::refused(&tokens))
+        }
+        fn visit_bool<E: serde::de::Error>(
+            self,
+            held: bool,
+        ) -> std::result::Result<Self::Value, E> {
+            Err(Self::refused(&held))
+        }
+        fn visit_str<E: serde::de::Error>(self, text: &str) -> std::result::Result<Self::Value, E> {
+            if text.trim().is_empty() {
+                return Err(E::custom(refused_blank(RESUME_COMPACT_KEY)));
+            }
+            Err(Self::refused(&format!("{text:?}")))
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Err(E::custom(refused_blank(RESUME_COMPACT_KEY)))
+        }
+        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            self.visit_unit()
+        }
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> std::result::Result<Self::Value, D2::Error> {
+            deserializer.deserialize_any(self)
+        }
+    }
+    deserializer.deserialize_any(Tokens)
+}
 
 /// The launch-config version that added `writeback`.
 const WRITEBACK_SCHEMA_VERSION: u32 = 16;
@@ -1046,6 +1132,19 @@ pub struct LaunchConfig {
     /// Omitted when empty.
     #[serde(default, skip_serializing_if = "WritebackConfig::is_empty")]
     pub writeback: WritebackConfig,
+    /// The context size, in tokens, above which a redone draft's continued worker conversation
+    /// is compacted before its first turn: passed to the graph run as
+    /// `oneagentgraph::run::Continues::compact_above_tokens`. Unset, nothing is compacted.
+    /// An adoption replays the value its launch recorded and reads no launch config.
+    ///
+    /// A key [`LAUNCH_CONFIG_SCHEMA_VERSION`] added, so a document below it may not carry one.
+    /// Omitted when absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "compact_above_tokens"
+    )]
+    pub resume_compact_above_tokens: Option<NonZeroU64>,
 }
 
 impl Default for LaunchConfig {
@@ -1075,6 +1174,7 @@ impl Default for LaunchConfig {
             plan_edit_hook: None,
             keep_changed: None,
             writeback: WritebackConfig::default(),
+            resume_compact_above_tokens: None,
         }
     }
 }
@@ -1144,7 +1244,7 @@ impl LaunchConfig {
         // request nobody drafted a body for, one who wrote a validator would
         // find it out from a node nothing checked, and one who wrote a budget
         // would find it out from a settlement that never reached the board.
-        let carried: [(&str, Carried); 20] = [
+        let carried: [(&str, Carried); 21] = [
             (
                 "pr_author_graph",
                 Carried::text(config.pr_author_graph.as_deref()),
@@ -1257,6 +1357,14 @@ impl LaunchConfig {
                 } else {
                     Carried::Absent
                 },
+            ),
+            // Never `Blank`: `compact_above_tokens` refused a blank one by name before this
+            // document existed.
+            (
+                RESUME_COMPACT_KEY,
+                config
+                    .resume_compact_above_tokens
+                    .map_or(Carried::Absent, |_| Carried::Named),
             ),
         ];
         for (key, value) in carried {
@@ -1462,11 +1570,12 @@ mod tests {
     /// without anyone deciding to move it. The earlier ones stay checked in for
     /// the half a single golden cannot pin — that a config written before the
     /// current version is still a document this build reads.
-    const GOLDEN: &str = include_str!("../tests/golden/launch-config-v16.json");
+    const GOLDEN: &str = include_str!("../tests/golden/launch-config-v17.json");
 
     /// The same document as each earlier version wrote it: the block it had, and
     /// no key that version never had, newest first.
-    const GOLDEN_EARLIER: [(u32, &str); 15] = [
+    const GOLDEN_EARLIER: [(u32, &str); 16] = [
+        (16, include_str!("../tests/golden/launch-config-v16.json")),
         (15, include_str!("../tests/golden/launch-config-v15.json")),
         (14, include_str!("../tests/golden/launch-config-v14.json")),
         (13, include_str!("../tests/golden/launch-config-v13.json")),
@@ -1618,6 +1727,7 @@ mod tests {
                     },
                 )]),
             },
+            resume_compact_above_tokens: NonZeroU64::new(120_000),
         }
     }
 
@@ -1694,8 +1804,9 @@ mod tests {
                     // Version 11 declared the branch-name template, version 12 the
                     // template root and the rendered-only check, version 13 the reply
                     // drafter, version 14 the launch checks and the plan-edit hook, version
-                    // 15 whether a launch keeps changed work, and none of them the
-                    // write-back's review stops.
+                    // 15 whether a launch keeps changed work, version 16 the write-back's
+                    // review stops, and none of them the compaction of a continued
+                    // conversation.
                     branch_template: (version >= 11)
                         .then(|| "{{ task.key }}/{{ node.id }}".to_string()),
                     template_root: (version >= 12).then(|| "./templates".to_string()),
@@ -1709,7 +1820,12 @@ mod tests {
                     },
                     plan_edit_hook: self::golden().plan_edit_hook.filter(|_| version >= 14),
                     keep_changed: (version >= 15).then_some(true),
-                    writeback: WritebackConfig::default(),
+                    writeback: if version >= 16 {
+                        self::golden().writeback
+                    } else {
+                        WritebackConfig::default()
+                    },
+                    resume_compact_above_tokens: None,
                 }
             );
             assert!(

@@ -583,7 +583,9 @@ fn a_launch_redoes_each_node_whose_task_changed_and_its_done_dependents() {
     assert_eq!(dispatched(&world, &bystanders), Vec::<String>::new());
 
     // `a`'s and `l`'s tasks are revised: kept with `--keep-changed`, and without it `a` is
-    // redone with its dependents while `l`, whose work landed, stays settled.
+    // reworked in place, the unchanged drafts stacked on it are restacked rather than redone,
+    // its direct dependent is redone, and `l`, whose work landed, is carried on as a follow-on
+    // change.
     revise(&world, &project, "a", "Also cover the export.");
     revise(&world, &project, "l", "Also cover the engine.");
     let keeping = format!("{name}-4");
@@ -644,36 +646,46 @@ fn a_launch_redoes_each_node_whose_task_changed_and_its_done_dependents() {
         .err_has(&format!(
             "launch '{changed}' redoes node 'a', as its task changed since it settled"
         ))
-        .err_has("redoes node 'b', as a done dependent of redone node 'a'")
+        .err_has("restacks node 'b' onto redone node 'a'")
+        .err_has("restacks node 'c' onto redone node 'a'")
         .err_has("redoes node 'd', as a done dependent of redone node 'a'")
         .err_has(
-            "leaves node 'l' settled rather than redoing it as its task changed since it \
-             settled: its work landed",
+            "redoes node 'l' as a follow-on change, because its task changed after its change \
+             landed",
         );
     let mut redispatched = dispatched(&world, &changed);
     redispatched.sort();
-    assert_eq!(redispatched, ["a", "b", "c", "d"]);
+    assert_eq!(redispatched, ["a", "d", "l"]);
     assert_eq!(
         redone(&world, &changed),
         [
             json!({"node": "a", "reason": "changed"}),
-            json!({"node": "b", "reason": "dependent", "of": "a"}),
-            json!({"node": "c", "reason": "dependent", "of": "a"}),
             json!({"node": "d", "reason": "dependent", "of": "a"}),
+            json!({"node": "l", "reason": "changed", "follow_on": true}),
         ]
     );
-    // The lifecycle nodes continue the branches they settled on; the direct node has none.
-    let mut branches = sessions_opened(&world, &changed);
-    branches.sort();
-    let mut expected: Vec<String> = ["a", "b", "c"]
-        .iter()
-        .map(|id| before[*id]["branch"].as_str().expect("a branch").to_owned())
-        .collect();
-    expected.sort();
-    assert_eq!(branches, expected);
+    assert_eq!(
+        world.run_json(&changed, "launch.json")["restacked"],
+        json!([{"node": "b", "of": "a"}, {"node": "c", "of": "a"}])
+    );
+    // The drafts continue the branches they settled on, `a` reworked and `b` and `c`
+    // restacked; the direct node has none, and `l` cuts a branch of its own.
+    let sessions = sessions_opened(&world, &changed);
+    for id in ["a", "b", "c"] {
+        let branch = before[id]["branch"].as_str().expect("a branch");
+        assert!(
+            sessions.iter().any(|opened| opened == branch),
+            "{id}: {sessions:?}"
+        );
+    }
+    let l_branch = before["l"]["branch"].as_str().expect("l's branch");
+    assert!(
+        !sessions.iter().any(|opened| opened == l_branch),
+        "{sessions:?}"
+    );
     let after = stored_settlements(&world, &project);
     let digests = world.run_json(&changed, "launch.json")["task_digests"].clone();
-    for id in ["a", "b", "c", "d"] {
+    for id in ["a", "d", "l"] {
         assert_eq!(after[id]["status"], "done", "{id}: {after:#?}");
         assert_eq!(
             after[id]["task_digest"], digests[id],
@@ -685,19 +697,38 @@ fn a_launch_redoes_each_node_whose_task_changed_and_its_done_dependents() {
             "{id}"
         );
     }
+    // Each settled again in this run: `a` on its rework, and `b` and `c` on their restacks — which
+    // a clean restack never writes to the board, so they are read off the run's record.
     for id in ["a", "b", "c"] {
+        let now = settled(&world, &changed, id);
+        assert!(
+            now.get("continued").is_none(),
+            "{id} was not settled again: {now}"
+        );
         let (was, is) = (
             before[id]["head"].as_str().expect("a head"),
-            after[id]["head"].as_str().expect("a head"),
+            now["head"].as_str().expect("a head"),
         );
         assert_ne!(was, is, "{id}'s redo committed nothing");
         assert!(descends(&world, &origin, was, is), "{id}: {is} from {was}");
+        assert_eq!(now["change_url"], before[id]["change_url"], "{id}");
+    }
+    // Each restacked draft now carries the reworked draft's new head, with no worker.
+    let onto = after["a"]["head"].as_str().expect("a's head");
+    for id in ["b", "c"] {
+        let is = settled(&world, &changed, id)["head"]
+            .as_str()
+            .expect("a head")
+            .to_owned();
+        assert!(
+            descends(&world, &origin, onto, &is),
+            "{id}: {is} carries no {onto}"
+        );
     }
     assert_ne!(after["a"]["task_digest"], before["a"]["task_digest"]);
-    assert_eq!(after["l"], before["l"], "the landed node was redone");
-    assert_eq!(
-        settled(&world, &changed, "l")["continued"]["source"],
-        "store"
+    assert_ne!(
+        after["l"]["branch"], before["l"]["branch"],
+        "the follow-on reused its branch"
     );
 
     // A settlement recording no digest was written before digests were: unchanged, however
@@ -1634,4 +1665,129 @@ fn a_digest_reads_a_tasks_edges_not_its_projected_title_and_a_live_added_node_re
         .exited(0)
         .err_has("redoes node 'q', as its task changed since it settled");
     assert_eq!(dispatched(&world, &edged), ["q"]);
+}
+
+/// Replace `from` with `to` in what `node`'s task asks, as a person editing the board would.
+fn edit_sentence(world: &World, project: &str, node: &str, from: &str, to: &str) {
+    let task = task_of(world, project, node);
+    let body = task["item"]["content"].as_str().unwrap_or_default();
+    assert!(
+        body.contains(from),
+        "{node}'s task does not say {from:?}: {body}"
+    );
+    update_task(
+        world,
+        project,
+        node,
+        onetaskgraph_plugin_api::TaskUpdate {
+            content: Some(body.replace(from, to)),
+            ..onetaskgraph_plugin_api::TaskUpdate::default()
+        },
+    );
+}
+
+/// The tasks `node`'s dispatches of persona `persona` were handed in `run`, in order.
+fn handed(world: &World, run: &str, node: &str, persona: &str) -> Vec<String> {
+    crate::stacked_drafts::tasks_of(world, run, node, persona)
+}
+
+/// The text of `task` from its `## Task change` heading on, after asserting it is the task's
+/// last section.
+fn task_change(task: &str) -> &str {
+    let heading = format!("\n{}\n", onepipeline::plan::TASK_CHANGE_HEADING);
+    let at = task
+        .find(&heading)
+        .unwrap_or_else(|| panic!("the task carries no task change section:\n{task}"));
+    let section = &task[at + 1..];
+    assert!(
+        !section[heading.len()..].contains("\n## "),
+        "the task change section is not the task's last:\n{task}"
+    );
+    section
+}
+
+/// The edit a draft in review is reworked for, end to end: a lifecycle node settles as an
+/// unlanded review draft, one sentence of its task is edited on the board, and the project is
+/// launched again with nothing named. Only that node is dispatched, on the branch it settled
+/// on; its task ends with the `## Task change` section, whose diff takes the old sentence out
+/// and puts the new one in and which carries the branch's net diff against its base; the host is
+/// asked for no second change request and the draft stays a draft; and its publication is
+/// drafted as a rework's is, `## Title check` and all, so the drafter's `replaced` subject is the
+/// title the change request carries.
+#[test]
+fn an_edited_review_draft_is_reworked_in_place_on_its_branch_and_change_request() {
+    const REPLACED: &str = "feat(a): ship a today";
+    let world = team_world("redo-in-place");
+    world.script("a.work-anew", "a's change");
+    world.script(
+        "pr-author.title-check",
+        &json!({"verdict": "replaced", "title": REPLACED}).to_string(),
+    );
+    let drafter = world.pr_author_graph();
+    let name = "in-place";
+    let project = author(&world, name, vec![lifecycle("a", &[])]);
+    launch(&world, name, &project, &["--pr-author-graph", &drafter]).exited(0);
+    let before = stored_settlements(&world, &project)["a"].clone();
+    assert_eq!(before["outcome"], "change-review-draft", "{before}");
+    let branch = before["branch"].as_str().expect("a branch").to_owned();
+    let created = created_from(&world);
+
+    edit_sentence(
+        &world,
+        &project,
+        "a",
+        "Users need it.",
+        "Users need it today.",
+    );
+    let again = format!("{name}-2");
+    let launched = launch(&world, &again, &project, &["--pr-author-graph", &drafter]);
+    launched.exited(0);
+    launched.err_has(&format!(
+        "onepipeline: launch '{again}' redoes node 'a', as its task changed since it settled"
+    ));
+    assert_eq!(dispatched(&world, &again), vec!["a".to_owned()]);
+    assert_eq!(sessions_opened(&world, &again), vec![branch.clone()]);
+
+    let tasks = handed(&world, &again, "a", "engineer");
+    assert_eq!(tasks.len(), 1, "{tasks:#?}");
+    let section = task_change(&tasks[0]);
+    assert!(section.contains("draft in review"), "{section}");
+    assert!(section.contains("```diff"), "{section}");
+    assert!(section.contains("\n-Users need it.\n"), "{section}");
+    assert!(section.contains("\n+Users need it today.\n"), "{section}");
+    assert!(
+        section.contains("against its base `main`") && section.contains("a's change"),
+        "the section carries no net diff of the branch: {section}"
+    );
+
+    assert_eq!(
+        created_from(&world),
+        created,
+        "a second change request was opened"
+    );
+    let held = changes_from(&world, &branch);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(held_as_draft(&world, &held[0]["number"]), "{held:?}");
+    let drafting = handed(&world, &again, "a", "pr-author");
+    assert!(
+        drafting
+            .iter()
+            .any(|task| task.contains("\n## Title check\n")),
+        "the publication was not drafted as a rework's: {drafting:#?}"
+    );
+    assert_eq!(
+        crate::stacked_drafts::change_from(&world, &branch)["title"],
+        REPLACED
+    );
+    // Republished as a rework's replacement is, its checks' verdict deferred to the next read.
+    let a = settled(&world, &again, "a");
+    assert!(
+        a["outcome"]
+            .as_str()
+            .is_some_and(|outcome| outcome.starts_with("change-review-draft")),
+        "{a}"
+    );
+    assert_eq!(a["branch"], json!(branch), "{a}");
+    assert_eq!(a["change_url"], before["change_url"], "{a}");
+    assert_ne!(a["head"], before["head"], "the redo committed nothing: {a}");
 }

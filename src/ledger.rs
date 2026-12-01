@@ -1227,6 +1227,11 @@ pub struct LaunchRecord {
     /// unset, which compacts nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_compact_above_tokens: Option<std::num::NonZeroU64>,
+    /// How each node redone because its task changed carries on the work it already published,
+    /// by node id: a review draft reworked in place, or a follow-on change. Decided once, at the
+    /// launch, and replayed by an adoption, which reads no store. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub carried: BTreeMap<String, Carried>,
 }
 
 /// One unchanged review draft a launch restacks onto a draft it reworks in place.
@@ -1315,6 +1320,52 @@ pub struct Redone {
     /// Why it was redone.
     #[serde(flatten)]
     pub reason: RedoReason,
+    /// Whether it is redone as a follow-on change: its task changed after its change landed,
+    /// so it cuts a fresh branch from a base carrying the landed work and opens a new change
+    /// request. Omitted when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_on: bool,
+}
+
+/// What a node redone because its task changed carries on: the `## Task change` section its
+/// dispatch's task ends with, and — for a draft reworked in place — the change request it
+/// republishes onto and the earlier dispatch it continues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Carried {
+    /// The section, up to the branch's net diff, which the dispatch appends once its session
+    /// can read it: see `edits::task_change_section`.
+    pub task_change: String,
+    /// The open change request a draft reworked in place republishes onto, its title held
+    /// against its net diff as a rework's is; absent for a follow-on change, which opens a
+    /// new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_url: Option<String>,
+    /// The earlier dispatch a draft reworked in place reopens the directory of and continues
+    /// the worker conversation of, where the settling run's record names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumes: Option<Resumes>,
+    /// Why a draft reworked in place continues no earlier conversation, where it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<String>,
+}
+
+/// The earlier dispatch a redone draft continues: the `onevcs` session its worker worked in and
+/// the `oneagentgraph` run that worker's conversation is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resumes {
+    /// The session token its `session-opened` recorded.
+    pub session: String,
+    /// The graph run its dispatch started.
+    pub graph_run: String,
+}
+
+impl Carried {
+    /// Whether this carries on a draft reworked in place, rather than a landed change.
+    pub fn in_place(&self) -> bool {
+        self.change_url.is_some()
+    }
 }
 
 /// Why a launch redid a node its store held `done`.
@@ -1333,6 +1384,12 @@ pub enum RedoReason {
 }
 
 impl LaunchRecord {
+    /// What node `node`, redone because its task changed, carries on, where this launch redid
+    /// it so.
+    pub(crate) fn carried(&self, node: &str) -> Option<&Carried> {
+        self.carried.get(node)
+    }
+
     /// Record that **this** process is now the run's driver.
     ///
     /// The one writer of the three fields that name a driver, because they are
@@ -4012,6 +4069,7 @@ mod tests {
             withdrawn: Vec::new(),
             restored: Vec::new(),
             resume_compact_above_tokens: None,
+            carried: BTreeMap::new(),
         }
     }
 
@@ -4961,6 +5019,7 @@ mod tests {
             withdrawn: Vec::new(),
             restored: Vec::new(),
             resume_compact_above_tokens: None,
+            carried: BTreeMap::new(),
         };
         assert!(!record.owned_by(sys::UNKNOWN_LAUNCHER));
         assert_eq!(record.owner_label("anyone"), "[unknown]");
@@ -5023,6 +5082,7 @@ mod tests {
             withdrawn: Vec::new(),
             restored: Vec::new(),
             resume_compact_above_tokens: None,
+            carried: BTreeMap::new(),
         };
         let label = record.owner_label("mine");
         assert!(!label.contains("secret-session-id"), "{label} leaks the id");

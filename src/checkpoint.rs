@@ -1162,6 +1162,7 @@ mod tests {
             withdrawn: Vec::new(),
             restored: Vec::new(),
             resume_compact_above_tokens: None,
+            carried: std::collections::BTreeMap::new(),
         };
         crate::ledger::write_json(&paths.launch(), &record).expect("a launch record");
         paths

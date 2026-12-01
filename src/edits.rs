@@ -2862,6 +2862,125 @@ struct Rework<'a> {
 /// The heading the section a rework appends to its replacement's task opens with.
 pub(crate) const REWORK_HEADING: &str = "## Rework";
 
+/// The heading the section a launch appends to a redone node's task opens with, where the node
+/// is redone because its task changed and carries on work it already published: a review draft
+/// reworked in place, or a landed change carried on as a follow-on change. Re-exported as
+/// [`crate::plan::TASK_CHANGE_HEADING`], which the journeys read.
+pub const TASK_CHANGE_HEADING: &str = "## Task change";
+
+/// What a redone node's `## Task change` section carries on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskChangeOf<'a> {
+    /// An unlanded review draft, reworked in place on the branch that already carries its work.
+    Draft,
+    /// A change that landed, carried on as a follow-on change from a base that carries it, at
+    /// the commit it landed at where the record names one.
+    Landed {
+        /// The commit the earlier change reached its base at.
+        commit: Option<&'a str>,
+    },
+}
+
+/// The `## Task change` section a launch composes for a node redone because its task changed,
+/// up to — not including — the branch's net diff, which only the dispatch's session can read:
+/// what the node's change is, then the task as the dispatch that settled the node read it
+/// against the task now, as a fenced unified diff, or that the earlier task text is not on
+/// this host.
+pub(crate) fn task_change_section(
+    of: TaskChangeOf<'_>,
+    earlier: Option<&str>,
+    now: &str,
+) -> String {
+    let opening = match of {
+        TaskChangeOf::Draft => {
+            "This node's change request is a draft in review, and this dispatch \
+             reworks it in place: its branch already carries the earlier work, so build on those \
+             commits rather than redoing them. The node's task changed since that work was done; \
+             make the branch do what the task asks now."
+                .to_owned()
+        }
+        TaskChangeOf::Landed { commit } => format!(
+            "This node's earlier change landed{}, and its task changed since. This dispatch \
+             carries the work on as a follow-on change: its branch starts from a base that \
+             already carries the landed work, so change only what the task now asks beyond it.",
+            commit.map_or_else(String::new, |commit| format!(" at commit {commit}"))
+        ),
+    };
+    let diff = match earlier {
+        Some(earlier) => format!(
+            "The task as the dispatch that settled this node read it, against the task now:\n\n\
+             ```diff\n{}```",
+            unified_diff(earlier, now)
+        ),
+        None => "The earlier task text is unavailable on this host: the run that settled this \
+                 node keeps no record of it here."
+            .to_owned(),
+    };
+    format!("{TASK_CHANGE_HEADING}\n\n{opening}\n\n{diff}\n")
+}
+
+/// A unified diff of `old` against `new`, line by line, with three lines of context around
+/// each change and the `---`/`+++` header naming the two versions.
+pub(crate) fn unified_diff(old: &str, new: &str) -> String {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    // The longest common subsequence, by length table from the ends: tasks are short prose.
+    let mut lcs = vec![vec![0usize; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            lcs[i][j] = if old[i] == new[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    // Each line as kept, removed or added, with its line number in either version.
+    let mut ops: Vec<(char, usize, usize)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            ops.push((' ', i, j));
+            i += 1;
+            j += 1;
+        } else if j < new.len() && (i == old.len() || lcs[i][j + 1] >= lcs[i + 1][j]) {
+            ops.push(('+', i, j));
+            j += 1;
+        } else {
+            ops.push(('-', i, j));
+            i += 1;
+        }
+    }
+    const CONTEXT: usize = 3;
+    let mut out = String::from("--- the task as settled\n+++ the task now\n");
+    let changed: Vec<usize> = (0..ops.len()).filter(|&at| ops[at].0 != ' ').collect();
+    let mut at = 0;
+    while at < changed.len() {
+        let start = changed[at].saturating_sub(CONTEXT);
+        let mut end = (changed[at] + CONTEXT + 1).min(ops.len());
+        while at + 1 < changed.len() && changed[at + 1] <= end + CONTEXT {
+            at += 1;
+            end = (changed[at] + CONTEXT + 1).min(ops.len());
+        }
+        let hunk = &ops[start..end];
+        let old_count = hunk.iter().filter(|op| op.0 != '+').count();
+        let new_count = hunk.iter().filter(|op| op.0 != '-').count();
+        let old_start = hunk.first().map_or(0, |op| op.1) + usize::from(old_count > 0);
+        let new_start = hunk.first().map_or(0, |op| op.2) + usize::from(new_count > 0);
+        out.push_str(&format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        ));
+        for (kind, i, j) in hunk {
+            let line = if *kind == '+' { new[*j] } else { old[*i] };
+            out.push(*kind);
+            out.push_str(line);
+            out.push('\n');
+        }
+        at += 1;
+    }
+    out
+}
+
 /// Validate one `rework` and compile the supersession it is.
 ///
 /// Every refusal names why, in the order a reader would check them: the node is

@@ -875,6 +875,14 @@ pub(crate) struct Continuation {
     /// no record of its close yet, in the order the store answered them: what the launch closes
     /// before its first dispatch.
     pub(crate) withdrawing: Vec<Withdrawing>,
+    /// Each unchanged draft continued `done` and restacked onto a draft reworked in place, in
+    /// plan order.
+    pub(crate) restacked: Vec<crate::ledger::Restacked>,
+    /// Each task put back after its draft was closed as withdrawn, in plan order: new work.
+    pub(crate) restored: Vec<crate::ledger::Restored>,
+    /// How each node redone because its task changed carries on its published work.
+    // llmlint: ignore[invalid_states_unrepresentable] keyed by the plan's node ids, as `inputs` above is.
+    pub(crate) carried: BTreeMap<String, crate::ledger::Carried>,
 }
 
 /// A withdrawn task whose stored settlement records a change request, as a continuing launch
@@ -986,10 +994,34 @@ pub(crate) fn continuation_of(
         withdrawing: withdrawing_of(read)?,
         ..Continuation::default()
     };
-    let (redone, kept) = redone_of(read, redo, redoing)?;
+    let Decided {
+        redone,
+        kept,
+        restacked,
+        carried,
+    } = redone_of(read, redo, redoing)?;
     continued.kept = kept;
+    continued.restacked = restacked;
+    let restored = restored_nodes(read);
     let from = json!({"source": "store", "run": claim.map(|claim| claim.run.clone())});
     for node in &read.plan.tasks {
+        // A task put back after its draft was closed is new work: its stale settlement is
+        // neither continued nor redone, and it is pinned to no branch.
+        if restored.contains(node.id.as_str()) {
+            let withdrawn_change_url = read
+                .metadata
+                .get(&node.id)
+                .and_then(|metadata| metadata.get(crate::taskgraph::WITHDRAWAL_KEY))
+                .and_then(|withdrawal| withdrawal.get("change_url"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            continued.restored.push(crate::ledger::Restored {
+                node: node.id.clone(),
+                withdrawn_change_url,
+            });
+            continue;
+        }
         // Both are external input, read through the shape each is held to before anything
         // of either is journalled or pinned.
         let metadata = read.metadata.get(&node.id);
@@ -1040,8 +1072,11 @@ pub(crate) fn continuation_of(
             continue;
         }
         // A pin is a lifecycle node's alone — only a session cuts a branch — and one the
-        // plan already states is the plan's.
-        if node.repo.is_none() || node.branch.is_some() {
+        // plan already states is the plan's. A follow-on change cuts a fresh branch.
+        if node.repo.is_none()
+            || node.branch.is_some()
+            || carried.get(&node.id) == Some(&CarriedOn::FollowOn)
+        {
             continue;
         }
         // A dispatch the store still holds opened after the settlement beside it, since a
@@ -1059,8 +1094,107 @@ pub(crate) fn continuation_of(
             continued.pinned.push((node.id.clone(), branch));
         }
     }
+    for redone in &redone {
+        let Some(kind) = carried.get(&redone.node) else {
+            continue;
+        };
+        let (Some(node), Some(settlement)) = (
+            read.plan
+                .tasks
+                .iter()
+                .find(|planned| planned.id == redone.node),
+            settlement_of(&redone.node, read.metadata.get(&redone.node))?,
+        ) else {
+            continue;
+        };
+        continued.carried.insert(
+            redone.node.clone(),
+            carried_of(
+                *kind,
+                node,
+                &settlement,
+                read.metadata.get(&redone.node),
+                redoing,
+            ),
+        );
+    }
     continued.redone = redone;
     Ok(continued)
+}
+
+/// What a node redone because its task changed carries on, read at the launch: the
+/// `## Task change` section up to the net diff, and for a draft reworked in place its change
+/// request and the earlier dispatch it continues — or why it continues none.
+fn carried_of(
+    kind: CarriedOn,
+    node: &crate::plan::Node,
+    settlement: &Stored,
+    metadata: Option<&Map<String, Value>>,
+    redoing: &Redoing<'_>,
+) -> crate::ledger::Carried {
+    let earlier = settlement
+        .run
+        .as_deref()
+        .map(|run| (redoing.earlier)(run, &node.id))
+        .unwrap_or_default();
+    let now = node.rendered_task();
+    match kind {
+        CarriedOn::FollowOn => {
+            let commit = metadata
+                .and_then(|metadata| metadata.get(crate::taskgraph::LANDING_COMMIT_KEY))
+                .and_then(Value::as_str);
+            crate::ledger::Carried {
+                task_change: crate::edits::task_change_section(
+                    crate::edits::TaskChangeOf::Landed { commit },
+                    earlier.task.as_deref(),
+                    &now,
+                ),
+                change_url: None,
+                resumes: None,
+                fresh: None,
+            }
+        }
+        CarriedOn::InPlace => {
+            let (resumes, fresh) = match (&settlement.run, earlier.found) {
+                (None, _) => (
+                    None,
+                    Some("the node's settlement names no run that settled it".to_owned()),
+                ),
+                (Some(run), false) => (
+                    None,
+                    Some(format!(
+                        "the run that settled the node, '{run}', is not on this host"
+                    )),
+                ),
+                (Some(run), true) => match (earlier.session.clone(), earlier.graph_run.clone()) {
+                    (Some(session), Some(graph_run)) => {
+                        (Some(crate::ledger::Resumes { session, graph_run }), None)
+                    }
+                    _ => (
+                        None,
+                        Some(format!(
+                            "the journal of run '{run}' names no worker dispatch, session or \
+                             graph run for the node"
+                        )),
+                    ),
+                },
+            };
+            crate::ledger::Carried {
+                task_change: crate::edits::task_change_section(
+                    crate::edits::TaskChangeOf::Draft,
+                    earlier.task.as_deref(),
+                    &now,
+                ),
+                change_url: settlement
+                    .fields
+                    .get("change_url")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                resumes,
+                fresh,
+            }
+        }
+    }
 }
 
 /// What a launch is told about redoing `done` nodes beyond the ones `--redo` names.
@@ -1070,6 +1204,169 @@ pub(crate) struct Redoing<'a> {
     pub(crate) keep_changed: bool,
     /// Whether a repository still holds a branch: [`branch_held`] for a real launch.
     pub(crate) held: &'a dyn Fn(&str, &crate::vcs::BranchName) -> BranchHeld,
+    /// What the run a stored settlement names keeps of a node on this host: [`earlier_of`] for
+    /// a real launch.
+    pub(crate) earlier: &'a dyn Fn(&str, &str) -> Earlier,
+}
+
+/// What the run that settled a node keeps of it on this host, read for a node redone because
+/// its task changed: the task its dispatch read, and the last worker dispatch's session and
+/// graph run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Earlier {
+    /// Whether that run's record is on this host at all.
+    pub(crate) found: bool,
+    /// The node's task as that run launched it, rendered.
+    pub(crate) task: Option<String>,
+    // llmlint: ignore-block[invalid_states_unrepresentable] a session token and a graph run id are the wire strings `onevcs`'s `session-opened` and `oneagentgraph`'s envelope labels carry, read through `vcs::usable`; each is handed back to the sibling that minted it.
+    /// The `onevcs` session its last worker dispatch opened.
+    pub(crate) session: Option<String>,
+    /// The `oneagentgraph` run that dispatch started.
+    pub(crate) graph_run: Option<String>,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
+}
+
+/// What run `run` keeps of node `node` under this host's runs root: its launched plan's task for
+/// the node, and — off its journal — the session and graph run of the node's last worker
+/// dispatch. A run named by its public id is found by that id where no run directory carries
+/// it. A record that cannot be read reads as nothing kept.
+pub(crate) fn earlier_of(run: &str, node: &str) -> Earlier {
+    earlier_under(&crate::ledger::runs_root(), run, node)
+}
+
+fn earlier_under(root: &std::path::Path, run: &str, node: &str) -> Earlier {
+    if !crate::ledger::is_valid_run_id(run) {
+        return Earlier::default();
+    }
+    let direct = root.join(run);
+    let dir = if direct.join("plan.json").is_file() {
+        Some(direct)
+    } else {
+        std::fs::read_dir(root).ok().and_then(|dirs| {
+            dirs.flatten().map(|dir| dir.path()).find(|dir| {
+                crate::ledger::read_json::<Value>(&dir.join("launch.json"))
+                    .ok()
+                    .is_some_and(|launch| launch["public_id"] == run)
+            })
+        })
+    };
+    let Some(dir) = dir else {
+        return Earlier::default();
+    };
+    let task = crate::ledger::read_json::<crate::plan::Plan>(&dir.join("plan.json"))
+        .ok()
+        .and_then(|plan| plan.tasks.into_iter().find(|planned| planned.id == node))
+        .map(|planned| planned.rendered_task());
+    let (session, graph_run) = last_worker_dispatch(&dir.join("events.jsonl"), node);
+    Earlier {
+        found: true,
+        task,
+        session,
+        graph_run,
+    }
+}
+
+/// The session token and graph run of `node`'s last worker dispatch, off a run's journal: the
+/// `session-opened` after its last `node-dispatched`, and the run id the agent graph's
+/// envelopes for it carry — a drafting or reply graph's excluded.
+fn last_worker_dispatch(journal: &std::path::Path, node: &str) -> (Option<String>, Option<String>) {
+    let Ok(text) = std::fs::read_to_string(journal) else {
+        return (None, None);
+    };
+    let (mut session, mut graph_run) = (None, None);
+    for line in text.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let labels = &event["labels"];
+        if labels["node"] != node {
+            continue;
+        }
+        match (event["source"].as_str(), event["kind"].as_str()) {
+            (Some("pipeline"), Some("node-dispatched")) => {
+                (session, graph_run) = (None, None);
+            }
+            (Some("vcs"), Some("session-opened")) if session.is_none() => {
+                session = event["payload"]["token"]
+                    .as_str()
+                    .and_then(crate::vcs::usable);
+            }
+            (Some("agentgraph"), _)
+                if graph_run.is_none()
+                    && !matches!(
+                        labels["persona"].as_str(),
+                        Some(crate::lifecycle::PR_AUTHOR_PERSONA | crate::reply::PERSONA)
+                    ) =>
+            {
+                graph_run = labels["run_id"].as_str().and_then(crate::vcs::usable);
+            }
+            _ => {}
+        }
+    }
+    (session, graph_run)
+}
+
+/// How a node redone because its task changed carries on the work it already published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CarriedOn {
+    /// An unlanded review draft: reworked in place on its branch, onto its change request.
+    InPlace,
+    /// A change that landed: carried on as a follow-on change on a fresh branch.
+    FollowOn,
+}
+
+/// Whether a changed node whose stored settlement is `settlement` is carried on as a
+/// **follow-on change**: its settlement records its work landed, so redoing it on its branch
+/// would repeat landed work and continuing it would leave the change unmade. Kept apart from
+/// the eligibility every other redo is held to, because it is the one redo that is a new change
+/// rather than a continuation: its own branch, its own change request, from a base that carries
+/// what landed. `--redo` naming such a node keeps its refusal: an unchanged task redone would
+/// repeat the landed work.
+fn carried_on_as_a_follow_on(settlement: &Stored) -> bool {
+    settlement.landed()
+}
+
+/// Whether a changed lifecycle node is a review draft reworked in place: its settlement is an
+/// unlanded review draft (`change-draft` or `change-review-draft`, its checks' verdict read or
+/// still deferred) on a branch it records, and
+/// it keeps no `preserve` publication — a spike keeps the redo it always had.
+fn reworked_in_place(node: &crate::plan::Node, settlement: &Stored) -> bool {
+    node.repo.is_some()
+        && node.publish != crate::plan::Publish::Preserve
+        && !settlement.landed()
+        && settlement.branch().is_some()
+        && settlement.fields.get("change_url").is_some()
+        && matches!(
+            settlement.fields.get("outcome").and_then(Value::as_str),
+            Some(
+                crate::vcs::DRAFTED
+                    | crate::vcs::REVIEW_DRAFTED
+                    | crate::vcs::REVIEW_DRAFTED_UNCHECKED
+            )
+        )
+}
+
+/// The nodes each stored settlement names as its stack parents.
+fn stack_parents(settlement: &Stored) -> Vec<&str> {
+    settlement
+        .fields
+        .get("stack")
+        .and_then(|stack| stack.get("parents"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|parent| parent.get("node").and_then(Value::as_str))
+        .collect()
+}
+
+/// What [`redone_of`] decides.
+#[derive(Debug, Default)]
+struct Decided {
+    redone: Vec<crate::ledger::Redone>,
+    kept: Vec<Kept>,
+    restacked: Vec<crate::ledger::Restacked>,
+    /// How each node redone because its task changed carries on its published work.
+    carried: BTreeMap<String, CarriedOn>,
 }
 
 /// Every node a launch redoes although its store held it `done`, in plan order, with why, and
@@ -1080,34 +1377,42 @@ pub(crate) struct Redoing<'a> {
 /// now ([`crate::taskgraph::task_digests`]), and then every transitive dependent of a redone
 /// node whose settlement is `done`, attributed to the first redone node it was reached from. A
 /// settlement recording no `task_digest` was written before one was recorded and counts as
-/// unchanged. A node that did not name itself is held to two more rules: one whose work landed
-/// is kept, and one whose recorded branch is gone — or could not be asked about — is kept;
-/// one recording no branch at all, a direct or command node's, is redone afresh.
+/// unchanged. A changed node whose work landed is carried on as a follow-on change
+/// ([`carried_on_as_a_follow_on`]). A node that did not name itself is otherwise held to two
+/// more rules: one whose work landed is kept, and one whose recorded branch is gone — or could
+/// not be asked about — is kept; one recording no branch at all, a direct or command node's, is
+/// redone afresh.
+///
+/// A dependent is **restacked** rather than redone where it is an unlanded review draft of the
+/// same repository stacked on a draft this launch reworks in place — or on a draft restacked
+/// onto one — and its own task did not change: it is continued `done`, and the engine restacks
+/// it onto that draft's new head once the draft publishes, as a live `rework` restacks the
+/// drafts above it.
 fn redone_of(
     read: &Read,
     redo: &std::collections::BTreeSet<String>,
     redoing: &Redoing<'_>,
-) -> Result<(Vec<crate::ledger::Redone>, Vec<Kept>)> {
-    use crate::ledger::{RedoReason, Redone};
+) -> Result<Decided> {
+    use crate::ledger::{RedoReason, Redone, Restacked};
+    let restored = restored_nodes(read);
     let mut done = BTreeMap::new();
     for node in &read.plan.tasks {
+        if restored.contains(node.id.as_str()) {
+            continue;
+        }
         if let Some(settlement) = settlement_of(&node.id, read.metadata.get(&node.id))?
             .filter(|settlement| settlement.status == crate::payload::Status::Done)
         {
             done.insert(node.id.as_str(), settlement);
         }
     }
+    let planned = |id: &str| read.plan.tasks.iter().find(|planned| planned.id == id);
     // Whether a node that did not name itself may be redone, by its stored settlement.
     let eligible = |node: &str, settlement: &Stored| -> Option<KeptBecause> {
         if settlement.landed() {
             return Some(KeptBecause::Landed);
         }
-        let repo = read
-            .plan
-            .tasks
-            .iter()
-            .find(|planned| planned.id == node)
-            .and_then(|planned| planned.repo.as_deref())?;
+        let repo = planned(node).and_then(|planned| planned.repo.as_deref())?;
         let branch = settlement.branch()?;
         match (redoing.held)(repo, &branch) {
             BranchHeld::Held => None,
@@ -1118,6 +1423,7 @@ fn redone_of(
     };
 
     let mut decided: BTreeMap<String, RedoReason> = BTreeMap::new();
+    let mut carried: BTreeMap<String, CarriedOn> = BTreeMap::new();
     let mut kept = Vec::new();
     let mut roots: Vec<String> = Vec::new();
     for node in &read.plan.tasks {
@@ -1130,28 +1436,39 @@ fn redone_of(
     // is compared against is the `run` its dependency's standing settlement names.
     let mut stored = BTreeMap::new();
     for node in &read.plan.tasks {
+        if restored.contains(node.id.as_str()) {
+            continue;
+        }
         if let Some(settlement) = settlement_of(&node.id, read.metadata.get(&node.id))? {
             stored.insert(node.id.as_str(), settlement);
         }
     }
+    let now = crate::taskgraph::task_digests(read);
+    let changed = |node: &str, settlement: &Stored| {
+        settlement
+            .task_digest()
+            .is_some_and(|stored| now.get(node) != Some(&stored))
+    };
     if !redoing.keep_changed {
-        let now = crate::taskgraph::task_digests(read);
         for node in &read.plan.tasks {
             let Some(settlement) = done.get(node.id.as_str()) else {
                 continue;
             };
-            if decided.contains_key(&node.id) {
+            if decided.contains_key(&node.id) || !changed(&node.id, settlement) {
                 continue;
             }
-            let Some(stored) = settlement.task_digest() else {
-                continue;
-            };
-            if now.get(&node.id) == Some(&stored) {
+            if carried_on_as_a_follow_on(settlement) {
+                decided.insert(node.id.clone(), RedoReason::Changed);
+                carried.insert(node.id.clone(), CarriedOn::FollowOn);
+                roots.push(node.id.clone());
                 continue;
             }
             match eligible(&node.id, settlement) {
                 None => {
                     decided.insert(node.id.clone(), RedoReason::Changed);
+                    if reworked_in_place(node, settlement) {
+                        carried.insert(node.id.clone(), CarriedOn::InPlace);
+                    }
                     roots.push(node.id.clone());
                 }
                 Some(because) => kept.push(Kept {
@@ -1217,33 +1534,85 @@ fn redone_of(
                 .push(node.id.as_str());
         }
     }
-    let mut reached: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut reached: Vec<(&str, &str)> = Vec::new();
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for root in &roots {
         let mut frontier: Vec<&str> = vec![root.as_str()];
         while let Some(at) = frontier.pop() {
             for &dependent in dependents.get(at).into_iter().flatten() {
-                if !reached.insert(dependent) {
+                if !seen.insert(dependent) {
                     continue;
                 }
                 frontier.push(dependent);
                 if decided.contains_key(dependent) {
                     continue;
                 }
-                let Some(settlement) = done.get(dependent) else {
-                    continue;
-                };
-                let reason = RedoReason::Dependent { of: root.clone() };
-                match eligible(dependent, settlement) {
-                    None => {
-                        decided.insert(dependent.to_owned(), reason);
-                    }
-                    Some(because) => kept.push(Kept {
-                        node: dependent.to_owned(),
-                        reason,
-                        because,
-                    }),
-                }
+                reached.push((dependent, root.as_str()));
             }
+        }
+    }
+    // The restacked first, to a fixed point: a draft stacked on a draft reworked in place, or on
+    // one restacked onto it, of the same repository, unlanded, and unchanged itself. Each is
+    // attributed to the draft reworked in place its stack reaches.
+    let mut restacked: BTreeMap<&str, String> = BTreeMap::new();
+    loop {
+        let mut moved = false;
+        for &(dependent, _) in &reached {
+            if restacked.contains_key(dependent) {
+                continue;
+            }
+            let Some(settlement) = done.get(dependent) else {
+                continue;
+            };
+            let Some(node) = planned(dependent) else {
+                continue;
+            };
+            if !reworked_in_place(node, settlement)
+                || changed(dependent, settlement)
+                || eligible(dependent, settlement).is_some()
+            {
+                continue;
+            }
+            let onto = stack_parents(settlement).into_iter().find_map(|parent| {
+                let same_repo = planned(parent).and_then(|parent| parent.repo.as_deref())
+                    == node.repo.as_deref();
+                if !same_repo {
+                    return None;
+                }
+                if carried.get(parent) == Some(&CarriedOn::InPlace) {
+                    Some(parent.to_owned())
+                } else {
+                    restacked.get(parent).cloned()
+                }
+            });
+            if let Some(of) = onto {
+                restacked.insert(dependent, of);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    for &(dependent, root) in &reached {
+        if restacked.contains_key(dependent) {
+            continue;
+        }
+        let Some(settlement) = done.get(dependent) else {
+            continue;
+        };
+        let reason = RedoReason::Dependent {
+            of: root.to_owned(),
+        };
+        match eligible(dependent, settlement) {
+            None => {
+                decided.insert(dependent.to_owned(), reason);
+            }
+            Some(because) => kept.push(Kept {
+                node: dependent.to_owned(),
+                reason,
+                because,
+            }),
         }
     }
     let order = |node: &str| {
@@ -1255,11 +1624,46 @@ fn redone_of(
     };
     let mut redone: Vec<Redone> = decided
         .into_iter()
-        .map(|(node, reason)| Redone { node, reason })
+        .map(|(node, reason)| Redone {
+            follow_on: carried.get(&node) == Some(&CarriedOn::FollowOn),
+            node,
+            reason,
+        })
         .collect();
     redone.sort_by_key(|redone| order(&redone.node));
     kept.sort_by_key(|kept| order(&kept.node));
-    Ok((redone, kept))
+    let mut restacked: Vec<Restacked> = restacked
+        .into_iter()
+        .map(|(node, of)| Restacked {
+            node: node.to_owned(),
+            of,
+        })
+        .collect();
+    restacked.sort_by_key(|restacked| order(&restacked.node));
+    Ok(Decided {
+        redone,
+        kept,
+        restacked,
+        carried,
+    })
+}
+
+/// The members of the plan a person put back after a launch closed their draft as withdrawn:
+/// each task carrying a [`WITHDRAWAL_KEY`](crate::taskgraph::WITHDRAWAL_KEY). Each is new work,
+/// and its stale settlement is read for nothing.
+fn restored_nodes(read: &Read) -> std::collections::BTreeSet<&str> {
+    read.plan
+        .tasks
+        .iter()
+        .filter(|node| {
+            read.metadata.get(&node.id).is_some_and(|metadata| {
+                metadata
+                    .get(crate::taskgraph::WITHDRAWAL_KEY)
+                    .is_some_and(|recorded| !recorded.is_null())
+            })
+        })
+        .map(|node| node.id.as_str())
+        .collect()
 }
 
 /// What a driver knows about its project's claim.
@@ -2693,6 +3097,7 @@ mod tests {
         Redoing {
             keep_changed: true,
             held: &|_, _| BranchHeld::Held,
+            earlier: &|_, _| Earlier::default(),
         }
     }
 
