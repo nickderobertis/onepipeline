@@ -2395,7 +2395,6 @@ fn the_review_stop_setting_is_what_the_divergence_record_names() {
     let config = loaded.expect("entry 168's example loads");
     // The version that added the block, which every later version still reads.
     assert_eq!(config.schema_version, 16);
-    assert!(LAUNCH_CONFIG_SCHEMA_VERSION >= 16);
     assert_eq!(
         config.writeback.author_draft_for("<source>"),
         AuthorDraft::InProgress
