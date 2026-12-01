@@ -2154,6 +2154,10 @@ fn start(args: &StartArgs) -> Result<i32> {
         task_digests: crate::taskgraph::task_digests(&read),
         authored,
         inputs: continuation.inputs.clone(),
+        restacked: Vec::new(),
+        withdrawn: Vec::new(),
+        restored: Vec::new(),
+        resume_compact_above_tokens: None,
     };
     record.driven_by_this_process();
     // The record is durable *before* anything that reads it exists. The engine
@@ -2285,6 +2289,69 @@ fn start(args: &StartArgs) -> Result<i32> {
             journal::labels(&run, Some(node)),
             settlement.payload(),
         )?;
+    }
+    // Each withdrawn node's open draft closed, and its branch deleted, before the first
+    // dispatch: see `crate::withdrawals`.
+    if !continuation.withdrawing.is_empty() {
+        let named = if store.source_declared_private(project.source()) {
+            run.clone()
+        } else {
+            record.public_id.clone()
+        };
+        let scope = crate::boundary::of_run(&plan).scope;
+        for withdrawing in &continuation.withdrawing {
+            match crate::withdrawals::close_one(project.as_str(), &named, withdrawing, &|request| {
+                onevcs::close_change(&onevcs::Providers::real(), request)
+            }) {
+                crate::withdrawals::Closing::Settled {
+                    entry,
+                    record: kept,
+                } => {
+                    eprintln!("{}", crate::withdrawals::said(&run, &entry));
+                    if let Some(kept) = kept {
+                        let written = withdrawing
+                            .task
+                            .parse::<crate::taskgraph::QualifiedId>()
+                            .and_then(|task| {
+                                store.set_task_metadata_within(
+                                    &task,
+                                    crate::taskgraph::WITHDRAWAL_KEY,
+                                    &kept,
+                                    crate::timescale::scaled(crate::withdrawals::RECORD_DEADLINE),
+                                    &scope,
+                                )
+                            });
+                        // llmlint: ignore[changed_behavior_has_e2e] the store refusing one metadata write it took a moment before needs the board to fail between two calls; the close stands either way, and the next launch's close of an already closed change request records it then.
+                        if let Err(why) = written {
+                            eprintln!(
+                                "onepipeline: launch '{run}' closed the change request of \
+                                 withdrawn node '{}' but could not record that on its task: \
+                                 {why}; the next launch records it",
+                                withdrawing.node
+                            );
+                        }
+                    }
+                    record.withdrawn.push(entry);
+                }
+                crate::withdrawals::Closing::Refused {
+                    node,
+                    change_url,
+                    why,
+                } => {
+                    eprintln!(
+                        "onepipeline: launch '{run}' could not close the change request \
+                         {change_url} of withdrawn node '{node}': {why}; the next launch tries \
+                         again"
+                    );
+                    engine::raise(
+                        &paths,
+                        &mut open,
+                        crate::withdrawals::refused_surface(&node, &change_url, &why),
+                    )?;
+                }
+            }
+        }
+        ledger::write_json(&paths.launch(), &record)?;
     }
     for redone in &continuation.redone {
         eprintln!(
@@ -6000,6 +6067,10 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            restacked: Vec::new(),
+            withdrawn: Vec::new(),
+            restored: Vec::new(),
+            resume_compact_above_tokens: None,
         }
     }
 

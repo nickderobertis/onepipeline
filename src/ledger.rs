@@ -1209,6 +1209,88 @@ pub struct LaunchRecord {
     // llmlint: ignore[invalid_states_unrepresentable] node ids and run ids, the plain `String`s every field of this record carries them as; the store boundary held each run id to `is_valid_run_id` before the launch recorded it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// Every unchanged review draft stacked on a draft this launch reworks in place, in plan
+    /// order: continued `done` and restacked onto that draft's new head once it publishes,
+    /// rather than redone. Decided once, at the launch. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restacked: Vec<Restacked>,
+    /// Every task the plan withdrew whose change request this launch closed, or whose change
+    /// landed, in the order the store answered them. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<WithdrawnNode>,
+    /// Every task put back in the plan after its draft was closed as withdrawn, in plan order:
+    /// run as new work, its closed change request left closed. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restored: Vec<Restored>,
+    /// The launch config's `resume_compact_above_tokens`: the context size above which a redone
+    /// draft's continued worker conversation is compacted before its first turn. Omitted when
+    /// unset, which compacts nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_compact_above_tokens: Option<std::num::NonZeroU64>,
+}
+
+/// One unchanged review draft a launch restacks onto a draft it reworks in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Restacked {
+    /// The restacked node.
+    pub node: String,
+    /// The redone node it is restacked onto, directly or through another restacked draft.
+    pub of: String,
+}
+
+/// One withdrawn task a launch closed the change request of, or left alone because its change
+/// landed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WithdrawnNode {
+    /// The withdrawn task's node id.
+    pub node: String,
+    /// The change request its settlement records; absent only for a change that landed with
+    /// none recorded, which names its landing commit instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_url: Option<String>,
+    /// The commit a landed change reached its base at, where no change request is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_commit: Option<String>,
+    /// What the launch found to do with it.
+    pub closed: WithdrawnClose,
+    /// What deleting its head branch found to do; absent for a change that landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<BranchRemoved>,
+}
+
+/// What a launch did with a withdrawn node's change request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WithdrawnClose {
+    /// It was open, and the launch closed it.
+    Closed,
+    /// It was closed already.
+    AlreadyClosed,
+    /// Its change landed, so nothing was closed.
+    Landed,
+}
+
+/// What deleting a withdrawn node's head branch found to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BranchRemoved {
+    /// It was deleted from the origin and from everywhere this host held it.
+    Deleted,
+    /// Nothing held it any more.
+    AlreadyGone,
+}
+
+/// One task a launch runs as new work because it was put back after its draft was closed as
+/// withdrawn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Restored {
+    /// The restored node.
+    pub node: String,
+    /// The change request its withdrawal closed, which stays closed.
+    pub withdrawn_change_url: String,
 }
 
 /// Each node's resolved values, as [`LaunchRecord::authored`] keeps them.
@@ -3925,6 +4007,10 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            restacked: Vec::new(),
+            withdrawn: Vec::new(),
+            restored: Vec::new(),
+            resume_compact_above_tokens: None,
         }
     }
 
@@ -4870,6 +4956,10 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            restacked: Vec::new(),
+            withdrawn: Vec::new(),
+            restored: Vec::new(),
+            resume_compact_above_tokens: None,
         };
         assert!(!record.owned_by(sys::UNKNOWN_LAUNCHER));
         assert_eq!(record.owner_label("anyone"), "[unknown]");
@@ -4928,6 +5018,10 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            restacked: Vec::new(),
+            withdrawn: Vec::new(),
+            restored: Vec::new(),
+            resume_compact_above_tokens: None,
         };
         let label = record.owner_label("mine");
         assert!(!label.contains("secret-session-id"), "{label} leaks the id");

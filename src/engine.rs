@@ -17328,6 +17328,10 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            restacked: Vec::new(),
+            withdrawn: Vec::new(),
+            restored: Vec::new(),
+            resume_compact_above_tokens: None,
         }
     }
 

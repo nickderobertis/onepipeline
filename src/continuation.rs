@@ -871,6 +871,84 @@ pub(crate) struct Continuation {
     /// writes short of `done` carries forward.
     // llmlint: ignore[invalid_states_unrepresentable] keyed by the plan's node ids, as `settled` and `pinned` above are.
     pub(crate) inputs: BTreeMap<String, crate::payload::Inputs>,
+    /// Each task the plan withdrew whose settlement records a change request and which carries
+    /// no record of its close yet, in the order the store answered them: what the launch closes
+    /// before its first dispatch.
+    pub(crate) withdrawing: Vec<Withdrawing>,
+}
+
+/// A withdrawn task whose stored settlement records a change request, as a continuing launch
+/// reads it to close that change request — or to leave it, where its work landed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Withdrawing {
+    // llmlint: ignore-block[invalid_states_unrepresentable] a node id and a repository are the plain `String`s the plan's own `Node` carries them as, read through the same mapping; the change request is the `change_url` `settlement_of` held to `vcs::usable`.
+    /// The task's node id.
+    pub(crate) node: String,
+    /// The repository its node named: the task's first repository.
+    pub(crate) repo: Option<String>,
+    /// The change request its settlement records: always present on one to close.
+    pub(crate) change_url: Option<String>,
+    /// The commit its change reached its base at, where it landed with no change request
+    /// recorded.
+    pub(crate) landing_commit: Option<String>,
+    /// The task's whole qualified id, which the record of the close is written onto.
+    pub(crate) task: String,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
+    /// Whether its settlement records its work landed, which leaves it alone.
+    pub(crate) landed: bool,
+}
+
+/// Each withdrawn task of `read` a continuing launch closes the change request of, in store
+/// order: one whose stored settlement records a change request, and that carries no
+/// [`WITHDRAWAL_KEY`](crate::taskgraph::WITHDRAWAL_KEY) — a close already recorded is never
+/// made again. A task carrying no node id never ran, and has nothing to close.
+pub(crate) fn withdrawing_of(read: &Read) -> Result<Vec<Withdrawing>> {
+    let mut withdrawing = Vec::new();
+    for task in &read.withdrawn {
+        let Some(node) = &task.node else {
+            continue;
+        };
+        if task
+            .metadata
+            .get(crate::taskgraph::WITHDRAWAL_KEY)
+            .is_some_and(|recorded| !recorded.is_null())
+        {
+            continue;
+        }
+        let Some(settlement) = settlement_of(node, Some(&task.metadata))? else {
+            continue;
+        };
+        // The settlement's own, else the one the write-back keeps beside it.
+        let change_url = settlement
+            .fields
+            .get("change_url")
+            .or_else(|| task.metadata.get(crate::taskgraph::CHANGE_URL_KEY))
+            .and_then(Value::as_str)
+            .and_then(crate::vcs::usable);
+        let landed = settlement.landed();
+        // A change that landed through its change request settles naming none, and is said
+        // by the commit it landed at instead; one with neither recorded has nothing to say.
+        let landing_commit = (landed && change_url.is_none())
+            .then(|| {
+                task.metadata
+                    .get(crate::taskgraph::LANDING_COMMIT_KEY)
+                    .and_then(Value::as_str)
+                    .and_then(crate::vcs::usable)
+            })
+            .flatten();
+        if change_url.is_none() && landing_commit.is_none() {
+            continue;
+        }
+        withdrawing.push(Withdrawing {
+            node: node.clone(),
+            repo: task.repo.clone(),
+            change_url,
+            landing_commit,
+            task: task.id.clone(),
+            landed,
+        });
+    }
+    Ok(withdrawing)
 }
 
 /// A `node-settled` a launch journals for a node its store held `done`: the stored settlement
@@ -904,7 +982,10 @@ pub(crate) fn continuation_of(
     redoing: &Redoing<'_>,
 ) -> Result<Continuation> {
     refuse_unredoable(project, read, redo)?;
-    let mut continued = Continuation::default();
+    let mut continued = Continuation {
+        withdrawing: withdrawing_of(read)?,
+        ..Continuation::default()
+    };
     let (redone, kept) = redone_of(read, redo, redoing)?;
     continued.kept = kept;
     let from = json!({"source": "store", "run": claim.map(|claim| claim.run.clone())});
@@ -2603,6 +2684,7 @@ mod tests {
             project_metadata: BTreeMap::new(),
             stored: BTreeMap::new(),
             unanswered: BTreeMap::new(),
+            withdrawn: Vec::new(),
         }
     }
 

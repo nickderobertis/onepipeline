@@ -931,6 +931,7 @@ fn writeback_keys_states_the_projection_only_keys_and_the_live_edit_fields() {
                 "onepipeline.rework",
                 "onepipeline.settlement",
                 "onepipeline.supersedes",
+                "onepipeline.withdrawal",
             ],
             "project": ["onepipeline.driver", "onepipeline.publishing"],
         })

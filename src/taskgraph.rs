@@ -124,6 +124,13 @@ pub(crate) const DISPATCH_KEY: &str = "onepipeline.dispatch";
 /// node settles `done` again leaves the next launch the node's last `done` to compare against.
 pub(crate) const INPUTS_KEY: &str = "onepipeline.inputs";
 
+/// Projection-only metadata on a withdrawn task whose open change request a continuing launch
+/// closed, deleting its head branch: the run that closed it, the change request, and what the
+/// close and the deletion found to do. A later launch reads it and closes nothing again; a task
+/// put back in the plan while it carries it is run as new work, and loses it once that work
+/// settles.
+pub(crate) const WITHDRAWAL_KEY: &str = "onepipeline.withdrawal";
+
 /// Projection-only **project** metadata naming the driver that claims the project: its run,
 /// host, launching session, pid and when it claimed. Best effort and not atomic — entry 119
 /// of `docs/contract-divergences.md` says what it does and does not prevent. A release
@@ -158,6 +165,7 @@ pub(crate) const PROJECTION_ONLY: &[&str] = &[
     LANDING_EVIDENCE_KEY,
     DISPATCH_KEY,
     INPUTS_KEY,
+    WITHDRAWAL_KEY,
 ];
 
 /// The reserved **project** keys the engine owns and no plan setting answers to.
@@ -553,6 +561,67 @@ impl Store {
         Ok(())
     }
 
+    /// Set one key of one task's metadata, within `within`: what a continuing launch records
+    /// the close of a withdrawn task's change request by, outside its write-back — a withdrawn
+    /// task is no node, so no lineage of the run projects it.
+    ///
+    /// Checked by the public boundary exactly as [`set_project_metadata_within`]
+    /// (Self::set_project_metadata_within) is.
+    ///
+    /// # Errors
+    ///
+    /// As [`set_project_metadata_within`](Self::set_project_metadata_within).
+    pub(crate) fn set_task_metadata_within(
+        &self,
+        id: &QualifiedId,
+        key: &str,
+        value: &Value,
+        within: std::time::Duration,
+        term_scope: &[String],
+    ) -> Result<()> {
+        let mut built = self
+            .engine(&Layer::default())
+            .map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!(
+                    "the configuration discovered from {} cannot be read: {error}",
+                    self.dir.display()
+                ),
+            })?;
+        // llmlint: ignore[changed_behavior_has_e2e] the same policy the project write above carries, for the same reason; a withdrawal on a board opting into the boundary is a store configuration no withdrawal journey adds anything by repeating.
+        if built.engine.boundary_active() {
+            built.engine = built
+                .engine
+                .with_write_policy(std::sync::Arc::new(crate::boundary::WritePolicy))
+                .with_term_scope(Some(term_scope.to_vec()));
+        }
+        let reader = Reader::over(built)?;
+        let named = MetadataKey::new(key.to_owned()).map_err(|why| Error::Sibling {
+            tool: STORE,
+            message: format!("task key '{key}': {why}"),
+        })?;
+        let global = id.global();
+        reader
+            .call(crate::storeops::Operation::TaskMetadataSet, async {
+                crate::timescale::within(
+                    "deadline:withdrawal-write",
+                    within,
+                    reader.engine.set_task_metadata(&global, &named, value),
+                )
+                .await
+            })
+            .map_err(|_| Error::Sibling {
+                tool: STORE,
+                message: format!(
+                    "task metadata set of '{}' did not answer within {} seconds",
+                    id.as_str(),
+                    within.as_secs()
+                ),
+            })?
+            .map_err(|error| failed("task metadata set", id.as_str(), &error))?;
+        Ok(())
+    }
+
     /// Read again the dependency edges of each node `asked` names, of the graph `nodes` that
     /// was launched from `project`: what a run holding a node its launch could not read whole
     /// asks, to learn whether every source now answers and what the node's edges then say.
@@ -695,6 +764,20 @@ struct Reader {
     runtime: tokio::runtime::Runtime,
     engine: Engine,
     page: NonZeroU32,
+    /// Each edge from a remaining task onto a withdrawn one, as the read met it: collected over
+    /// every task, so the refusal names each such dependent rather than the first.
+    onto_withdrawn: std::cell::RefCell<Vec<OntoWithdrawn>>,
+}
+
+/// One remaining task depending on a withdrawn one.
+#[derive(Debug, Clone)]
+struct OntoWithdrawn {
+    /// The dependent's whole qualified id.
+    dependent: String,
+    /// The withdrawn task's whole qualified id.
+    withdrawn: String,
+    /// The status name the store reports its cancellation under.
+    status: String,
 }
 
 impl Reader {
@@ -706,6 +789,7 @@ impl Reader {
             })?,
             engine: built.engine,
             page: built.page,
+            onto_withdrawn: std::cell::RefCell::new(Vec::new()),
         })
     }
 
@@ -787,6 +871,12 @@ impl Reader {
                 unanswered.insert(ids[&task.id.to_string()].clone(), unasked);
             }
             nodes.push(node);
+        }
+        // Every remaining task still depending on a withdrawn one, named together before
+        // anything else is checked: none of them can run without the work it was written to
+        // wait for, and each is the author's to withdraw too.
+        if let Some(refusal) = onto_withdrawn_refusal(&self.onto_withdrawn.borrow()) {
+            return Err(refusal.into());
         }
         document.insert("tasks".to_owned(), Value::Array(nodes));
 
@@ -894,6 +984,11 @@ impl Reader {
             .zip(tasks)
             .collect();
         let project_metadata = held.item.metadata.clone().into_iter().collect();
+        let mut withdrawn: Vec<WithdrawnTask> = withdrawn
+            .into_values()
+            .map(|withdrawn| withdrawn.task)
+            .collect();
+        withdrawn.sort_by_key(|task| task.position);
         Ok(Read {
             plan,
             metadata,
@@ -901,6 +996,7 @@ impl Reader {
             tasks,
             project_metadata,
             unanswered,
+            withdrawn,
         })
     }
 
@@ -1157,16 +1253,12 @@ impl Reader {
             // A withdrawn prerequisite is refused rather than released: dropping the edge
             // would start this task without the work it was written to wait for.
             if let Some(status) = withdrawn.get(&far.id.to_string()) {
-                return Err(refused(
-                    &whole,
-                    format!(
-                        "{both}, which is withdrawn — the store reports it cancelled, as \
-                         '{status}' — so no node is made of it; withdraw '{task}' too, or \
-                         remove the dependency"
-                    ),
-                )
-                .field("deps")
-                .into());
+                self.onto_withdrawn.borrow_mut().push(OntoWithdrawn {
+                    dependent: whole.clone(),
+                    withdrawn: far.id.to_string(),
+                    status: status.name.clone(),
+                });
+                continue;
             }
             let resolved = match ids.get(&far.id.to_string()) {
                 Some(id) => id.clone(),
@@ -1515,7 +1607,33 @@ type Ids = BTreeMap<String, String>;
 
 /// The tasks of one project a person withdrew, by the **whole** qualified id of each, with
 /// the status name the store reports its cancellation under.
-type Withdrawn = BTreeMap<String, String>;
+type Withdrawn = BTreeMap<String, WithdrawnStatus>;
+
+/// One withdrawn task as the partition met it.
+#[derive(Debug, Clone)]
+struct WithdrawnStatus {
+    /// The status name the store reports its cancellation under.
+    name: String,
+    /// What a continuing launch reads of it.
+    task: WithdrawnTask,
+}
+
+/// A task a person withdrew from the plan, as a continuing launch reads it to close the change
+/// request its settlement records: see `continuation::withdrawals_of`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WithdrawnTask {
+    /// Its whole qualified id.
+    pub(crate) id: String,
+    /// The node id it carries, where it carries one.
+    // llmlint: ignore[invalid_states_unrepresentable] a node id is the plain `String` every map of `Read` keys by, read here through the same `node_id` the plan's own tasks are.
+    pub(crate) node: Option<String>,
+    /// Its first repository, the one its node's `repo` would be.
+    pub(crate) repo: Option<String>,
+    /// Its metadata, verbatim.
+    pub(crate) metadata: Map<String, Value>,
+    /// Where the store answered it among the project's tasks.
+    pub(crate) position: usize,
+}
 
 /// Split a project's tasks into the ones that become nodes and the ones a person withdrew.
 ///
@@ -1526,7 +1644,7 @@ fn partition(
 ) -> std::result::Result<(Vec<Qualified<Task>>, Withdrawn), Load> {
     let mut kept = Vec::with_capacity(tasks.len());
     let mut withdrawn = Withdrawn::new();
-    for task in tasks {
+    for (position, task) in tasks.into_iter().enumerate() {
         if task.item.status.category != StatusCategory::Cancelled {
             kept.push(task);
             continue;
@@ -1551,7 +1669,30 @@ fn partition(
         if closed_by_the_engine {
             kept.push(task);
         } else {
-            withdrawn.insert(whole, task.item.status.name.clone());
+            let read = WithdrawnTask {
+                id: whole.clone(),
+                node: node_id(&task.item.metadata).ok(),
+                repo: task
+                    .item
+                    .repositories
+                    .first()
+                    .map(|repository| repository.as_str().to_owned())
+                    .or_else(|| {
+                        metadata
+                            .get(&format!("{RESERVED}repo"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    }),
+                metadata,
+                position,
+            };
+            withdrawn.insert(
+                whole,
+                WithdrawnStatus {
+                    name: task.item.status.name.clone(),
+                    task: read,
+                },
+            );
         }
     }
     Ok((kept, withdrawn))
@@ -1599,6 +1740,46 @@ pub(crate) fn read<T: serde::de::DeserializeOwned>(
 /// store.
 fn refused(id: &str, what: String) -> Refusal {
     Refusal::about(id, format!("{id}: {what}"))
+}
+
+/// The one refusal every remaining task still depending on a withdrawn one earns, naming each
+/// such dependent and how to proceed — or `None` where there is none.
+fn onto_withdrawn_refusal(edges: &[OntoWithdrawn]) -> Option<Refusal> {
+    let first = edges.first()?;
+    let said: Vec<String> = edges
+        .iter()
+        .map(|edge| {
+            format!(
+                "'{}' depends on '{}', which is withdrawn — the store reports it cancelled, as \
+                 '{}' — so no node is made of it",
+                edge.dependent, edge.withdrawn, edge.status
+            )
+        })
+        .collect();
+    let mut dependents: Vec<&str> = edges.iter().map(|edge| edge.dependent.as_str()).collect();
+    dependents.dedup();
+    let mut parents: Vec<&str> = edges.iter().map(|edge| edge.withdrawn.as_str()).collect();
+    parents.sort_unstable();
+    parents.dedup();
+    let quoted = |ids: &[&str]| {
+        ids.iter()
+            .map(|id| format!("'{id}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Some(
+        refused(
+            &first.dependent,
+            format!(
+                "{}. To proceed, withdraw {} too, or keep {}: moving a stacked draft off a \
+                 removed parent is not supported",
+                said.join("; "),
+                quoted(&dependents),
+                quoted(&parents)
+            ),
+        )
+        .field("deps"),
+    )
 }
 
 /// A refusal about the **project**, which is no node of the plan it holds.
@@ -1678,6 +1859,9 @@ pub(crate) struct Read {
     /// records of the node's task, by node id, with those sources. Absent for every node
     /// read whole.
     pub unanswered: BTreeMap<String, Vec<Unanswered>>,
+    /// Each task a person withdrew, in the order the store answered them: no node of the plan,
+    /// read for the change request a continuing launch closes.
+    pub withdrawn: Vec<WithdrawnTask>,
 }
 
 /// What a dependency read could not ask, and why: a source declared private, or a tracker an

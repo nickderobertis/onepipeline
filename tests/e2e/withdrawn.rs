@@ -13,7 +13,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{agent, plan_of, World};
+use crate::harness::{agent, lifecycle, plan_of, World};
 
 /// Close the task carrying node `node` as cancelled, through the store, as a person would.
 /// Answers the task's qualified id.
@@ -339,4 +339,346 @@ fn a_retry_removes_the_previous_settlements_recorded_board_word() {
     world.until_store("the replacement to settle", |world| {
         world.store_tasks(&project)[0]["item"]["metadata"]["onepipeline.projected_status"] == "done"
     });
+}
+
+/// Author `nodes` as project `name`, one dispatch at a time so the host numbers change requests
+/// in plan order, and answer its qualified id.
+fn drafted_plan(world: &World, name: &str, nodes: Vec<Value>) -> String {
+    let mut plan = plan_of(name, nodes);
+    plan["concurrency"] = json!(1);
+    world.plan(name, &plan)
+}
+
+/// Launch `project` attached and wait for run `run` to settle, answering what it said.
+fn relaunch(world: &World, run: &str, project: &str) -> crate::harness::Run {
+    let launched = world.run_from(&world.project, &["start", project, "--attach"]);
+    assert!(
+        world.run_file(run, "result.json").is_file(),
+        "the run did not settle:\n{}\n{}",
+        launched.stdout,
+        launched.stderr
+    );
+    launched
+}
+
+/// The task metadata `node`'s item holds on the store.
+fn task_metadata(world: &World, project: &str, node: &str) -> Value {
+    world
+        .store_tasks(project)
+        .into_iter()
+        .find(|task| task["item"]["metadata"]["onepipeline.id"] == node)
+        .map(|task| task["item"]["metadata"].clone())
+        .unwrap_or_else(|| panic!("the board holds no item for {node}"))
+}
+
+/// The state the doubled host records for change request `number`.
+fn host_state(world: &World, number: &Value) -> String {
+    std::fs::read_to_string(world.fakes.join("gh").join(number.to_string()))
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// Whether `repo` holds `branch` as a local branch or, for a bare origin, at all.
+fn holds_branch(world: &World, repo: &std::path::Path, branch: &str) -> bool {
+    !crate::harness::git(
+        world,
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .trim()
+    .is_empty()
+}
+
+/// Every unpublished branch `onepipeline unpublished` names for this world's session.
+fn unpublished_branches(world: &World) -> Vec<String> {
+    let run = world.run(&["unpublished", "--format", "json"]);
+    let document: Value = serde_json::from_str(run.stdout.trim())
+        .unwrap_or_else(|why| panic!("no document ({why}):\n{}\n{}", run.stdout, run.stderr));
+    document["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["branch"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Two independent review drafts settle; one task is withdrawn on the board and the project is
+/// launched again. The withdrawn node is not dispatched, its draft is closed on the host and its
+/// branch deleted from the origin and the checkout, `unpublished` names nothing of it, the
+/// launch record and stderr say so, and the task keeps its cancelled status beside the record of
+/// the close. The other draft is continued untouched, and a further launch closes nothing.
+#[test]
+fn a_withdrawn_draft_is_closed_and_its_branch_deleted_by_the_next_launch() {
+    let world = crate::continuation::team_world("withdrawn-draft");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "withdrawn-draft";
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let a_branch = stored["a"]["branch"]
+        .as_str()
+        .expect("a's branch")
+        .to_owned();
+    let b_branch = stored["b"]["branch"]
+        .as_str()
+        .expect("b's branch")
+        .to_owned();
+    let a_change = crate::continuation::changes_from(&world, &a_branch);
+    let b_change = crate::continuation::changes_from(&world, &b_branch);
+    assert_eq!(host_state(&world, &a_change[0]["number"]), "draft");
+    let origin = world.root.join("origin.git");
+    let checkout = world.root.join("service");
+    assert!(holds_branch(&world, &origin, &a_branch));
+
+    withdraw(&world, &project, "a");
+    let again = format!("{name}-2");
+    let launched = relaunch(&world, &again, &project);
+    launched.exited(0);
+    assert!(
+        dispatched(&world, &again).is_empty(),
+        "{:?}",
+        dispatched(&world, &again)
+    );
+    launched.err_has(&format!(
+        "onepipeline: launch '{again}' closes the change request of withdrawn node 'a' and \
+         deletes its branch"
+    ));
+    assert_eq!(host_state(&world, &a_change[0]["number"]), "closed-draft");
+    assert_eq!(
+        host_state(&world, &b_change[0]["number"]),
+        "draft",
+        "the other draft was touched"
+    );
+    assert!(
+        !holds_branch(&world, &origin, &a_branch),
+        "the origin still holds {a_branch}"
+    );
+    assert!(
+        !holds_branch(&world, &checkout, &a_branch),
+        "the checkout still holds {a_branch}"
+    );
+    assert!(
+        holds_branch(&world, &origin, &b_branch),
+        "the other draft's branch went"
+    );
+    assert!(
+        !unpublished_branches(&world).contains(&a_branch),
+        "{a_branch} is still counted unpublished"
+    );
+    let change_url = stored["a"]["change_url"].clone();
+    assert_eq!(
+        world.run_json(&again, "launch.json")["withdrawn"],
+        json!([{"node": "a", "change_url": change_url, "closed": "closed", "branch": "deleted"}])
+    );
+    let metadata = task_metadata(&world, &project, "a");
+    assert_eq!(
+        metadata["onepipeline.withdrawal"],
+        json!({"run": again, "change_url": change_url, "closed": "closed", "branch": "deleted"}),
+        "{metadata:#}"
+    );
+    assert_eq!(
+        stored_status(&world, &project, "a")["category"],
+        "cancelled"
+    );
+    let b = crate::continuation::settled(&world, &again, "b");
+    assert!(b.get("continued").is_some(), "{b}");
+    let reason = std::fs::read_to_string(world.fakes.join("gh.close-comments.jsonl"))
+        .expect("the close posted its reason");
+    assert!(
+        reason.contains(&project) && reason.contains("withdrew"),
+        "{reason}"
+    );
+
+    let third = format!("{name}-3");
+    let launched = relaunch(&world, &third, &project);
+    launched.exited(0);
+    assert!(
+        !launched.stderr.contains("withdrawn node"),
+        "{}",
+        launched.stderr
+    );
+    assert!(world
+        .run_json(&third, "launch.json")
+        .get("withdrawn")
+        .is_none());
+    assert_eq!(
+        std::fs::read_to_string(world.fakes.join("gh.close-comments.jsonl"))
+            .expect("the comments")
+            .lines()
+            .count(),
+        1,
+        "a second close was posted"
+    );
+}
+
+/// A withdrawn node whose change landed is left alone: nothing is closed, its entry says it
+/// landed — naming the commit it landed at, since a change landed through its change request
+/// records no URL — and its stderr line says why.
+#[test]
+fn a_withdrawn_node_whose_change_landed_is_left_alone() {
+    let world = World::new("withdrawn-landed");
+    world.repository("change-auto", &[]);
+    world.script("gh.checks", crate::draft_lifecycle::GREEN);
+    world.script("gh.merged", "");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "withdrawn-landed";
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    assert_eq!(stored["a"]["landing"], "landed", "{}", stored["a"]);
+    // A change that landed through its change request records no URL, and is named by the
+    // commit it landed at.
+    let landing_commit = task_metadata(&world, &project, "a")["onepipeline.landing_commit"].clone();
+    assert!(
+        landing_commit.is_string(),
+        "{:#}",
+        task_metadata(&world, &project, "a")
+    );
+
+    withdraw(&world, &project, "a");
+    let again = format!("{name}-2");
+    let launched = relaunch(&world, &again, &project);
+    launched.exited(0);
+    launched.err_has(&format!(
+        "onepipeline: launch '{again}' leaves withdrawn node 'a', whose change landed"
+    ));
+    assert_eq!(
+        world.run_json(&again, "launch.json")["withdrawn"],
+        json!([{"node": "a", "landing_commit": landing_commit, "closed": "landed"}])
+    );
+    assert!(
+        !world.fakes.join("gh.close-comments.jsonl").exists(),
+        "something was closed"
+    );
+    assert!(
+        task_metadata(&world, &project, "a")
+            .get("onepipeline.withdrawal")
+            .is_none(),
+        "a landed node's task was written a close"
+    );
+    assert_eq!(
+        stored_status(&world, &project, "a")["category"],
+        "cancelled"
+    );
+}
+
+/// The host refuses the close: the launch goes on, raises a `check-in` naming the change
+/// request and the refusal, records nothing on the task and leaves the branch; the next launch,
+/// with the host answering, closes it and deletes the branch.
+#[test]
+fn a_refused_close_raises_a_check_in_and_the_next_launch_closes_it() {
+    let world = crate::continuation::team_world("withdrawn-refused");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "withdrawn-refused";
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let a_branch = stored["a"]["branch"]
+        .as_str()
+        .expect("a's branch")
+        .to_owned();
+    let origin = world.root.join("origin.git");
+
+    withdraw(&world, &project, "a");
+    world.script("gh.close.fail", "HTTP 502: the host would not close it");
+    let again = format!("{name}-2");
+    let launched = relaunch(&world, &again, &project);
+    launched.exited(0);
+    launched.err_has("could not close the change request");
+    assert_eq!(world.run_json(&again, "result.json")["state"], "complete");
+    let surfaces = world.queued_surfaces(&again);
+    let check_in = surfaces
+        .iter()
+        .find(|surface| surface["kind"] == "check-in")
+        .unwrap_or_else(|| panic!("no check-in was raised: {surfaces:#?}"));
+    let message = check_in["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(stored["a"]["change_url"].as_str().expect("a url"))
+            && message.contains("the host would not close it"),
+        "{message}"
+    );
+    assert!(world
+        .run_json(&again, "launch.json")
+        .get("withdrawn")
+        .is_none());
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+    assert!(
+        holds_branch(&world, &origin, &a_branch),
+        "a refused close deleted the branch"
+    );
+
+    std::fs::remove_file(world.fakes.join("gh.close.fail")).expect("the refusal is lifted");
+    let third = format!("{name}-3");
+    let launched = relaunch(&world, &third, &project);
+    launched.exited(0);
+    launched.err_has("closes the change request of withdrawn node 'a'");
+    assert!(
+        !holds_branch(&world, &origin, &a_branch),
+        "the retried close left the branch"
+    );
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.withdrawal"]["closed"],
+        "closed"
+    );
+}
+
+/// A draft a retained draft is stacked on is withdrawn: the launch is refused before any
+/// dispatch or close, naming the retained dependent and saying to withdraw it too or keep the
+/// parent, and nothing is closed or deleted.
+#[test]
+fn withdrawing_a_draft_a_retained_draft_is_stacked_on_is_refused() {
+    let world = crate::continuation::team_world("withdrawn-stacked");
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let name = "withdrawn-stacked";
+    let project = drafted_plan(
+        &world,
+        name,
+        vec![lifecycle("a", &[]), lifecycle("b", &["a"])],
+    );
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let a_branch = stored["a"]["branch"]
+        .as_str()
+        .expect("a's branch")
+        .to_owned();
+    let a_change = crate::continuation::changes_from(&world, &a_branch);
+    let origin = world.root.join("origin.git");
+
+    let parent = withdraw(&world, &project, "a");
+    let dependent = world
+        .store_tasks(&project)
+        .into_iter()
+        .find(|task| task["item"]["metadata"]["onepipeline.id"] == "b")
+        .and_then(|task| task["id"].as_str().map(str::to_owned))
+        .expect("b's item");
+    let refused = world.run_from(&world.project, &["start", &project, "--attach"]);
+    assert_ne!(
+        refused.code, 0,
+        "the launch was not refused: {}",
+        refused.stdout
+    );
+    refused.err_has(&format!(
+        "'{dependent}' depends on '{parent}', which is withdrawn"
+    ));
+    refused.err_has(&format!(
+        "To proceed, withdraw '{dependent}' too, or keep '{parent}': moving a stacked draft off \
+         a removed parent is not supported"
+    ));
+    assert!(!world
+        .run_file(&format!("{name}-2"), "events.jsonl")
+        .exists());
+    assert_eq!(host_state(&world, &a_change[0]["number"]), "draft");
+    assert!(holds_branch(&world, &origin, &a_branch));
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
 }
