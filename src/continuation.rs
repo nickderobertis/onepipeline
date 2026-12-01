@@ -1252,10 +1252,14 @@ fn carried_of(
         CarriedOn::FollowOn => {
             let commit = metadata
                 .and_then(|metadata| metadata.get(crate::taskgraph::LANDING_COMMIT_KEY))
-                .and_then(Value::as_str);
+                .and_then(Value::as_str)
+                .and_then(crate::vcs::usable)
+                .map(onevcs::Sha);
             crate::ledger::Carried {
                 task_change: crate::edits::task_change_section(
-                    crate::edits::TaskChangeOf::Landed { commit },
+                    crate::edits::TaskChangeOf::Landed {
+                        commit: commit.as_ref(),
+                    },
                     earlier.task(),
                     &now,
                 ),

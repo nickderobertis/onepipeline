@@ -2877,7 +2877,7 @@ pub(crate) enum TaskChangeOf<'a> {
     /// the commit it landed at where the record names one.
     Landed {
         /// The commit the earlier change reached its base at.
-        commit: Option<&'a str>,
+        commit: Option<&'a onevcs::Sha>,
     },
 }
 
@@ -2903,7 +2903,7 @@ pub(crate) fn task_change_section(
             "This node's earlier change landed{}, and its task changed since. This dispatch \
              carries the work on as a follow-on change: its branch starts from a base that \
              already carries the landed work, so change only what the task now asks beyond it.",
-            commit.map_or_else(String::new, |commit| format!(" at commit {commit}"))
+            commit.map_or_else(String::new, |commit| format!(" at commit {}", commit.0))
         ),
     };
     let diff = match earlier {
@@ -3623,7 +3623,7 @@ mod tests {
         assert!(draft.contains("\n-one\n+two\n```"), "{draft}");
         let landed = task_change_section(
             TaskChangeOf::Landed {
-                commit: Some("abc123"),
+                commit: Some(&onevcs::Sha("abc123".into())),
             },
             None,
             "two",

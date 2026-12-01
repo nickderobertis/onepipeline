@@ -3322,7 +3322,6 @@ fn launch_graph(
     let journal_to_follow = std::path::absolute(paths.journal())
         .map_err(|error| Error::Invalid(format!("the run's journal has no path: {error}")))?;
     let mut launched = agentgraph::GraphRun::start(&agentgraph::Launch {
-        // The observer continues no conversation of an earlier run.
         continues: None,
         graph: &record.graph,
         task: &task,
