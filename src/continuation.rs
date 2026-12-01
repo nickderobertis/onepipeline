@@ -3300,4 +3300,321 @@ mod tests {
         refuse_redo_beside_fresh(&named(&[]), true).expect("no redo, nothing refused");
         refuse_redo_beside_fresh(&named(&["c"]), false).expect("continuing, nothing refused");
     }
+
+    /// A draft settlement of node `id` on branch `me/<id>`, stacked on `parents`, recording the
+    /// task digest `digest` — one no task of these fixtures has, so a changed task — or none,
+    /// which reads as unchanged.
+    fn draft(id: &str, parents: &[&str], digest: Option<&str>, run: &str) -> Value {
+        let mut settled = json!({
+            "status": "done", "outcome": "change-review-draft", "landing": "unlanded",
+            "branch": format!("me/{id}"), "change_url": format!("https://host/pull/{id}"),
+            "base": "main", "head": "1111111", "run": run,
+        });
+        if let Some(digest) = digest {
+            settled["task_digest"] = json!(digest);
+        }
+        if !parents.is_empty() {
+            settled["stack"] = json!({"parents": parents.iter().map(|parent| json!({
+                "node": parent, "branch": format!("me/{parent}"), "head": "1111111",
+            })).collect::<Vec<_>>()});
+        }
+        settled
+    }
+
+    /// A launch redoing changed work, on a host holding every branch, finding `earlier` for every
+    /// settling run.
+    fn changing(earlier: &'static dyn Fn(&str, &str) -> Earlier) -> Redoing<'static> {
+        Redoing {
+            keep_changed: false,
+            held: &|_, _| BranchHeld::Held,
+            earlier,
+        }
+    }
+
+    /// `a` edited, `b` stacked on it and `c` on `b` unchanged, `d` a direct dependent: `a` is
+    /// reworked in place carrying the task change and the earlier dispatch it continues, `b` and
+    /// `c` are restacked — `c` through `b` — and continued, and `d` is redone as a dependent.
+    #[test]
+    fn an_edited_draft_is_reworked_in_place_and_the_unchanged_drafts_above_it_restacked() {
+        let mut read = read_of(&[]);
+        for (node, deps) in [("b", vec!["a"]), ("c", vec!["b"]), ("d", vec!["a"])] {
+            read.plan
+                .tasks
+                .iter_mut()
+                .find(|planned| planned.id == node)
+                .expect("a node")
+                .deps = deps.into_iter().map(str::to_owned).collect();
+        }
+        let stale = "sha256:".to_owned() + &"0".repeat(64);
+        for (node, settled) in [
+            ("a", draft("a", &[], Some(&stale), "r1")),
+            ("b", draft("b", &["a"], None, "r1")),
+            ("c", draft("c", &["b"], None, "r1")),
+            ("d", json!({"status": "done", "run": "r1"})),
+        ] {
+            read.metadata.insert(
+                node.to_owned(),
+                [(SETTLEMENT_KEY.to_owned(), settled)].into_iter().collect(),
+            );
+        }
+        let continued = continuation_of(
+            "p",
+            &read,
+            None,
+            &named(&[]),
+            &changing(&|run, node| Earlier {
+                found: true,
+                task: Some(format!("the task {node} read in {run}")),
+                session: Some("s-earlier".to_owned()),
+                graph_run: Some("node-scope-1-2".to_owned()),
+            }),
+        )
+        .expect("continued");
+        assert_eq!(
+            continued
+                .redone
+                .iter()
+                .map(|redone| (redone.node.as_str(), redone.follow_on))
+                .collect::<Vec<_>>(),
+            [("a", false), ("d", false)]
+        );
+        assert_eq!(
+            continued.restacked,
+            [
+                crate::ledger::Restacked {
+                    node: "b".into(),
+                    of: "a".into()
+                },
+                crate::ledger::Restacked {
+                    node: "c".into(),
+                    of: "a".into()
+                },
+            ]
+        );
+        let carried = &continued.carried["a"];
+        assert!(carried.in_place());
+        assert_eq!(carried.change_url.as_deref(), Some("https://host/pull/a"));
+        assert_eq!(
+            carried.resumes,
+            Some(crate::ledger::Resumes {
+                session: "s-earlier".into(),
+                graph_run: "node-scope-1-2".into()
+            })
+        );
+        assert!(
+            carried.task_change.contains("-the task a read in r1"),
+            "{}",
+            carried.task_change
+        );
+        assert!(!continued.carried.contains_key("d"));
+        let settled: Vec<&str> = continued
+            .settled
+            .iter()
+            .map(|(node, _)| node.as_str())
+            .collect();
+        assert_eq!(settled, ["b", "c"]);
+        assert_eq!(continued.pinned[0].0, "a");
+    }
+
+    /// The reasons a draft reworked in place continues no conversation: no settling run named,
+    /// that run not on this host, or its journal naming no dispatch to continue.
+    #[test]
+    fn a_draft_reworked_in_place_says_why_it_continues_no_conversation() {
+        for (run, earlier, says) in [
+            (None, Earlier::default(), "names no run that settled it"),
+            (Some("r1"), Earlier::default(), "'r1', is not on this host"),
+            (
+                Some("r1"),
+                Earlier {
+                    found: true,
+                    task: None,
+                    session: Some("s-earlier".into()),
+                    graph_run: None,
+                },
+                "names no worker dispatch, session or graph run",
+            ),
+        ] {
+            let stale = "sha256:".to_owned() + &"0".repeat(64);
+            let mut settled = draft("a", &[], Some(&stale), "r1");
+            if run.is_none() {
+                settled.as_object_mut().expect("a settlement").remove("run");
+            }
+            let read = read_of(&[("a", settled)]);
+            let found = earlier.clone();
+            let redoing = Redoing {
+                keep_changed: false,
+                held: &|_, _| BranchHeld::Held,
+                earlier: &move |_, _| found.clone(),
+            };
+            let continued =
+                continuation_of("p", &read, None, &named(&[]), &redoing).expect("continued");
+            let carried = &continued.carried["a"];
+            assert_eq!(carried.resumes, None);
+            assert!(
+                carried
+                    .fresh
+                    .as_deref()
+                    .is_some_and(|fresh| fresh.contains(says)),
+                "{says}: {carried:?}"
+            );
+            assert!(
+                carried
+                    .task_change
+                    .contains("The earlier task text is unavailable on this host"),
+                "{carried:?}"
+            );
+        }
+    }
+
+    /// An edited node whose change landed is redone as a follow-on change: not pinned, carrying
+    /// its landing commit; a task put back carrying a withdrawal record is new work — neither
+    /// continued nor redone nor pinned, its inputs read for nothing.
+    #[test]
+    fn a_landed_edit_follows_on_and_a_restored_task_is_new_work() {
+        let stale = "sha256:".to_owned() + &"0".repeat(64);
+        let mut read = read_of(&[
+            (
+                "a",
+                json!({"status": "done", "outcome": "merged", "landing": "landed",
+                       "branch": "me/a", "task_digest": stale, "run": "r1"}),
+            ),
+            ("b", draft("b", &[], Some(&stale), "r1")),
+        ]);
+        let a = read.metadata.get_mut("a").expect("a's task");
+        a.insert(
+            crate::taskgraph::LANDING_COMMIT_KEY.to_owned(),
+            json!("abcdef0"),
+        );
+        read.metadata.get_mut("b").expect("b's task").insert(
+            crate::taskgraph::WITHDRAWAL_KEY.to_owned(),
+            json!({"run": "r2", "change_url": "https://host/pull/b", "closed": "closed",
+                   "branch": "deleted"}),
+        );
+        let continued = continuation_of(
+            "p",
+            &read,
+            None,
+            &named(&[]),
+            &changing(&|_, _| Earlier::default()),
+        )
+        .expect("continued");
+        assert_eq!(continued.redone.len(), 1, "{:?}", continued.redone);
+        assert!(continued.redone[0].follow_on);
+        assert!(continued.pinned.is_empty(), "{:?}", continued.pinned);
+        let carried = &continued.carried["a"];
+        assert!(!carried.in_place());
+        assert!(
+            carried.task_change.contains("at commit abcdef0"),
+            "{carried:?}"
+        );
+        assert_eq!(
+            continued.restored,
+            [crate::ledger::Restored {
+                node: "b".into(),
+                withdrawn_change_url: "https://host/pull/b".into()
+            }]
+        );
+        assert!(continued.settled.is_empty());
+        assert!(!continued.inputs.contains_key("b"));
+    }
+
+    /// What a run directory keeps of a node: its launched plan's task, and the session and graph
+    /// run of its last worker dispatch — a drafting graph's and an earlier dispatch's passed over
+    /// — found by the run's own directory or by its public id; an unknown run keeps nothing.
+    #[test]
+    fn a_settling_runs_record_names_its_task_and_its_last_worker_dispatch() {
+        let root = std::env::temp_dir().join(format!(
+            "onepipeline-earlier-{}-{}",
+            std::process::id(),
+            crate::sys::now_millis()
+        ));
+        let dir = root.join("run-a");
+        std::fs::create_dir_all(&dir).expect("a run directory");
+        let plan = json!({"schema_version": crate::plan::PLAN_SCHEMA_VERSION,
+                          "goal": {"text": "g"}, "tasks": [{"id": "a", "task": "Ship a."}]});
+        std::fs::write(dir.join("plan.json"), plan.to_string()).expect("the plan");
+        std::fs::write(
+            dir.join("launch.json"),
+            json!({"public_id": "pub-a"}).to_string(),
+        )
+        .expect("the record");
+        let line = |source: &str, kind: &str, labels: Value, payload: Value| {
+            json!({"source": source, "kind": kind, "labels": labels, "payload": payload})
+                .to_string()
+        };
+        let journal = [
+            line(
+                "pipeline",
+                "node-dispatched",
+                json!({"node": "a"}),
+                json!({}),
+            ),
+            line(
+                "vcs",
+                "session-opened",
+                json!({"node": "a"}),
+                json!({"token": "s-old"}),
+            ),
+            line(
+                "agentgraph",
+                "turn-started",
+                json!({"node": "a", "run_id": "g-old"}),
+                json!({}),
+            ),
+            line(
+                "pipeline",
+                "node-dispatched",
+                json!({"node": "a"}),
+                json!({}),
+            ),
+            line(
+                "vcs",
+                "session-opened",
+                json!({"node": "a"}),
+                json!({"token": "s-new"}),
+            ),
+            line(
+                "vcs",
+                "session-opened",
+                json!({"node": "a"}),
+                json!({"token": "s-later"}),
+            ),
+            line(
+                "agentgraph",
+                "turn-started",
+                json!({"node": "a", "run_id": "g-drafter", "persona": "pr-author"}),
+                json!({}),
+            ),
+            line(
+                "agentgraph",
+                "turn-started",
+                json!({"node": "a", "run_id": "g-new"}),
+                json!({}),
+            ),
+            line(
+                "agentgraph",
+                "turn-started",
+                json!({"node": "b", "run_id": "g-b"}),
+                json!({}),
+            ),
+            "not json".to_owned(),
+        ]
+        .join("\n");
+        std::fs::write(dir.join("events.jsonl"), journal).expect("the journal");
+        let direct = earlier_under(&root, "run-a", "a");
+        assert_eq!(
+            direct,
+            Earlier {
+                found: true,
+                task: Some("Ship a.".into()),
+                session: Some("s-new".into()),
+                graph_run: Some("g-new".into()),
+            }
+        );
+        assert_eq!(earlier_under(&root, "pub-a", "a"), direct);
+        assert_eq!(earlier_under(&root, "run-a", "z").task, None);
+        assert_eq!(earlier_under(&root, "nowhere", "a"), Earlier::default());
+        assert_eq!(earlier_under(&root, "../escape", "a"), Earlier::default());
+        std::fs::remove_dir_all(&root).expect("the scratch root is removed");
+    }
 }

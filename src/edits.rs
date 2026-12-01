@@ -2943,12 +2943,13 @@ pub(crate) fn unified_diff(old: &str, new: &str) -> String {
             ops.push((' ', i, j));
             i += 1;
             j += 1;
-        } else if j < new.len() && (i == old.len() || lcs[i][j + 1] >= lcs[i + 1][j]) {
-            ops.push(('+', i, j));
-            j += 1;
-        } else {
+        } else if i < old.len() && (j == new.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
+            // A line taken out before the one put in its place, as a unified diff reads.
             ops.push(('-', i, j));
             i += 1;
+        } else {
+            ops.push(('+', i, j));
+            j += 1;
         }
     }
     const CONTEXT: usize = 3;
@@ -3575,6 +3576,66 @@ mod tests {
     use super::*;
     use crate::channel::Deliver;
     use crate::plan::{NodeKind, Plan, Resume, PLAN_SCHEMA_VERSION};
+
+    /// A task change's diff takes the old sentence out and puts the new one in, with the
+    /// unchanged lines around it as context, under one hunk header counting each side.
+    #[test]
+    fn a_task_change_diff_is_a_unified_diff_of_the_settled_task_against_the_task_now() {
+        let earlier =
+            "## What\nShip a.\n\n## Why\nUsers need it.\n\n## Acceptance criteria\n- done";
+        let now =
+            "## What\nShip a.\n\n## Why\nUsers need it today.\n\n## Acceptance criteria\n- done";
+        let diff = unified_diff(earlier, now);
+        assert_eq!(
+            diff,
+            "--- the task as settled\n+++ the task now\n@@ -2,7 +2,7 @@\n Ship a.\n \n \
+             ## Why\n-Users need it.\n+Users need it today.\n \n ## Acceptance criteria\n \
+             - done\n"
+        );
+        // Two changes far apart are two hunks; an unchanged task is no hunk at all.
+        let long: Vec<String> = (0..20).map(|line| format!("line {line}")).collect();
+        let mut moved = long.clone();
+        moved[1] = "first".to_owned();
+        moved[18] = "second".to_owned();
+        let diff = unified_diff(&long.join("\n"), &moved.join("\n"));
+        assert_eq!(diff.matches("\n@@ ").count(), 2, "{diff}");
+        assert_eq!(
+            unified_diff("same", "same"),
+            "--- the task as settled\n+++ the task now\n"
+        );
+        // An added line and a removed one at either end.
+        assert!(unified_diff("a", "a\nb").contains("\n+b\n"));
+        assert!(unified_diff("a\nb", "b").contains("\n-a\n"));
+    }
+
+    /// The section opens on what the node's change is — a draft reworked in place, or a
+    /// landed change carried on, naming its landing commit where it has one — then gives the
+    /// diff, or says the earlier task is not on this host.
+    #[test]
+    fn a_task_change_section_says_what_it_carries_on_and_how_the_task_changed() {
+        let draft = task_change_section(TaskChangeOf::Draft, Some("one"), "two");
+        assert!(draft.starts_with(TASK_CHANGE_HEADING), "{draft}");
+        assert!(draft.contains("draft in review"), "{draft}");
+        assert!(
+            draft.contains("```diff\n--- the task as settled"),
+            "{draft}"
+        );
+        assert!(draft.contains("\n-one\n+two\n```"), "{draft}");
+        let landed = task_change_section(
+            TaskChangeOf::Landed {
+                commit: Some("abc123"),
+            },
+            None,
+            "two",
+        );
+        assert!(landed.contains("landed at commit abc123"), "{landed}");
+        assert!(
+            landed.contains("The earlier task text is unavailable on this host"),
+            "{landed}"
+        );
+        let unnamed = task_change_section(TaskChangeOf::Landed { commit: None }, None, "two");
+        assert!(unnamed.contains("earlier change landed, and"), "{unnamed}");
+    }
 
     /// [`every_operation_kind`] is every kind the enum carries, and no others.
     ///
