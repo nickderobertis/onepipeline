@@ -135,6 +135,14 @@ pub struct RunPaths {
     pub dir: PathBuf,
 }
 
+/// The longest run id the engine can mint, in characters.
+///
+/// A run id is one directory name under the runs root, and no filesystem this ships on
+/// (`NAME_MAX` on Linux and macOS, a path component on Windows) holds a name longer than 255,
+/// so a longer id never becomes a run. A label value may be as long, so a run launched for
+/// another can carry `parent=<that run's id>` whatever its length.
+pub(crate) const MAX_RUN_ID_CHARS: usize = 255;
+
 /// Whether a run id names one directory under the runs root and nothing else.
 ///
 /// A run id is external input on every verb that takes one, and — since

@@ -36,7 +36,8 @@ impl LabelKey {
     }
 }
 
-/// One line of 1 to 64 Unicode characters, held opaquely by the engine.
+/// One line of 1 to 255 Unicode characters, held opaquely by the engine: as long as the
+/// longest run id the engine mints, so a `parent` label can name any run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct LabelValue(String);
@@ -44,8 +45,14 @@ pub struct LabelValue(String);
 impl TryFrom<String> for LabelValue {
     type Error = String;
     fn try_from(value: String) -> std::result::Result<Self, String> {
-        if value.is_empty() || value.chars().count() > 64 || value.contains(['\n', '\r']) {
-            return Err("label value must be one line of 1 to 64 characters".into());
+        if value.is_empty()
+            || value.chars().count() > ledger::MAX_RUN_ID_CHARS
+            || value.contains(['\n', '\r'])
+        {
+            return Err(format!(
+                "label value must be one line of 1 to {} characters",
+                ledger::MAX_RUN_ID_CHARS
+            ));
         }
         Ok(Self(value))
     }

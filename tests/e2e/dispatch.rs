@@ -7997,7 +7997,7 @@ fn run_labels_refuse_invalid_inputs_by_name() {
     assert!(!world.run_file("invalid", "labels.json").exists());
     for label in [
         format!("{}=x", "k".repeat(33)),
-        format!("kind={}", "x".repeat(65)),
+        format!("kind={}", "x".repeat(256)),
     ] {
         world
             .run(&["label", "invalid", "--label", &label])
@@ -8031,7 +8031,7 @@ fn run_labels_refuse_invalid_inputs_by_name() {
         world.run(&["status", "invalid", "--json"]).json()["labels"][&boundary_key],
         "valid"
     );
-    let unicode = "é".repeat(64);
+    let unicode = "é".repeat(255);
     world
         .run(&["label", "invalid", "--label", &format!("kind={unicode}")])
         .exited(0);
@@ -8072,6 +8072,131 @@ fn run_labels_refuse_invalid_inputs_by_name() {
     assert_eq!(
         world.run(&["status", "invalid", "--json"]).json()["labels"]["kind"],
         "recovered"
+    );
+}
+
+/// A run launched for another names its parent by label whatever the parent's id length:
+/// a parent minted from a long plan title, and an id as long as any the engine can mint.
+#[test]
+fn a_child_run_labels_a_parent_whose_id_is_as_long_as_any_minted() {
+    let world = World::new("parent-labels");
+    // A plan title of the length the host mints from today, punctuation and all.
+    let title = "Briefs separate the user's exact words from manager guidance, \
+                 and task reviewers read sibling tasks";
+    let parent_project = world.plan("briefs", &plan_of(title, vec![human("approve", &[])]));
+    world.run(&["start", &parent_project, "--attach"]).exited(0);
+    let long = "Briefs-separate-the-user-s-exact-words-from-manager-guidance--\
+                and-task-reviewers-read-sibling-tasks"
+        .to_owned();
+    assert!(
+        world.run_file(&long, "launch.json").is_file(),
+        "the parent's minted id"
+    );
+    assert_eq!(long.chars().count(), 99);
+    let longest = "r".repeat(255);
+    for (child, parent) in [("child-of-long", &long), ("child-of-longest", &longest)] {
+        let project = world.plan(child, &plan_of(child, vec![human("approve", &[])]));
+        world
+            .run(&[
+                "start",
+                &project,
+                "--attach",
+                "--label",
+                &format!("parent={parent}"),
+            ])
+            .exited(0);
+        assert_eq!(
+            world.run_json(child, "launch.json")["labels"],
+            json!({"parent": parent})
+        );
+        assert_eq!(
+            world.run(&["status", child, "--json"]).json()["labels"],
+            json!({"parent": parent})
+        );
+        world
+            .run(&["label", child, "--label", &format!("parent={parent}")])
+            .exited(0);
+        let written = std::fs::read_to_string(world.run_file(child, "labels.json")).unwrap();
+        assert!(
+            written.contains(&format!("\"parent\": \"{parent}\"")),
+            "labels.json holds the value byte for byte: {written}"
+        );
+        assert_eq!(
+            world.run(&["status", child, "--json"]).json()["labels"]["parent"],
+            parent.as_str()
+        );
+    }
+}
+
+/// A label value one character past the longest run id, or on two lines, is refused
+/// naming the bound, at launch and by the label verb alike, before anything is written.
+#[test]
+fn a_label_value_past_the_longest_run_id_or_on_two_lines_is_refused_naming_the_bound() {
+    let world = World::new("parent-label-bound");
+    let project = world.plan("bounded", &plan_of("bounded", vec![human("approve", &[])]));
+    let refusal = "label value must be one line of 1 to 255 characters";
+    for value in [
+        "r".repeat(256),
+        format!("{}\n{}", "r".repeat(10), "r".repeat(10)),
+    ] {
+        world
+            .run(&[
+                "start",
+                &project,
+                "--attach",
+                "--label",
+                &format!("parent={value}"),
+            ])
+            .exited(REFUSED)
+            .err_has(refusal);
+    }
+    assert!(!world.run_file("bounded", "launch.json").exists());
+    world.run(&["start", &project, "--attach"]).exited(0);
+    for value in ["r".repeat(256), "one\ntwo".to_owned()] {
+        world
+            .run(&["label", "bounded", "--label", &format!("parent={value}")])
+            .exited(REFUSED)
+            .err_has(refusal);
+    }
+    assert!(!world.run_file("bounded", "labels.json").exists());
+}
+
+/// A `labels.json` the 0.121.0 release wrote under the 64-character rule reads unchanged.
+#[test]
+fn a_labels_overlay_written_under_the_64_character_rule_reads_unchanged() {
+    let world = World::new("recorded-overlay");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/run-root/run-labels");
+    let run = "nx-heal-removal-revise";
+    let dir = world.runs.join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["launch.json", "plan.json", "events.jsonl", "summary.json"] {
+        std::fs::copy(fixtures.join("ended").join(file), dir.join(file)).unwrap();
+    }
+    let recorded = fixtures.join("overlay-0.121/labels.json");
+    std::fs::copy(&recorded, dir.join("labels.json")).unwrap();
+    let status = world.run(&["status", run, "--json"]);
+    status.exited(0);
+    let overlay: Value =
+        serde_json::from_str(&std::fs::read_to_string(&recorded).unwrap()).unwrap();
+    assert_eq!(status.json()["labels"], overlay["labels"]);
+    assert_eq!(status.json()["group"], overlay["group"]);
+    assert_eq!(
+        overlay["labels"]["parent"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        64
+    );
+    assert_eq!(
+        overlay["labels"]["title"].as_str().unwrap().chars().count(),
+        64
+    );
+    assert_eq!(
+        std::fs::read(dir.join("labels.json")).unwrap(),
+        std::fs::read(&recorded).unwrap(),
+        "reading the overlay rewrote it"
     );
 }
 

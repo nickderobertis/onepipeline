@@ -12291,6 +12291,11 @@ fn the_label_overlay_is_the_contract_document() {
     assert_eq!(serde_json::to_value(clear).unwrap(), cleared);
     assert!(LabelKey::try_from("Kind".to_owned()).is_err());
     assert!(LabelValue::try_from("two\nlines".to_owned()).is_err());
+    // Entry 170: a value is as long as the longest run id, the bound the amendment names.
+    assert!(CONTRACT.contains("one line of 1 to **255** Unicode characters"));
+    assert!(LabelValue::try_from("é".repeat(255)).is_ok());
+    let refused = LabelValue::try_from("é".repeat(256)).unwrap_err();
+    assert!(CONTRACT.contains(&format!("`{refused}`")), "{refused}");
     assert!(RunGroup::try_from("unqualified".to_owned()).is_err());
     let mut bad_time = example.clone();
     bad_time["set_at"] = json!("not-a-time");

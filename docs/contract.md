@@ -309,6 +309,8 @@ absent). At launch, `project_origin` records the launched project's
 The resolved group is `group`, else `project_origin`, else nonempty `project`, else
 none (`(no project)`). No name is used to infer membership.
 
+**A label value holds any run id.** *Recorded as an amendment for node `op-label-cap`, whose task directs it so a run launched for another can carry `parent=<that run's id>`, with the approved text above unedited; entry 170 of `docs/contract-divergences.md` records it.* A label value — at `start --label`, at `label --label`, and read from `launch.json` and `labels.json` — is one line of 1 to **255** Unicode characters, the longest run id the engine can mint: a run id is one directory name, and no filesystem this ships on holds a longer one. A longer value, or one holding a line break, is refused with `label value must be one line of 1 to 255 characters`. Every other rule on labels is unchanged; a record written under the 64-character bound reads as it did, and no schema version moves.
+
 `onepipeline label RUN [--label KEY=VALUE]... [--unlabel KEY]...
 [--group SOURCE:PROJECT | --no-group] [--force]` replaces the whole overlay,
 `labels.json`, without changing `launch.json` or the journal or journalling anything.

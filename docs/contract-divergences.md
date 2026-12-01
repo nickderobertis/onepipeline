@@ -14315,3 +14315,32 @@ second revision.
 
 **Ruling:** the task of the node carrying this change directs it; the contract text awaits the
 planner who owns it.
+
+## 170. A label value holds any run id — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment the task of
+node `op-label-cap` directs** to the *Run labels and grouping* paragraph, whose `VALUE` was
+one line of 1 to 64 Unicode characters. Run ids minted from a plan's title are routinely
+longer — 99 characters for a run on this host the day it was written, 127 the longest — so a
+run launched for such a run could not carry `parent=<its id>`, and the browser view, which
+nests a child under its parent by that label, left it unnested.
+
+- **The bound is 255 characters**, the longest run id the engine can mint. `mint_run_id`
+  applies no length of its own, so the bound is the one the runs root already applies: a run
+  id is one directory name, which `NAME_MAX` on Linux and macOS and a path component on
+  Windows hold to 255. It is one constant beside `is_valid_run_id` (`ledger::MAX_RUN_ID_CHARS`,
+  crate-private), so the refusal's message names it.
+- **Everything else is unchanged**: a value is still at least one character and one line, and
+  the refusal keeps its words with the new number. It is a compatible relaxation — every
+  value accepted before is accepted now, a `labels.json` or `launch.json` written under the
+  64-character rule reads unchanged, and no schema version moves. Released engines through
+  v0.123.0 refuse a value of 65 to 255 characters, so a record written by this build that
+  carries one is unreadable to them.
+- `a_child_run_labels_a_parent_whose_id_is_as_long_as_any_minted`,
+  `a_label_value_past_the_longest_run_id_or_on_two_lines_is_refused_naming_the_bound` and
+  `a_labels_overlay_written_under_the_64_character_rule_reads_unchanged` in
+  `tests/e2e/dispatch.rs` hold it through the binary; the last reads a `labels.json` the
+  released 0.121.0 binary wrote (`tests/recorded/run-root/run-labels/overlay-0.121`).
+
+**Ruling:** the task of node `op-label-cap` directs the amendment; it awaits the planner who
+owns the contract.
