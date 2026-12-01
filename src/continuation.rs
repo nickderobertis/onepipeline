@@ -1149,34 +1149,26 @@ fn carried_of(
                     earlier.task.as_deref(),
                     &now,
                 ),
-                change_url: None,
-                resumes: None,
-                fresh: None,
+                on: crate::ledger::CarriedOn::FollowOn,
             }
         }
         CarriedOn::InPlace => {
-            let (resumes, fresh) = match (&settlement.run, earlier.found) {
-                (None, _) => (
-                    None,
-                    Some("the node's settlement names no run that settled it".to_owned()),
+            use crate::ledger::Conversation;
+            let conversation = match (&settlement.run, earlier.found) {
+                (None, _) => Conversation::Fresh(
+                    "the node's settlement names no run that settled it".to_owned(),
                 ),
-                (Some(run), false) => (
-                    None,
-                    Some(format!(
-                        "the run that settled the node, '{run}', is not on this host"
-                    )),
-                ),
+                (Some(run), false) => Conversation::Fresh(format!(
+                    "the run that settled the node, '{run}', is not on this host"
+                )),
                 (Some(run), true) => match (earlier.session.clone(), earlier.graph_run.clone()) {
                     (Some(session), Some(graph_run)) => {
-                        (Some(crate::ledger::Resumes { session, graph_run }), None)
+                        Conversation::Resumes(crate::ledger::Resumes { session, graph_run })
                     }
-                    _ => (
-                        None,
-                        Some(format!(
-                            "the journal of run '{run}' names no worker dispatch, session or \
-                             graph run for the node"
-                        )),
-                    ),
+                    _ => Conversation::Fresh(format!(
+                        "the journal of run '{run}' names no worker dispatch, session or graph \
+                         run for the node"
+                    )),
                 },
             };
             crate::ledger::Carried {
@@ -1185,13 +1177,16 @@ fn carried_of(
                     earlier.task.as_deref(),
                     &now,
                 ),
-                change_url: settlement
-                    .fields
-                    .get("change_url")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                resumes,
-                fresh,
+                on: crate::ledger::CarriedOn::InPlace {
+                    // `reworked_in_place` admitted the node on the change request it records.
+                    change_url: settlement
+                        .fields
+                        .get("change_url")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    conversation,
+                },
             }
         }
     }
@@ -3393,10 +3388,10 @@ mod tests {
         );
         let carried = &continued.carried["a"];
         assert!(carried.in_place());
-        assert_eq!(carried.change_url.as_deref(), Some("https://host/pull/a"));
+        assert_eq!(carried.change_url(), Some("https://host/pull/a"));
         assert_eq!(
-            carried.resumes,
-            Some(crate::ledger::Resumes {
+            carried.resumes(),
+            Some(&crate::ledger::Resumes {
                 session: "s-earlier".into(),
                 graph_run: "node-scope-1-2".into()
             })
@@ -3449,14 +3444,14 @@ mod tests {
             let continued =
                 continuation_of("p", &read, None, &named(&[]), &redoing).expect("continued");
             let carried = &continued.carried["a"];
-            assert_eq!(carried.resumes, None);
-            assert!(
-                carried
-                    .fresh
-                    .as_deref()
-                    .is_some_and(|fresh| fresh.contains(says)),
-                "{says}: {carried:?}"
-            );
+            let crate::ledger::CarriedOn::InPlace {
+                conversation: crate::ledger::Conversation::Fresh(fresh),
+                ..
+            } = &carried.on
+            else {
+                panic!("{says}: {carried:?}");
+            };
+            assert!(fresh.contains(says), "{says}: {carried:?}");
             assert!(
                 carried
                     .task_change

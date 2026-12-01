@@ -1241,10 +1241,19 @@ fn continues_from(
     session: &onevcs::Session,
     compact_above_tokens: Option<std::num::NonZeroU64>,
 ) -> std::result::Result<oneagentgraph::run::Continues, String> {
-    let Some(resumes) = &carried.resumes else {
-        return Err(carried.fresh.clone().unwrap_or_else(|| {
-            "the launch found no earlier dispatch of the node to continue".to_owned()
-        }));
+    let resumes = match &carried.on {
+        crate::ledger::CarriedOn::InPlace {
+            conversation: crate::ledger::Conversation::Resumes(resumes),
+            ..
+        } => resumes,
+        crate::ledger::CarriedOn::InPlace {
+            conversation: crate::ledger::Conversation::Fresh(why),
+            ..
+        } => return Err(why.clone()),
+        // llmlint: ignore[changed_behavior_has_e2e] the lifecycle opens in place only a node carried in place, so a follow-on never reaches here; said rather than continued.
+        crate::ledger::CarriedOn::FollowOn => {
+            return Err("a follow-on change continues no earlier conversation".to_owned())
+        }
     };
     match &session.worktree_reuse {
         Some(onevcs::WorktreeReuse::Reused { .. }) => {}
@@ -1311,8 +1320,7 @@ fn open_in_place(
     };
     request.branch_name = None;
     request.worktree_of = carried
-        .resumes
-        .as_ref()
+        .resumes()
         .map(|resumes| onevcs::SessionToken(resumes.session.clone()));
     let labels = engine::dispatch_labels(run, &node.id, None, node.persona.as_deref());
     let session = match crate::executor::open_session(&request, &labels) {
@@ -4646,14 +4654,20 @@ mod tests {
     fn a_reworked_draft_continues_only_a_conversation_whose_directory_was_reused() {
         let carried = |resumes: Option<&str>| crate::ledger::Carried {
             task_change: "## Task change".into(),
-            change_url: Some("https://host/pull/1".into()),
-            resumes: resumes.map(|graph_run| crate::ledger::Resumes {
-                session: "s-earlier".into(),
-                graph_run: graph_run.into(),
-            }),
-            fresh: resumes
-                .is_none()
-                .then(|| "the run is not on this host".into()),
+            on: crate::ledger::CarriedOn::InPlace {
+                change_url: "https://host/pull/1".into(),
+                conversation: match resumes {
+                    Some(graph_run) => {
+                        crate::ledger::Conversation::Resumes(crate::ledger::Resumes {
+                            session: "s-earlier".into(),
+                            graph_run: graph_run.into(),
+                        })
+                    }
+                    None => {
+                        crate::ledger::Conversation::Fresh("the run is not on this host".into())
+                    }
+                },
+            },
         };
         let session = |reuse: Option<onevcs::WorktreeReuse>| onevcs::Session {
             token: onevcs::SessionToken("s-now".into()),

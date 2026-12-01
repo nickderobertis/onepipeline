@@ -1336,18 +1336,35 @@ pub struct Carried {
     /// The section, up to the branch's net diff, which the dispatch appends once its session
     /// can read it: see `edits::task_change_section`.
     pub task_change: String,
-    /// The open change request a draft reworked in place republishes onto, its title held
-    /// against its net diff as a rework's is; absent for a follow-on change, which opens a
-    /// new one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub change_url: Option<String>,
-    /// The earlier dispatch a draft reworked in place reopens the directory of and continues
-    /// the worker conversation of, where the settling run's record names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resumes: Option<Resumes>,
-    /// Why a draft reworked in place continues no earlier conversation, where it does not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fresh: Option<String>,
+    /// Which of the two carries this is.
+    pub on: CarriedOn,
+}
+
+/// What a node redone because its task changed carries on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum CarriedOn {
+    /// An unlanded review draft, reworked in place on its branch.
+    InPlace {
+        /// The open change request it republishes onto, its title held against its net diff
+        /// as a rework's is.
+        change_url: String,
+        /// Whether its worker continues the earlier dispatch's conversation, and which.
+        conversation: Conversation,
+    },
+    /// A landed change, carried on as a follow-on change on a fresh branch and a new change
+    /// request.
+    FollowOn,
+}
+
+/// Whether a draft reworked in place continues its earlier worker conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Conversation {
+    /// The earlier dispatch whose directory it reopens and whose conversation it continues.
+    Resumes(Resumes),
+    /// Why it starts a new one: the settling run's record names no dispatch to continue.
+    Fresh(String),
 }
 
 /// The earlier dispatch a redone draft continues: the `onevcs` session its worker worked in and
@@ -1364,7 +1381,26 @@ pub struct Resumes {
 impl Carried {
     /// Whether this carries on a draft reworked in place, rather than a landed change.
     pub fn in_place(&self) -> bool {
-        self.change_url.is_some()
+        matches!(self.on, CarriedOn::InPlace { .. })
+    }
+
+    /// The change request a draft reworked in place republishes onto.
+    pub fn change_url(&self) -> Option<&str> {
+        match &self.on {
+            CarriedOn::InPlace { change_url, .. } => Some(change_url),
+            CarriedOn::FollowOn => None,
+        }
+    }
+
+    /// The earlier dispatch a draft reworked in place continues, where it continues one.
+    pub fn resumes(&self) -> Option<&Resumes> {
+        match &self.on {
+            CarriedOn::InPlace {
+                conversation: Conversation::Resumes(resumes),
+                ..
+            } => Some(resumes),
+            _ => None,
+        }
     }
 }
 

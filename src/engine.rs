@@ -9482,7 +9482,7 @@ fn start_ready(
             // slot, the node is held under `workspace` until the slot frees.
             request.worktree_of = launch
                 .carried(&node.id)
-                .and_then(|carried| carried.resumes.as_ref())
+                .and_then(crate::ledger::Carried::resumes)
                 .map(|resumes| onevcs::SessionToken(resumes.session.clone()));
             // A `retry`'s replacement that opens a session waits for the
             // dispatch it superseded to settle. The retry raised that dispatch's
@@ -9614,7 +9614,7 @@ fn start_ready(
             review_change_for(state, &node.id).or_else(|| {
                 launch
                     .carried(&node.id)
-                    .and_then(|carried| carried.change_url.clone())
+                    .and_then(|carried| carried.change_url().map(str::to_owned))
             }),
             readjusting,
         )?;
