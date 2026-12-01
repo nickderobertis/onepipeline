@@ -7997,7 +7997,7 @@ fn run_labels_refuse_invalid_inputs_by_name() {
     assert!(!world.run_file("invalid", "labels.json").exists());
     for label in [
         format!("{}=x", "k".repeat(33)),
-        format!("kind={}", "x".repeat(65)),
+        format!("kind={}", "x".repeat(256)),
     ] {
         world
             .run(&["label", "invalid", "--label", &label])
@@ -8031,7 +8031,7 @@ fn run_labels_refuse_invalid_inputs_by_name() {
         world.run(&["status", "invalid", "--json"]).json()["labels"][&boundary_key],
         "valid"
     );
-    let unicode = "é".repeat(64);
+    let unicode = "é".repeat(255);
     world
         .run(&["label", "invalid", "--label", &format!("kind={unicode}")])
         .exited(0);
@@ -8040,8 +8040,19 @@ fn run_labels_refuse_invalid_inputs_by_name() {
         unicode
     );
     let overlay = world.run_json("invalid", "labels.json");
+    // A value past the 64-character rule is written at the version that holds it.
+    assert_eq!(overlay["schema_version"], 2);
     for (field, value, error) in [
-        ("schema_version", json!(2), "schema_version 2"),
+        (
+            "schema_version",
+            json!(3),
+            "unsupported labels schema_version 3: this build reads 2 and 1",
+        ),
+        (
+            "schema_version",
+            json!(1),
+            "labels schema_version 1 holds label values of 1 to 64 characters",
+        ),
         ("labels", json!({"Kind":"spikes"}), "Kind"),
         ("labels", json!({"kind":""}), "label value"),
         ("group", json!("unqualified"), "unqualified"),
@@ -8072,6 +8083,410 @@ fn run_labels_refuse_invalid_inputs_by_name() {
     assert_eq!(
         world.run(&["status", "invalid", "--json"]).json()["labels"]["kind"],
         "recovered"
+    );
+}
+
+/// A run launched for another names its parent by label whatever the parent's id length:
+/// a parent minted from a long plan title, and an id as long as any the engine can mint.
+#[test]
+fn a_child_run_labels_a_parent_whose_id_is_as_long_as_any_minted() {
+    let world = World::new("parent-labels");
+    // A plan title of the length the host mints from today, punctuation and all.
+    let title = "Briefs separate the user's exact words from manager guidance, \
+                 and task reviewers read sibling tasks";
+    let parent_project = world.plan("briefs", &plan_of(title, vec![human("approve", &[])]));
+    world.run(&["start", &parent_project, "--attach"]).exited(0);
+    let long = "Briefs-separate-the-user-s-exact-words-from-manager-guidance--\
+                and-task-reviewers-read-sibling-tasks"
+        .to_owned();
+    assert!(
+        world.run_file(&long, "launch.json").is_file(),
+        "the parent's minted id"
+    );
+    assert_eq!(long.chars().count(), 99);
+    let longest = "r".repeat(255);
+    for (child, parent) in [("child-of-long", &long), ("child-of-longest", &longest)] {
+        let project = world.plan(child, &plan_of(child, vec![human("approve", &[])]));
+        world
+            .run(&[
+                "start",
+                &project,
+                "--attach",
+                "--label",
+                &format!("parent={parent}"),
+            ])
+            .exited(0);
+        assert_eq!(
+            world.run_json(child, "launch.json")["labels"],
+            json!({"parent": parent})
+        );
+        assert_eq!(
+            world.run(&["status", child, "--json"]).json()["labels"],
+            json!({"parent": parent})
+        );
+        world
+            .run(&["label", child, "--label", &format!("parent={parent}")])
+            .exited(0);
+        let written = std::fs::read_to_string(world.run_file(child, "labels.json")).unwrap();
+        assert!(
+            written.contains(&format!("\"parent\": \"{parent}\"")),
+            "labels.json holds the value byte for byte: {written}"
+        );
+        assert_eq!(world.run_json(child, "labels.json")["schema_version"], 2);
+        assert_eq!(
+            world.run(&["status", child, "--json"]).json()["labels"]["parent"],
+            parent.as_str()
+        );
+    }
+}
+
+/// A run's `summary.json` is written at the lowest version that holds its labels — 11 while
+/// every value fits the 64-character rule, so a build reading 11 alone still reads it, and 12
+/// once one is longer, which such a build refuses by number and folds — and `runs` reads both
+/// as they stand rather than folding either again.
+#[test]
+fn a_run_summary_is_written_at_the_version_its_labels_need_and_read_at_either() {
+    let world = World::new("summary-versions");
+    let longest = "r".repeat(255);
+    let fits = "p".repeat(64);
+    for (run, parent, version) in [("fits", &fits, 11), ("outgrows", &longest, 12)] {
+        let project = world.plan(run, &plan_of(run, vec![human("approve", &[])]));
+        world
+            .run(&[
+                "start",
+                &project,
+                "--attach",
+                "--label",
+                &format!("parent={parent}"),
+            ])
+            .exited(0);
+        // The first listing brings each run's summary current with its journal.
+        world.run(&["runs", "--flat"]).exited(0);
+        let path = world.run_file(run, "summary.json");
+        let written = std::fs::read_to_string(&path).unwrap();
+        let summary: Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(summary["schema_version"], version, "{run}");
+        assert!(
+            written.contains(&format!("\"parent\": \"{parent}\"")),
+            "summary.json holds the value byte for byte: {written}"
+        );
+        // A document this build refused would be folded and written again; one it read is
+        // served as it stands, so its bytes and its modification time are both untouched.
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        let listed = world.run(&["runs", "--flat"]);
+        listed.exited(0);
+        assert!(listed.stdout.contains(run), "{}", listed.stdout);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written, "{run}");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            past,
+            "`runs` folded the version-{version} summary rather than reading it"
+        );
+        assert_eq!(
+            world.run(&["status", run, "--json"]).json()["labels"],
+            json!({"parent": parent})
+        );
+    }
+}
+
+/// The recorded pre-label run, planted under a fresh runs root: a real `launch.json` a
+/// released build wrote, which declares no version, with the plan and journal beside it.
+fn planted_recorded_run(world: &World) -> (&'static str, std::path::PathBuf) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/recorded/run-root/run-labels/ended");
+    let run = "nx-heal-removal-revise";
+    let dir = world.runs.join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["launch.json", "plan.json", "events.jsonl"] {
+        std::fs::copy(fixtures.join(file), dir.join(file)).unwrap();
+    }
+    (run, dir)
+}
+
+/// A golden record, read off `tests/golden`.
+fn golden(path: std::path::PathBuf) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// Each golden these tests read, named whole so the suite that compiles them lists it.
+const LAUNCH_V2: &str = "tests/golden/launch-v2.json";
+const SUMMARY_V11: &str = "tests/golden/run-summary-v11.json";
+const SUMMARY_V12: &str = "tests/golden/run-summary-v12.json";
+
+/// `launch.json` declares the version its labels need: none — version 1, the shape every
+/// earlier release wrote — while every value fits 64 characters, and 2 once one is longer.
+/// A legacy record and the version-2 golden both read through the binary unchanged, and a
+/// version this build does not read is refused at the read, naming the two it does.
+#[test]
+fn a_launch_record_declares_the_version_its_labels_need_and_an_unsupported_one_is_refused() {
+    let world = World::new("launch-versions");
+    for (run, parent, version) in [
+        ("fits", "p".repeat(64), Value::Null),
+        ("outgrows", "r".repeat(255), json!(2)),
+    ] {
+        let project = world.plan(run, &plan_of(run, vec![human("approve", &[])]));
+        world
+            .run(&[
+                "start",
+                &project,
+                "--attach",
+                "--label",
+                &format!("parent={parent}"),
+            ])
+            .exited(0);
+        let launch = world.run_json(run, "launch.json");
+        assert_eq!(launch["schema_version"], version, "{run}");
+        assert_eq!(launch["labels"], json!({"parent": parent}));
+        assert_eq!(
+            world.run(&["status", run, "--json"]).json()["labels"],
+            json!({"parent": parent})
+        );
+    }
+
+    // A legacy record, as a released build wrote it: no version, read unchanged.
+    let (run, dir) = planted_recorded_run(&world);
+    let legacy = std::fs::read(dir.join("launch.json")).unwrap();
+    assert!(!String::from_utf8_lossy(&legacy).contains("schema_version"));
+    world.run(&["status", run, "--json"]).exited(0);
+    assert_eq!(std::fs::read(dir.join("launch.json")).unwrap(), legacy);
+
+    // The version-2 golden, read unchanged and its long label served byte for byte.
+    let v2 = golden(crate::harness::repo_file(LAUNCH_V2));
+    std::fs::write(dir.join("launch.json"), &v2).unwrap();
+    let status = world.run(&["status", run, "--json"]);
+    status.exited(0);
+    let golden_v2: Value = serde_json::from_str(&v2).unwrap();
+    assert_eq!(status.json()["labels"], golden_v2["labels"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("launch.json")).unwrap(),
+        v2
+    );
+
+    // A version this build never wrote is refused rather than read as one it did.
+    let mut ahead = golden_v2.clone();
+    ahead["schema_version"] = json!(3);
+    std::fs::write(dir.join("launch.json"), ahead.to_string()).unwrap();
+    let refused = world.run(&["status", run, "--json"]);
+    assert_ne!(refused.code, 0, "{}", refused.stdout);
+    refused.err_has("unsupported launch schema_version 3: this build reads 2 and 1");
+}
+
+/// The summary goldens at 11 and at 12, current for a real run's journal, are each served
+/// by `runs` as they stand; one at a version this build does not read is folded again.
+#[test]
+fn summary_goldens_at_11_and_12_are_read_by_runs_and_an_unsupported_version_is_folded() {
+    let world = World::new("summary-goldens");
+    let (run, dir) = planted_recorded_run(&world);
+    let journal = std::fs::metadata(dir.join("events.jsonl")).unwrap();
+    let mtime_ms = u64::try_from(
+        journal
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let path = dir.join("summary.json");
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    // Planted as current for this run: the golden's own fields, with its run and its
+    // journal stamp made this run's — what the writer would have stamped it with.
+    let plant = |document: &Value| {
+        let mut current = document.clone();
+        current["run_id"] = json!(run);
+        current["journal_len"] = json!(journal.len());
+        current["journal_mtime_ms"] = json!(mtime_ms);
+        let text = serde_json::to_string_pretty(&current).unwrap();
+        std::fs::write(&path, &text).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        text
+    };
+    let v11 = golden(crate::harness::repo_file(SUMMARY_V11));
+    let v12 = golden(crate::harness::repo_file(SUMMARY_V12));
+    for (text, version) in [(&v11, 11), (&v12, 12)] {
+        let document: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(document["schema_version"], version);
+        let text = plant(&document);
+        let listed = world.run(&["runs", "--flat"]);
+        listed.exited(0);
+        assert!(listed.stdout.contains(run), "{}", listed.stdout);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            text,
+            "the version-{version} golden"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            past,
+            "`runs` folded the version-{version} golden rather than reading it"
+        );
+    }
+
+    let mut ahead: Value = serde_json::from_str(&v12).unwrap();
+    ahead["schema_version"] = json!(13);
+    plant(&ahead);
+    world.run(&["runs", "--flat"]).exited(0);
+    let folded: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        folded["schema_version"], 11,
+        "a version-13 summary was served rather than refused and folded"
+    );
+    assert_eq!(
+        folded["labels"],
+        json!({}),
+        "the fold reads the run's own launch"
+    );
+}
+
+/// A label value one character past the longest run id, or on two lines, is refused
+/// naming the bound, at launch and by the label verb alike, before anything is written.
+#[test]
+fn a_label_value_past_the_longest_run_id_or_on_two_lines_is_refused_naming_the_bound() {
+    let world = World::new("parent-label-bound");
+    let project = world.plan("bounded", &plan_of("bounded", vec![human("approve", &[])]));
+    let refusal = "label value must be one line of 1 to 255 characters";
+    for value in [
+        "r".repeat(256),
+        format!("{}\n{}", "r".repeat(10), "r".repeat(10)),
+    ] {
+        world
+            .run(&[
+                "start",
+                &project,
+                "--attach",
+                "--label",
+                &format!("parent={value}"),
+            ])
+            .exited(REFUSED)
+            .err_has(refusal);
+    }
+    assert!(!world.run_file("bounded", "launch.json").exists());
+    world.run(&["start", &project, "--attach"]).exited(0);
+    for value in ["r".repeat(256), "one\ntwo".to_owned()] {
+        world
+            .run(&["label", "bounded", "--label", &format!("parent={value}")])
+            .exited(REFUSED)
+            .err_has(refusal);
+    }
+    assert!(!world.run_file("bounded", "labels.json").exists());
+}
+
+/// An overlay is written at the lowest version that holds it, and each round-trips through
+/// the binary: 1 while every value fits the 64-character rule, so a release reading only 1
+/// still reads it, and 2 once a value is longer.
+#[test]
+fn a_labels_overlay_is_written_at_the_version_its_values_need_and_round_trips() {
+    let world = World::new("overlay-versions");
+    let project = world.plan(
+        "versioned",
+        &plan_of("versioned", vec![human("approve", &[])]),
+    );
+    world.run(&["start", &project, "--attach"]).exited(0);
+    let at_v1_bound = "p".repeat(64);
+    let past_it = "é".repeat(65);
+    for (value, version) in [(&at_v1_bound, 1), (&past_it, 2), (&at_v1_bound, 1)] {
+        world
+            .run(&["label", "versioned", "--label", &format!("parent={value}")])
+            .exited(0);
+        let overlay = world.run_json("versioned", "labels.json");
+        assert_eq!(overlay["schema_version"], version, "{value}");
+        assert_eq!(overlay["labels"], json!({"parent": value}));
+        let before = std::fs::read(world.run_file("versioned", "labels.json")).unwrap();
+        assert_eq!(
+            world.run(&["status", "versioned", "--json"]).json()["labels"],
+            json!({"parent": value})
+        );
+        assert_eq!(
+            std::fs::read(world.run_file("versioned", "labels.json")).unwrap(),
+            before,
+            "reading the overlay rewrote it"
+        );
+    }
+}
+
+/// The checked-in version-2 overlay, written by this build's `label` verb, reads unchanged.
+#[test]
+fn a_labels_overlay_at_schema_version_2_reads_unchanged() {
+    let world = World::new("recorded-overlay-v2");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/run-root/run-labels");
+    let run = "nx-heal-removal-revise";
+    let dir = world.runs.join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["launch.json", "plan.json", "events.jsonl", "summary.json"] {
+        std::fs::copy(fixtures.join("ended").join(file), dir.join(file)).unwrap();
+    }
+    let recorded = fixtures.join("overlay-v2/labels.json");
+    std::fs::copy(&recorded, dir.join("labels.json")).unwrap();
+    let overlay: Value =
+        serde_json::from_str(&std::fs::read_to_string(&recorded).unwrap()).unwrap();
+    assert_eq!(overlay["schema_version"], 2);
+    assert_eq!(
+        overlay["labels"]["parent"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        255
+    );
+    let status = world.run(&["status", run, "--json"]);
+    status.exited(0);
+    assert_eq!(status.json()["labels"], overlay["labels"]);
+    assert_eq!(status.json()["group"], overlay["group"]);
+    assert_eq!(
+        std::fs::read(dir.join("labels.json")).unwrap(),
+        std::fs::read(&recorded).unwrap(),
+        "reading the overlay rewrote it"
+    );
+}
+
+/// A `labels.json` the 0.121.0 release wrote under the 64-character rule reads unchanged.
+#[test]
+fn a_labels_overlay_written_under_the_64_character_rule_reads_unchanged() {
+    let world = World::new("recorded-overlay");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/run-root/run-labels");
+    let run = "nx-heal-removal-revise";
+    let dir = world.runs.join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["launch.json", "plan.json", "events.jsonl", "summary.json"] {
+        std::fs::copy(fixtures.join("ended").join(file), dir.join(file)).unwrap();
+    }
+    let recorded = fixtures.join("overlay-0.121/labels.json");
+    std::fs::copy(&recorded, dir.join("labels.json")).unwrap();
+    let status = world.run(&["status", run, "--json"]);
+    status.exited(0);
+    let overlay: Value =
+        serde_json::from_str(&std::fs::read_to_string(&recorded).unwrap()).unwrap();
+    assert_eq!(status.json()["labels"], overlay["labels"]);
+    assert_eq!(status.json()["group"], overlay["group"]);
+    assert_eq!(
+        overlay["labels"]["parent"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        64
+    );
+    assert_eq!(
+        overlay["labels"]["title"].as_str().unwrap().chars().count(),
+        64
+    );
+    assert_eq!(
+        std::fs::read(dir.join("labels.json")).unwrap(),
+        std::fs::read(&recorded).unwrap(),
+        "reading the overlay rewrote it"
     );
 }
 

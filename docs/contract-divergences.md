@@ -13430,7 +13430,7 @@ ruling leaves the approved text verbatim, so it records the passages this entry
 supersedes rather than amending them, and each of them is superseded by this entry
 wherever it still describes the built-in reset:
 
-- `docs/contract.md:534`, the channel contract's closing sentences from *Surface
+- `docs/contract.md:536`, the channel contract's closing sentences from *Surface
   consumption restarts the check-in clock of every member the run's recorded observer
   graph declares `resettable`* through *That is the whole check-in reset contract.*,
   including its `oneagentgraph reset-timer RUN MEMBER` invocation; and
@@ -14315,3 +14315,61 @@ second revision.
 
 **Ruling:** the task of the node carrying this change directs it; the contract text awaits the
 planner who owns it.
+
+## 170. A label value holds any run id — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment the task of
+node `op-label-cap` directs** to the *Run labels and grouping* paragraph, whose `VALUE` was
+one line of 1 to 64 Unicode characters. Run ids minted from a plan's title are routinely
+longer — 99 characters for a run on this host the day it was written, 127 the longest — so a
+run launched for such a run could not carry `parent=<its id>`, and the browser view, which
+nests a child under its parent by that label, left it unnested.
+
+- **The bound is 255 characters**, the longest run id the engine can mint. `mint_run_id`
+  applies no length of its own, so the bound is the one the runs root already applies: a run
+  id is one directory name, which `NAME_MAX` on Linux and macOS and a path component on
+  Windows hold to 255. It is one constant beside `is_valid_run_id` (`ledger::MAX_RUN_ID_CHARS`,
+  crate-private), so the refusal's message names it.
+- **Everything else is unchanged**: a value is still at least one character and one line, and
+  the refusal keeps its words with the new number. Every value accepted before is accepted
+  now, and a `labels.json` or `launch.json` written under the 64-character rule reads
+  unchanged.
+- **`labels.json` moves to `schema_version` 2, written only where it must be.** Released
+  engines through v0.123.0 read version 1 alone and refuse a value of 65 to 255 characters,
+  so a record carrying one is a new version of that record. An overlay is written at the
+  lowest version that holds it: 1 while every value fits 64 characters, so those engines keep
+  reading every overlay they could, and 2 only where a value is longer, which they refuse by
+  its version. This build reads 2 and 1, refuses a version-1 overlay holding a longer value
+  (`labels schema_version 1 holds label values of 1 to 64 characters; …`), and refuses any
+  other version naming the two it reads.
+- **`summary.json` moves to summary schema version 12 on the same terms**, as the repair
+  dispatch of node `op-label-cap` directs: a summary holding a label value past 64
+  characters is written at 12, which a build reading 11 alone refuses by number and folds
+  rather than failing on one of its values, and every other summary is still written at 11
+  (`summary::summary_version_for`). 12 is 11's shape, so this build reads both; the public
+  `views::SUMMARY_SCHEMA_VERSION` stays 11, the version the contract names, and 12 is
+  crate-private. A served summary states the version its effective labels need, so an
+  overlay that lengthens a value serves 12 over a stored 11.
+- **`launch.json` gains a version on the same terms.** It declared none; a record whose
+  values all fit 64 characters still declares none and reads as version 1, byte for byte as
+  earlier releases wrote it, and one holding a longer value declares `schema_version: 2`
+  (`ledger::launch_version_for`). This build reads both and refuses any other version at the
+  read. Earlier engines do not refuse unknown launch fields, so they meet a version-2 record
+  as they always would have, refusing its long value. Goldens: `tests/golden/launch-v2.json`
+  and `tests/golden/run-summary-v12.json`. The planner may prefer always writing the new
+  versions; this entry does not propose it.
+- `a_child_run_labels_a_parent_whose_id_is_as_long_as_any_minted`,
+  `a_label_value_past_the_longest_run_id_or_on_two_lines_is_refused_naming_the_bound` and
+  `a_labels_overlay_written_under_the_64_character_rule_reads_unchanged`,
+  `a_labels_overlay_is_written_at_the_version_its_values_need_and_round_trips`,
+  `a_labels_overlay_at_schema_version_2_reads_unchanged`,
+  `a_run_summary_is_written_at_the_version_its_labels_need_and_read_at_either`,
+  `a_launch_record_declares_the_version_its_labels_need_and_an_unsupported_one_is_refused`,
+  `summary_goldens_at_11_and_12_are_read_by_runs_and_an_unsupported_version_is_folded` and
+  `run_labels_refuse_invalid_inputs_by_name` in `tests/e2e/dispatch.rs` hold it through the
+  binary, reading a `labels.json` the released 0.121.0 binary wrote
+  (`tests/recorded/run-root/run-labels/overlay-0.121`) and one this build wrote at version 2
+  (`overlay-v2`), and refusing a version 3 and an over-long version 1.
+
+**Ruling:** the task of node `op-label-cap` directs the amendment; it awaits the planner who
+owns the contract.
