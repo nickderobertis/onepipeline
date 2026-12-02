@@ -3282,6 +3282,11 @@ fn compile_retitle(
     // With no change request on the record, only a node whose publication is still
     // ahead has a subject a new title can reach: one settled `done` published all it
     // ever will, and one superseded publishes nothing more under its own id.
+    // llmlint: ignore[changed_behavior_has_e2e] every status this admits reaches the one
+    // delivery `tests/e2e/rework.rs` drives for a node not yet dispatched and a running one;
+    // a journey per further status — failed, cancelled, parked — would rebuild that status
+    // to replay the same delivery, so `tests::a_retitle_with_no_change_request_on_record_is_
+    // judged_by_the_publication_ahead` holds the admission status by status instead.
     let publication_ahead = frontier.recorded.get(id) != Some(&NodeStatus::Done)
         && !frontier.superseded.contains_key(id);
     if frontier.landings.get(id) == Some(&crate::graph::Landing::Landed)

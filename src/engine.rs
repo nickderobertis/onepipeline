@@ -6551,18 +6551,33 @@ pub(crate) struct ValidatedRetitle {
     /// What the compile staged — the title moving on the graph — held as the
     /// one-element slice later commands of the envelope are validated against.
     compiled: [edits::Operation; 1],
-    /// The node's last session, where the run's record names one.
-    session: Option<onevcs::SessionToken>,
     /// The run's term scope, which the description the host takes is checked under.
     term_scope: onevcs::TermScope,
-    /// Whether the run's record holds a change request for the node, which is then
-    /// the only place the title is written.
-    on_record: bool,
-    /// The title the node carried before, which a title written nowhere but the
-    /// graph and the publication ahead of it replaced.
-    previous: String,
-    /// The subject of the node's running dispatch, where one is running.
-    subject: Option<crate::lifecycle::Subject>,
+    /// Where the title is written.
+    destination: RetitleDestination,
+}
+
+/// Where a `retitle`'s title is written, decided by whether the run's record holds
+/// a change request for the node.
+enum RetitleDestination {
+    /// Onto that change request, and nowhere else.
+    Recorded {
+        /// The node's last session, which the change request is addressed through;
+        /// a record naming none refuses the write.
+        session: Option<onevcs::SessionToken>,
+    },
+    /// Onto the publication still ahead of the node, and any change request the host
+    /// already holds from its branch.
+    Ahead {
+        /// The node's last session, where it has had one: what a change request the
+        /// host holds is found and written through.
+        session: Option<onevcs::SessionToken>,
+        /// The node's title before, which the retitle replaced where no change
+        /// request held one.
+        previous: String,
+        /// The subject of the dispatch running the node, where one is running.
+        subject: Option<crate::lifecycle::Subject>,
+    },
 }
 
 /// Stage a compiled `retitle` of `id` for the delivery phase, addressed through the
@@ -6577,20 +6592,27 @@ pub(crate) fn staged_retitle(
 ) -> Staged {
     match <[edits::Operation; 1]>::try_from(compiled) {
         Ok(one @ [edits::Operation::Retitled { .. }]) => {
+            let session = state
+                .sessions
+                .get(id)
+                .map(|session| session.token().clone());
+            let destination = if state.change_urls.contains_key(id) {
+                RetitleDestination::Recorded { session }
+            } else {
+                RetitleDestination::Ahead {
+                    session,
+                    previous: state
+                        .graph
+                        .get(id)
+                        .and_then(|node| node.title.clone())
+                        .unwrap_or_default(),
+                    subject,
+                }
+            };
             Staged::Retitle(Box::new(ValidatedRetitle {
                 compiled: one,
-                session: state
-                    .sessions
-                    .get(id)
-                    .map(|session| session.token().clone()),
                 term_scope: crate::boundary::of_run(&crate::boundary::plan_now(state)).term_scope(),
-                on_record: state.change_urls.contains_key(id),
-                previous: state
-                    .graph
-                    .get(id)
-                    .and_then(|node| node.title.clone())
-                    .unwrap_or_default(),
-                subject,
+                destination,
             }))
         }
         // llmlint: ignore[changed_behavior_has_e2e] `compile_retitle` returns exactly one
@@ -6620,9 +6642,22 @@ fn retitle_change(validated: &ValidatedRetitle) -> Result<Vec<edits::Operation>>
     else {
         return Ok(validated.compiled.to_vec());
     };
-    if !validated.on_record {
-        return retitle_ahead(validated, node, to, reason);
-    }
+    let session = match &validated.destination {
+        RetitleDestination::Recorded { session } => session,
+        RetitleDestination::Ahead {
+            session,
+            previous,
+            subject,
+        } => {
+            return retitle_ahead(
+                validated,
+                session.as_ref(),
+                previous,
+                subject.as_ref(),
+                (node, to, reason),
+            )
+        }
+    };
     // llmlint: ignore-block[changed_behavior_has_e2e] the three refusals before the write
     // need a node whose change request is open on the run's record and whose session is not
     // — a settlement this build never writes — or a host that drops the change request, or
@@ -6633,7 +6668,7 @@ fn retitle_change(validated: &ValidatedRetitle) -> Result<Vec<edits::Operation>>
     // sets_one`, through a host refusing the edit, with nothing appended; the residue of a
     // later command refusing the envelope after this wrote is `deliver_envelope`'s, stated
     // there for a note.
-    let Some(token) = &validated.session else {
+    let Some(token) = session else {
         return Err(Error::Refused(format!(
             "retitle: node '{node}' has no session on the run's record to address its change \
              request through"
@@ -6661,15 +6696,13 @@ fn retitle_change(validated: &ValidatedRetitle) -> Result<Vec<edits::Operation>>
 /// change request not yet opened under it, so the retitle is refused.
 fn retitle_ahead(
     validated: &ValidatedRetitle,
-    node: &str,
-    to: &str,
-    reason: &str,
+    session: Option<&onevcs::SessionToken>,
+    previous: &str,
+    subject: Option<&crate::lifecycle::Subject>,
+    (node, to, reason): (&str, &str, &str),
 ) -> Result<Vec<edits::Operation>> {
-    let mut subject = validated
-        .subject
-        .as_ref()
-        .map(crate::lifecycle::Subject::hold);
-    let held = match &validated.session {
+    let mut subject = subject.map(crate::lifecycle::Subject::hold);
+    let held = match session {
         Some(token) => held_change(token, node)?.map(|change| (token, change)),
         None => None,
     };
@@ -6682,7 +6715,7 @@ fn retitle_ahead(
                  what lands"
             )));
         }
-        None => validated.previous.clone(),
+        None => previous.to_owned(),
     };
     if let Some(subject) = subject.as_mut() {
         subject.retitle(to);
@@ -6690,8 +6723,8 @@ fn retitle_ahead(
     Ok(vec![retitled(node, from, to, reason)])
 }
 
-/// The change request the host holds from `token`'s branch, refusing a `retitle` of
-/// `node` where the host could not say.
+/// The change request the host holds from `token`'s branch, where the host could say;
+/// a host that could not refuses the `retitle` of `node` rather than read as none.
 fn held_change(token: &onevcs::SessionToken, node: &str) -> Result<Option<onevcs::SessionChange>> {
     // llmlint: ignore[changed_behavior_has_e2e] a host that stops answering at this one
     // read, after the run recorded the session it is asked about: the fake host's outage
@@ -6724,7 +6757,8 @@ fn describe_title(
     Ok(change.title.clone())
 }
 
-/// The `retitled` a delivered `retitle` commits.
+/// The `retitled` a delivered `retitle` commits, carrying the `from` its
+/// `change-retitled` is journalled with.
 fn retitled(node: &str, from: String, to: &str, reason: &str) -> edits::Operation {
     edits::Operation::Retitled {
         node: node.to_owned(),

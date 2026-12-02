@@ -95,26 +95,37 @@ pub struct Launch {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Subject(std::sync::Arc<std::sync::Mutex<SubjectState>>);
 
-/// What [`Subject`] holds.
+/// The title a dispatch's publication is to land under, and whether this attempt's
+/// publication has taken it yet.
 #[derive(Debug, Default)]
 pub(crate) struct SubjectState {
-    /// The title the publication is to land under, where the dispatch was started
-    /// with one or a `retitle` gave it one since: it outranks the dispatch's node's.
+    /// Where the dispatch was started with a title or a `retitle` gave it one since,
+    /// that title, which outranks the copy the dispatch's node carries.
     title: Option<String>,
-    /// Whether this attempt's publication has taken its subject.
-    fixed: bool,
+    /// How far this attempt's publication has got with it.
+    taken: Taken,
+}
+
+/// Whether an attempt's publication has taken its subject.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// Not yet: a new title still reaches everything the publication writes.
+    #[default]
+    Ahead,
+    /// Taken, and reachable afterwards only through a change request the host holds.
+    Fixed,
 }
 
 impl Subject {
-    /// A subject starting from the title the node carries as its dispatch starts.
     pub(crate) fn new(title: Option<String>) -> Self {
         Self(std::sync::Arc::new(std::sync::Mutex::new(SubjectState {
             title,
-            fixed: false,
+            taken: Taken::Ahead,
         })))
     }
 
-    /// Hold the subject for as long as the guard lives.
+    /// Lock it: a closeout fixing it waits while a `retitle` holds the guard, which is
+    /// what keeps a title written then from missing the publication.
     pub(crate) fn hold(&self) -> std::sync::MutexGuard<'_, SubjectState> {
         self.0
             .lock()
@@ -125,7 +136,7 @@ impl Subject {
     /// under: a retitle's, else `planned`.
     fn fix(&self, planned: Option<&str>) -> Option<String> {
         let mut held = self.hold();
-        held.fixed = true;
+        held.taken = Taken::Fixed;
         held.title.clone().or_else(|| planned.map(str::to_owned))
     }
 
@@ -133,17 +144,15 @@ impl Subject {
     /// landed, or there would be no new attempt, so a new title can still reach the
     /// next publication.
     fn reopen(&self) {
-        self.hold().fixed = false;
+        self.hold().taken = Taken::Ahead;
     }
 }
 
 impl SubjectState {
-    /// Whether this attempt's publication has already taken its subject.
     pub(crate) fn fixed(&self) -> bool {
-        self.fixed
+        self.taken == Taken::Fixed
     }
 
-    /// Give the publication `title` to land under.
     pub(crate) fn retitle(&mut self, title: &str) {
         self.title = Some(title.to_owned());
     }
@@ -378,6 +387,11 @@ fn execute_placed(
         ),
     };
     loop {
+        // llmlint: ignore[changed_behavior_has_e2e] a journey reaching this needs a
+        // `local-direct` push the merge path refuses once and then lets through, with the
+        // second attempt's worker held — a hook verb the suite's `hook.sh` does not have, for
+        // one line. `tests::a_subject_fixed_by_a_publication_is_opened_again_for_the_next_
+        // attempt` holds the reopening, and `tests/e2e/rework.rs` drives the fix it undoes.
         launch.subject.reopen();
         let preserved = match attempt_once(
             executor, paths, launch, &node, references, stack, course, &notes, cancel, tx, ended,
@@ -4751,6 +4765,27 @@ mod tests {
     /// A draft reworked in place continues its earlier conversation only where its launch found
     /// one and `onevcs` reused the directory it was filed under; otherwise it says why it does
     /// not, quoting `onevcs`'s reason for a declined directory.
+    /// A subject a publication fixed refuses nothing itself but says so, carries a
+    /// retitle into the next fix, and is open again once a new attempt starts.
+    #[test]
+    fn a_subject_fixed_by_a_publication_is_opened_again_for_the_next_attempt() {
+        let subject = Subject::new(Some("feat: ship a".into()));
+        assert!(!subject.hold().fixed());
+        assert_eq!(subject.fix(None).as_deref(), Some("feat: ship a"));
+        assert!(subject.hold().fixed());
+        subject.hold().retitle("fix(a): say what a does");
+        subject.reopen();
+        assert!(!subject.hold().fixed());
+        assert_eq!(
+            subject.fix(Some("feat: ship a")).as_deref(),
+            Some("fix(a): say what a does")
+        );
+        assert_eq!(
+            Subject::default().fix(Some("feat: planned")).as_deref(),
+            Some("feat: planned")
+        );
+    }
+
     #[test]
     fn a_reworked_draft_continues_only_a_conversation_whose_directory_was_reused() {
         let carried = |resumes: Option<&str>| crate::ledger::Carried {

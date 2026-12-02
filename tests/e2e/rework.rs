@@ -1045,7 +1045,6 @@ fn driving(
         .expect("the attached launch starts")
 }
 
-/// Wait for `driver` to end, and that it ended well.
 fn ended_well(driver: onepipeline_testfakes::profile::process::Child) {
     let ended = driver.wait_with_output().expect("the driver ends");
     assert!(ended.status.success(), "{ended:?}");
@@ -1163,6 +1162,55 @@ fn a_change_request_open_on_the_host_but_not_on_the_record_is_retitled_there() {
         world.changes_opened()[0]["title"],
         "fix(a): say what a does now"
     );
+}
+
+/// A node nothing has dispatched yet, in a run no driver is driving, is retitled on
+/// the graph by `reply` alone; once it runs, the change request its publication
+/// opens carries the new title, and no second `change-retitled` is journalled.
+#[test]
+fn a_node_not_yet_dispatched_opens_its_change_request_under_its_retitle() {
+    let world = team_world("retitle-ahead");
+    world.script("a.work", "a's change\n");
+    let run = "retitle-ahead";
+    let plan = world.plan(
+        run,
+        &plan_of(
+            run,
+            vec![
+                crate::harness::human("approve", &[]),
+                lifecycle("a", &["approve"]),
+            ],
+        ),
+    );
+    world.run(&["start", &plan, "--attach"]);
+    assert!(world.events_of(run, "node-dispatched").is_empty());
+
+    reply(
+        &world,
+        run,
+        json!([{"op": "retitle", "id": "a", "title": "fix(a): say what a does now",
+                "reason": "a's scope narrowed before it ran"}]),
+    )
+    .exited(0);
+    assert_eq!(
+        retitled(&world, run, "a"),
+        [
+            json!({"node": "a", "from": "feat: ship a", "to": "fix(a): say what a does now", "by": "retitle"})
+        ]
+    );
+    assert!(world.changes_opened().is_empty());
+
+    // The attestation makes the run live again, and its reply starts the driver.
+    reply(&world, run, json!([{"op": "attest", "ref": "approve"}])).exited(0);
+    world.until("that driver to settle a and let go", |world| {
+        world.events_of(run, "driver-exited").len() == 2
+    });
+    let branch = text(&settled(&world, run, "a")["branch"], "a's branch").to_owned();
+    assert_eq!(
+        change_from(&world, &branch)["title"],
+        "fix(a): say what a does now"
+    );
+    assert_eq!(retitled(&world, run, "a").len(), 1);
 }
 
 /// The title a node of the cache journey opened under.
