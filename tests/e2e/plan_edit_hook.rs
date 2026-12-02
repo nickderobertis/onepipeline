@@ -1455,3 +1455,321 @@ fn an_engine_decided_refusal_is_summarised_by_its_own_text_and_names_the_absent_
     assert_eq!(record["labels"]["node"], "nowhere");
     world.run(&["stop", &run]);
 }
+
+/// The project's description, which a context carries as its body.
+const PROJECT_BODY: &str = "The plan behind the route and its docs.";
+
+/// An amendment the store holds on a task before any run.
+const STORED_AMENDMENT: &str = "Hold the route to the published schema.";
+
+/// The keys `metadata` keeps once every key `plan writeback-keys` names and the store's
+/// attestations are left out: what a context's `metadata` must be.
+fn authored(metadata: &Value, owned: &[String]) -> Value {
+    Value::Object(
+        metadata
+            .as_object()
+            .expect("metadata is a map")
+            .iter()
+            .filter(|(key, _)| !owned.contains(key) && key.as_str() != "onetaskgraph.attestations")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    )
+}
+
+/// Every document a hook is handed carries the stored record under judgment and the plan as
+/// loaded — a live `amend`'s, read from the store at the moment of the edit, and a `review`'s
+/// alike. Over a plan with two dependency edges into `later`, one task done, one withdrawn, an
+/// amendment stored on one task, and run-written keys and an attestation on the project and on
+/// a task, each context holds the open and done tasks with their stored bodies, statuses,
+/// dependencies, amendments and authored metadata, omits the withdrawn task and every edge
+/// touching it, and holds the project's title, description and authored metadata.
+#[test]
+fn a_hook_reads_the_record_and_the_plan_as_loaded_for_a_review_and_a_live_amend() {
+    use onetaskgraph_core::attestation::{AttestationKind, AttestationLabel};
+    use onetaskgraph_plugin_api::{MetadataKey, MetadataRecord};
+
+    let world = World::new("plan-edit-hook-context");
+    let launch = config(&world, 60);
+    world.script("slow.wait", "hold");
+    let name = "hookcontext";
+    let mut slow = agent("slow", &[]);
+    slow["amendment"] = json!(STORED_AMENDMENT);
+    let project = world.plan(
+        name,
+        &plan_of(
+            name,
+            vec![
+                slow,
+                agent("first", &[]),
+                agent("later", &["slow", "first"]),
+                agent("spike", &[]),
+            ]
+            .into_iter()
+            .map(|mut node| {
+                // Titled, so a run's write-back leaves every title as the review read it.
+                node["title"] = json!(format!("feat: {}", node["id"].as_str().expect("an id")));
+                node
+            })
+            .collect(),
+        ),
+    );
+    // The project's description, as a person writes it on the board.
+    let file = world
+        .store()
+        .join("projects")
+        .join(format!("{}.md", crate::harness::project_id(name)));
+    let text = std::fs::read_to_string(&file).expect("the project is on the board");
+    let (front, _) = text.rsplit_once("---\n").expect("front matter");
+    std::fs::write(&file, format!("{front}---\n\n{PROJECT_BODY}\n")).expect("written");
+    crate::withdrawn::withdraw(&world, &project, "spike");
+
+    let owned: Vec<String> = {
+        let keys = world.run(&["plan", "writeback-keys", "--json"]).json();
+        ["task", "project"]
+            .iter()
+            .flat_map(|scope| keys[scope].as_array().expect("keys").clone())
+            .map(|key| key.as_str().expect("a key").to_owned())
+            .collect()
+    };
+    let task_of = |node: &str| -> Value {
+        world
+            .store_tasks(&project)
+            .into_iter()
+            .find(|task| task["item"]["metadata"]["onepipeline.id"] == node)
+            .unwrap_or_else(|| panic!("the board holds no item for {node}"))
+    };
+    let id = |node: &str| task_of(node)["id"].as_str().expect("an id").to_owned();
+    // An authored key on the project and on `later`, a run-written key on both, and an
+    // attestation on both, written through the store before anything reads them.
+    let later = crate::harness::global(&id("later"));
+    let home = crate::harness::global(&project);
+    let attest = |record: MetadataRecord, item: onetaskgraph_core::GlobalId| {
+        let request = onetaskgraph_core::AttestRequest {
+            id: item,
+            kind: AttestationKind::new("plan-review").expect("a kind"),
+            by: AttestationLabel::new("--by", "a-host").expect("a label"),
+            bar: AttestationLabel::new("--bar", "sha256:earlier").expect("a label"),
+            excludes: Vec::new(),
+            note: None,
+            if_version: None,
+        };
+        (record, request)
+    };
+    let key = |key: &str| MetadataKey::new(key).expect("a key");
+    {
+        let (later, home) = (later.clone(), home.clone());
+        world
+            .store_call(|engine| async move {
+                engine
+                    .set_task_metadata(&later, &key("authored.note"), &json!("keep the route"))
+                    .await?;
+                engine
+                    .set_task_metadata(
+                        &later,
+                        &key("onepipeline.landing_evidence"),
+                        &json!({"written": "by a run"}),
+                    )
+                    .await?;
+                engine
+                    .set_project_metadata(&home, &key("authored.owner"), &json!("docs-team"))
+                    .await?;
+                engine
+                    .set_project_metadata(
+                        &home,
+                        &key("onepipeline.publishing"),
+                        &json!({"written": "by a run"}),
+                    )
+                    .await?;
+                let (record, request) = attest(MetadataRecord::Task, later.clone());
+                engine.attest(record, &request).await?;
+                let (record, request) = attest(MetadataRecord::Project, home.clone());
+                engine.attest(record, &request).await
+            })
+            .unwrap_or_else(|why| panic!("the store refused a write: {why}"));
+    }
+    // The run-written key and the attestation are on both records before any document is
+    // composed, as the assertions below leave them out of.
+    let held_project = world.store_project(&project)["items"][0].clone();
+    let project_metadata = held_project["item"]["metadata"].clone();
+    for stored in ["onepipeline.publishing", "onetaskgraph.attestations"] {
+        assert!(project_metadata.get(stored).is_some(), "{project_metadata}");
+    }
+    for stored in ["onepipeline.landing_evidence", "onetaskgraph.attestations"] {
+        assert!(
+            task_of("later")["item"]["metadata"].get(stored).is_some(),
+            "{}",
+            task_of("later")
+        );
+    }
+
+    // The review, before any run: every open task and the project, each beside the plan.
+    world
+        .run(&[
+            "plan",
+            "review",
+            &project,
+            "--kind",
+            "plan-review",
+            "--bar",
+            "sha256:now",
+            "--by",
+            "review-plan",
+            "--plan-edit-hook",
+            &hook(&world).display().to_string(),
+        ])
+        .exited(0);
+    let reviewed = offers(&world);
+    let review = reviewed
+        .iter()
+        .find(|document| document["record"]["id"] == id("later"))
+        .expect("later was reviewed")
+        .clone();
+    assert_eq!(review["op"], "review");
+    assert_eq!(review["run"], Value::Null);
+    assert_eq!(review["record"], json!({"kind": "task", "id": id("later")}));
+    assert_eq!(review["node"]["id"], "later");
+    assert_eq!(
+        review["task"]["body"],
+        task_of("later")["item"]["content"],
+        "a review is not of the stored content"
+    );
+    let project_review = reviewed.last().expect("the project was reviewed");
+    assert_eq!(
+        project_review["record"],
+        json!({"kind": "project", "id": project})
+    );
+    assert_eq!(project_review["node"], Value::Null);
+    assert_eq!(
+        project_review["task"]["body"].as_str().map(str::trim),
+        Some(PROJECT_BODY)
+    );
+
+    // The live amend, with `first` done and `slow` held open.
+    world
+        .run(&["start", &project, "--detach", "--launch-config", &launch])
+        .exited(0);
+    world.until("the held node to be running", |world| {
+        world
+            .run(&["status", name])
+            .stdout
+            .contains("slow: running")
+    });
+    crate::harness::reads_on_board(&world, name, &project, "first", "done");
+    let before = offers(&world).len();
+    world
+        .run_with_stdin(
+            &["reply", name],
+            &envelope(json!([{"op": "amend", "id": "later", "text": RULING}])),
+        )
+        .exited(0)
+        .out_has("\"applied\"");
+    let amend = offers(&world)[before..].to_vec();
+    assert_eq!(amend.len(), 1, "{amend:?}");
+    let amend = amend[0].clone();
+    assert_eq!(amend["op"], "amend");
+    assert_eq!(amend["record"], json!({"kind": "task", "id": id("later")}));
+
+    let edges = |document: &Value| -> Vec<(String, String)> {
+        let mut edges: Vec<(String, String)> = document["context"]["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .map(|edge| {
+                (
+                    edge["from"].as_str().expect("from").to_owned(),
+                    edge["to"].as_str().expect("to").to_owned(),
+                )
+            })
+            .collect();
+        edges.sort();
+        edges
+    };
+    let mut expected_edges = vec![(id("slow"), id("later")), (id("first"), id("later"))];
+    expected_edges.sort();
+    for (document, first_status) in [(&review, "open"), (&amend, "done")] {
+        let context = &document["context"];
+        assert_eq!(edges(document), expected_edges, "{context}");
+        // The project: its id, title, description and authored metadata alone.
+        let held = &context["project"];
+        assert_eq!(held["id"], project);
+        assert_eq!(held["title"], name);
+        assert_eq!(held["body"].as_str().map(str::trim), Some(PROJECT_BODY));
+        assert_eq!(held["metadata"]["authored.owner"], "docs-team");
+        assert_eq!(
+            held["metadata"]["onepipeline.goal"],
+            json!({"text": format!("Deliver {name}")})
+        );
+        assert_eq!(held["metadata"]["onepipeline.concurrency"], json!(4));
+        for owned_key in owned
+            .iter()
+            .map(String::as_str)
+            .chain(["onetaskgraph.attestations"])
+        {
+            assert!(
+                held["metadata"].get(owned_key).is_none(),
+                "{owned_key}: {held}"
+            );
+        }
+        // The tasks: every kept one but the withdrawn, each as the store holds it.
+        let tasks = context["tasks"].as_array().expect("tasks");
+        let mut named: Vec<&str> = tasks
+            .iter()
+            .map(|task| task["node"].as_str().expect("a node"))
+            .collect();
+        named.sort_unstable();
+        assert_eq!(named, ["first", "later", "slow"], "{context}");
+        for task in tasks {
+            let node = task["node"].as_str().expect("a node");
+            let stored = task_of(node);
+            assert_eq!(task["id"], stored["id"]);
+            assert_eq!(task["title"], stored["item"]["title"]);
+            assert_eq!(task["body"], stored["item"]["content"], "{node}");
+            assert_eq!(
+                task["metadata"],
+                authored(&stored["item"]["metadata"], &owned),
+                "{node}: not the authored metadata"
+            );
+            let status = if node == "first" {
+                first_status
+            } else {
+                "open"
+            };
+            assert_eq!(task["status"], status, "{node}");
+            let mut deps: Vec<String> = task["depends_on"]
+                .as_array()
+                .expect("depends_on")
+                .iter()
+                .map(|dep| dep.as_str().expect("a dep").to_owned())
+                .collect();
+            deps.sort();
+            let mut want = match node {
+                "later" => vec![id("slow"), id("first")],
+                _ => Vec::new(),
+            };
+            want.sort();
+            assert_eq!(deps, want, "{node}");
+            let amendment = if node == "slow" {
+                json!(STORED_AMENDMENT)
+            } else {
+                Value::Null
+            };
+            assert_eq!(task["amendment"], amendment, "{node}");
+        }
+        let later = tasks
+            .iter()
+            .find(|task| task["node"] == "later")
+            .expect("later");
+        assert_eq!(later["metadata"]["authored.note"], "keep the route");
+        assert_eq!(later["metadata"]["onepipeline.id"], "later");
+        assert!(later["metadata"]
+            .get("onepipeline.landing_evidence")
+            .is_none());
+        assert!(later["metadata"].get("onetaskgraph.attestations").is_none());
+        let spike = id("spike");
+        assert!(
+            !context.to_string().contains(&spike),
+            "the withdrawn task reached the context: {context}"
+        );
+    }
+    world.run(&["stop", name]);
+}

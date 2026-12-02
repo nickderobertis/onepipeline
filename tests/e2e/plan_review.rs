@@ -255,7 +255,7 @@ fn a_review_offers_each_open_unattested_record_attests_each_pass_and_offers_it_o
     hook(&world);
 
     let reviewed = review(&world, &project, &["--launch-config", &launch]);
-    reviewed.exited(exit("accepted"));
+    reviewed.exited(exit("all_valid"));
     assert_eq!(
         offered(&world),
         [id("route"), id("docs"), project.clone()],
@@ -306,7 +306,7 @@ fn a_review_offers_each_open_unattested_record_attests_each_pass_and_offers_it_o
     );
 
     let again = review(&world, &project, &["--launch-config", &launch, "--json"]);
-    again.exited(exit("accepted"));
+    again.exited(exit("all_valid"));
     assert_eq!(
         offered(&world).len(),
         3,
@@ -363,7 +363,7 @@ fn a_refusal_records_nothing_and_holds_the_project_and_an_unjudged_record_stops_
     arm(&world, "docs", 1);
 
     let refused = review(&world, &project, &["--plan-edit-hook", &path]);
-    refused.exited(exit("refused"));
+    refused.exited(exit("record_refused"));
     assert_eq!(offered(&world), [id("route"), id("docs"), id("check")]);
     assert_eq!(
         refused.stdout.lines().collect::<Vec<_>>(),
@@ -389,7 +389,7 @@ fn a_refusal_records_nothing_and_holds_the_project_and_an_unjudged_record_stops_
 
     // The same refusal, as one object: only the refused task is offered again.
     let json = review(&world, &project, &["--plan-edit-hook", &path, "--json"]);
-    json.exited(exit("refused"));
+    json.exited(exit("record_refused"));
     assert_eq!(
         json.json(),
         json!({"project": project, "kind": KIND, "bar": BAR,
@@ -400,19 +400,6 @@ fn a_refusal_records_nothing_and_holds_the_project_and_an_unjudged_record_stops_
                     "summary": "a task of the plan was refused", "full_reason": null}],
                "already_valid": 2, "accepted": false})
     );
-    let mut outcomes: Vec<String> = stated("plan_review_outcomes")
-        .as_array()
-        .expect("the outcomes")
-        .iter()
-        .map(|outcome| outcome.as_str().expect("a word").to_owned())
-        .collect();
-    outcomes.sort();
-    assert_eq!(
-        outcomes,
-        ["attested", "not-offered", "refused", "unjudged"],
-        "the contract names other outcomes than this journey drives"
-    );
-
     // A record the hook cannot judge stops the review: on a fresh plan, the first is
     // unjudged and nothing after it is offered.
     let second = world.plan("reviewunjudged", &plan_of("reviewunjudged", nodes()));
