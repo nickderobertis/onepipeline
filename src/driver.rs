@@ -232,6 +232,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         }
         Verb::Plan(crate::cli::PlanCommand::Check(args)) => crate::plancheck::check(&args),
         Verb::Plan(crate::cli::PlanCommand::Task(args)) => crate::plancheck::task(&args),
+        Verb::Plan(crate::cli::PlanCommand::Review(args)) => crate::planreview::review(&args),
         Verb::Plan(crate::cli::PlanCommand::WritebackKeys(args)) => {
             print!(
                 "{}",

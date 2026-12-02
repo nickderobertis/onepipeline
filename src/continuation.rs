@@ -3203,6 +3203,8 @@ mod tests {
                 .collect(),
             tasks: BTreeMap::new(),
             project_metadata: BTreeMap::new(),
+            project_title: String::new(),
+            project_content: String::new(),
             stored: BTreeMap::new(),
             unanswered: BTreeMap::new(),
             withdrawn: Vec::new(),

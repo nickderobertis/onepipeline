@@ -342,6 +342,51 @@ pub enum PlanCommand {
     /// as `onepipeline.<field>` — and `project` every key it owns on the project.
     /// Reads nothing and writes nothing.
     WritebackKeys(PlanWritebackKeysArgs),
+    /// Offer every open record of a plan lacking a valid attestation of a kind under a bar
+    /// to the plan-edit hook, one at a time, and attest each it passes.
+    ///
+    /// Each open task — its status category neither done nor cancelled — whose `<KIND>`
+    /// attestation does not check valid under `--bar` is offered with `op: "review"`, its
+    /// stored content and the plan as loaded, under the same timeout, streams and exit
+    /// reading as a live edit; then the project, when no task was refused and its own
+    /// attestation is not valid. Exit 0 from the hook records the attestation, leaving out
+    /// every key `plan writeback-keys` names; exit 1 is a refusal and the next task is
+    /// offered; anything else leaves the record unjudged and offers nothing more. Exits 0
+    /// when every open record holds a valid attestation, 1 when a record was refused and
+    /// none unjudged, and 2 when the plan could not be read, no hook is declared, a record
+    /// was unjudged, or an attestation could not be recorded.
+    Review(PlanReviewArgs),
+}
+
+/// `onepipeline plan review`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct PlanReviewArgs {
+    /// The qualified onetaskgraph project id the plan is read from,
+    /// `<source>:<native>`, exactly as `start` takes it.
+    pub project: String,
+    /// The attestation kind each pass is recorded as and each record is checked for.
+    #[arg(long, value_name = "KIND")]
+    pub kind: String,
+    /// The fingerprint of the bar a record is reviewed against: an attestation recorded
+    /// under another bar is not valid under this one.
+    #[arg(long, value_name = "LABEL")]
+    pub bar: String,
+    /// Who attests each pass, as the caller labels them.
+    #[arg(long, value_name = "LABEL")]
+    pub by: String,
+    /// The launch config whose `plan_edit_hook` reviews the records, read as `start`
+    /// reads it.
+    #[arg(long, value_name = "FILE")]
+    pub launch_config: Option<PathBuf>,
+    /// One executable that reviews the records at the default 600-second timeout,
+    /// resolved against the working directory; it replaces the launch config's
+    /// `plan_edit_hook` entirely, as `start --plan-edit-hook` does.
+    #[arg(long, value_name = "PATH")]
+    pub plan_edit_hook: Option<PathBuf>,
+    /// Print one JSON object, `{"project", "kind", "bar", "records": [...],
+    /// "already_valid", "accepted"}`, rather than a line per record.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `onepipeline plan task`.

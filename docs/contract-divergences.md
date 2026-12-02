@@ -14465,3 +14465,46 @@ planner who owns it.
   "bundle_versions": {"events": "2.10.0"}
 }
 ```
+
+## 172. The plan-edit hook judges a stored record beside its plan, and `plan review` — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording what this build decided beyond
+the amendment** *The plan-edit hook judges a stored record beside its plan, and reviews a plan
+before launch*, which the task of node `op-plan-review` directs.
+
+- **The review op is declared beside the live ops, not among them** (manager ruling `a0`).
+  `plan_edit_hook_ops` stays the four ops a live edit offers, which
+  `tests/e2e/plan_edit_hook.rs` holds equal to what live edits really offer; `review` is
+  declared by `plan_edit_hook_review_ops` and the example `plan_edit_hook_review_document`.
+  `tests/contract.rs` holds both lists to `onepipeline::filter::PLAN_EDIT_HOOK_OPS` and
+  `PLAN_EDIT_HOOK_REVIEW_OPS`, and every example document's keys, at every level, to
+  `plan_edit_hook_document_fields()`, which serializes the types a hook is handed.
+- **Withdrawn is the cancelled category, whoever cancelled it.** The load keeps a task the
+  engine closed itself — cancelled by a run, not a person — as a node; `context.tasks` leaves
+  it out with every other task in the cancelled category, and every edge touching it, so the
+  context names only work that is open or done.
+- **A live edit reads the store once per reply**, at the first node offered, from the store the
+  launch record's directory configures, and judges every node of the reply beside that one
+  read. `record` is the task the read holds for the node, so an `add` or a `retry`'s
+  replacement — which no task carries yet — reads `null`.
+- **One exclude set for both records.** A pass is attested leaving out every key `plan
+  writeback-keys` names in either list, task and project alike, which is the set a host passes
+  `onetaskgraph task attest --exclude` today; an attestation's own validity is checked against
+  the exclusions it recorded, so a record a host attested with that set reads valid here.
+- **An attestation that could not be recorded** after a pass stops the review: nothing more is
+  offered, the records reported so far are printed, the store's refusal goes to stderr, and the
+  verb exits 2. That record carries no outcome line, since none of the four names it.
+- **Exit 2 before any record** — a kind or label the linked engine refuses, a plan the loader
+  refuses or cannot read, no hook — prints nothing on stdout, `--json` included; the reason is
+  on stderr as every other refusal of this binary is.
+- **A record needing review after an unjudged one is not offered and not listed**, save the
+  project, which reads `not offered <id>: a record of the plan was not judged` (or `… a task of
+  the plan was refused` after a refusal). `reviewed <N> records` counts the records offered to
+  the hook.
+- `tests/e2e/plan_review.rs` drives the verb over a `local-md` plan through the compiled
+  binary and checks each attestation through the linked `onetaskgraph` engine;
+  `a_hook_reads_the_record_and_the_plan_as_loaded_for_a_review_and_a_live_amend` in
+  `tests/e2e/plan_edit_hook.rs` reads both documents back.
+
+**Ruling:** the task of node `op-plan-review` directs the amendment, and manager ruling `a0`
+the split of the ops; it awaits the planner who owns the contract.
