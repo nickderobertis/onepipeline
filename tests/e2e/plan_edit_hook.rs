@@ -1844,3 +1844,75 @@ fn a_live_edit_whose_plan_the_store_cannot_load_is_not_judged() {
     assert_eq!(offered(&world), [("amend".to_owned(), "later".to_owned())]);
     world.run(&["stop", &run]);
 }
+
+/// One reply is judged beside one read of the plan: a reply amending two nodes hands both
+/// offers the same context, even when the hook changes the store while judging the first.
+#[test]
+fn every_node_of_one_reply_is_judged_beside_one_read_of_the_plan() {
+    let world = World::new("plan-edit-hook-snapshot");
+    let base = shell_path(&world.root.join("snap"));
+    let other = world
+        .store()
+        .join("tasks")
+        .join(crate::harness::project_id("hooksnapshot"))
+        .join("002-other.md");
+    // It keeps each document, and while judging the first it changes `other`'s stored body.
+    let hook = posix_script(
+        &world.root,
+        "snapshot-hook",
+        &format!(
+            "n=$(( $(cat '{base}.count' 2>/dev/null || echo 0) + 1 ))\n\
+             echo $n > '{base}.count'\n\
+             cat > '{base}.'$n'.json'\n\
+             if [ $n = 1 ]; then printf 'Changed mid-reply.\\n' >> '{}'; fi\n\
+             exit 0",
+            shell_path(&other)
+        ),
+    );
+    let launch = world.root.join("snapshot-launch.json");
+    std::fs::write(
+        &launch,
+        json!({"schema_version": 14,
+               "plan_edit_hook": {"command": [hook.display().to_string()], "timeout_seconds": 60}})
+        .to_string(),
+    )
+    .expect("the launch config is written");
+    let run = held(
+        &world,
+        "hooksnapshot",
+        vec![noted("later", &["slow"]), noted("other", &["slow"])],
+        &["--launch-config", &launch.display().to_string()],
+    );
+    assert!(other.is_file(), "{} is not other's task", other.display());
+    world
+        .run_with_stdin(
+            &["reply", &run],
+            &envelope(json!([
+                {"op": "amend", "id": "later", "text": RULING},
+                {"op": "amend", "id": "other", "text": RULING},
+            ])),
+        )
+        .exited(0)
+        .out_has("\"applied\"");
+    let read = |n: usize| -> Value {
+        serde_json::from_slice(
+            &std::fs::read(world.root.join(format!("snap.{n}.json"))).expect("a document"),
+        )
+        .expect("JSON")
+    };
+    let (first, second) = (read(1), read(2));
+    assert_eq!(first["node"]["id"], "later");
+    assert_eq!(second["node"]["id"], "other");
+    assert!(
+        std::fs::read_to_string(&other)
+            .expect("other's task")
+            .contains("Changed mid-reply."),
+        "the hook did not change the store"
+    );
+    assert_eq!(
+        first["context"], second["context"],
+        "the second node was judged beside another read of the plan"
+    );
+    assert!(!second["context"].to_string().contains("Changed mid-reply."));
+    world.run(&["stop", &run]);
+}

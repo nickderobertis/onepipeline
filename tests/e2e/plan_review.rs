@@ -369,6 +369,23 @@ fn a_review_offers_each_open_unattested_record_attests_each_pass_and_offers_it_o
                "already_valid": 4, "accepted": true})
     );
 
+    // A pass whose content then moves is void, and is offered again — that record alone.
+    let moved_route = global(&id("route"));
+    let edit = onetaskgraph_plugin_api::TaskUpdate {
+        content: Some(
+            "## What\nDo route, versioned.\n\n## Acceptance criteria\n- route is done.".to_owned(),
+        ),
+        ..onetaskgraph_plugin_api::TaskUpdate::default()
+    };
+    world
+        .store_call(|engine| async move { engine.update_task(&moved_route, &edit).await })
+        .unwrap_or_else(|why| panic!("the store refused the edit: {why}"));
+    assert_eq!(checked(&world, MetadataRecord::Task, &id("route")), "void");
+    let before = offered(&world).len();
+    review(&world, &project, &["--launch-config", &launch]).exited(exit("all_valid"));
+    assert_eq!(offered(&world)[before..], [id("route")]);
+    assert_eq!(checked(&world, MetadataRecord::Task, &id("route")), "valid");
+
     // A run settles the plan: its write-back writes the run's keys onto each task, and no
     // pass is voided by them.
     let before: Vec<Value> = world.store_tasks(&project);
@@ -487,7 +504,7 @@ fn a_refusal_records_nothing_and_holds_the_project_and_an_unjudged_record_stops_
 
 /// No hook declared — no flag, and a launch config naming none — a kind no attestation can
 /// carry, and a project the store does not hold each exit as not answered before anything is
-/// offered, naming why.
+/// offered, naming why; and `--plan-edit-hook` replaces the launch config's hook entirely.
 #[test]
 fn no_hook_or_no_plan_is_refused_before_anything_is_offered() {
     let world = World::new("plan-review-refused");
@@ -525,16 +542,49 @@ fn no_hook_or_no_plan_is_refused_before_anything_is_offered() {
     ]);
     bad.exited(exit("not_answered"));
     assert!(bad.stderr.contains("--kind"), "{}", bad.stderr);
+    // The flag replaces the launch config's hook: a config whose hook could judge nothing is
+    // never run beside the flag, whose hook reviews the plan.
+    let ran = world.root.join("never.ran");
+    let never = posix_script(
+        &world.root,
+        "never-hook",
+        &format!("echo ran > '{}'\nexit 2", shell_path(&ran)),
+    );
+    let declared = world.root.join("declared-launch.json");
+    std::fs::write(
+        &declared,
+        json!({"schema_version": 14,
+               "plan_edit_hook": {"command": [never.display().to_string()], "timeout_seconds": 5}})
+        .to_string(),
+    )
+    .expect("written");
+    let declared = declared.display().to_string();
+    review(&world, &project, &["--launch-config", &declared])
+        .exited(exit("not_answered"))
+        .out_has("unjudged");
+    std::fs::remove_file(&ran).expect("the config's hook ran alone");
+    assert!(
+        documents(&world).is_empty(),
+        "the flag's hook ran without the flag"
+    );
+    review(
+        &world,
+        &project,
+        &["--launch-config", &declared, "--plan-edit-hook", &path],
+    )
+    .exited(exit("all_valid"));
+    assert!(!ran.exists(), "the config's hook ran beside the flag");
+    let route = task_id(&world, &project, "route");
+    assert_eq!(offered(&world), [route.clone(), project.clone()]);
+    assert_eq!(checked(&world, MetadataRecord::Task, &route), "valid");
+
     let missing = format!("{}-nowhere", project);
+    let before = documents(&world).len();
     review(&world, &missing, &["--plan-edit-hook", &path]).exited(exit("not_answered"));
-    assert!(documents(&world).is_empty(), "a record was offered");
     assert_eq!(
-        checked(
-            &world,
-            MetadataRecord::Task,
-            &task_id(&world, &project, "route")
-        ),
-        "absent"
+        documents(&world).len(),
+        before,
+        "a record of no plan was offered"
     );
 }
 
