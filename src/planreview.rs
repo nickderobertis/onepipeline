@@ -22,40 +22,75 @@ use crate::filter::{LaunchConfig, PlanEditHook};
 use crate::planedit::{Context, Judged, Record, RecordKind, Review};
 use crate::taskgraph::{Attesting, QualifiedId, Store};
 
-/// What became of one record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+/// What became of one record, with the reasons that outcome carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
     /// The hook passed it, and its attestation was recorded.
     Attested,
-    /// The hook refused it.
-    Refused,
-    /// The hook could not judge it.
-    Unjudged,
+    /// The hook refused it: the line it is shown by, and the hook's stderr.
+    Refused { summary: String, full: String },
+    /// The hook could not judge it, and why.
+    Unjudged { why: String },
     /// It needed review and was not offered, because an earlier record was refused or
     /// unjudged.
-    NotOffered,
+    NotOffered { why: &'static str },
 }
 
 impl Outcome {
-    fn word(self) -> &'static str {
+    /// The word `--json` names it by.
+    fn word(&self) -> &'static str {
         match self {
             Self::Attested => "attested",
-            Self::Refused => "refused",
-            Self::Unjudged => "unjudged",
-            Self::NotOffered => "not offered",
+            Self::Refused { .. } => "refused",
+            Self::Unjudged { .. } => "unjudged",
+            Self::NotOffered { .. } => "not-offered",
+        }
+    }
+
+    /// The line it is shown by, where it has one.
+    fn summary(&self) -> Option<&str> {
+        match self {
+            Self::Attested => None,
+            Self::Refused { summary, .. } => Some(summary),
+            Self::Unjudged { .. } => Some(UNJUDGED),
+            Self::NotOffered { why } => Some(why),
+        }
+    }
+
+    /// The whole of what the hook said, where it said anything.
+    fn full_reason(&self) -> Option<&str> {
+        match self {
+            Self::Refused { full, .. } => Some(full),
+            Self::Unjudged { why } => Some(why),
+            Self::Attested | Self::NotOffered { .. } => None,
         }
     }
 }
 
 /// One record's line of the report.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 struct Reported {
     id: String,
     record: RecordKind,
     outcome: Outcome,
-    summary: Option<String>,
-    full_reason: Option<String>,
+}
+
+/// Written flat, as the contract states one record: `id`, `record`, `outcome`, and `summary`
+/// and `full_reason`, `null` where the outcome has none.
+impl Serialize for Reported {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut record = serializer.serialize_struct("Reported", 5)?;
+        record.serialize_field("id", &self.id)?;
+        record.serialize_field("record", &self.record)?;
+        record.serialize_field("outcome", self.outcome.word())?;
+        record.serialize_field("summary", &self.outcome.summary())?;
+        record.serialize_field("full_reason", &self.outcome.full_reason())?;
+        record.end()
+    }
 }
 
 /// The whole report, as `--json` prints it.
@@ -162,8 +197,8 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
         );
         match entry {
             Ok(entry) => {
-                refused |= entry.outcome == Outcome::Refused;
-                unjudged |= entry.outcome == Outcome::Unjudged;
+                refused |= matches!(entry.outcome, Outcome::Refused { .. });
+                unjudged |= matches!(entry.outcome, Outcome::Unjudged { .. });
                 say(&entry);
                 reported.push(entry);
             }
@@ -198,8 +233,8 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
             };
             match entry {
                 Ok(entry) => {
-                    refused |= entry.outcome == Outcome::Refused;
-                    unjudged |= entry.outcome == Outcome::Unjudged;
+                    refused |= matches!(entry.outcome, Outcome::Refused { .. });
+                    unjudged |= matches!(entry.outcome, Outcome::Unjudged { .. });
                     say(&entry);
                     reported.push(entry);
                 }
@@ -231,7 +266,7 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
     } else {
         let offered = reported
             .iter()
-            .filter(|entry| entry.outcome != Outcome::NotOffered)
+            .filter(|entry| !matches!(entry.outcome, Outcome::NotOffered { .. }))
             .count();
         println!(
             "reviewed {offered} record{} of {}; {already_valid} already held a valid {} \
@@ -283,12 +318,10 @@ fn offer(
 ) -> Result<Reported> {
     let record = review.record.clone();
     let id: QualifiedId = record.id.parse()?;
-    let entry = |outcome, summary, full_reason| Reported {
+    let entry = |outcome| Reported {
         id: record.id.clone(),
         record: record.kind,
         outcome,
-        summary,
-        full_reason,
     };
     Ok(match crate::planedit::review(hook, dir, review, context) {
         Judged::Passed => {
@@ -306,38 +339,35 @@ fn offer(
                         record.id
                     ),
                 })?;
-            entry(Outcome::Attested, None, None)
+            entry(Outcome::Attested)
         }
-        Judged::Refused { summary, full } => entry(Outcome::Refused, Some(summary), Some(full)),
-        Judged::Unjudged(why) => entry(Outcome::Unjudged, Some(UNJUDGED.to_owned()), Some(why)),
+        Judged::Refused { summary, full } => entry(Outcome::Refused { summary, full }),
+        Judged::Unjudged(why) => entry(Outcome::Unjudged { why }),
     })
 }
 
 /// The project, left unoffered for `why`.
-fn not_offered(project: &QualifiedId, why: &str) -> Reported {
+fn not_offered(project: &QualifiedId, why: &'static str) -> Reported {
     Reported {
         id: project.as_str().to_owned(),
         record: RecordKind::Project,
-        outcome: Outcome::NotOffered,
-        summary: Some(why.to_owned()),
-        full_reason: None,
+        outcome: Outcome::NotOffered { why },
     }
 }
 
 /// One record's line on stdout, and a refusal's full reason on stderr under it.
 fn print_line(entry: &Reported) {
+    let id = &entry.id;
     let mut out = std::io::stdout().lock();
-    let _ = match (entry.outcome, &entry.summary, &entry.full_reason) {
-        (Outcome::Attested, _, _) => writeln!(out, "attested {}", entry.id),
-        (Outcome::Unjudged, Some(summary), Some(why)) => {
-            writeln!(out, "unjudged {}: {summary} ({why})", entry.id)
-        }
-        (outcome, Some(summary), _) => writeln!(out, "{} {}: {summary}", outcome.word(), entry.id),
-        (outcome, None, _) => writeln!(out, "{} {}", outcome.word(), entry.id),
+    let _ = match &entry.outcome {
+        Outcome::Attested => writeln!(out, "attested {id}"),
+        Outcome::Refused { summary, .. } => writeln!(out, "refused {id}: {summary}"),
+        Outcome::Unjudged { why } => writeln!(out, "unjudged {id}: {UNJUDGED} ({why})"),
+        Outcome::NotOffered { why } => writeln!(out, "not offered {id}: {why}"),
     };
     let _ = out.flush();
     drop(out);
-    if let (Outcome::Refused, Some(full)) = (entry.outcome, &entry.full_reason) {
+    if let Outcome::Refused { full, .. } = &entry.outcome {
         let mut err = std::io::stderr().lock();
         let _ = write!(err, "{full}");
         if !full.ends_with('\n') {

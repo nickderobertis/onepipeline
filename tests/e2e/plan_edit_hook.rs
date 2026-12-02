@@ -1771,6 +1771,23 @@ fn a_hook_reads_the_record_and_the_plan_as_loaded_for_a_review_and_a_live_amend(
             "the withdrawn task reached the context: {context}"
         );
     }
+
+    // A node a live edit adds has no stored task yet: its record is `null`, beside the plan.
+    let before = offers(&world).len();
+    let mut fresh = agent("fresh", &["slow"]);
+    fresh["parked"] = json!(true);
+    world
+        .run_with_stdin(
+            &["reply", name],
+            &envelope(json!([{"op": "add", "node": fresh}])),
+        )
+        .exited(0)
+        .out_has("\"applied\"");
+    let added = offers(&world)[before..].to_vec();
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0]["op"], "add");
+    assert_eq!(added[0]["record"], Value::Null, "{}", added[0]);
+    assert_eq!(edges(&added[0]), expected_edges);
     world.run(&["stop", name]);
 }
 

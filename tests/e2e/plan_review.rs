@@ -146,6 +146,35 @@ fn set_status(world: &World, project: &str, node: &str, category: StatusCategory
         .unwrap_or_else(|why| panic!("the store refused the status: {why}"));
 }
 
+/// Close the task carrying `node` as the engine closes one it cancelled itself: cancelled on the
+/// board, beside a stored settlement saying so.
+fn engine_cancelled(world: &World, project: &str, node: &str) {
+    let id = global(&task_id(world, project, node));
+    let key = |name| MetadataKey::new(name).expect("a metadata key");
+    // llmlint: ignore-block[tests_mirror_real_usage] no CLI path leaves a task the engine
+    // cancelled on the board without a run to drive it there — `stop` ends the driver without
+    // projecting and a channel cancel parks — so this writes the stored input that state is,
+    // exactly as `withdrawn.rs`'s engine-cancelled journey does.
+    let update = onetaskgraph_plugin_api::TaskUpdate {
+        status: Some(onetaskgraph_plugin_api::Status {
+            category: StatusCategory::Cancelled,
+            name: "cancelled".to_owned(),
+        }),
+        metadata_set: std::collections::BTreeMap::from([
+            (
+                key("onepipeline.settlement"),
+                json!({"status": "cancelled"}),
+            ),
+            (key("onepipeline.projected_status"), json!("cancelled")),
+        ]),
+        ..onetaskgraph_plugin_api::TaskUpdate::default()
+    };
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    world
+        .store_call(|engine| async move { engine.update_task(&id, &update).await })
+        .unwrap_or_else(|why| panic!("the store refused the cancellation: {why}"));
+}
+
 /// Every key `plan writeback-keys` names, in either list: the exclusions a host passes
 /// `onetaskgraph task attest --exclude` today.
 fn writeback_keys(world: &World) -> Vec<String> {
@@ -238,7 +267,8 @@ fn a_review_offers_each_open_unattested_record_attests_each_pass_and_offers_it_o
             "reviewpass",
             vec![
                 titled("route", &[]),
-                titled("docs", &["route"]),
+                titled("retired", &[]),
+                titled("docs", &["route", "retired"]),
                 titled("attested", &[]),
                 titled("shipped", &[]),
                 titled("spike", &[]),
@@ -247,6 +277,7 @@ fn a_review_offers_each_open_unattested_record_attests_each_pass_and_offers_it_o
     );
     set_status(&world, &project, "shipped", StatusCategory::Done, "done");
     crate::withdrawn::withdraw(&world, &project, "spike");
+    engine_cancelled(&world, &project, "retired");
     let id = |node: &str| task_id(&world, &project, node);
     host_attests(&world, MetadataRecord::Task, &id("attested"), BAR);
     assert_eq!(
@@ -283,8 +314,26 @@ fn a_review_offers_each_open_unattested_record_attests_each_pass_and_offers_it_o
         );
     }
     assert_eq!(checked(&world, MetadataRecord::Project, &project), "valid");
-    // The done and withdrawn tasks are never offered, and hold nothing.
-    for node in ["shipped", "spike"] {
+    // The plan each record was judged beside holds the open and done tasks alone: the
+    // withdrawn task, the one the engine cancelled, and every edge touching either are left out.
+    for document in documents(&world) {
+        let context = &document["context"];
+        let mut held: Vec<&str> = context["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .map(|task| task["node"].as_str().expect("a node"))
+            .collect();
+        held.sort_unstable();
+        assert_eq!(held, ["attested", "docs", "route", "shipped"], "{context}");
+        assert_eq!(
+            context["edges"],
+            json!([{"from": id("route"), "to": id("docs")}]),
+            "{context}"
+        );
+    }
+    // The done, withdrawn and engine-cancelled tasks are never offered, and hold nothing.
+    for node in ["shipped", "spike", "retired"] {
         assert_eq!(
             checked(&world, MetadataRecord::Task, &id(node)),
             "absent",
@@ -512,7 +561,7 @@ fn a_pass_whose_attestation_cannot_be_recorded_stops_the_review() {
     std::fs::write(world.root.join("review.remove-route"), shell_path(&file))
         .expect("the removal is armed");
     let path = hook(&world).display().to_string();
-    let stopped = review(&world, &project, &["--plan-edit-hook", &path]);
+    let stopped = review(&world, &project, &["--plan-edit-hook", &path, "--json"]);
     stopped.exited(exit("not_answered"));
     assert_eq!(offered(&world), std::slice::from_ref(&route));
     assert!(
@@ -520,5 +569,61 @@ fn a_pass_whose_attestation_cannot_be_recorded_stops_the_review() {
         "{}",
         stopped.stderr
     );
-    assert!(!stopped.stdout.contains("attested"), "{}", stopped.stdout);
+    // The one object, still: nothing recorded, and not accepted.
+    assert_eq!(
+        stopped.json(),
+        json!({"project": project, "kind": KIND, "bar": BAR, "records": [],
+               "already_valid": 0, "accepted": false})
+    );
+}
+
+/// The project is offered last, once every task passed: a refusal of it records nothing and
+/// exits with the refusal, and a project the hook cannot judge exits as not answered — each
+/// named in the report — while the tasks it passed stay attested.
+#[test]
+fn the_project_refused_or_unjudged_records_nothing_and_says_so() {
+    let world = World::new("plan-review-project");
+    let project = world.plan(
+        "reviewproject",
+        &plan_of("reviewproject", vec![titled("route", &[])]),
+    );
+    let route = task_id(&world, &project, "route");
+    let path = hook(&world).display().to_string();
+
+    arm(&world, "project", 1);
+    let refused = review(&world, &project, &["--plan-edit-hook", &path]);
+    refused.exited(exit("record_refused"));
+    assert_eq!(offered(&world), [route.clone(), project.clone()]);
+    assert_eq!(
+        refused.stdout.lines().collect::<Vec<_>>(),
+        [
+            format!("attested {route}"),
+            format!("refused {project}: summary for project"),
+            format!(
+                "reviewed 2 records of {project}; 0 already held a valid {KIND} attestation \
+                 under the bar"
+            ),
+        ]
+    );
+    assert!(
+        refused.stderr.contains("full reason for project"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(checked(&world, MetadataRecord::Project, &project), "absent");
+    assert_eq!(checked(&world, MetadataRecord::Task, &route), "valid");
+
+    arm(&world, "project", REFUSED);
+    let unjudged = review(&world, &project, &["--plan-edit-hook", &path, "--json"]);
+    unjudged.exited(exit("not_answered"));
+    let report = unjudged.json();
+    assert_eq!(report["already_valid"], 1, "{report}");
+    assert_eq!(report["accepted"], false, "{report}");
+    assert_eq!(
+        report["records"],
+        json!([{"id": project, "record": "project", "outcome": "unjudged",
+                "summary": "the plan-edit hook could not judge it",
+                "full_reason": format!("it exited {REFUSED}")}])
+    );
+    assert_eq!(checked(&world, MetadataRecord::Project, &project), "absent");
 }
