@@ -91,7 +91,10 @@ pub struct Launch {
 /// a change request the host already holds — a `local-direct` squash commit made
 /// under the old one cannot take it, and a `retitle` arriving then is refused rather
 /// than reported applied. A loop judging a `retitle` holds it locked for as long as
-/// the retitle writes, so a closeout fixing it waits for that write and reads it.
+/// the retitle writes, so a closeout fixing it waits for that write and reads it; the
+/// closeout holds it locked from fixing it until its own write of that title onto a
+/// change request is over, and a `retitle` meeting it locked then is refused rather
+/// than written where the closeout's write would replace it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Subject(std::sync::Arc<std::sync::Mutex<SubjectState>>);
 
@@ -132,12 +135,14 @@ impl Subject {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Fix the subject for this attempt's publication, answering the title it lands
-    /// under: a retitle's, else `planned`.
-    fn fix(&self, planned: Option<&str>) -> Option<String> {
-        let mut held = self.hold();
-        held.taken = Taken::Fixed;
-        held.title.clone().or_else(|| planned.map(str::to_owned))
+    /// Lock it if nothing else holds it: `None` while a closeout is writing the title
+    /// it fixed, which a `retitle` written meanwhile would be overwritten by.
+    pub(crate) fn try_hold(&self) -> Option<std::sync::MutexGuard<'_, SubjectState>> {
+        match self.0.try_lock() {
+            Ok(held) => Some(held),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
 
     /// Open it again for a new attempt: the attempt before it published nothing that
@@ -155,6 +160,13 @@ impl SubjectState {
 
     pub(crate) fn retitle(&mut self, title: &str) {
         self.title = Some(title.to_owned());
+    }
+
+    /// Fix the subject for this attempt's publication, answering the title it lands
+    /// under: a retitle's, else `planned`.
+    fn fix(&mut self, planned: Option<&str>) -> Option<String> {
+        self.taken = Taken::Fixed;
+        self.title.clone().or_else(|| planned.map(str::to_owned))
     }
 }
 
@@ -2476,7 +2488,10 @@ fn publish(
     };
     // The subject is fixed here, after the drafting dispatch and before anything is
     // written under it: the latest point a `retitle` can still reach every write below.
-    let subject = launch.subject.fix(node.title.as_deref());
+    // Held until this closeout's own write of the title onto a change request the host
+    // holds is over, so a `retitle` written there in between cannot be overwritten by it.
+    let mut fixing = launch.subject.hold();
+    let subject = fixing.fix(node.title.as_deref());
     let retitled_node;
     let node = if subject == node.title {
         node
@@ -2564,6 +2579,7 @@ fn publish(
         }
         None => (false, None),
     };
+    drop(fixing);
     if let (Some(titled), Some(change)) = (titled, &held) {
         report_title(node, titled, change, undescribed.as_deref(), tx);
     }
@@ -4771,17 +4787,26 @@ mod tests {
     fn a_subject_fixed_by_a_publication_is_opened_again_for_the_next_attempt() {
         let subject = Subject::new(Some("feat: ship a".into()));
         assert!(!subject.hold().fixed());
-        assert_eq!(subject.fix(None).as_deref(), Some("feat: ship a"));
+        assert_eq!(subject.hold().fix(None).as_deref(), Some("feat: ship a"));
         assert!(subject.hold().fixed());
-        subject.hold().retitle("fix(a): say what a does");
+        let writing = subject.hold();
+        assert!(subject.try_hold().is_none());
+        drop(writing);
+        subject
+            .try_hold()
+            .expect("free once the closeout's write is over")
+            .retitle("fix(a): say what a does");
         subject.reopen();
         assert!(!subject.hold().fixed());
         assert_eq!(
-            subject.fix(Some("feat: ship a")).as_deref(),
+            subject.hold().fix(Some("feat: ship a")).as_deref(),
             Some("fix(a): say what a does")
         );
         assert_eq!(
-            Subject::default().fix(Some("feat: planned")).as_deref(),
+            Subject::default()
+                .hold()
+                .fix(Some("feat: planned"))
+                .as_deref(),
             Some("feat: planned")
         );
     }

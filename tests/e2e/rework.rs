@@ -1034,10 +1034,13 @@ fn driving(
     world: &World,
     run: &str,
     nodes: Vec<Value>,
+    extra: &[&str],
 ) -> onepipeline_testfakes::profile::process::Child {
     let plan = world.plan(run, &plan_of(run, nodes));
+    let mut args = vec!["start", plan.as_str(), "--attach"];
+    args.extend_from_slice(extra);
     world
-        .cmd(&["start", &plan, "--attach"])
+        .cmd(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1063,7 +1066,7 @@ fn a_running_local_direct_node_lands_under_the_title_a_retitle_gave_it() {
     world.script("a.work", "a's change\n");
     world.script("a.wait", "hold");
     let run = "retitle-local";
-    let driver = driving(&world, run, vec![lifecycle("a", &[])]);
+    let driver = driving(&world, run, vec![lifecycle("a", &[])], &[]);
     world.until("a's worker to start", |world| {
         world
             .events_of(run, "node-dispatched")
@@ -1127,7 +1130,7 @@ fn a_change_request_open_on_the_host_but_not_on_the_record_is_retitled_there() {
     world.script("a.work", "a's change\n");
     world.script("gh.checks", "lint in_progress - required");
     let run = "retitle-in-flight";
-    let driver = driving(&world, run, vec![lifecycle("a", &[])]);
+    let driver = driving(&world, run, vec![lifecycle("a", &[])], &[]);
     world.until("a's change request to open", |world| {
         !world.changes_opened().is_empty()
     });
@@ -1162,6 +1165,83 @@ fn a_change_request_open_on_the_host_but_not_on_the_record_is_retitled_there() {
         world.changes_opened()[0]["title"],
         "fix(a): say what a does now"
     );
+}
+
+/// A `retitle` arriving while a closeout is writing the title it fixed onto the
+/// change request the worker opened — the drafted body going on with it, the host's
+/// edit held — is refused rather than written where that edit would replace it. Sent
+/// again once the node has settled, it is accepted, and the host's title is the one
+/// every accepted retitle set.
+#[test]
+fn a_retitle_cannot_be_overwritten_by_the_closeout_writing_its_fixed_title() {
+    let world = team_world("retitle-closeout-write");
+    world.script("a.work", "a's change\n");
+    // The worker opens its change request as a draft under a title of its own.
+    world.script("a.drafts", "wip: a's draft");
+    world.script("gh.edit.hold-once", "");
+    let run = "retitle-closeout";
+    let drafter = world.pr_author_graph();
+    let driver = driving(
+        &world,
+        run,
+        vec![lifecycle("a", &[])],
+        &["--pr-author-graph", &drafter],
+    );
+    world.until(
+        "the closeout's edit of a's change request to be held",
+        |world| world.fakes.join("gh.edit.holding").is_file(),
+    );
+    let branch = text(&change_from_any(&world)["head"], "a's branch").to_owned();
+    assert_eq!(change_from(&world, &branch)["title"], "wip: a's draft");
+
+    reply(
+        &world,
+        run,
+        json!([{"op": "retitle", "id": "a", "title": "fix(a): overwritten if taken now",
+                "reason": "a's scope narrowed while it published"}]),
+    )
+    .exited(crate::harness::REFUSED)
+    .err_has("its publication is writing its change request's title now");
+    assert!(retitled(&world, run, "a").is_empty());
+
+    world.release("gh.edit.go");
+    world.until("a to settle", |world| {
+        world
+            .events_of(run, "node-settled")
+            .iter()
+            .any(|event| event["labels"]["node"] == "a")
+    });
+    assert_eq!(change_from(&world, &branch)["title"], "feat: ship a");
+    assert!(text(&change_from(&world, &branch)["body"], "a's body")
+        .starts_with(crate::stacked_drafts::DRAFTED));
+    reply(
+        &world,
+        run,
+        json!([{"op": "retitle", "id": "a", "title": "fix(a): say what a does now",
+                "reason": "a's scope narrowed while it published"}]),
+    )
+    .exited(0);
+    ended_well(driver);
+
+    let accepted = retitled(&world, run, "a");
+    assert_eq!(
+        accepted,
+        [
+            json!({"node": "a", "from": "feat: ship a", "to": "fix(a): say what a does now", "by": "retitle"})
+        ]
+    );
+    // The host ends on the last accepted title, which no closeout write replaced.
+    assert_eq!(
+        change_from(&world, &branch)["title"],
+        accepted.last().expect("one was accepted")["to"]
+    );
+}
+
+/// The one change request the host holds.
+fn change_from_any(world: &World) -> Value {
+    let opened = world.changes_opened();
+    assert_eq!(opened.len(), 1, "{opened:#?}");
+    opened[0].clone()
 }
 
 /// A node nothing has dispatched yet, in a run no driver is driving, is retitled on

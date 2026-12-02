@@ -6555,6 +6555,9 @@ pub(crate) struct ValidatedRetitle {
     term_scope: onevcs::TermScope,
     /// Where the title is written.
     destination: RetitleDestination,
+    /// The subject of the dispatch running the node, where one is running, which the
+    /// title is handed to so its publication lands under it.
+    subject: Option<crate::lifecycle::Subject>,
 }
 
 /// Where a `retitle`'s title is written, decided by whether the run's record holds
@@ -6575,8 +6578,6 @@ enum RetitleDestination {
         /// The node's title before, which the retitle replaced where no change
         /// request held one.
         previous: String,
-        /// The subject of the dispatch running the node, where one is running.
-        subject: Option<crate::lifecycle::Subject>,
     },
 }
 
@@ -6606,13 +6607,13 @@ pub(crate) fn staged_retitle(
                         .get(id)
                         .and_then(|node| node.title.clone())
                         .unwrap_or_default(),
-                    subject,
                 }
             };
             Staged::Retitle(Box::new(ValidatedRetitle {
                 compiled: one,
                 term_scope: crate::boundary::of_run(&crate::boundary::plan_now(state)).term_scope(),
                 destination,
+                subject,
             }))
         }
         // llmlint: ignore[changed_behavior_has_e2e] `compile_retitle` returns exactly one
@@ -6628,9 +6629,15 @@ pub(crate) fn staged_retitle(
 /// holds, as it always was; otherwise onto the subject of the dispatch running the
 /// node and onto any change request the host already holds from its branch.
 ///
+/// The running dispatch's subject is held for the whole write, and the title handed to
+/// it, so its closeout fixes either the title before this or the one after it. While
+/// that closeout is itself writing the title it fixed onto a change request, the
+/// retitle is refused: written then, it would be overwritten by the closeout's write.
+///
 /// # Errors
 ///
-/// The refusal naming why nothing was written: the run's record names no session
+/// The refusal naming why nothing was written: the running publication is writing its
+/// change request's title, the run's record names no session
 /// for a node whose change request it holds, the host could not say which change
 /// request the branch holds, the host holds none for a change request on the record,
 /// the running publication has already fixed its subject with no change request open
@@ -6642,20 +6649,31 @@ fn retitle_change(validated: &ValidatedRetitle) -> Result<Vec<edits::Operation>>
     else {
         return Ok(validated.compiled.to_vec());
     };
+    let mut subject = match &validated.subject {
+        Some(subject) => Some(subject.try_hold().ok_or_else(|| {
+            Error::Refused(format!(
+                "retitle: node '{node}': its publication is writing its change request's title \
+                 now, which would overwrite the title {to:?}; send the retitle again once it has"
+            ))
+        })?),
+        None => None,
+    };
     let session = match &validated.destination {
         RetitleDestination::Recorded { session } => session,
-        RetitleDestination::Ahead {
-            session,
-            previous,
-            subject,
-        } => {
-            return retitle_ahead(
+        RetitleDestination::Ahead { session, previous } => {
+            let written = retitle_ahead(
                 validated,
                 session.as_ref(),
                 previous,
-                subject.as_ref(),
+                subject
+                    .as_deref()
+                    .is_some_and(crate::lifecycle::SubjectState::fixed),
                 (node, to, reason),
-            )
+            )?;
+            if let Some(subject) = subject.as_mut() {
+                subject.retitle(to);
+            }
+            return Ok(written);
         }
     };
     // llmlint: ignore-block[changed_behavior_has_e2e] the three refusals before the write
@@ -6681,15 +6699,16 @@ fn retitle_change(validated: &ValidatedRetitle) -> Result<Vec<edits::Operation>>
         )));
     }; // llmlint: ignore-end[changed_behavior_has_e2e]
     let from = describe_title(validated, token, &change, node, to)?;
+    if let Some(subject) = subject.as_mut() {
+        subject.retitle(to);
+    }
     Ok(vec![retitled(node, from, to, reason)])
 }
 
 /// A `retitle` of a node with no change request on the run's record: its publication
 /// is still ahead, or under way with its change request not yet on the record.
 ///
-/// The running dispatch's subject is held for the whole write, so its closeout fixes
-/// either the title before this or the one after it. A change request the host holds
-/// from the node's branch — a worker's draft, an earlier attempt's, or the one the
+/// A change request the host holds from the node's branch — a worker's draft, an earlier attempt's, or the one the
 /// running publication opened — is retitled too, since that title is what a hosted
 /// merge lands under. A subject already fixed with no such change request is one a
 /// new title can no longer reach: a `local-direct` squash commit already made, or a
@@ -6698,17 +6717,16 @@ fn retitle_ahead(
     validated: &ValidatedRetitle,
     session: Option<&onevcs::SessionToken>,
     previous: &str,
-    subject: Option<&crate::lifecycle::Subject>,
+    fixed: bool,
     (node, to, reason): (&str, &str, &str),
 ) -> Result<Vec<edits::Operation>> {
-    let mut subject = subject.map(crate::lifecycle::Subject::hold);
     let held = match session {
         Some(token) => held_change(token, node)?.map(|change| (token, change)),
         None => None,
     };
     let from = match held {
         Some((token, change)) => describe_title(validated, token, &change, node, to)?,
-        None if subject.as_ref().is_some_and(|subject| subject.fixed()) => {
+        None if fixed => {
             return Err(Error::Refused(format!(
                 "retitle: node '{node}': its publication has already fixed its subject and no \
                  change request is open to carry a new one, so the title {to:?} could not reach \
@@ -6717,9 +6735,6 @@ fn retitle_ahead(
         }
         None => previous.to_owned(),
     };
-    if let Some(subject) = subject.as_mut() {
-        subject.retitle(to);
-    }
     Ok(vec![retitled(node, from, to, reason)])
 }
 
