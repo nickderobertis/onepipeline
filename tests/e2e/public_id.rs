@@ -543,6 +543,27 @@ fn a_claim_naming_the_public_id_is_read_back_taken_over_and_released() {
     );
 }
 
+/// `text` without what a view reads of the moment and the host rather than of the run: the
+/// free space of the disk it runs on, and how long ago each thing happened. Two reads of one run
+/// a moment apart differ in exactly these, whichever name each read it by.
+fn of_the_run(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.starts_with("  free space: ") {
+                return "  free space: <read off this host>\n".to_owned();
+            }
+            let mut line = line.to_owned();
+            let mut from = 0;
+            while let Some(at) = line[from..].find(" ago").map(|at| from + at) {
+                let start = line[..at].rfind(' ').map_or(0, |space| space + 1);
+                line.replace_range(start..at, "<age>");
+                from = start + "<age> ago".len();
+            }
+            format!("{line}\n")
+        })
+        .collect()
+}
+
 /// Every read command that takes a run reads it by the public id its launch recorded exactly as
 /// by its run id, an exact run directory still winning over another run's public id, and a
 /// path-like or unknown name still refused as it always was.
@@ -562,7 +583,7 @@ fn a_read_by_the_recorded_public_id_answers_what_a_read_by_the_run_id_does() {
         argv.extend_from_slice(&args[1..]);
         let ran = world.run(&argv);
         ran.exited(0);
-        ran.stdout
+        of_the_run(&ran.stdout)
     };
     for args in [
         &["status", "--json"][..],
