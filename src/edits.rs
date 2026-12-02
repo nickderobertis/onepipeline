@@ -3258,9 +3258,11 @@ fn busy_around(graph: &Graph, frontier: &Frontier, id: &str) -> Option<String> {
         })
 }
 
-/// Validate one `retitle`: a lifecycle node whose change request is open, a title
-/// `onevcs` would publish, and a reason. The write itself is the delivery's,
-/// which fills in the title it replaced.
+/// Validate one `retitle`: a lifecycle node whose work has not landed — whose change
+/// request is open on the run's record, or whose publication is still ahead of it — a
+/// title `onevcs` would publish, and a reason. The write itself is the delivery's,
+/// which fills in the title it replaced and refuses a publication that has already
+/// fixed its subject.
 fn compile_retitle(
     graph: &mut Graph,
     frontier: &Frontier,
@@ -3277,8 +3279,13 @@ fn compile_retitle(
              change request to retitle"
         )));
     }
-    if !frontier.change_urls.contains_key(id)
-        || frontier.landings.get(id) == Some(&crate::graph::Landing::Landed)
+    // With no change request on the record, only a node whose publication is still
+    // ahead has a subject a new title can reach: one settled `done` published all it
+    // ever will, and one superseded publishes nothing more under its own id.
+    let publication_ahead = frontier.recorded.get(id) != Some(&NodeStatus::Done)
+        && !frontier.superseded.contains_key(id);
+    if frontier.landings.get(id) == Some(&crate::graph::Landing::Landed)
+        || !(frontier.change_urls.contains_key(id) || publication_ahead)
     {
         return Err(refuse(format!(
             "retitle: node '{id}' has no open change request on the run's record to retitle"
@@ -7024,6 +7031,55 @@ mod tests {
         assert!(why.contains("Conventional Commit"), "{why}");
         let why = refused_over(&graph, &frontier, &retitle_of("a", "fix: x", " "));
         assert!(why.contains("the reason cannot be blank"), "{why}");
+    }
+
+    /// With no change request on the run's record, a node whose publication is still
+    /// ahead — not started, running, failed or cancelled — is retitled on the graph, and
+    /// one settled `done`, superseded, or landed is refused as one with nothing open.
+    #[test]
+    fn a_retitle_with_no_change_request_on_record_is_judged_by_the_publication_ahead() {
+        let (graph, mut frontier) = reworkable();
+        frontier.change_urls.clear();
+        frontier.landings.clear();
+        for status in [
+            None,
+            Some(NodeStatus::Running),
+            Some(NodeStatus::Failed),
+            Some(NodeStatus::Cancelled),
+        ] {
+            let mut ahead = frontier.clone();
+            match status {
+                Some(status) => ahead.recorded.insert("a".into(), status),
+                None => ahead.recorded.remove("a"),
+            };
+            let mut retitled = graph.clone();
+            compile(
+                &mut retitled,
+                &ahead,
+                &retitle_of("a", "fix(a): say what a does", "its scope narrowed"),
+            )
+            .unwrap_or_else(|why| panic!("{status:?}: {why:?}"));
+            assert_eq!(
+                retitled.get("a").and_then(|a| a.title.as_deref()),
+                Some("fix(a): say what a does"),
+                "{status:?}"
+            );
+        }
+
+        let why = refused_over(&graph, &frontier, &retitle_of("a", "fix: x", "why"));
+        assert!(why.contains("has no open change request"), "{why}");
+        let mut superseded = frontier.clone();
+        superseded.recorded.insert("a".into(), NodeStatus::Failed);
+        superseded.superseded.insert("a".into(), "a-retry-1".into());
+        let why = refused_over(&graph, &superseded, &retitle_of("a", "fix: x", "why"));
+        assert!(why.contains("has no open change request"), "{why}");
+        let mut landed = frontier.clone();
+        landed.recorded.insert("a".into(), NodeStatus::Running);
+        landed
+            .landings
+            .insert("a".into(), crate::graph::Landing::Landed);
+        let why = refused_over(&graph, &landed, &retitle_of("a", "fix: x", "why"));
+        assert!(why.contains("has no open change request"), "{why}");
     }
 
     /// Entry 121's block, read out of the divergence record.

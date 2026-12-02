@@ -1028,6 +1028,143 @@ fn a_retitle_reaching_a_driven_run_is_applied_by_its_driver() {
     assert_eq!(change_from(&world, &a_branch)["title"], "feat: ship a");
 }
 
+/// Start `run` of `nodes` attached in the background, as the driver the journey
+/// replies to while it is live.
+fn driving(
+    world: &World,
+    run: &str,
+    nodes: Vec<Value>,
+) -> onepipeline_testfakes::profile::process::Child {
+    let plan = world.plan(run, &plan_of(run, nodes));
+    world
+        .cmd(&["start", &plan, "--attach"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the attached launch starts")
+}
+
+/// Wait for `driver` to end, and that it ended well.
+fn ended_well(driver: onepipeline_testfakes::profile::process::Child) {
+    let ended = driver.wait_with_output().expect("the driver ends");
+    assert!(ended.status.success(), "{ended:?}");
+}
+
+/// A running `local-direct` node, which no change request is ever opened for, takes
+/// a `retitle` while its worker works and lands its squash commit under that title.
+/// A `retitle` arriving once its publication has made that commit — its push held at
+/// the merge path — is refused naming the fixed subject, with nothing appended, and
+/// the subject that lands is still the earlier retitle's.
+#[test]
+fn a_running_local_direct_node_lands_under_the_title_a_retitle_gave_it() {
+    let world = World::new("retitle-local-direct");
+    let push = crate::harness::held_publication(&world, &world.fakes.join("push.go"));
+    let repository = world.repository("local-direct", &push.argv());
+    world.script("a.work", "a's change\n");
+    world.script("a.wait", "hold");
+    let run = "retitle-local";
+    let driver = driving(&world, run, vec![lifecycle("a", &[])]);
+    world.until("a's worker to start", |world| {
+        world
+            .events_of(run, "node-dispatched")
+            .iter()
+            .any(|event| event["labels"]["node"] == "a")
+    });
+
+    reply(
+        &world,
+        run,
+        json!([{"op": "retitle", "id": "a", "title": "fix(a): say what a does now",
+                "reason": "a's scope narrowed while it ran"}]),
+    )
+    .exited(0);
+    world.until("the driver to retitle a", |world| {
+        !retitled(world, run, "a").is_empty()
+    });
+    assert_eq!(
+        retitled(&world, run, "a"),
+        [
+            json!({"node": "a", "from": "feat: ship a", "to": "fix(a): say what a does now", "by": "retitle"})
+        ]
+    );
+    assert!(world.changes_opened().is_empty());
+
+    world.release("a.go");
+    world.until("a's publication to push", |_| push.holding());
+    let committed = world.events_of(run, "edit-committed").len();
+    reply(
+        &world,
+        run,
+        json!([{"op": "retitle", "id": "a", "title": "fix(a): too late to land",
+                "reason": "a second thought"}]),
+    )
+    .exited(crate::harness::REFUSED)
+    .err_has("its publication has already fixed its subject");
+    assert_eq!(world.events_of(run, "edit-committed").len(), committed);
+
+    push.release();
+    ended_well(driver);
+    assert_eq!(settled(&world, run, "a")["status"], "done");
+    assert_eq!(
+        git(
+            &world,
+            &repository.origin,
+            &["log", "-1", "--format=%s", "main"]
+        )
+        .trim(),
+        "fix(a): say what a does now"
+    );
+    assert_eq!(retitled(&world, run, "a").len(), 1);
+}
+
+/// A hosted node whose publication has opened its change request and is waiting on
+/// its checks — open on the host, not yet on the run's record — is retitled on the
+/// host, and lands under the new title.
+#[test]
+fn a_change_request_open_on_the_host_but_not_on_the_record_is_retitled_there() {
+    let world = World::new("retitle-in-flight").with_env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "120");
+    world.repository("change-auto", &[]);
+    world.script("a.work", "a's change\n");
+    world.script("gh.checks", "lint in_progress - required");
+    let run = "retitle-in-flight";
+    let driver = driving(&world, run, vec![lifecycle("a", &[])]);
+    world.until("a's change request to open", |world| {
+        !world.changes_opened().is_empty()
+    });
+    assert!(world.events_of(run, "node-settled").is_empty());
+
+    reply(
+        &world,
+        run,
+        json!([{"op": "retitle", "id": "a", "title": "fix(a): say what a does now",
+                "reason": "a's scope narrowed while it ran"}]),
+    )
+    .exited(0);
+    world.until("the driver to retitle a", |world| {
+        !retitled(world, run, "a").is_empty()
+    });
+    assert_eq!(
+        retitled(&world, run, "a"),
+        [
+            json!({"node": "a", "from": "feat: ship a", "to": "fix(a): say what a does now", "by": "retitle"})
+        ]
+    );
+    assert_eq!(
+        world.changes_opened()[0]["title"],
+        "fix(a): say what a does now"
+    );
+
+    world.script("gh.merged", "");
+    world.script("gh.checks", crate::draft_lifecycle::GREEN);
+    ended_well(driver);
+    assert_eq!(settled(&world, run, "a")["status"], "done");
+    assert_eq!(
+        world.changes_opened()[0]["title"],
+        "fix(a): say what a does now"
+    );
+}
+
 /// The title a node of the cache journey opened under.
 const CACHE_TITLE: &str = "feat(cache): add a read-through cache to the plan reader";
 

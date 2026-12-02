@@ -5691,13 +5691,9 @@ fn validate_here(
     command: &Command,
 ) -> Result<engine::Staged> {
     let operations = edits::compile(graph, frontier, author, command)?;
+    // Nothing is driving the run, so no dispatch is running the node.
     if let Command::Retitle { id, .. } = command {
-        let scope = crate::boundary::of_run(&crate::boundary::plan_now(state)).term_scope();
-        return Ok(engine::staged_retitle(
-            operations,
-            state.sessions.get(id),
-            scope,
-        ));
+        return Ok(engine::staged_retitle(operations, state, id, None));
     }
     if let Command::Decline { .. } = command {
         let launch: crate::ledger::LaunchRecord = crate::ledger::read_json(&paths.launch())?;

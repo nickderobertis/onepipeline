@@ -1064,6 +1064,9 @@ struct Dispatch {
     /// Dropped with the dispatch, so a conversation that ends first leaves the
     /// presentations it never made unrecorded rather than assumed.
     presentations: crate::note::Presentations,
+    /// The subject a lifecycle node's publication lands under, which a `retitle`
+    /// of the node moves while the dispatch runs. Unused by every other dispatch.
+    subject: crate::lifecycle::Subject,
 }
 
 impl Dispatch {
@@ -6540,7 +6543,7 @@ fn reached_of(operations: &[edits::Operation]) -> Option<crate::note::Reached> {
 }
 
 /// A `retitle`, judged and not yet written: the one operation it compiled to, and
-/// the session the node's change request is addressed through.
+/// where the title it sets is written.
 ///
 /// Built only by [`staged_retitle`], from a compile that produced exactly one
 /// `retitled`, so the operation a delivery reads is always that one.
@@ -6552,22 +6555,42 @@ pub(crate) struct ValidatedRetitle {
     session: Option<onevcs::SessionToken>,
     /// The run's term scope, which the description the host takes is checked under.
     term_scope: onevcs::TermScope,
+    /// Whether the run's record holds a change request for the node, which is then
+    /// the only place the title is written.
+    on_record: bool,
+    /// The title the node carried before, which a title written nowhere but the
+    /// graph and the publication ahead of it replaced.
+    previous: String,
+    /// The subject of the node's running dispatch, where one is running.
+    subject: Option<crate::lifecycle::Subject>,
 }
 
-/// Stage a compiled `retitle` for the delivery phase, addressed through the
-/// session the node's last dispatch opened. A compile that produced anything but
-/// one `retitled` — none of this build's — is staged as compiled, writing nothing.
+/// Stage a compiled `retitle` of `id` for the delivery phase, addressed through the
+/// session the node's last dispatch opened and the subject of the dispatch running it,
+/// if one is. A compile that produced anything but one `retitled` — none of this
+/// build's — is staged as compiled, writing nothing.
 pub(crate) fn staged_retitle(
     compiled: Vec<edits::Operation>,
-    session: Option<&crate::vcs::DispatchSession>,
-    term_scope: onevcs::TermScope,
+    state: &RunState,
+    id: &str,
+    subject: Option<crate::lifecycle::Subject>,
 ) -> Staged {
     match <[edits::Operation; 1]>::try_from(compiled) {
         Ok(one @ [edits::Operation::Retitled { .. }]) => {
             Staged::Retitle(Box::new(ValidatedRetitle {
                 compiled: one,
-                session: session.map(|session| session.token().clone()),
-                term_scope,
+                session: state
+                    .sessions
+                    .get(id)
+                    .map(|session| session.token().clone()),
+                term_scope: crate::boundary::of_run(&crate::boundary::plan_now(state)).term_scope(),
+                on_record: state.change_urls.contains_key(id),
+                previous: state
+                    .graph
+                    .get(id)
+                    .and_then(|node| node.title.clone())
+                    .unwrap_or_default(),
+                subject,
             }))
         }
         // llmlint: ignore[changed_behavior_has_e2e] `compile_retitle` returns exactly one
@@ -6578,15 +6601,18 @@ pub(crate) fn staged_retitle(
     }
 }
 
-/// Write a `retitle`'s title onto the node's change request, through
-/// `onevcs`'s `describe_change` with the body the host holds, and answer the
-/// operation naming the title it replaced.
+/// Write a `retitle`'s title where the node's subject is decided, and answer the
+/// operation naming the title it replaced: onto the change request the run's record
+/// holds, as it always was; otherwise onto the subject of the dispatch running the
+/// node and onto any change request the host already holds from its branch.
 ///
 /// # Errors
 ///
 /// The refusal naming why nothing was written: the run's record names no session
-/// for the node, the host holds no open change request from its branch, or the
-/// host would not take the title.
+/// for a node whose change request it holds, the host could not say which change
+/// request the branch holds, the host holds none for a change request on the record,
+/// the running publication has already fixed its subject with no change request open
+/// to carry a new one, or the host would not take the title.
 fn retitle_change(validated: &ValidatedRetitle) -> Result<Vec<edits::Operation>> {
     let [edits::Operation::Retitled {
         node, to, reason, ..
@@ -6594,6 +6620,9 @@ fn retitle_change(validated: &ValidatedRetitle) -> Result<Vec<edits::Operation>>
     else {
         return Ok(validated.compiled.to_vec());
     };
+    if !validated.on_record {
+        return retitle_ahead(validated, node, to, reason);
+    }
     // llmlint: ignore-block[changed_behavior_has_e2e] the three refusals before the write
     // need a node whose change request is open on the run's record and whose session is not
     // — a settlement this build never writes — or a host that drops the change request, or
@@ -6610,17 +6639,80 @@ fn retitle_change(validated: &ValidatedRetitle) -> Result<Vec<edits::Operation>>
              request through"
         )));
     };
-    let held = crate::vcs::session_change(token).map_err(|error| {
-        Error::Refused(format!(
-            "retitle: node '{node}': the host could not say which change request its branch \
-             holds: {error}"
-        ))
-    })?;
+    let held = held_change(token, node)?;
     let Some(change) = held else {
         return Err(Error::Refused(format!(
             "retitle: node '{node}' has no open change request on the host to retitle"
         )));
     }; // llmlint: ignore-end[changed_behavior_has_e2e]
+    let from = describe_title(validated, token, &change, node, to)?;
+    Ok(vec![retitled(node, from, to, reason)])
+}
+
+/// A `retitle` of a node with no change request on the run's record: its publication
+/// is still ahead, or under way with its change request not yet on the record.
+///
+/// The running dispatch's subject is held for the whole write, so its closeout fixes
+/// either the title before this or the one after it. A change request the host holds
+/// from the node's branch — a worker's draft, an earlier attempt's, or the one the
+/// running publication opened — is retitled too, since that title is what a hosted
+/// merge lands under. A subject already fixed with no such change request is one a
+/// new title can no longer reach: a `local-direct` squash commit already made, or a
+/// change request not yet opened under it, so the retitle is refused.
+fn retitle_ahead(
+    validated: &ValidatedRetitle,
+    node: &str,
+    to: &str,
+    reason: &str,
+) -> Result<Vec<edits::Operation>> {
+    let mut subject = validated
+        .subject
+        .as_ref()
+        .map(crate::lifecycle::Subject::hold);
+    let held = match &validated.session {
+        Some(token) => held_change(token, node)?.map(|change| (token, change)),
+        None => None,
+    };
+    let from = match held {
+        Some((token, change)) => describe_title(validated, token, &change, node, to)?,
+        None if subject.as_ref().is_some_and(|subject| subject.fixed()) => {
+            return Err(Error::Refused(format!(
+                "retitle: node '{node}': its publication has already fixed its subject and no \
+                 change request is open to carry a new one, so the title {to:?} could not reach \
+                 what lands"
+            )));
+        }
+        None => validated.previous.clone(),
+    };
+    if let Some(subject) = subject.as_mut() {
+        subject.retitle(to);
+    }
+    Ok(vec![retitled(node, from, to, reason)])
+}
+
+/// The change request the host holds from `token`'s branch, refusing a `retitle` of
+/// `node` where the host could not say.
+fn held_change(token: &onevcs::SessionToken, node: &str) -> Result<Option<onevcs::SessionChange>> {
+    // llmlint: ignore[changed_behavior_has_e2e] a host that stops answering at this one
+    // read, after the run recorded the session it is asked about: the fake host's outage
+    // counts calls from the run's start, so it cannot be timed to this read.
+    crate::vcs::session_change(token).map_err(|error| {
+        Error::Refused(format!(
+            "retitle: node '{node}': the host could not say which change request its branch \
+             holds: {error}"
+        ))
+    })
+}
+
+/// Write `to` onto `change` with the body the host holds, answering the title it
+/// replaced.
+fn describe_title(
+    validated: &ValidatedRetitle,
+    token: &onevcs::SessionToken,
+    change: &onevcs::SessionChange,
+    node: &str,
+    to: &str,
+) -> Result<String> {
     crate::vcs::describe_change(token, Some(to), &change.body, &validated.term_scope).map_err(
         |error| {
             Error::Refused(format!(
@@ -6629,12 +6721,17 @@ fn retitle_change(validated: &ValidatedRetitle) -> Result<Vec<edits::Operation>>
             ))
         },
     )?;
-    Ok(vec![edits::Operation::Retitled {
-        node: node.clone(),
-        from: Some(change.title),
-        to: to.clone(),
-        reason: reason.clone(),
-    }])
+    Ok(change.title.clone())
+}
+
+/// The `retitled` a delivered `retitle` commits.
+fn retitled(node: &str, from: String, to: &str, reason: &str) -> edits::Operation {
+    edits::Operation::Retitled {
+        node: node.to_owned(),
+        from: Some(from),
+        to: to.to_owned(),
+        reason: reason.to_owned(),
+    }
 }
 
 impl Staged {
@@ -7969,8 +8066,8 @@ fn validate_command(
     let mut candidate = state.graph.clone();
     let operations = edits::compile(&mut candidate, &frontier, author, command)?;
     if let Command::Retitle { id, .. } = command {
-        let scope = crate::boundary::of_run(&crate::boundary::plan_now(state)).term_scope();
-        return Ok(staged_retitle(operations, state.sessions.get(id), scope));
+        let subject = in_flight.get(id).map(|dispatch| dispatch.subject.clone());
+        return Ok(staged_retitle(operations, state, id, subject));
     }
     if let Command::Decline { .. } = command {
         return crate::reply::staged_decline(paths, state, launch.review_reply_graph(), operations);
@@ -9259,6 +9356,7 @@ fn start_ready(
                     reported_quiet: true,
                     control: None,
                     presentations: crate::note::Presentations::default(),
+                    subject: crate::lifecycle::Subject::default(),
                 },
             );
             settled_here = true;
@@ -9333,6 +9431,7 @@ fn start_ready(
                     reported_quiet: true,
                     control: None,
                     presentations: crate::note::Presentations::default(),
+                    subject: crate::lifecycle::Subject::default(),
                 },
             );
             settled_here = true;
@@ -9596,7 +9695,7 @@ fn start_ready(
             }
             None => Coursed::Work,
         };
-        spawn(
+        let subject = spawn(
             paths,
             rules,
             launch,
@@ -9627,6 +9726,7 @@ fn start_ready(
                 reported_quiet: false,
                 control: None,
                 presentations,
+                subject,
             },
         );
         settled_here = true;
@@ -9744,7 +9844,7 @@ fn start_restacks(
         )?;
         let cancel = CancellationToken::new();
         let references = releases.references(&node);
-        spawn(
+        let subject = spawn(
             paths,
             rules,
             launch,
@@ -9772,6 +9872,7 @@ fn start_restacks(
                 reported_quiet: false,
                 control: None,
                 presentations: crate::note::Presentations::default(),
+                subject,
             },
         );
         started = true;
@@ -10160,7 +10261,7 @@ fn repair_red_verdicts(
         let dispatched = continuation.node.clone();
         let cancel = CancellationToken::new();
         let references = releases.references(&dispatched);
-        spawn(
+        let subject = spawn(
             paths,
             rules,
             launch,
@@ -10188,6 +10289,7 @@ fn repair_red_verdicts(
                 reported_quiet: false,
                 control: None,
                 presentations: crate::note::Presentations::default(),
+                subject,
             },
         );
         moved = true;
@@ -10479,7 +10581,7 @@ fn start_readjustments(
         state.readjust.overridden.remove(&id);
         let cancel = CancellationToken::new();
         let references = releases.references(&node);
-        spawn(
+        let subject = spawn(
             paths,
             rules,
             launch,
@@ -10507,6 +10609,7 @@ fn start_readjustments(
                 reported_quiet: false,
                 control: None,
                 presentations: crate::note::Presentations::default(),
+                subject,
             },
         );
         moved = true;
@@ -10517,7 +10620,8 @@ fn start_readjustments(
     Ok(moved)
 }
 
-/// Run one node's dispatch on a thread, reporting back to the single writer.
+/// Run one node's dispatch on a thread, reporting back to the single writer, and
+/// answer the subject its publication lands under, which the loop's `retitle` moves.
 #[allow(
     clippy::too_many_arguments,
     reason = "one dispatch's whole context: the run, the rules, the launch, the node, \
@@ -10540,7 +10644,7 @@ fn spawn(
     review_change: Option<String>,
     readjusting: Option<Box<crate::readjust::Retarget>>,
     carried: Option<&crate::ledger::Carried>,
-) -> Result<()> {
+) -> Result<crate::lifecycle::Subject> {
     // The labels a `node_label` rule selects on. An executor is chosen once per
     // node, before its steps run, so a node's own labels are what exists here.
     let labels = dispatch_labels(&paths.run, &node.id, None, node.persona.as_deref());
@@ -10601,7 +10705,11 @@ fn spawn(
             _ => crate::lifecycle::Carrying::Nothing,
         },
         compact_above_tokens: launch.resume_compact_above_tokens,
+        // Started from the node as the graph holds it now, which a re-dispatch's
+        // continuation may carry an older copy of.
+        subject: crate::lifecycle::Subject::new(node.title.clone()),
     };
+    let subject = launched.subject.clone();
     std::thread::Builder::new()
         .name(format!("dispatch-{}", node.id))
         .spawn(move || {
@@ -10668,7 +10776,7 @@ fn spawn(
             drop(ended);
         })
         .map_err(|e| Error::Invalid(format!("cannot start a dispatch thread: {e}")))?;
-    Ok(())
+    Ok(subject)
 }
 
 /// Run one direct agent node: one dispatch in the selected project directory.
@@ -16615,6 +16723,7 @@ mod tests {
                 reported_quiet: false,
                 control: None,
                 presentations: crate::note::Presentations::default(),
+                subject: crate::lifecycle::Subject::default(),
             },
         )]
         .into();
@@ -16770,6 +16879,7 @@ mod tests {
                 reported_quiet: false,
                 control: None,
                 presentations: crate::note::Presentations::default(),
+                subject: crate::lifecycle::Subject::default(),
             },
         )]
         .into();
