@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.124.1](https://github.com/nickderobertis/onepipeline/compare/v0.124.0...v0.124.1) - 2026-12-02
+
+### Fixed
+
+- *(edits)* retitle a running node's change before it is recorded or lands ([#1932](https://github.com/nickderobertis/onepipeline/pull/1932))
+- *(verbs)* read a run by the public id its launch recorded ([#1931](https://github.com/nickderobertis/onepipeline/pull/1931))
+
 ## [0.124.0](https://github.com/nickderobertis/onepipeline/compare/v0.123.1...v0.124.0) - 2026-12-01
 
 ### Added
