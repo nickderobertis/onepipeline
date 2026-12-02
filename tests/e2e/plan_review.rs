@@ -63,8 +63,9 @@ fn titled(id: &str, deps: &[&str]) -> Value {
 
 /// The hook: it keeps each document under `review.<n>.json`, removes the file
 /// `review.remove-<node>` names where there is one, and exits with `review.exit-<node>`'s
-/// status — `project` for the project — or `0` where there is none, saying `summary for
-/// <node>` on stdout and `full reason for <node>` on stderr when it refuses.
+/// status — `project` for the project — or `0` where there is none. Refusing, it says `summary
+/// for <node>` on stdout and `full reason for <node>` on stderr, or only the second where
+/// `review.voice-<node>` says `stderr`, and nothing where it says `silent`.
 fn hook(world: &World) -> PathBuf {
     let base = shell_path(&world.root.join("review"));
     posix_script(
@@ -78,7 +79,9 @@ fn hook(world: &World) -> PathBuf {
              [ -n \"$node\" ] || node=project\n\
              if [ -f '{base}.remove-'$node ]; then rm -f \"$(cat '{base}.remove-'$node)\"; fi\n\
              code=$(cat '{base}.exit-'$node 2>/dev/null || echo 0)\n\
-             if [ \"$code\" = 1 ]; then echo; echo \"summary for $node\"; echo \"full reason for $node\" >&2; fi\n\
+             voice=$(cat '{base}.voice-'$node 2>/dev/null || echo both)\n\
+             if [ \"$code\" = 1 ] && [ \"$voice\" = both ]; then echo; echo \"summary for $node\"; fi\n\
+             if [ \"$code\" = 1 ] && [ \"$voice\" != silent ]; then echo \"full reason for $node\" >&2; fi\n\
              exit $code"
         ),
     )
@@ -641,6 +644,63 @@ fn a_pass_whose_attestation_cannot_be_recorded_stops_the_review() {
         "absent"
     );
 
+    // A task the store cannot answer about by the time its record is checked: the outcomes
+    // before it are still the report, and nothing after it is offered.
+    let third = world.plan(
+        "reviewvanish",
+        &plan_of(
+            "reviewvanish",
+            vec![
+                titled("first", &[]),
+                titled("second", &[]),
+                titled("third", &[]),
+            ],
+        ),
+    );
+    let first = task_id(&world, &third, "first");
+    let vanishing = world
+        .store()
+        .join("tasks")
+        .join(crate::harness::project_id("reviewvanish"))
+        .join("001-second.md");
+    assert!(
+        vanishing.is_file(),
+        "{} is not second's task",
+        vanishing.display()
+    );
+    std::fs::write(
+        world.root.join("review.remove-first"),
+        shell_path(&vanishing),
+    )
+    .expect("the removal is armed");
+    let before = offered(&world).len();
+    let vanished = review(&world, &third, &["--plan-edit-hook", &path]);
+    vanished.exited(exit("not_answered"));
+    assert_eq!(&offered(&world)[before..], std::slice::from_ref(&first));
+    assert_eq!(
+        vanished.stdout.lines().collect::<Vec<_>>(),
+        [
+            format!("attested {first}"),
+            format!(
+                "reviewed 1 record of {third}; 0 already held a valid {KIND} attestation \
+                 under the bar"
+            ),
+        ]
+    );
+    assert!(
+        vanished.stderr.contains("001-second"),
+        "{}",
+        vanished.stderr
+    );
+    assert_eq!(
+        checked(
+            &world,
+            MetadataRecord::Task,
+            &task_id(&world, &third, "third")
+        ),
+        "absent"
+    );
+
     // A project the store cannot answer about once its tasks are reviewed: the tasks'
     // outcomes are still the report, and the verb exits as not answered.
     let second = world.plan(
@@ -719,4 +779,38 @@ fn the_project_refused_or_unjudged_records_nothing_and_says_so() {
                 "full_reason": format!("it exited {REFUSED}")}])
     );
     assert_eq!(checked(&world, MetadataRecord::Project, &project), "absent");
+}
+
+/// A refusal is shown by the first non-empty line of the hook's stdout, else of its stderr,
+/// else by the words a refusal that said nothing is shown by.
+#[test]
+fn a_refusal_saying_nothing_on_stdout_is_shown_by_its_stderr_or_by_its_silence() {
+    let world = World::new("plan-review-voices");
+    let project = world.plan(
+        "reviewvoices",
+        &plan_of(
+            "reviewvoices",
+            vec![titled("loud", &[]), titled("quiet", &[])],
+        ),
+    );
+    let id = |node: &str| task_id(&world, &project, node);
+    for (node, voice) in [("loud", "stderr"), ("quiet", "silent")] {
+        arm(&world, node, 1);
+        std::fs::write(world.root.join(format!("review.voice-{node}")), voice)
+            .expect("the voice is armed");
+    }
+    let path = hook(&world).display().to_string();
+    let refused = review(&world, &project, &["--plan-edit-hook", &path, "--json"]);
+    refused.exited(exit("record_refused"));
+    let records = refused.json()["records"].clone();
+    assert_eq!(records[0]["id"], id("loud"));
+    assert_eq!(records[0]["summary"], "full reason for loud");
+    assert_eq!(records[0]["full_reason"], "full reason for loud\n");
+    assert_eq!(records[1]["id"], id("quiet"));
+    assert_eq!(
+        records[1]["summary"],
+        "it refused and said nothing on stderr"
+    );
+    assert_eq!(records[1]["full_reason"], "");
+    assert_eq!(checked(&world, MetadataRecord::Task, &id("loud")), "absent");
 }
