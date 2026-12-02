@@ -23,7 +23,12 @@ use std::path::Path;
 use std::process::{Command as Process, Stdio};
 use std::time::{Duration, Instant};
 
+use std::collections::BTreeMap;
+
+use onetaskgraph_core::Qualified;
+use onetaskgraph_plugin_api::{MetadataKey, StatusCategory};
 use serde::Serialize;
+use serde_json::{Map, Value};
 
 use crate::channel::Command;
 use crate::engine::RefusalAccount;
@@ -32,6 +37,10 @@ use crate::filter::PlanEditHook;
 use crate::graph::Graph;
 use crate::ledger::{LaunchRecord, RunPaths};
 use crate::plan::{Node, NodeKind};
+use crate::taskgraph::{QualifiedId, Store};
+
+/// A task as the store answered it.
+type StoredTask = onetaskgraph_plugin_api::Task;
 
 /// The schema of the document a plan-edit hook reads on its stdin.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -86,6 +95,19 @@ struct Offered<'a> {
     deps: &'a [String],
 }
 
+impl<'a> Offered<'a> {
+    fn of(node: &'a Node) -> Self {
+        Self {
+            id: &node.id,
+            kind: node.kind,
+            persona: node.persona.as_deref(),
+            agent_graph: node.agent_graph.as_ref().map(|graph| graph.0.as_str()),
+            repo: node.repo.as_deref(),
+            deps: &node.deps,
+        }
+    }
+}
+
 /// The task a node will be given, as the hook reads it.
 #[derive(Debug, Serialize)]
 struct Task {
@@ -93,36 +115,186 @@ struct Task {
     body: String,
 }
 
-/// The one document a hook reads on its stdin for one node.
+/// Which kind of stored record is under judgment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RecordKind {
+    /// A task of the plan.
+    Task,
+    /// The plan's project.
+    Project,
+}
+
+/// The stored record under judgment, by its qualified id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Record {
+    pub(crate) kind: RecordKind,
+    pub(crate) id: QualifiedId,
+}
+
+/// Where a task of the plan stands, by its status category: a cancelled one is withdrawn and is
+/// no task of the context at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Standing {
+    /// Any category but done and cancelled.
+    Open,
+    /// The done category.
+    Done,
+}
+
+/// The plan's project, as the hook reads it beside the record under judgment.
+#[derive(Debug, Clone, Serialize)]
+struct ContextProject {
+    id: QualifiedId,
+    title: String,
+    body: String,
+    metadata: Map<String, Value>,
+}
+
+/// One task of the plan, as the hook reads it beside the record under judgment.
+#[derive(Debug, Clone, Serialize)]
+struct ContextTask {
+    id: QualifiedId,
+    node: String,
+    title: String,
+    body: String,
+    status: Standing,
+    depends_on: Vec<QualifiedId>,
+    metadata: Map<String, Value>,
+    amendment: Option<String>,
+}
+
+/// One dependency edge between two tasks of the context, from the dependency to its dependent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Edge {
+    from: QualifiedId,
+    to: QualifiedId,
+}
+
+/// The plan as loaded, which every document carries so a hook needs no store read of its own:
+/// the project, every task the load keeps that is not withdrawn, and the dependency edges
+/// between them — each record's metadata the authored part of it, less every key the
+/// write-back owns and the store's attestations.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Context {
+    project: ContextProject,
+    tasks: Vec<ContextTask>,
+    edges: Vec<Edge>,
+}
+
+impl Context {
+    /// The context of `read`, the plan `project` loaded as.
+    pub(crate) fn of(read: &crate::taskgraph::Read, project: &QualifiedId) -> Self {
+        let owned = crate::writeback::writeback_keys();
+        let authored = |metadata: &mut dyn Iterator<Item = (&String, &Value)>| {
+            metadata
+                .filter(|(key, _)| {
+                    !owned.task.contains(key.as_str())
+                        && !owned.project.contains(key.as_str())
+                        && key.as_str() != MetadataKey::ATTESTATIONS_KEY
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Map<String, Value>>()
+        };
+        // Withdrawn by its category: a cancelled task — one a person withdrew, which the load
+        // leaves out, or one the engine closed itself — is no work of the plan a reviewer reads.
+        let kept: BTreeMap<&str, (&Node, &Qualified<StoredTask>)> = read
+            .plan
+            .tasks
+            .iter()
+            .filter_map(|node| {
+                let task = read.tasks.get(&node.id)?;
+                (task.item.status.category != StatusCategory::Cancelled)
+                    .then_some((node.id.as_str(), (node, task)))
+            })
+            .collect();
+        let mut tasks = Vec::with_capacity(kept.len());
+        let mut edges = Vec::new();
+        for node in &read.plan.tasks {
+            let Some((node, task)) = kept.get(node.id.as_str()) else {
+                continue;
+            };
+            let id = QualifiedId::from(&task.id);
+            let depends_on: Vec<QualifiedId> = node
+                .deps
+                .iter()
+                .filter_map(|dep| kept.get(dep.as_str()))
+                .map(|(_, far)| QualifiedId::from(&far.id))
+                .collect();
+            edges.extend(depends_on.iter().map(|from| Edge {
+                from: from.clone(),
+                to: id.clone(),
+            }));
+            tasks.push(ContextTask {
+                node: node.id.clone(),
+                title: task.item.title.clone(),
+                body: task.item.content.clone().unwrap_or_default(),
+                status: if task.item.status.category == StatusCategory::Done {
+                    Standing::Done
+                } else {
+                    Standing::Open
+                },
+                depends_on,
+                metadata: authored(&mut task.item.metadata.iter()),
+                amendment: task
+                    .item
+                    .metadata
+                    .get(&crate::writeback::node_field_key("amendment"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                id,
+            });
+        }
+        Self {
+            project: ContextProject {
+                id: project.clone(),
+                title: read.project_title.clone(),
+                body: read.project_content.clone(),
+                metadata: authored(&mut read.project_metadata.iter()),
+            },
+            tasks,
+            edges,
+        }
+    }
+}
+
+/// The one document a hook reads on its stdin for one record.
 // llmlint: ignore-block[invalid_states_unrepresentable] `op` is `channel::op_of`'s own word
-// for the command, produced rather than accepted, exactly as the envelope reviewer's
-// `ChangedNode::op` is; an enum here would be a second vocabulary for the same four words.
+// for the command — or `REVIEW` — produced rather than accepted, exactly as the envelope
+// reviewer's `ChangedNode::op` is; an enum here would be a second vocabulary for the same
+// words. `run`, `node` and `record` are optional because the contract's one document writes
+// every key, `null` where a review has no run, a project no node, or an `add` no stored task:
+// an enum per op would serialise another shape than the one hooks read.
 #[derive(Debug, Serialize)]
 struct Document<'a> {
     schema_version: u32,
-    run: &'a str,
+    run: Option<&'a str>,
     plan: &'a str,
     op: &'static str,
-    node: Offered<'a>,
+    node: Option<Offered<'a>>,
     task: Task,
+    record: Option<Record>,
+    context: &'a Context,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
 impl<'a> Document<'a> {
-    fn of(run: &'a str, plan: &'a str, op: &'static str, node: &'a Node, body: String) -> Self {
+    fn of(
+        run: &'a str,
+        plan: &'a str,
+        op: &'static str,
+        node: &'a Node,
+        body: String,
+        record: Option<Record>,
+        context: &'a Context,
+    ) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
-            run,
+            run: Some(run),
             plan,
             op,
-            node: Offered {
-                id: &node.id,
-                kind: node.kind,
-                persona: node.persona.as_deref(),
-                agent_graph: node.agent_graph.as_ref().map(|graph| graph.0.as_str()),
-                repo: node.repo.as_deref(),
-                deps: &node.deps,
-            },
+            node: Some(Offered::of(node)),
             task: Task {
                 title: node
                     .title
@@ -131,8 +303,42 @@ impl<'a> Document<'a> {
                     .unwrap_or_default(),
                 body,
             },
+            record,
+            context,
         }
     }
+}
+
+/// The plan a live edit is judged beside, read from the store as it holds it at the moment of
+/// the edit, and the stored task each node of it is carried by.
+struct AtTheEdit {
+    context: Context,
+    records: BTreeMap<String, QualifiedId>,
+}
+
+/// Read the plan `launch` names from the store its launch directory configures, or why it could
+/// not be read — which leaves the edit unjudged.
+fn at_the_edit(launch: &LaunchRecord) -> std::result::Result<AtTheEdit, String> {
+    let store = if launch.dir.as_os_str().is_empty() {
+        Store::discovered().map_err(|error| error.to_string())?
+    } else {
+        Store::at(&launch.dir)
+    };
+    let project: QualifiedId = launch
+        .project
+        .parse()
+        .map_err(|error: Error| error.to_string())?;
+    let read = store
+        .read_plan(&project)
+        .map_err(|load| Error::from(load).to_string())?;
+    Ok(AtTheEdit {
+        context: Context::of(&read, &project),
+        records: read
+            .stored
+            .iter()
+            .map(|(node, stored)| (node.clone(), stored.qualified.clone()))
+            .collect(),
+    })
 }
 
 /// What a hook said about one node.
@@ -191,6 +397,8 @@ pub(crate) fn judge(
         return Ok(());
     };
     let mut seen = std::collections::BTreeSet::new();
+    // Read once, at the first node offered: one edit is judged beside one plan.
+    let mut plan: Option<std::result::Result<AtTheEdit, String>> = None;
     for (index, command) in commands.iter().enumerate() {
         let Some(node) = offered(command, edited) else {
             continue;
@@ -200,17 +408,36 @@ pub(crate) fn judge(
         }
         let op = crate::channel::op_of(command);
         let body = compose(node).map_err(|error| decided(index, error))?;
-        let document =
-            serde_json::to_vec(&Document::of(&paths.run, &launch.project, op, node, body))
+        let verdict = match plan.get_or_insert_with(|| at_the_edit(launch)) {
+            Err(why) => Verdict::Unjudged(format!(
+                "the plan it is judged beside could not be read from the store: {why}"
+            )),
+            Ok(plan) => {
+                let record = plan.records.get(&node.id).map(|id| Record {
+                    kind: RecordKind::Task,
+                    id: id.clone(),
+                });
+                let document = serde_json::to_vec(&Document::of(
+                    &paths.run,
+                    &launch.project,
+                    op,
+                    node,
+                    body,
+                    record,
+                    &plan.context,
+                ))
                 .map_err(|error| {
                     decided(
                         index,
                         Error::Invalid(format!("node '{}' does not serialize: {error}", node.id)),
                     )
                 })?;
+                run(hook, &launch.dir, &document)
+            }
+        };
         let named = hook.command().spelled();
         let of_node = format!("{op} of node '{}'", node.id);
-        let (error, account) = match run(hook, &launch.dir, &document) {
+        let (error, account) = match verdict {
             Verdict::Pass => continue,
             Verdict::Refuse(said) => {
                 let error = Error::Refused(format!(
@@ -247,6 +474,150 @@ pub(crate) fn judge(
         return Err((index, error, Box::new(account)));
     }
     Ok(())
+}
+
+/// The op a review of a stored record is offered under.
+pub(crate) const REVIEW: &str = crate::filter::PLAN_EDIT_HOOK_REVIEW_OPS[0];
+
+/// The stored record a review judges.
+pub(crate) enum Reviewed<'a> {
+    /// A task of the plan, and its node as the plan holds it at rest.
+    Task { id: QualifiedId, node: &'a Node },
+    /// The plan's project.
+    Project { id: QualifiedId },
+}
+
+impl Reviewed<'_> {
+    /// The record as a document names it.
+    pub(crate) fn record(&self) -> Record {
+        match self {
+            Self::Task { id, .. } => Record {
+                kind: RecordKind::Task,
+                id: id.clone(),
+            },
+            Self::Project { id } => Record {
+                kind: RecordKind::Project,
+                id: id.clone(),
+            },
+        }
+    }
+}
+
+/// One stored record offered for review: what `plan review` hands the hook beside the plan.
+pub(crate) struct Review<'a> {
+    /// The plan's project.
+    pub(crate) plan: &'a QualifiedId,
+    /// The record under judgment.
+    pub(crate) record: Reviewed<'a>,
+    /// Its stored title.
+    pub(crate) title: String,
+    /// Its stored content: what is attested, not a dispatch's composition.
+    pub(crate) body: String,
+}
+
+/// What a hook said of one record offered for review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Judged {
+    /// Exit 0.
+    Passed,
+    /// Exit 1: the summary a refusal is shown by — its stdout's first non-empty line, else its
+    /// stderr's — and the full reason, its stderr.
+    Refused { summary: String, full: String },
+    /// Anything else, and why.
+    Unjudged(String),
+}
+
+/// Offer one stored record to the hook for review, under the same timeout, streams and reading
+/// of its exit as a live edit, from `dir`.
+pub(crate) fn review(
+    hook: &PlanEditHook,
+    dir: &Path,
+    review: Review<'_>,
+    context: &Context,
+) -> Judged {
+    let node = match &review.record {
+        Reviewed::Task { node, .. } => Some(Offered::of(node)),
+        Reviewed::Project { .. } => None,
+    };
+    let document = Document {
+        schema_version: SCHEMA_VERSION,
+        run: None,
+        plan: review.plan.as_str(),
+        op: REVIEW,
+        node,
+        task: Task {
+            title: review.title,
+            body: review.body,
+        },
+        record: Some(review.record.record()),
+        context,
+    };
+    let document = match serde_json::to_vec(&document) {
+        Ok(document) => document,
+        Err(error) => return Judged::Unjudged(format!("its document does not serialize: {error}")),
+    };
+    match run(hook, dir, &document) {
+        Verdict::Pass => Judged::Passed,
+        Verdict::Refuse(said) => Judged::Refused {
+            summary: first_line(&said.stdout)
+                .or_else(|| first_line(&said.stderr))
+                .unwrap_or(SAID_NOTHING)
+                .to_owned(),
+            full: said.stderr,
+        },
+        Verdict::Unjudged(why) => Judged::Unjudged(why),
+    }
+}
+
+/// Every field a hook's document can carry, at every level, as one document: each optional
+/// member present and each list holding one entry. What `onepipeline::filter`'s
+/// [`plan_edit_hook_document_fields`](crate::filter::plan_edit_hook_document_fields) declares,
+/// serialized from the very types a hook is handed.
+pub(crate) fn every_field() -> Value {
+    let node = Node {
+        id: "node".into(),
+        persona: Some("engineer".into()),
+        repo: Some("repo".into()),
+        deps: vec!["dep".into()],
+        ..Node::default()
+    };
+    let qualified = |id: &str| -> QualifiedId { id.parse().expect("a qualified id") };
+    let task = ContextTask {
+        id: qualified("source:project/task"),
+        node: "node".into(),
+        title: "title".into(),
+        body: "body".into(),
+        status: Standing::Open,
+        depends_on: vec![qualified("source:project/dep")],
+        metadata: Map::new(),
+        amendment: Some("amendment".into()),
+    };
+    let context = Context {
+        project: ContextProject {
+            id: qualified("source:project"),
+            title: "title".into(),
+            body: "body".into(),
+            metadata: Map::new(),
+        },
+        tasks: vec![task],
+        edges: vec![Edge {
+            from: qualified("source:project/dep"),
+            to: qualified("source:project/task"),
+        }],
+    };
+    let document = Document::of(
+        "run",
+        "source:project",
+        "amend",
+        &node,
+        "body".into(),
+        Some(Record {
+            kind: RecordKind::Task,
+            id: qualified("source:project/task"),
+        }),
+        &context,
+    );
+    serde_json::to_value(&document).unwrap_or(Value::Null)
 }
 
 /// What a refusal says of a hook that refused on neither stream.

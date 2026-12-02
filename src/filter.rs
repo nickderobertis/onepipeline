@@ -495,6 +495,20 @@ const NAMES_NO_PROGRAM: &str = "names no program — each `checks` entry and `pl
                                 `command` is the program to run followed by its arguments; give \
                                 it one, or leave the key out to declare that this launch has none";
 
+/// The ops a live edit offers a node to the plan-edit hook under, as its document's `op`.
+pub const PLAN_EDIT_HOOK_OPS: [&str; 4] = ["add", "retry", "requeue", "amend"];
+
+/// The op `onepipeline plan review` offers a stored record to the plan-edit hook under.
+pub const PLAN_EDIT_HOOK_REVIEW_OPS: [&str; 1] = ["review"];
+
+/// Every field a plan-edit hook's document can carry, at every level, as one document whose
+/// optional members are all present and whose lists each hold one entry — serialized from the
+/// very types a hook is handed, so a reader can hold a statement of the document's shape to it.
+#[must_use]
+pub fn plan_edit_hook_document_fields() -> serde_json::Value {
+    crate::planedit::every_field()
+}
+
 /// The command a launch offers every node a live edit introduces or changes to,
 /// with the task that node's next dispatch would be given, before the edit is
 /// applied.

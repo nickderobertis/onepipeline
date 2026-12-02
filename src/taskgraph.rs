@@ -715,6 +715,123 @@ impl Store {
     }
 }
 
+/// One store's attestations of one kind under one bar, asked and recorded through the linked
+/// `onetaskgraph` engine's own attestation API — the check `onetaskgraph project attestation
+/// check` makes and the record `onetaskgraph task attest` writes — so a record this build
+/// attests is one that check answers `valid`, and one a host attested with the same exclusions
+/// is one this build reads as valid.
+pub(crate) struct Attesting {
+    runtime: tokio::runtime::Runtime,
+    engine: Engine,
+    kind: onetaskgraph_core::attestation::AttestationKind,
+    bar: onetaskgraph_core::attestation::AttestationLabel,
+}
+
+impl Attesting {
+    /// The attestations of `kind` under `bar` the store discovered from `store`'s directory holds.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a configuration that does not load or a store that cannot be
+    /// called.
+    pub(crate) fn of(
+        store: &Store,
+        kind: onetaskgraph_core::attestation::AttestationKind,
+        bar: onetaskgraph_core::attestation::AttestationLabel,
+    ) -> Result<Self> {
+        let built = store
+            .engine(&Layer::default())
+            .map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!(
+                    "the configuration discovered from {} cannot be read: {error}",
+                    store.dir.display()
+                ),
+            })?;
+        Ok(Self {
+            runtime: runtime().map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!("the store cannot be called: {error}"),
+            })?,
+            engine: built.engine,
+            kind,
+            bar,
+        })
+    }
+
+    /// Whether one task's record of the kind holds under the bar: the check `onetaskgraph
+    /// project attestation check --tasks` makes of each task it lists.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a store that cannot answer.
+    pub(crate) fn task_valid(&self, task: &QualifiedId) -> Result<bool> {
+        self.valid(onetaskgraph_plugin_api::MetadataRecord::Task, task)
+    }
+
+    /// Whether the project's own record of the kind holds under the bar.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a store that cannot answer.
+    pub(crate) fn project_valid(&self, project: &QualifiedId) -> Result<bool> {
+        self.valid(onetaskgraph_plugin_api::MetadataRecord::Project, project)
+    }
+
+    fn valid(
+        &self,
+        record: onetaskgraph_plugin_api::MetadataRecord,
+        id: &QualifiedId,
+    ) -> Result<bool> {
+        self.runtime
+            .block_on(self.engine.check_attestation(
+                record,
+                &id.global(),
+                &self.kind,
+                Some(&self.bar),
+            ))
+            .map(|checked| checked.is_valid())
+            .map_err(|error| failed("attestation check", id.as_str(), &error))
+    }
+
+    /// Record the kind on one task or the project, by `by` under the bar, leaving `excludes`
+    /// out of its digest.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a store that refused or could not take the write.
+    pub(crate) fn attest(
+        &self,
+        record: onetaskgraph_plugin_api::MetadataRecord,
+        id: &QualifiedId,
+        by: &onetaskgraph_core::attestation::AttestationLabel,
+        excludes: &[String],
+    ) -> Result<()> {
+        let request = onetaskgraph_core::AttestRequest {
+            id: id.global(),
+            kind: self.kind.clone(),
+            by: by.clone(),
+            bar: self.bar.clone(),
+            excludes: excludes
+                .iter()
+                .map(|key| {
+                    MetadataKey::new(key.as_str()).map_err(|why| {
+                        Error::Invalid(format!(
+                            "`{key}` is no metadata key an attestation can leave out: {why}"
+                        ))
+                    })
+                })
+                .collect::<Result<_>>()?,
+            note: None,
+            if_version: None,
+        };
+        self.runtime
+            .block_on(self.engine.attest(record, &request))
+            .map(|_| ())
+            .map_err(|error| failed("attest", id.as_str(), &error))
+    }
+}
+
 /// One engine, built from configuration for one logical command, and the page size that
 /// configuration reads its pages at.
 pub(crate) struct Built {
@@ -984,6 +1101,8 @@ impl Reader {
             .zip(tasks)
             .collect();
         let project_metadata = held.item.metadata.clone().into_iter().collect();
+        let project_title = held.item.title.clone();
+        let project_content = held.item.content.clone().unwrap_or_default();
         let mut withdrawn: Vec<WithdrawnTask> = withdrawn
             .into_values()
             .map(|withdrawn| withdrawn.task)
@@ -995,6 +1114,8 @@ impl Reader {
             stored,
             tasks,
             project_metadata,
+            project_title,
+            project_content,
             unanswered,
             withdrawn,
         })
@@ -1855,6 +1976,10 @@ pub(crate) struct Read {
     pub tasks: BTreeMap<String, Qualified<Task>>,
     /// The project's own metadata, verbatim.
     pub project_metadata: BTreeMap<String, Value>,
+    /// The project's own title, as the store answered it.
+    pub project_title: String,
+    /// The project's own content, as the store answered it; empty where it has none.
+    pub project_content: String,
     /// Each task's qualified id and its content exactly as stored, by node id: what a
     /// rendered-only check digests, before the mapping trims it into a node's `task`.
     pub stored: BTreeMap<String, StoredTask>,
@@ -2191,6 +2316,17 @@ impl std::str::FromStr for QualifiedId {
 
     fn from_str(id: &str) -> Result<Self> {
         Self::try_from(id.to_owned()).map_err(Error::Invalid)
+    }
+}
+
+/// Written as the one string it was parsed from, as every document this crate writes names a
+/// record.
+impl serde::Serialize for QualifiedId {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.whole)
     }
 }
 

@@ -232,6 +232,7 @@
         "tests/e2e/command_step.rs",
         "tests/e2e/guard.rs",
         "tests/e2e/plan_edit_hook.rs",
+        "tests/e2e/plan_review.rs",
         "tests/e2e/configured_host.rs",
         "tests/e2e/human_items_expiry.rs",
         "tests/e2e/user_words.rs",
@@ -275,6 +276,7 @@
         "command_step",
         "guard",
         "plan_edit_hook",
+        "plan_review",
         "configured_host"
       ]
     },

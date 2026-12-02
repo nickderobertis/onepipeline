@@ -13648,6 +13648,87 @@ fn the_generic_primitives_block_is_what_this_build_reads() {
     );
 }
 
+/// The plan-edit hook's documents and ops, and `plan review`'s flags, as the
+/// `generic_primitives` block states them, held to the engine's own declarations: each example
+/// document — a live `amend`'s and a `review`'s — carries exactly the fields
+/// `plan_edit_hook_document_fields()` serializes from the types a hook is handed, at every level
+/// (a `metadata` map is the record's own, so its keys are the example's), the two op lists are
+/// `PLAN_EDIT_HOOK_OPS` and `PLAN_EDIT_HOOK_REVIEW_OPS`, and every flag is `plan review`'s. What
+/// the engine hands a hook is held to the same block by `tests/e2e/plan_edit_hook.rs` and
+/// `tests/e2e/plan_review.rs`.
+#[test]
+fn the_plan_edit_hook_documents_and_ops_are_what_the_engine_declares() {
+    let block: Value = serde_json::from_str(&fenced_block_naming("json", "generic_primitives"))
+        .expect("the block is JSON");
+    let block = &block["generic_primitives"];
+    let declared = onepipeline::filter::plan_edit_hook_document_fields();
+    for key in ["plan_edit_hook_document", "plan_edit_hook_review_document"] {
+        same_fields(&block[key], &declared, key);
+    }
+    assert_eq!(
+        block["plan_edit_hook_ops"],
+        json!(onepipeline::filter::PLAN_EDIT_HOOK_OPS)
+    );
+    assert_eq!(
+        block["plan_edit_hook_review_ops"],
+        json!(onepipeline::filter::PLAN_EDIT_HOOK_REVIEW_OPS)
+    );
+    assert_eq!(block["plan_edit_hook_document"]["op"], json!("amend"));
+    assert_eq!(
+        block["plan_edit_hook_review_document"]["op"],
+        json!(onepipeline::filter::PLAN_EDIT_HOOK_REVIEW_OPS[0])
+    );
+    assert_eq!(block["plan_edit_hook_review_document"]["run"], Value::Null);
+
+    let cli = Cli::command();
+    let review = cli
+        .find_subcommand("plan")
+        .and_then(|plan| plan.find_subcommand("review"))
+        .expect("`plan review` is a verb");
+    for flag in block["plan_review_flags"].as_array().expect("the flags") {
+        assert!(
+            review.get_arguments().any(|argument| argument
+                .get_long()
+                .map(|long| format!("--{long}"))
+                .as_deref()
+                == flag.as_str()),
+            "`plan review` takes no {flag}"
+        );
+    }
+}
+
+/// Hold `stated` to `declared` field by field: the same keys in every object, each list's
+/// entries against the declared list's one entry, and a `metadata` map left to the example.
+fn same_fields(stated: &Value, declared: &Value, at: &str) {
+    match (stated, declared) {
+        (Value::Object(stated), Value::Object(declared)) => {
+            let names = |map: &serde_json::Map<String, Value>| {
+                map.keys().cloned().collect::<BTreeSet<String>>()
+            };
+            assert_eq!(
+                names(stated),
+                names(declared),
+                "{at}: the contract's fields are not the ones the engine declares"
+            );
+            for (key, value) in stated {
+                if key != "metadata" {
+                    same_fields(value, &declared[key], &format!("{at}.{key}"));
+                }
+            }
+        }
+        (Value::Array(stated), Value::Array(declared)) => {
+            let entry = declared.first().expect("a declared list holds one entry");
+            for (index, value) in stated.iter().enumerate() {
+                same_fields(value, entry, &format!("{at}[{index}]"));
+            }
+        }
+        (Value::Object(_) | Value::Array(_), _) => {
+            panic!("{at}: the contract states {stated} where the engine declares {declared}")
+        }
+        _ => {}
+    }
+}
+
 /// Whether bundle version `stated` is at or below `current`, both `major.minor.patch`.
 fn bundle_at_or_below(stated: &str, current: &str) -> bool {
     let parts = |version: &str| -> Vec<u64> {
