@@ -4778,9 +4778,6 @@ pub fn ordered_steps(node: &Node) -> std::result::Result<Vec<Step>, String> {
 mod tests {
     use super::*;
 
-    /// A draft reworked in place continues its earlier conversation only where its launch found
-    /// one and `onevcs` reused the directory it was filed under; otherwise it says why it does
-    /// not, quoting `onevcs`'s reason for a declined directory.
     /// A subject a publication fixed refuses nothing itself but says so, carries a
     /// retitle into the next fix, and is open again once a new attempt starts.
     #[test]
@@ -4811,6 +4808,9 @@ mod tests {
         );
     }
 
+    /// A draft reworked in place continues its earlier conversation only where its launch found
+    /// one and `onevcs` reused the directory it was filed under; otherwise it says why it does
+    /// not, quoting `onevcs`'s reason for a declined directory.
     #[test]
     fn a_reworked_draft_continues_only_a_conversation_whose_directory_was_reused() {
         let carried = |resumes: Option<&str>| crate::ledger::Carried {

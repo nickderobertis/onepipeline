@@ -6553,17 +6553,18 @@ pub(crate) struct ValidatedRetitle {
     compiled: [edits::Operation; 1],
     /// The run's term scope, which the description the host takes is checked under.
     term_scope: onevcs::TermScope,
-    /// Where the title is written.
+    /// Which change request, if any, the host is asked to carry the title on.
     destination: RetitleDestination,
     /// The subject of the dispatch running the node, where one is running, which the
     /// title is handed to so its publication lands under it.
     subject: Option<crate::lifecycle::Subject>,
 }
 
-/// Where a `retitle`'s title is written, decided by whether the run's record holds
-/// a change request for the node.
+/// Where on the host a `retitle`'s title is written, decided by whether the run's
+/// record holds a change request for the node. A running dispatch's subject takes it
+/// either way.
 enum RetitleDestination {
-    /// Onto that change request, and nowhere else.
+    /// Onto that change request, which must still be open.
     Recorded {
         /// The node's last session, which the change request is addressed through;
         /// a record naming none refuses the write.
