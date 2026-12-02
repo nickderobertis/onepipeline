@@ -1773,3 +1773,57 @@ fn a_hook_reads_the_record_and_the_plan_as_loaded_for_a_review_and_a_live_amend(
     }
     world.run(&["stop", name]);
 }
+
+/// A live edit whose plan the store will not load at the moment of the edit is not judged: the
+/// hook is never run, the reply is refused as one the hook could not judge, its `edit-rejected`
+/// says the plan could not be read, and no node changes — and once the store loads it again,
+/// the same edit is offered and applies.
+#[test]
+fn a_live_edit_whose_plan_the_store_cannot_load_is_not_judged() {
+    let world = World::new("plan-edit-hook-unloadable");
+    let launch = config(&world, 60);
+    let run = held(
+        &world,
+        "hookunloadable",
+        vec![noted("later", &["slow"])],
+        &["--launch-config", &launch],
+    );
+    // A task on the board carrying no node id: the loader refuses the whole plan.
+    let stray = format!(
+        "tasks/{}/099-stray.md",
+        crate::harness::project_id("hookunloadable")
+    );
+    world.write_store_item(
+        &stray,
+        "---\ntitle: a task nobody gave a node id\nproject: hookunloadable-board\n---\n\nStray.\n",
+    );
+    let amend = envelope(json!([{"op": "amend", "id": "later", "text": RULING}]));
+    world
+        .run_with_stdin(&["reply", &run], &amend)
+        .exited(REFUSED)
+        .err_has("could not judge node 'later'")
+        .err_has("could not be read from the store");
+    assert!(
+        offered(&world).is_empty(),
+        "the hook was run without its plan"
+    );
+    let records = rejected(&world, &run);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(
+        records[0]["payload"]["reason"]
+            .as_str()
+            .expect("a reason")
+            .contains("could not be read from the store"),
+        "{records:?}"
+    );
+    world.run(&["status", &run]).exited(0).out_lacks(RULING);
+    assert_eq!(committed(&world, &run), 0, "an edit was committed");
+
+    std::fs::remove_file(world.store().join(&stray)).expect("the stray task is removed");
+    world
+        .run_with_stdin(&["reply", &run], &amend)
+        .exited(0)
+        .out_has("\"applied\"");
+    assert_eq!(offered(&world), [("amend".to_owned(), "later".to_owned())]);
+    world.run(&["stop", &run]);
+}

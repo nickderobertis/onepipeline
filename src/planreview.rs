@@ -272,7 +272,6 @@ fn hook(args: &PlanReviewArgs, dir: &Path) -> Result<PlanEditHook> {
 
 /// Offer one record and, on a pass, attest it. `Err` is a pass whose attestation could not be
 /// recorded.
-#[allow(clippy::too_many_arguments)]
 fn offer(
     hook: &PlanEditHook,
     dir: &Path,

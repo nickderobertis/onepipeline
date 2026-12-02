@@ -261,8 +261,11 @@ impl Context {
 
 /// The one document a hook reads on its stdin for one record.
 // llmlint: ignore-block[invalid_states_unrepresentable] `op` is `channel::op_of`'s own word
-// for the command, produced rather than accepted, exactly as the envelope reviewer's
-// `ChangedNode::op` is; an enum here would be a second vocabulary for the same four words.
+// for the command — or `REVIEW` — produced rather than accepted, exactly as the envelope
+// reviewer's `ChangedNode::op` is; an enum here would be a second vocabulary for the same
+// words. `run`, `node` and `record` are optional because the contract's one document writes
+// every key, `null` where a review has no run, a project no node, or an `add` no stored task:
+// an enum per op would serialise another shape than the one hooks read.
 #[derive(Debug, Serialize)]
 struct Document<'a> {
     schema_version: u32,
@@ -277,7 +280,6 @@ struct Document<'a> {
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
 impl<'a> Document<'a> {
-    #[allow(clippy::too_many_arguments)]
     fn of(
         run: &'a str,
         plan: &'a str,

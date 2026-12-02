@@ -61,9 +61,10 @@ fn titled(id: &str, deps: &[&str]) -> Value {
     node
 }
 
-/// The hook: it keeps each document under `review.<n>.json` and exits with
-/// `review.exit-<node>`'s status — `project` for the project — or `0` where there is none,
-/// saying `summary for <node>` on stdout and `full reason for <node>` on stderr when it refuses.
+/// The hook: it keeps each document under `review.<n>.json`, removes the file
+/// `review.remove-<node>` names where there is one, and exits with `review.exit-<node>`'s
+/// status — `project` for the project — or `0` where there is none, saying `summary for
+/// <node>` on stdout and `full reason for <node>` on stderr when it refuses.
 fn hook(world: &World) -> PathBuf {
     let base = shell_path(&world.root.join("review"));
     posix_script(
@@ -75,6 +76,7 @@ fn hook(world: &World) -> PathBuf {
              cat > '{base}.'$n'.json'\n\
              node=$(sed -n 's/.*\"op\":\"review\",\"node\":{{\"id\":\"\\([^\"]*\\)\".*/\\1/p' '{base}.'$n'.json')\n\
              [ -n \"$node\" ] || node=project\n\
+             if [ -f '{base}.remove-'$node ]; then rm -f \"$(cat '{base}.remove-'$node)\"; fi\n\
              code=$(cat '{base}.exit-'$node 2>/dev/null || echo 0)\n\
              if [ \"$code\" = 1 ]; then echo; echo \"summary for $node\"; echo \"full reason for $node\" >&2; fi\n\
              exit $code"
@@ -434,8 +436,9 @@ fn a_refusal_records_nothing_and_holds_the_project_and_an_unjudged_record_stops_
     );
 }
 
-/// No hook declared — no flag, and a launch config naming none — and a project the store does
-/// not hold each exit 2 before anything is offered, naming why.
+/// No hook declared — no flag, and a launch config naming none — a kind no attestation can
+/// carry, and a project the store does not hold each exit as not answered before anything is
+/// offered, naming why.
 #[test]
 fn no_hook_or_no_plan_is_refused_before_anything_is_offered() {
     let world = World::new("plan-review-refused");
@@ -457,6 +460,22 @@ fn no_hook_or_no_plan_is_refused_before_anything_is_offered() {
         assert!(refused.stdout.is_empty(), "{}", refused.stdout);
     }
     let path = hook(&world).display().to_string();
+    // A kind the store's attestations cannot carry is refused by its flag.
+    let bad = world.run(&[
+        "plan",
+        "review",
+        &project,
+        "--kind",
+        "two words",
+        "--bar",
+        BAR,
+        "--by",
+        BY,
+        "--plan-edit-hook",
+        &path,
+    ]);
+    bad.exited(exit("not_answered"));
+    assert!(bad.stderr.contains("--kind"), "{}", bad.stderr);
     let missing = format!("{}-nowhere", project);
     review(&world, &missing, &["--plan-edit-hook", &path]).exited(exit("not_answered"));
     assert!(documents(&world).is_empty(), "a record was offered");
@@ -468,4 +487,38 @@ fn no_hook_or_no_plan_is_refused_before_anything_is_offered() {
         ),
         "absent"
     );
+}
+
+/// A pass whose attestation the store cannot record — the task gone from the board by the
+/// time the pass is recorded — stops the review: nothing after it is offered, and the verb
+/// exits as not answered, naming the record on stderr.
+#[test]
+fn a_pass_whose_attestation_cannot_be_recorded_stops_the_review() {
+    let world = World::new("plan-review-unrecorded");
+    let project = world.plan(
+        "reviewunrecorded",
+        &plan_of(
+            "reviewunrecorded",
+            vec![titled("route", &[]), titled("docs", &[])],
+        ),
+    );
+    let route = task_id(&world, &project, "route");
+    let file = world
+        .store()
+        .join("tasks")
+        .join(crate::harness::project_id("reviewunrecorded"))
+        .join("000-route.md");
+    assert!(file.is_file(), "{} is not route's task", file.display());
+    std::fs::write(world.root.join("review.remove-route"), shell_path(&file))
+        .expect("the removal is armed");
+    let path = hook(&world).display().to_string();
+    let stopped = review(&world, &project, &["--plan-edit-hook", &path]);
+    stopped.exited(exit("not_answered"));
+    assert_eq!(offered(&world), std::slice::from_ref(&route));
+    assert!(
+        stopped.stderr.contains(&route) && stopped.stderr.contains("could not be recorded"),
+        "{}",
+        stopped.stderr
+    );
+    assert!(!stopped.stdout.contains("attested"), "{}", stopped.stdout);
 }
