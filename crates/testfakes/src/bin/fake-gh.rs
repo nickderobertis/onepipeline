@@ -193,7 +193,10 @@ fn main() -> ExitCode {
         (Some("pr"), Some("checks")) => checks(&args, &dir),
         (Some("pr"), Some("merge")) => merge(&args, &dir),
         (Some("pr"), Some("ready")) => ready(&args, &dir),
-        (Some("pr"), Some("edit")) => holding_the_records(&dir, || edit(&args, &dir)),
+        (Some("pr"), Some("edit")) => {
+            held_once_before_editing(&dir);
+            holding_the_records(&dir, || edit(&args, &dir))
+        }
         (Some("repo"), Some("view")) if dir.join("gh.auto-merge").exists() => {
             auto_merge(&args, &dir)
         }
@@ -2468,6 +2471,21 @@ fn ready(args: &[String], dir: &Path) -> ExitCode {
         record(dir, &change_key(dir, &opened), Change::Open);
     }
     ExitCode::SUCCESS
+}
+
+/// `gh.edit.hold-once`: the next `pr edit` — and only that one — marks
+/// `gh.edit.holding` and waits for `gh.edit.go` before it writes, so a journey can
+/// place another writer's edit while that one is under way. Taken before the
+/// records lock, which the edits after it need.
+fn held_once_before_editing(dir: &Path) {
+    let once = dir.join("gh.edit.hold-once");
+    if std::fs::remove_file(&once).is_err() {
+        return;
+    }
+    if let Err(error) = std::fs::write(dir.join("gh.edit.holding"), "") {
+        fake::fail(&format!("cannot mark the held edit: {error}"));
+    }
+    fake::wait_for(&dir.join("gh.edit.go"));
 }
 
 /// `gh pr edit ID --repo R --body-file PATH [--title T]`
