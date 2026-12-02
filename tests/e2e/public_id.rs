@@ -542,3 +542,74 @@ fn a_claim_naming_the_public_id_is_read_back_taken_over_and_released() {
         "the stop left the claim standing"
     );
 }
+
+/// Every read command that takes a run reads it by the public id its launch recorded exactly as
+/// by its run id, an exact run directory still winning over another run's public id, and a
+/// path-like or unknown name still refused as it always was.
+#[test]
+fn a_read_by_the_recorded_public_id_answers_what_a_read_by_the_run_id_does() {
+    let world = World::new("public-id-reads");
+    world.repository("local-direct", &[]);
+    registered(&world);
+    let project = world.plan(A, &plan_of(A, vec![agent("work", &[])]));
+    world.run(&["start", &project, "--attach"]).settled();
+    let public = hashed(A);
+    assert_eq!(record(&world, A)["public_id"], json!(public));
+    // A's public id names no directory, so every read below finds A only through its record.
+    assert!(!world.runs.join(&public).exists());
+    let printed = |run: &str, args: &[&str]| {
+        let mut argv = vec![args[0], run];
+        argv.extend_from_slice(&args[1..]);
+        let ran = world.run(&argv);
+        ran.exited(0);
+        ran.stdout
+    };
+    for args in [
+        &["status", "--json"][..],
+        // `--json` is `--changes`'s document, so plain `telemetry` is the text view.
+        &["telemetry"],
+        &["telemetry", "--breakdown"],
+        &["telemetry", "--changes", "--json"],
+        &["status"],
+        &["results"],
+        &["agents"],
+        &["transcript"],
+        &["monitor"],
+    ] {
+        assert_eq!(
+            printed(&public, args),
+            printed(A, args),
+            "`{args:?}` by the public id answered other than by the run id"
+        );
+    }
+    // An exact run directory wins, even where its name is another run's public id: a run named
+    // `run-<12 hex>` of A is read as itself, never as A.
+    let squatter = world.plan(&public, &plan_of(&public, vec![agent("other", &[])]));
+    world.run(&["start", &squatter, "--attach"]).settled();
+    assert!(world.runs.join(&public).is_dir(), "{}", world.dump());
+    assert_eq!(reading(&world, &public)["run_id"], json!(public));
+    assert_eq!(reading(&world, A)["run_id"], A);
+    // A path-like name is refused as invalid, and a name that is neither a run nor a recorded
+    // public id as no such run, each as before.
+    let elsewhere = format!("../{public}");
+    let ghost = hashed("ghost");
+    for verb in [
+        &["status", "--json"][..],
+        &["telemetry", "--changes", "--json"],
+    ] {
+        let named = |run: &str| {
+            let mut argv = vec![verb[0], run];
+            argv.extend_from_slice(&verb[1..]);
+            world.run(&argv)
+        };
+        named(&elsewhere)
+            .exited(crate::harness::REFUSED)
+            .err_has(&format!(
+                "'{elsewhere}' is not a run id: a run id names one directory under the runs \
+                 root, so it may not be a path"
+            ));
+        named(&ghost)
+            .exited(crate::harness::REFUSED)
+            .err_has(&format!("no such run '{ghost}' under"));
+    }
+}

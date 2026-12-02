@@ -89,6 +89,11 @@ pub use crate::watch::{
 /// A run id that navigates is refused before it is joined onto anything: it is
 /// not a run this root holds, and reporting it as merely missing would leave a
 /// caller believing the path they typed was looked for where they meant.
+///
+/// A name that is no run directory is looked up as the public id a run's launch recorded,
+/// through [`crate::publicid::run_named`], so a run is read by the id the engine handed out
+/// as well as by its own. A directory of that exact name always wins, and the run found is
+/// the directory's own, so a read by public id answers exactly what a read by run id does.
 pub(crate) fn resolved(root: &Path, run: &str) -> Result<RunPaths> {
     let _span = crate::spans::span("configuration:run");
     if !ledger::is_valid_run_id(run) {
@@ -98,13 +103,15 @@ pub(crate) fn resolved(root: &Path, run: &str) -> Result<RunPaths> {
         )));
     }
     let paths = RunPaths::under(root, run);
-    if !paths.exists() {
-        return Err(Error::NoSuchRun {
+    if paths.exists() {
+        return Ok(paths);
+    }
+    crate::publicid::run_named(root, run)
+        .map(|dir| RunPaths::under(root, &dir))
+        .ok_or_else(|| Error::NoSuchRun {
             run: run.to_string(),
             root: root.to_path_buf(),
-        });
-    }
-    Ok(paths)
+        })
 }
 
 /// How a listing lays its runs out.
