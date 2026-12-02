@@ -940,7 +940,15 @@ rust-version = "1.97"
 [workspace.dependencies]
 # 0.14.0 carries `run::Request.continues` (`Continues { run, compact_above_tokens }`)
 # and the `conversation-continued` envelope a redone draft's worker resumes through.
-oneagentgraph = "0.14.0"
+#
+# **0.15.0 compacts a paused two-party member's conversation** (graph schema 12):
+# a scheduled two-party member's `idle_compact:` (onejudge's `IdleCompact`)
+# compacts either side of its conversation while it waits between turns, and
+# reports it as the `conversation-compacted` kind, which this engine relays into a
+# run's journal like every other graph kind. It requires `onejudge ^0.25.0`, which
+# `^0.24.1` admits no version of, so the two move as one; its `oneharness-core`
+# requirement is unchanged. `tests/e2e/observer_follow.rs` holds it.
+oneagentgraph = "0.15.0"
 # 0.60.0 carries full-file exports, accepted opaque content and Git LFS objects;
 # it also carries term replacements and screened sanitizer locators.
 # 0.62 records each `post-checkout` run as `worktree-provisioned` or
@@ -1206,7 +1214,15 @@ onemessagebus = "0.11.2"
 # **0.24.1 relinks onto `oneharness-core` 0.36.0** (see that pin), and is taken
 # with it and `oneagentgraph` 0.13.3, which requires it, so the lock resolves
 # the core once. Nothing here reads anything new from it.
-onejudge = "0.24.1"
+#
+# **0.25.0 carries per-side idle compaction**: a config's `idle_compact:
+# {agent_above_tokens, supervisor_above_tokens}` and `Plan::idle_compaction()`,
+# which compacts either side of an idle conversation through the seam, config
+# list and session that side's turns use. Taken with `oneagentgraph` 0.15.0,
+# which requires it. The engine sets no threshold of its own — a dispatched
+# worker's conversation is never paused — so every `Settings` it builds takes
+# the field's default.
+onejudge = "0.25.0"
 # **Test-support only**, and named for one reason: `crates/testfakes`'s
 # `oneharness` double writes the report onejudge reads back, and that report is
 # oneharness's own typed contract. Written by hand it would be fifty fields of
@@ -1344,7 +1360,8 @@ onejudge = "0.24.1"
 # `tests/e2e/user_words.rs` holds it. A **requirement**: `^0.34.0` admits no
 # 0.36.x pre-1.0. `oneagentgraph` 0.13.3, `onejudge` 0.24.1 and
 # `crates/testfakes`'s `oneharness` 0.33.0 each require `^0.36.0`, so they move
-# together and the core resolves once.
+# together and the core resolves once. `oneagentgraph` 0.15.0 and `onejudge`
+# 0.25.0, linked now, keep that requirement, so this pin does not move with them.
 oneharness-core = "0.36.0"
 # The sibling's own test-support crate, from the **same** revision as the library
 # it implements — here by resolving both from the registry at the releases cut
