@@ -1916,3 +1916,78 @@ fn every_node_of_one_reply_is_judged_beside_one_read_of_the_plan() {
     assert!(!second["context"].to_string().contains("Changed mid-reply."));
     world.run(&["stop", &run]);
 }
+
+/// The plan a live edit is judged beside is read from the store the run's launch directory
+/// configures, not the replying process's: a run launched from a directory whose
+/// `onetaskgraph.yaml` is all the store configuration there is, its driver ended, and replied to
+/// from a directory configuring none, still has its edit judged beside its plan.
+#[test]
+fn a_live_edit_is_judged_beside_the_plan_the_launch_directorys_store_holds() {
+    let world = World::new("plan-edit-hook-launch-store");
+    let launch = config(&world, 60);
+    let source = crate::harness::STORE_SOURCE;
+    let from = world.root.join("launch-dir");
+    std::fs::create_dir_all(&from).expect("the launch directory");
+    std::fs::write(
+        from.join("onetaskgraph.yaml"),
+        format!(
+            "sources:\n  {source}:\n    plugin: local-md\n    config:\n      root: '{}'\n",
+            world.store().display()
+        ),
+    )
+    .expect("the store configuration");
+    let elsewhere = world.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("another directory");
+    // The world's own store settings, left out: only the launch directory configures it.
+    let bare = |args: &[&str], dir: &std::path::Path| {
+        let mut command = world.cmd(args);
+        command
+            .env_remove(format!(
+                "ONETASKGRAPH_SOURCES__{}__PLUGIN",
+                source.to_uppercase()
+            ))
+            .env_remove(crate::harness::store_root_env())
+            .current_dir(dir);
+        command
+    };
+    let name = "hooklaunchstore";
+    let project = world.plan(
+        name,
+        &plan_of(
+            name,
+            vec![human("approve", &[]), noted("later", &["approve"])],
+        ),
+    );
+    world
+        .run_on(
+            bare(
+                &["start", &project, "--detach", "--launch-config", &launch],
+                &from,
+            ),
+            "start --detach",
+        )
+        .exited(0);
+    world.until("the run to pause on the approval", |world| {
+        world.run(&["status", name]).stdout.contains("PAUSED")
+    });
+    // Its driver ended, so the replying process — started elsewhere — applies the edit.
+    crate::harness::end_driver(&world, name);
+    world
+        .run_with_stdin_on(
+            bare(&["reply", name], &elsewhere),
+            &envelope(json!([{"op": "amend", "id": "later", "text": RULING}])),
+        )
+        .exited(0)
+        .out_has("\"applied\"");
+    let offer = offers(&world);
+    assert_eq!(offer.len(), 1, "{offer:?}");
+    assert_eq!(offer[0]["context"]["project"]["id"], project);
+    let held: Vec<&str> = offer[0]["context"]["tasks"]
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .map(|task| task["node"].as_str().expect("a node"))
+        .collect();
+    assert_eq!(held, ["approve", "later"]);
+    world.run(&["stop", name]);
+}
