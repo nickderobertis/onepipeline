@@ -129,7 +129,7 @@ pub(crate) enum RecordKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Record {
     pub(crate) kind: RecordKind,
-    pub(crate) id: String,
+    pub(crate) id: QualifiedId,
 }
 
 /// Where a task of the plan stands, by its status category: a cancelled one is withdrawn and is
@@ -146,7 +146,7 @@ enum Standing {
 /// The plan's project, as the hook reads it beside the record under judgment.
 #[derive(Debug, Clone, Serialize)]
 struct ContextProject {
-    id: String,
+    id: QualifiedId,
     title: String,
     body: String,
     metadata: Map<String, Value>,
@@ -155,12 +155,12 @@ struct ContextProject {
 /// One task of the plan, as the hook reads it beside the record under judgment.
 #[derive(Debug, Clone, Serialize)]
 struct ContextTask {
-    id: String,
-    node: Option<String>,
+    id: QualifiedId,
+    node: String,
     title: String,
     body: String,
     status: Standing,
-    depends_on: Vec<String>,
+    depends_on: Vec<QualifiedId>,
     metadata: Map<String, Value>,
     amendment: Option<String>,
 }
@@ -168,8 +168,8 @@ struct ContextTask {
 /// One dependency edge between two tasks of the context, from the dependency to its dependent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Edge {
-    from: String,
-    to: String,
+    from: QualifiedId,
+    to: QualifiedId,
 }
 
 /// The plan as loaded, which every document carries so a hook needs no store read of its own:
@@ -185,7 +185,7 @@ pub(crate) struct Context {
 
 impl Context {
     /// The context of `read`, the plan `project` loaded as.
-    pub(crate) fn of(read: &crate::taskgraph::Read, project: &str) -> Self {
+    pub(crate) fn of(read: &crate::taskgraph::Read, project: &QualifiedId) -> Self {
         let owned = crate::writeback::writeback_keys();
         let authored = |metadata: &mut dyn Iterator<Item = (&String, &Value)>| {
             metadata
@@ -215,19 +215,19 @@ impl Context {
             let Some((node, task)) = kept.get(node.id.as_str()) else {
                 continue;
             };
-            let id = task.id.to_string();
-            let depends_on: Vec<String> = node
+            let id = QualifiedId::from(&task.id);
+            let depends_on: Vec<QualifiedId> = node
                 .deps
                 .iter()
                 .filter_map(|dep| kept.get(dep.as_str()))
-                .map(|(_, far)| far.id.to_string())
+                .map(|(_, far)| QualifiedId::from(&far.id))
                 .collect();
             edges.extend(depends_on.iter().map(|from| Edge {
                 from: from.clone(),
                 to: id.clone(),
             }));
             tasks.push(ContextTask {
-                node: Some(node.id.clone()),
+                node: node.id.clone(),
                 title: task.item.title.clone(),
                 body: task.item.content.clone().unwrap_or_default(),
                 status: if task.item.status.category == StatusCategory::Done {
@@ -248,7 +248,7 @@ impl Context {
         }
         Self {
             project: ContextProject {
-                id: project.to_owned(),
+                id: project.clone(),
                 title: read.project_title.clone(),
                 body: read.project_content.clone(),
                 metadata: authored(&mut read.project_metadata.iter()),
@@ -313,7 +313,7 @@ impl<'a> Document<'a> {
 /// the edit, and the stored task each node of it is carried by.
 struct AtTheEdit {
     context: Context,
-    records: BTreeMap<String, String>,
+    records: BTreeMap<String, QualifiedId>,
 }
 
 /// Read the plan `launch` names from the store its launch directory configures, or why it could
@@ -332,11 +332,11 @@ fn at_the_edit(launch: &LaunchRecord) -> std::result::Result<AtTheEdit, String> 
         .read_plan(&project)
         .map_err(|load| Error::from(load).to_string())?;
     Ok(AtTheEdit {
-        context: Context::of(&read, &launch.project),
+        context: Context::of(&read, &project),
         records: read
             .stored
             .iter()
-            .map(|(node, stored)| (node.clone(), stored.qualified.as_str().to_owned()))
+            .map(|(node, stored)| (node.clone(), stored.qualified.clone()))
             .collect(),
     })
 }
@@ -479,14 +479,36 @@ pub(crate) fn judge(
 /// The op a review of a stored record is offered under.
 pub(crate) const REVIEW: &str = crate::filter::PLAN_EDIT_HOOK_REVIEW_OPS[0];
 
+/// The stored record a review judges.
+pub(crate) enum Reviewed<'a> {
+    /// A task of the plan, and its node as the plan holds it at rest.
+    Task { id: QualifiedId, node: &'a Node },
+    /// The plan's project.
+    Project { id: QualifiedId },
+}
+
+impl Reviewed<'_> {
+    /// The record as a document names it.
+    pub(crate) fn record(&self) -> Record {
+        match self {
+            Self::Task { id, .. } => Record {
+                kind: RecordKind::Task,
+                id: id.clone(),
+            },
+            Self::Project { id } => Record {
+                kind: RecordKind::Project,
+                id: id.clone(),
+            },
+        }
+    }
+}
+
 /// One stored record offered for review: what `plan review` hands the hook beside the plan.
 pub(crate) struct Review<'a> {
-    /// The plan's project, by qualified id.
-    pub(crate) plan: &'a str,
-    /// The task's node as the plan holds it at rest; `None` for the project.
-    pub(crate) node: Option<&'a Node>,
+    /// The plan's project.
+    pub(crate) plan: &'a QualifiedId,
     /// The record under judgment.
-    pub(crate) record: Record,
+    pub(crate) record: Reviewed<'a>,
     /// Its stored title.
     pub(crate) title: String,
     /// Its stored content: what is attested, not a dispatch's composition.
@@ -513,17 +535,21 @@ pub(crate) fn review(
     review: Review<'_>,
     context: &Context,
 ) -> Judged {
+    let node = match &review.record {
+        Reviewed::Task { node, .. } => Some(Offered::of(node)),
+        Reviewed::Project { .. } => None,
+    };
     let document = Document {
         schema_version: SCHEMA_VERSION,
         run: None,
-        plan: review.plan,
+        plan: review.plan.as_str(),
         op: REVIEW,
-        node: review.node.map(Offered::of),
+        node,
         task: Task {
             title: review.title,
             body: review.body,
         },
-        record: Some(review.record),
+        record: Some(review.record.record()),
         context,
     };
     let document = match serde_json::to_vec(&document) {
@@ -555,27 +581,28 @@ pub(crate) fn every_field() -> Value {
         deps: vec!["dep".into()],
         ..Node::default()
     };
+    let qualified = |id: &str| -> QualifiedId { id.parse().expect("a qualified id") };
     let task = ContextTask {
-        id: "source:project/task".into(),
-        node: Some("node".into()),
+        id: qualified("source:project/task"),
+        node: "node".into(),
         title: "title".into(),
         body: "body".into(),
         status: Standing::Open,
-        depends_on: vec!["source:project/dep".into()],
+        depends_on: vec![qualified("source:project/dep")],
         metadata: Map::new(),
         amendment: Some("amendment".into()),
     };
     let context = Context {
         project: ContextProject {
-            id: "source:project".into(),
+            id: qualified("source:project"),
             title: "title".into(),
             body: "body".into(),
             metadata: Map::new(),
         },
         tasks: vec![task],
         edges: vec![Edge {
-            from: "source:project/dep".into(),
-            to: "source:project/task".into(),
+            from: qualified("source:project/dep"),
+            to: qualified("source:project/task"),
         }],
     };
     let document = Document::of(
@@ -586,7 +613,7 @@ pub(crate) fn every_field() -> Value {
         "body".into(),
         Some(Record {
             kind: RecordKind::Task,
-            id: "source:project/task".into(),
+            id: qualified("source:project/task"),
         }),
         &context,
     );

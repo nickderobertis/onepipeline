@@ -13,13 +13,13 @@ use std::io::Write;
 use std::path::Path;
 
 use onetaskgraph_core::attestation::{AttestationKind, AttestationLabel};
-use onetaskgraph_plugin_api::MetadataRecord;
+use onetaskgraph_plugin_api::{MetadataRecord, StatusCategory};
 use serde::Serialize;
 
 use crate::cli::PlanReviewArgs;
 use crate::error::{Error, Result, EXIT_QUEUED, EXIT_REFUSED, EXIT_SUCCESS};
 use crate::filter::{LaunchConfig, PlanEditHook};
-use crate::planedit::{Context, Judged, Record, RecordKind, Review};
+use crate::planedit::{Context, Judged, RecordKind, Review, Reviewed};
 use crate::taskgraph::{Attesting, QualifiedId, Store};
 
 /// What became of one record, with the reasons that outcome carries.
@@ -70,7 +70,7 @@ impl Outcome {
 /// One record's line of the report.
 #[derive(Debug, Clone)]
 struct Reported {
-    id: String,
+    id: QualifiedId,
     record: RecordKind,
     outcome: Outcome,
 }
@@ -96,7 +96,7 @@ impl Serialize for Reported {
 /// The whole report, as `--json` prints it.
 #[derive(Debug, Serialize)]
 struct Report<'a> {
-    project: &'a str,
+    project: &'a QualifiedId,
     kind: &'a str,
     bar: &'a str,
     records: &'a [Reported],
@@ -133,7 +133,7 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
     let read = store.read_plan(&project).map_err(Error::from)?;
     let hook = hook(args, &dir)?;
     let attesting = Attesting::of(&store, kind, bar)?;
-    let context = Context::of(&read, project.as_str());
+    let context = Context::of(&read, &project);
     let owned = crate::writeback::writeback_keys();
     let excludes: Vec<String> = owned
         .task
@@ -143,37 +143,38 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    let node_of = |id: &QualifiedId| {
-        read.stored
-            .iter()
-            .find(|(_, stored)| stored.qualified == *id)
-            .and_then(|(node, _)| read.plan.tasks.iter().find(|held| &held.id == node))
+    let mut tally = Tally {
+        json: args.json,
+        ..Tally::default()
     };
-
-    let mut reported: Vec<Reported> = Vec::new();
     let mut already_valid = 0;
-    let mut refused = false;
-    let mut unjudged = false;
-    let mut failed: Option<Error> = None;
-    let say = |entry: &Reported| {
-        if !args.json {
-            print_line(entry);
+    // The open tasks, as the load holds them and in the order the store listed them: each
+    // whose status category is neither done nor cancelled — the set `onetaskgraph project
+    // attestation check --tasks --not-status done --not-status cancelled` lists — checked by
+    // the same engine check, so the record offered is the one the context shows.
+    let open = read.plan.tasks.iter().filter_map(|node| {
+        let held = read.tasks.get(&node.id)?;
+        (!matches!(
+            held.item.status.category,
+            StatusCategory::Done | StatusCategory::Cancelled
+        ))
+        .then_some((node, held))
+    });
+    for (node, held) in open {
+        let id = QualifiedId::from(&held.id);
+        match attesting.task_valid(&id) {
+            Err(error) => {
+                tally.failed = Some(error);
+                break;
+            }
+            Ok(true) => {
+                already_valid += 1;
+                continue;
+            }
+            Ok(false) if tally.stopped() => continue,
+            Ok(false) => {}
         }
-    };
-    for task in attesting.open_tasks(&project)? {
-        if task.valid {
-            already_valid += 1;
-            continue;
-        }
-        if unjudged || failed.is_some() {
-            continue;
-        }
-        let node = node_of(&task.id);
-        let stored = read
-            .tasks
-            .values()
-            .find(|held| held.id.to_string() == task.id.as_str());
-        let entry = offer(
+        tally.settle(offer(
             &hook,
             &dir,
             &context,
@@ -181,67 +182,44 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
             &by,
             &excludes,
             Review {
-                plan: project.as_str(),
-                node,
-                record: Record {
-                    kind: RecordKind::Task,
-                    id: task.id.as_str().to_owned(),
-                },
-                title: stored
-                    .map(|held| held.item.title.clone())
-                    .unwrap_or_default(),
-                body: stored
-                    .and_then(|held| held.item.content.clone())
-                    .unwrap_or_default(),
+                plan: &project,
+                record: Reviewed::Task { id, node },
+                title: held.item.title.clone(),
+                body: held.item.content.clone().unwrap_or_default(),
             },
-        );
-        match entry {
-            Ok(entry) => {
-                refused |= matches!(entry.outcome, Outcome::Refused { .. });
-                unjudged |= matches!(entry.outcome, Outcome::Unjudged { .. });
-                say(&entry);
-                reported.push(entry);
-            }
-            Err(error) => failed = Some(error),
-        }
+        ));
     }
-    if failed.is_none() {
-        if attesting.project_valid(&project)? {
-            already_valid += 1;
-        } else {
-            let entry = match (unjudged, refused) {
-                (true, _) => Ok(not_offered(&project, AFTER_UNJUDGED)),
-                (false, true) => Ok(not_offered(&project, AFTER_A_REFUSAL)),
-                (false, false) => offer(
-                    &hook,
-                    &dir,
-                    &context,
-                    &attesting,
-                    &by,
-                    &excludes,
-                    Review {
-                        plan: project.as_str(),
-                        node: None,
-                        record: Record {
-                            kind: RecordKind::Project,
-                            id: project.as_str().to_owned(),
-                        },
-                        title: read.project_title.clone(),
-                        body: read.project_content.clone(),
+    if tally.failed.is_none() {
+        match attesting.project_valid(&project) {
+            Err(error) => tally.failed = Some(error),
+            Ok(true) => already_valid += 1,
+            Ok(false) if tally.unjudged => tally.settle(Ok(not_offered(&project, AFTER_UNJUDGED))),
+            Ok(false) if tally.refused => tally.settle(Ok(not_offered(&project, AFTER_A_REFUSAL))),
+            Ok(false) => tally.settle(offer(
+                &hook,
+                &dir,
+                &context,
+                &attesting,
+                &by,
+                &excludes,
+                Review {
+                    plan: &project,
+                    record: Reviewed::Project {
+                        id: project.clone(),
                     },
-                ),
-            };
-            match entry {
-                Ok(entry) => {
-                    refused |= matches!(entry.outcome, Outcome::Refused { .. });
-                    unjudged |= matches!(entry.outcome, Outcome::Unjudged { .. });
-                    say(&entry);
-                    reported.push(entry);
-                }
-                Err(error) => failed = Some(error),
-            }
+                    title: read.project_title.clone(),
+                    body: read.project_content.clone(),
+                },
+            )),
         }
     }
+    let Tally {
+        reported,
+        refused,
+        unjudged,
+        failed,
+        ..
+    } = tally;
 
     let code = if unjudged || failed.is_some() {
         EXIT_REFUSED
@@ -254,7 +232,7 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
         println!(
             "{}",
             serde_json::to_string(&Report {
-                project: project.as_str(),
+                project: &project,
                 kind: &args.kind,
                 bar: &args.bar,
                 records: &reported,
@@ -280,6 +258,41 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
         eprintln!("onepipeline: {error}");
     }
     Ok(code)
+}
+
+/// What a review has met so far: each record's outcome in order, whether any was refused or
+/// unjudged, and a pass whose attestation could not be recorded.
+#[derive(Default)]
+struct Tally {
+    /// Whether the report is printed whole at the end rather than a line per record.
+    json: bool,
+    reported: Vec<Reported>,
+    refused: bool,
+    unjudged: bool,
+    failed: Option<Error>,
+}
+
+impl Tally {
+    /// Whether nothing more is offered: a record was unjudged, or a pass not recorded.
+    fn stopped(&self) -> bool {
+        self.unjudged || self.failed.is_some()
+    }
+
+    /// Keep one record's outcome — saying it now, without `--json` — or the failure that
+    /// stops the review.
+    fn settle(&mut self, entry: Result<Reported>) {
+        match entry {
+            Ok(entry) => {
+                self.refused |= matches!(entry.outcome, Outcome::Refused { .. });
+                self.unjudged |= matches!(entry.outcome, Outcome::Unjudged { .. });
+                if !self.json {
+                    print_line(&entry);
+                }
+                self.reported.push(entry);
+            }
+            Err(error) => self.failed = Some(error),
+        }
+    }
 }
 
 /// The hook that reviews: `--plan-edit-hook`, resolved against `dir` at the default timeout,
@@ -316,8 +329,7 @@ fn offer(
     excludes: &[String],
     review: Review<'_>,
 ) -> Result<Reported> {
-    let record = review.record.clone();
-    let id: QualifiedId = record.id.parse()?;
+    let record = review.record.record();
     let entry = |outcome| Reported {
         id: record.id.clone(),
         record: record.kind,
@@ -330,7 +342,7 @@ fn offer(
                 RecordKind::Project => MetadataRecord::Project,
             };
             attesting
-                .attest(stored, &id, by, excludes)
+                .attest(stored, &record.id, by, excludes)
                 .map_err(|error| Error::Sibling {
                     tool: "onetaskgraph",
                     message: format!(
@@ -349,7 +361,7 @@ fn offer(
 /// The project, left unoffered for `why`.
 fn not_offered(project: &QualifiedId, why: &'static str) -> Reported {
     Reported {
-        id: project.as_str().to_owned(),
+        id: project.clone(),
         record: RecordKind::Project,
         outcome: Outcome::NotOffered { why },
     }

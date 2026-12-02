@@ -14487,6 +14487,13 @@ before launch*, which the task of node `op-plan-review` directs.
   launch record's directory configures, and judges every node of the reply beside that one
   read. `record` is the task the read holds for the node, so an `add` or a `retry`'s
   replacement — which no task carries yet — reads `null`.
+- **The open tasks are the load's, each checked by the engine's own check.** Rather than a
+  second listing of the project beside the plan's read — which a task filed between the two
+  would split, offering a record the context never showed — the verb takes the tasks the load
+  holds whose status category is neither done nor cancelled, in the order the store listed
+  them, and asks the linked engine's `check_attestation` of each: the same set and order
+  `onetaskgraph project attestation check --tasks --not-status done --not-status cancelled`
+  answers, judged by the same check.
 - **One exclude set for both records.** A pass is attested leaving out every key `plan
   writeback-keys` names in either list, task and project alike, which is the set a host passes
   `onetaskgraph task attest --exclude` today; an attestation's own validity is checked against

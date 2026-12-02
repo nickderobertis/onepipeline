@@ -588,43 +588,86 @@ fn no_hook_or_no_plan_is_refused_before_anything_is_offered() {
     );
 }
 
-/// A pass whose attestation the store cannot record — the task gone from the board by the
-/// time the pass is recorded — stops the review: nothing after it is offered, and the verb
-/// exits as not answered, naming the record on stderr.
+/// A pass whose attestation the store cannot record — its task gone from the board by the
+/// time the pass is recorded — stops the review: what was recorded before it stays reported,
+/// nothing after it is offered, and the verb exits as not answered, naming the record on
+/// stderr. So does a project the store can no longer be asked about once its tasks are
+/// reviewed.
 #[test]
 fn a_pass_whose_attestation_cannot_be_recorded_stops_the_review() {
     let world = World::new("plan-review-unrecorded");
+    let name = "reviewunrecorded";
     let project = world.plan(
-        "reviewunrecorded",
+        name,
         &plan_of(
-            "reviewunrecorded",
-            vec![titled("route", &[]), titled("docs", &[])],
+            name,
+            vec![
+                titled("route", &[]),
+                titled("docs", &[]),
+                titled("check", &[]),
+            ],
         ),
     );
-    let route = task_id(&world, &project, "route");
-    let file = world
+    let id = |node: &str| task_id(&world, &project, node);
+    let (route, docs) = (id("route"), id("docs"));
+    let board = world
         .store()
         .join("tasks")
-        .join(crate::harness::project_id("reviewunrecorded"))
-        .join("000-route.md");
-    assert!(file.is_file(), "{} is not route's task", file.display());
-    std::fs::write(world.root.join("review.remove-route"), shell_path(&file))
+        .join(crate::harness::project_id(name));
+    let file = board.join("001-docs.md");
+    assert!(file.is_file(), "{} is not docs's task", file.display());
+    std::fs::write(world.root.join("review.remove-docs"), shell_path(&file))
         .expect("the removal is armed");
     let path = hook(&world).display().to_string();
     let stopped = review(&world, &project, &["--plan-edit-hook", &path, "--json"]);
     stopped.exited(exit("not_answered"));
-    assert_eq!(offered(&world), std::slice::from_ref(&route));
+    assert_eq!(offered(&world), [route.clone(), docs.clone()]);
     assert!(
-        stopped.stderr.contains(&route) && stopped.stderr.contains("could not be recorded"),
+        stopped.stderr.contains(&docs) && stopped.stderr.contains("could not be recorded"),
         "{}",
         stopped.stderr
     );
-    // The one object, still: nothing recorded, and not accepted.
+    // The one object, still: the pass recorded before it, and not accepted.
     assert_eq!(
         stopped.json(),
-        json!({"project": project, "kind": KIND, "bar": BAR, "records": [],
+        json!({"project": project, "kind": KIND, "bar": BAR,
+               "records": [{"id": route, "record": "task", "outcome": "attested",
+                            "summary": null, "full_reason": null}],
                "already_valid": 0, "accepted": false})
     );
+    assert_eq!(checked(&world, MetadataRecord::Task, &route), "valid");
+    assert_eq!(
+        checked(&world, MetadataRecord::Task, &id("check")),
+        "absent"
+    );
+
+    // A project the store cannot answer about once its tasks are reviewed: the tasks'
+    // outcomes are still the report, and the verb exits as not answered.
+    let second = world.plan(
+        "reviewgone",
+        &plan_of("reviewgone", vec![titled("ship", &[])]),
+    );
+    let ship = task_id(&world, &second, "ship");
+    let home = world
+        .store()
+        .join("projects")
+        .join(format!("{}.md", crate::harness::project_id("reviewgone")));
+    assert!(home.is_file(), "{} is not the project", home.display());
+    std::fs::write(world.root.join("review.remove-ship"), shell_path(&home))
+        .expect("the removal is armed");
+    let gone = review(&world, &second, &["--plan-edit-hook", &path]);
+    gone.exited(exit("not_answered"));
+    assert_eq!(
+        gone.stdout.lines().collect::<Vec<_>>(),
+        [
+            format!("attested {ship}"),
+            format!(
+                "reviewed 1 record of {second}; 0 already held a valid {KIND} attestation \
+                 under the bar"
+            ),
+        ]
+    );
+    assert!(gone.stderr.contains(&second), "{}", gone.stderr);
 }
 
 /// The project is offered last, once every task passed: a refusal of it records nothing and

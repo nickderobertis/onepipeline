@@ -727,14 +727,6 @@ pub(crate) struct Attesting {
     bar: onetaskgraph_core::attestation::AttestationLabel,
 }
 
-/// One task of a project, as an attestation check of it answered.
-pub(crate) struct Checked {
-    /// The task, by qualified id.
-    pub id: QualifiedId,
-    /// Whether its record of the kind holds under the bar.
-    pub valid: bool,
-}
-
 impl Attesting {
     /// The attestations of `kind` under `bar` the store discovered from `store`'s directory holds.
     ///
@@ -767,36 +759,14 @@ impl Attesting {
         })
     }
 
-    /// Every task filed under `project` whose status category is neither done nor cancelled,
-    /// each with whether its record holds, in the order the source lists them: the set
-    /// `onetaskgraph project attestation check <project> --kind <kind> --tasks --bar <bar>
-    /// --not-status done --not-status cancelled` answers.
+    /// Whether one task's record of the kind holds under the bar: the check `onetaskgraph
+    /// project attestation check --tasks` makes of each task it lists.
     ///
     /// # Errors
     ///
     /// [`Error::Sibling`] for a store that cannot answer.
-    pub(crate) fn open_tasks(&self, project: &QualifiedId) -> Result<Vec<Checked>> {
-        let filter = onetaskgraph_core::attestation::TaskCheckFilter {
-            not_statuses: vec![StatusCategory::Done, StatusCategory::Cancelled],
-            ..onetaskgraph_core::attestation::TaskCheckFilter::default()
-        };
-        let checked = self
-            .runtime
-            .block_on(self.engine.check_project_attestations_filtered(
-                &project.global(),
-                &self.kind,
-                Some(&self.bar),
-                &filter,
-            ))
-            .map_err(|error| failed("project attestation check", project.as_str(), &error))?;
-        Ok(checked
-            .tasks
-            .into_iter()
-            .map(|task| Checked {
-                id: QualifiedId::from(&task.id),
-                valid: task.check.is_valid(),
-            })
-            .collect())
+    pub(crate) fn task_valid(&self, task: &QualifiedId) -> Result<bool> {
+        self.valid(onetaskgraph_plugin_api::MetadataRecord::Task, task)
     }
 
     /// Whether the project's own record of the kind holds under the bar.
@@ -805,15 +775,23 @@ impl Attesting {
     ///
     /// [`Error::Sibling`] for a store that cannot answer.
     pub(crate) fn project_valid(&self, project: &QualifiedId) -> Result<bool> {
+        self.valid(onetaskgraph_plugin_api::MetadataRecord::Project, project)
+    }
+
+    fn valid(
+        &self,
+        record: onetaskgraph_plugin_api::MetadataRecord,
+        id: &QualifiedId,
+    ) -> Result<bool> {
         self.runtime
             .block_on(self.engine.check_attestation(
-                onetaskgraph_plugin_api::MetadataRecord::Project,
-                &project.global(),
+                record,
+                &id.global(),
                 &self.kind,
                 Some(&self.bar),
             ))
             .map(|checked| checked.is_valid())
-            .map_err(|error| failed("project attestation check", project.as_str(), &error))
+            .map_err(|error| failed("attestation check", id.as_str(), &error))
     }
 
     /// Record the kind on one task or the project, by `by` under the bar, leaving `excludes`
@@ -2338,6 +2316,17 @@ impl std::str::FromStr for QualifiedId {
 
     fn from_str(id: &str) -> Result<Self> {
         Self::try_from(id.to_owned()).map_err(Error::Invalid)
+    }
+}
+
+/// Written as the one string it was parsed from, as every document this crate writes names a
+/// record.
+impl serde::Serialize for QualifiedId {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.whole)
     }
 }
 
