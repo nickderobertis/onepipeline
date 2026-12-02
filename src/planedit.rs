@@ -157,6 +157,9 @@ struct ContextProject {
 struct ContextTask {
     id: QualifiedId,
     node: String,
+    /// The node's `repo` as the plan composes it at rest — what a document's `node.repo` holds
+    /// when this task is the record under judgment — or `None` for a task naming no repository.
+    repo: Option<String>,
     title: String,
     body: String,
     status: Standing,
@@ -228,6 +231,7 @@ impl Context {
             }));
             tasks.push(ContextTask {
                 node: node.id.clone(),
+                repo: node.repo.clone(),
                 title: task.item.title.clone(),
                 body: task.item.content.clone().unwrap_or_default(),
                 status: if task.item.status.category == StatusCategory::Done {
@@ -585,6 +589,7 @@ pub(crate) fn every_field() -> Value {
     let task = ContextTask {
         id: qualified("source:project/task"),
         node: "node".into(),
+        repo: Some("repo".into()),
         title: "title".into(),
         body: "body".into(),
         status: Standing::Open,
