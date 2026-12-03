@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.124.2](https://github.com/nickderobertis/onepipeline/compare/v0.124.1...v0.124.2) - 2026-12-03
+
+### Added
+
+- *(plan)* name each task's repository in the plan-edit hook document's context ([#1936](https://github.com/nickderobertis/onepipeline/pull/1936))
+
 ## [0.124.1](https://github.com/nickderobertis/onepipeline/compare/v0.124.0...v0.124.1) - 2026-12-02
 
 ### Fixed
