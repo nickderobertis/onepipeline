@@ -2427,6 +2427,63 @@ fn the_siblings_own_refusals_still_exit_with_the_codes_this_crate_maps_onto() {
     );
 } // llmlint: ignore-end[tests_mirror_real_usage]
 
+/// The `oneagentgraph` double refuses a `run`'s task where the released sibling
+/// does, in its words and with its code.
+///
+/// Which flag carries the task is read by the sibling's own parser inside the
+/// double, but the two refusals after it live in the sibling's private
+/// `requested_task`, so the double spells them — and this holds that copy to the
+/// released binary: a task named twice, and a task file that cannot be read.
+// llmlint: ignore-block[tests_mirror_real_usage] a drift gate over a *double* against the
+// sibling it stands in for, not a journey: both sides are the two executables themselves,
+// and driving `onepipeline` between them would put this crate's own launch in front of the
+// refusals being compared. The journeys that reach the double through the binary are the
+// retained-launch ones above, which hand it `--task-file` the way every launch does.
+#[test]
+fn the_oneagentgraph_double_refuses_a_task_as_the_released_sibling_does() {
+    let world = World::new("task-refusal-drift");
+    world.write_graphs();
+    let graph = world.graphs().join("node-scope.yaml");
+    let graph = graph.to_string_lossy();
+    let file = world.root.join("task.md");
+    std::fs::write(&file, "Do the work.").expect("the task file is written");
+    let file = file.to_string_lossy();
+    let missing = world.root.join("no-such-task.md");
+    let missing = missing.to_string_lossy();
+    let refusal = |program: std::path::PathBuf, args: &[&str]| {
+        let output = onepipeline_testfakes::profile::process::Command::new(program)
+            .arg("run")
+            .arg(graph.as_ref())
+            .args(args)
+            .args(["--output", "json"])
+            .env("ONEAGENTGRAPH_STATE_DIR", world.root.join("graph-state"))
+            .env("ONEPIPELINE_FAKE_DIR", &world.fakes)
+            .output()
+            .expect("the program runs");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        )
+    };
+    for args in [
+        vec!["--task", "Do the work.", "--task-file", file.as_ref()],
+        vec!["--task-file", missing.as_ref()],
+    ] {
+        let real = refusal(crate::harness::oneagentgraph_binary(), &args);
+        let double = refusal(crate::harness::double("fake-oneagentgraph"), &args);
+        assert_eq!(
+            real.0,
+            Some(oneagentgraph::error::EXIT_INVALID_CONFIG),
+            "the sibling no longer refuses {args:?}: {}",
+            real.1
+        );
+        assert_eq!(
+            double, real,
+            "the double refuses {args:?} unlike the sibling"
+        );
+    }
+} // llmlint: ignore-end[tests_mirror_real_usage]
+
 /// The double standing at the paid model turn refuses an argument Claude Code
 /// does not take.
 ///

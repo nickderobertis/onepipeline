@@ -412,19 +412,44 @@ fn interrupt(args: &[String], dir: &std::path::Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The task a `run` names, from whichever of `--task` and `--task-file` carries
-/// it — the real CLI's `requested_task`, refusing both and an unreadable file the
-/// way it does.
+/// The task a `run` names, read the way the real CLI reads it.
+///
+/// Which flag carries it is the sibling's own parser's answer, not a copy kept
+/// here. The two refusals after it — both flags, and a file that cannot be read —
+/// are the sibling's `requested_task`, which its binary keeps private, so they are
+/// spelled here in its words and exit code, and
+/// `dispatch::the_oneagentgraph_double_refuses_a_task_as_the_released_sibling_does`
+/// holds them to the released binary's. Neither flag is refused too, more strictly
+/// than the sibling, which answers that only where a member carries no task of its
+/// own: every launch this crate makes hands one, so a launch that stopped is a
+/// regression this double reports rather than a graph it runs.
 fn requested_task(args: &[String]) -> Result<String, ExitCode> {
-    match (fake::flag(args, "--task"), fake::flag(args, "--task-file")) {
-        (Some(_), Some(_)) => Err(fake::refuse(
-            "--task and --task-file both name the task; give exactly one",
+    use clap::Parser as _;
+    let argv = std::iter::once("oneagentgraph".to_owned()).chain(args.iter().cloned());
+    let run = match oneagentgraph::cli::Cli::try_parse_from(argv) {
+        Ok(oneagentgraph::cli::Cli {
+            command: oneagentgraph::cli::Command::Run(run),
+        }) => run,
+        Ok(other) => return Err(fake::refuse(&format!("not a run: {other:?}"))),
+        Err(error) => return Err(fake::refuse(&error.to_string())),
+    };
+    let refused = |message: String| {
+        eprintln!("oneagentgraph: invalid config: {message}");
+        invalid_config()
+    };
+    match (run.task, run.task_file) {
+        (Some(_), Some(_)) => Err(refused(
+            "--task and --task-file both name the task; give exactly one".into(),
         )),
         (Some(task), None) => Ok(task),
-        (None, Some(path)) => std::fs::read_to_string(&path)
-            .map_err(|error| fake::refuse(&format!("cannot read --task-file {path}: {error}"))),
+        (None, Some(path)) => std::fs::read_to_string(&path).map_err(|error| {
+            refused(format!(
+                "cannot read --task-file {}: {error}",
+                path.display()
+            ))
+        }),
         (None, None) => Err(fake::refuse(
-            "oneagentgraph run requires --task or --task-file",
+            "oneagentgraph run was handed no task: --task or --task-file",
         )),
     }
 }
