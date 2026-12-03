@@ -121,8 +121,13 @@ fn main() -> ExitCode {
         return fake::refuse("claude is only driven headless here, which is `-p`");
     }
     // Claude Code's `/compact` is a launch of its own — `-p /compact --resume
-    // <token> --fork-session` — and no turn.
+    // <token> --fork-session` — and no turn. A fork of any other prompt is a
+    // forked turn, which nothing here asks for, so it is refused rather than
+    // answered as either.
     if args.iter().any(|arg| arg == "--fork-session") {
+        if fake::flag(args.as_slice(), "-p").as_deref() != Some("/compact") {
+            return fake::refuse("this double forks a conversation only to `/compact` it");
+        }
         return compact(&args, &dir);
     }
     let conversation = match Conversation::open(&args, &dir) {
@@ -156,7 +161,6 @@ const FIXED_SESSION: &str = "fake-claude-session";
 struct Conversation {
     /// The native session id this launch runs under.
     token: ConversationToken,
-    /// Where this launch's conversation is filed.
     transcript: std::path::PathBuf,
     /// The context size each filed turn records.
     tokens: u64,
@@ -181,7 +185,6 @@ impl Conversation {
         }))
     }
 
-    /// Append one exchange — the prompt and the answer — to the transcript.
     fn file_turn(&self, prompt: &str, answer: &str) {
         file_lines(
             &self.transcript,
@@ -258,7 +261,6 @@ impl ConversationToken {
         &self.0
     }
 
-    /// The transcript this conversation is filed as under `project`.
     fn transcript_in(&self, project: &std::path::Path) -> std::path::PathBuf {
         project.join(format!("{}.jsonl", self.0))
     }
