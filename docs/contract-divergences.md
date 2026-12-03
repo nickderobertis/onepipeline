@@ -14538,3 +14538,24 @@ before launch* (entry 172), which the task of node `op-context-task-repo` direct
 
 **Ruling:** the task of node `op-context-task-repo` directs it; it awaits the planner who owns
 the contract.
+
+## 174. A retained launch hands its task over in a file — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *A retained
+launch hands its task over in a file*, which the task of the node delivering onepipeline#774
+states as its contract.
+
+- **`onepipeline drive`** takes `--task TEXT` or `--task-file PATH`, exactly one of them,
+  refused by the parser otherwise; the file is read as UTF-8, and an unreadable or non-UTF-8
+  one is refused naming its path. Both forms hand the members the same text.
+- **`onepipeline::cli::DriveArgs`**, a public struct, changes shape: `task` becomes
+  `Option<String>` and `task_file: Option<PathBuf>` is added. The change is announced as
+  breaking (`fix(drive)!`).
+- **Every retained launch** writes its task to a file in a directory of its own and passes
+  `--task-file`, to this build's `drive` and to the `ONEPIPELINE_ONEAGENTGRAPH_BIN`
+  override's `run` alike; the directory is removed when the launch ends.
+- The journeys beside the retained-driver tests in `tests/e2e/dispatch.rs` drive a 200 KiB
+  task through both binaries, and `drive`'s two forms and its refusals.
+
+**Ruling:** the task of the node delivering onepipeline#774 directs it; it awaits the planner
+who owns the contract.
