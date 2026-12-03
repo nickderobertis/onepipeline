@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.126.0](https://github.com/nickderobertis/onepipeline/compare/v0.125.0...v0.126.0) - 2026-12-03
+
+### Fixed
+
+- *(drive)* [**breaking**] carry a retained dispatch's task in a file instead of one argument ([#1949](https://github.com/nickderobertis/onepipeline/pull/1949))
+
 ## [0.125.0](https://github.com/nickderobertis/onepipeline/compare/v0.124.2...v0.125.0) - 2026-12-03
 
 ### Added
