@@ -120,7 +120,229 @@ fn main() -> ExitCode {
     if !args.iter().any(|arg| arg == "-p") {
         return fake::refuse("claude is only driven headless here, which is `-p`");
     }
+    // Claude Code's `/compact` is a launch of its own — `-p /compact --resume
+    // <token> --fork-session` — and no turn. A fork of any other prompt is a
+    // forked turn, which nothing here asks for, so it is refused rather than
+    // answered as either.
+    if args.iter().any(|arg| arg == "--fork-session") {
+        if fake::flag(args.as_slice(), "-p").as_deref() != Some("/compact") {
+            return fake::refuse("this double forks a conversation only to `/compact` it");
+        }
+        return compact(&args, &dir);
+    }
+    let conversation = match Conversation::open(&args, &dir) {
+        Ok(conversation) => conversation,
+        Err(refusal) => return fake::refuse(&refusal),
+    };
+    if CONVERSATION.set(conversation).is_err() {
+        fake::fail("this launch's conversation was opened twice");
+    }
     turn(&args, &dir)
+}
+
+/// The conversation this launch files its turn in, when the journey files them.
+static CONVERSATION: std::sync::OnceLock<Option<Conversation>> = std::sync::OnceLock::new();
+
+/// The session id the terminal document names when no conversation is filed.
+const FIXED_SESSION: &str = "fake-claude-session";
+
+/// One conversation, filed the way Claude Code files its own, so the real
+/// `oneharness session context` reads its size and `oneharness compact` forks
+/// it: `<CLAUDE_CONFIG_DIR>/projects/<cwd as a directory name>/<token>.jsonl`,
+/// one JSON line per message, every assistant line carrying the `usage` the
+/// size is read from.
+///
+/// Opt-in, on the `claude.context-tokens` script, which holds the size each
+/// filed turn records: filing is a write into a config directory, and
+/// `CLAUDE_CONFIG_DIR` alone is no opt-in, since a suite run from inside Claude
+/// Code inherits the operator's own. A launch given `--resume <token>`
+/// continues that conversation under the same token, as Claude Code does; any
+/// other starts one under a token of its own.
+struct Conversation {
+    /// The native session id this launch runs under.
+    token: ConversationToken,
+    transcript: std::path::PathBuf,
+    /// The context size each filed turn records.
+    tokens: u64,
+}
+
+impl Conversation {
+    /// This launch's conversation, `None` when the journey files none, or why
+    /// it cannot be filed.
+    fn open(args: &[String], dir: &std::path::Path) -> Result<Option<Self>, String> {
+        let Some(tokens) = filed_size(dir)? else {
+            return Ok(None);
+        };
+        let project = project_dir()?;
+        let token = match fake::flag(args, "--resume") {
+            Some(token) => ConversationToken::parse(token)?,
+            None => ConversationToken::mint(),
+        };
+        Ok(Some(Self {
+            transcript: token.transcript_in(&project),
+            token,
+            tokens,
+        }))
+    }
+
+    fn file_turn(&self, prompt: &str, answer: &str) {
+        file_lines(
+            &self.transcript,
+            &[
+                serde_json::json!({"type": "user", "sessionId": self.token.as_str(),
+                       "message": {"role": "user", "content": prompt}}),
+                assistant_line(&self.token, answer, self.tokens),
+            ],
+        );
+    }
+}
+
+/// `claude.context-tokens`, read: the size a filed turn records, or `None` when
+/// the journey files no conversations.
+fn filed_size(dir: &std::path::Path) -> Result<Option<u64>, String> {
+    fake::node_script(dir, "claude", "context-tokens")
+        .map(|tokens| {
+            tokens
+                .parse()
+                .map_err(|_| format!("claude.context-tokens is not a count: {tokens:?}"))
+        })
+        .transpose()
+}
+
+/// The directory Claude Code files this launch's conversations under: its
+/// working directory spelled by oneharness's own [`claude_project_dir_name`],
+/// under `CLAUDE_CONFIG_DIR`'s `projects/`. A spelling past Claude Code's length
+/// limit is cut and suffixed, as Claude Code cuts and hashes it, so the reader's
+/// prefix match is what finds it.
+///
+/// [`claude_project_dir_name`]: oneharness_core::domain::context::claude_project_dir_name
+fn project_dir() -> Result<std::path::PathBuf, String> {
+    use oneharness_core::domain::context::{claude_project_dir_name, CLAUDE_PROJECT_DIR_MAX};
+    let store = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .ok_or("claude.context-tokens files conversations, and CLAUDE_CONFIG_DIR names no store")?;
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| format!("claude has no working directory: {error}"))?;
+    let mut name = claude_project_dir_name(&cwd.display().to_string());
+    if name.len() > CLAUDE_PROJECT_DIR_MAX {
+        name = format!("{}-cut", &name[..CLAUDE_PROJECT_DIR_MAX]);
+    }
+    let project = std::path::PathBuf::from(store).join("projects").join(name);
+    std::fs::create_dir_all(&project)
+        .map_err(|error| format!("cannot make {}: {error}", project.display()))?;
+    Ok(project)
+}
+
+/// A native session id that names one conversation file under the store: one
+/// plain file-name component, as oneharness's own reader requires, so joining it
+/// can never reach outside the store.
+struct ConversationToken(String);
+
+impl ConversationToken {
+    /// `token`, when it can name a conversation file.
+    fn parse(token: String) -> Result<Self, String> {
+        if oneharness_core::domain::context::is_conversation_file_token(&token) {
+            Ok(Self(token))
+        } else {
+            Err(format!("--resume {token:?} names no conversation file"))
+        }
+    }
+
+    /// A token no other conversation of this host has: the process and the clock.
+    fn mint() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        Self(format!("fake-claude-{}-{nanos}", std::process::id()))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn transcript_in(&self, project: &std::path::Path) -> std::path::PathBuf {
+        project.join(format!("{}.jsonl", self.0))
+    }
+}
+
+/// One assistant message of a filed conversation, recording `tokens` as the
+/// context its model call read.
+fn assistant_line(token: &ConversationToken, text: &str, tokens: u64) -> serde_json::Value {
+    serde_json::json!({"type": "assistant", "sessionId": token.as_str(),
+        "message": {"model": "fake-model", "role": "assistant",
+                    "content": [{"type": "text", "text": text}],
+                    "usage": {"input_tokens": tokens, "output_tokens": 5,
+                              "cache_read_input_tokens": 0,
+                              "cache_creation_input_tokens": 0}}})
+}
+
+fn file_lines(path: &std::path::Path, lines: &[serde_json::Value]) {
+    for line in lines {
+        fake::append(path, &line.to_string());
+    }
+}
+
+/// Claude Code's `/compact` of the conversation `--resume` names, on a fork:
+/// the fork's transcript is the original's, a `compact_boundary`, and one
+/// assistant line at a tenth of the size, and the stream reports the sizes the
+/// way Claude Code's does (`compact_metadata`, `compact_result`) under the
+/// fork's token. Recorded under `claude-compact` with the token it compacted
+/// and the fork's.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the provider's own
+// stream shape, gated as `result` below is: the real `oneharness compact` reads it
+// through `oneharness_core::domain::compact::read_claude`, so a field it stops
+// reading fails `tests/e2e/observer_follow.rs`'s idle-compaction journey.
+fn compact(args: &[String], dir: &std::path::Path) -> ExitCode {
+    let compacted = (|| {
+        filed_size(dir)?.ok_or("a /compact needs claude.context-tokens to file its fork")?;
+        let project = project_dir()?;
+        let token = ConversationToken::parse(
+            fake::flag(args, "--resume").ok_or("a /compact needs --resume")?,
+        )?;
+        let original = token.transcript_in(&project);
+        let transcript = std::fs::read_to_string(&original)
+            .map_err(|error| format!("no conversation at {}: {error}", original.display()))?;
+        let before = context_size(&transcript)
+            .map_err(|why| format!("{} cannot be compacted: {why}", original.display()))?;
+        Ok::<_, String>((project, token, transcript, before))
+    })();
+    let (project, token, transcript, before) = match compacted {
+        Ok(compacted) => compacted,
+        Err(refusal) => return fake::refuse(&refusal),
+    };
+    let after = (before / 10).max(1);
+    let fork = ConversationToken::mint();
+    fake::record(
+        dir,
+        "claude-compact",
+        &[token.as_str().to_owned(), fork.as_str().to_owned()],
+    );
+    let filed = fork.transcript_in(&project);
+    if let Err(error) = std::fs::write(&filed, &transcript) {
+        return fake::refuse(&format!(
+            "cannot file the fork {}: {error}",
+            filed.display()
+        ));
+    }
+    file_lines(
+        &filed,
+        &[
+            serde_json::json!({"type": "system", "subtype": "compact_boundary", "sessionId": fork.as_str()}),
+            assistant_line(&fork, "summary", after),
+        ],
+    );
+    for line in [
+        serde_json::json!({"type": "system", "subtype": "init", "session_id": fork.as_str()}),
+        serde_json::json!({"type": "system", "subtype": "compact_boundary", "session_id": fork.as_str(),
+               "compact_metadata": {"pre_tokens": before, "post_tokens": after}}),
+        serde_json::json!({"type": "result", "subtype": "success", "result": "", "session_id": fork.as_str(),
+               "compact_result": "success",
+               "usage": {"input_tokens": 3, "output_tokens": 2}}),
+    ] {
+        println!("{line}");
+    }
+    ExitCode::SUCCESS
 }
 
 /// What follows a flag on the argv, as Claude Code's own grammar has it.
@@ -142,7 +364,7 @@ enum Takes {
 /// The flags the headless surface above is made of, and what follows each.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the same gate as
 // `MODES` below, and for the same reason.
-const FLAGS: [(&str, Takes); 9] = [
+const FLAGS: [(&str, Takes); 11] = [
     ("-p", Takes::ThePromptIfItIsHere),
     ("--input-format", Takes::AValue),
     ("--permission-mode", Takes::AValue),
@@ -163,6 +385,12 @@ const FLAGS: [(&str, Takes); 9] = [
     // `output_tokens`. The real CLI takes it as a switch beside `--verbose`;
     // this double streams no partial events.
     ("--include-partial-messages", Takes::Nothing),
+    // A continued conversation: oneharness resumes the native session its store
+    // recorded, and `oneharness compact` resumes it onto a fork. Only a journey
+    // that files conversations (`claude.context-tokens`) gives either a meaning;
+    // without one every turn answers under the one fixed session id.
+    ("--resume", Takes::AValue),
+    ("--fork-session", Takes::Nothing),
 ];
 
 /// Refuses an argv the real `claude` would not take.
@@ -550,6 +778,9 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
         assistant_text();
         hold_at("said");
     }
+    if let Some(Some(conversation)) = CONVERSATION.get() {
+        conversation.file_turn(&prompt, outcome.text());
+    }
     result(outcome, &prompt, args, dir);
     outcome.exit_code()
 }
@@ -864,7 +1095,7 @@ fn result(outcome: Outcome, prompt: &str, args: &[String], dir: &std::path::Path
         "subtype": outcome.subtype(),
         "is_error": outcome == Outcome::TurnFailed,
         "result": outcome.text(),
-        "session_id": "fake-claude-session",
+        "session_id": session_id(),
         "num_turns": 1,
         "total_cost_usd": 0,
         "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -873,6 +1104,35 @@ fn result(outcome: Outcome, prompt: &str, args: &[String], dir: &std::path::Path
         document["structured_output"] = structured(prompt, dir);
     }
     println!("{document}");
+}
+
+/// The context size a transcript's last model call read: the `input_tokens` of
+/// its last line carrying a `usage`. Every line must be JSON, and one must carry
+/// a usage, because a compaction of a size nothing recorded would report a
+/// figure no conversation had.
+fn context_size(transcript: &str) -> Result<u64, String> {
+    let mut size = None;
+    for (at, line) in transcript.lines().enumerate() {
+        let line: serde_json::Value = serde_json::from_str(line)
+            .map_err(|error| format!("line {} is not JSON: {error}", at + 1))?;
+        if let Some(usage) = line.pointer("/message/usage") {
+            size = Some(
+                usage["input_tokens"]
+                    .as_u64()
+                    .ok_or_else(|| format!("line {} has a usage with no input_tokens", at + 1))?,
+            );
+        }
+    }
+    size.ok_or_else(|| "no line records a usage".to_owned())
+}
+
+/// The native session id this launch answers under: its filed conversation's
+/// token, or the fixed one when the journey files none.
+fn session_id() -> &'static str {
+    match CONVERSATION.get() {
+        Some(Some(conversation)) => conversation.token.as_str(),
+        _ => FIXED_SESSION,
+    }
 }
 
 /// The terminal document an unauthenticated Claude Code headless run ends on.
@@ -898,7 +1158,7 @@ fn login_refusal() -> serde_json::Value {
         "duration_ms": 429,
         "num_turns": 1,
         "result": "Not logged in · Please run /login",
-        "session_id": "fake-claude-session",
+        "session_id": FIXED_SESSION,
         "total_cost_usd": 0,
         "usage": {"input_tokens": 0, "output_tokens": 0},
         "modelUsage": {},

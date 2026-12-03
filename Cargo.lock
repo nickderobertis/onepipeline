@@ -1583,9 +1583,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneagentgraph"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f10b4cad69ee127ffb8bd74edd8aa1dcfa9a69a4fcb4d532c56d1b61c0a4db3e"
+checksum = "b771b7037aa5b49b59b9743106971a900323fee3f9d511d7ad65f26ea74243b6"
 dependencies = [
  "clap",
  "libc",
@@ -1659,9 +1659,9 @@ dependencies = [
 
 [[package]]
 name = "onejudge"
-version = "0.24.1"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "499c126cb996c1ba41a84f8df7b96cf2cf73ec8d118ce8d6d72f303027502221"
+checksum = "66045d931a3c22b55158b4eb81bc23f15701bd57e63e7c8e3a7163c5ab6f44d5"
 dependencies = [
  "clap",
  "oneharness-core",

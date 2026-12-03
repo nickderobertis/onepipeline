@@ -573,3 +573,189 @@ fn a_reading_restarts_a_schedule_through_the_journal_and_the_engine_signals_noth
         "an attached adoption warned about a reset: {said}"
     );
 }
+
+/// The context size the doubled harness files each of the monitor's turns at.
+const MONITOR_CONTEXT: u64 = 5000;
+
+/// The agent-side threshold the observer below sets, under [`MONITOR_CONTEXT`].
+const AGENT_ABOVE: u64 = 4000;
+
+/// An observer graph at `version` whose one member is a scheduled two-party
+/// monitor that compacts its agent side once a pause finds it above
+/// [`AGENT_ABOVE`]: an hour between turns, so only a trigger opens the second,
+/// and two turns in all. Its judge asks the monitor to observe the run again
+/// after every turn — in the words the doubled harness reads as the observer's,
+/// so the node's held turn does not hold the monitor's next — and refuses every
+/// verdict, so nothing settles the run as done.
+fn write_idle_compacting_observer(world: &World, version: u32) -> String {
+    let graphs = world.graphs();
+    std::fs::write(
+        graphs.join("onejudge.base.yaml"),
+        "system_prompt: Watch the run.\nuser:\n  persona: Review it.\n  \
+         done_when: the run is complete\n  max_turns: 12\n",
+    )
+    .expect("the onejudge base config is written");
+    let judge = world.root.join("judge.sh");
+    std::fs::write(
+        &judge,
+        "IFS= read -r request\ncase \"$request\" in\n  \
+         *'\"op\":\"supervisor\"'*) echo '{\"completion\": false, \"message\": \"Observe this run again.\", \
+         \"reason\": \"the run is still going\"}' ;;\n  \
+         *) echo '{\"value\": false, \"reason\": \"the run is still going\"}' ;;\nesac\n",
+    )
+    .expect("the judge command is written");
+    let path = graphs.join(format!("idle-compacting-{version}.yaml"));
+    std::fs::write(
+        &path,
+        format!(
+            "version: {version}\nname: idle-compacting\nmembers:\n  monitor:\n    task: {}\n    \
+             kind: onejudge\n    base_config: ./onejudge.base.yaml\n    agent:\n      \
+             oneharness_config: {}\n    judge:\n      command: [sh, '{}']\n    mode: bypass\n    \
+             max_turns: 2\n    schedule: {{every: 3600, start_after: 0}}\n    \
+             background: false\n    idle_compact: {{agent_above_tokens: {AGENT_ABOVE}}}\n\
+             env:\n  ONEPIPELINE_RUN_ID: ${{ONEPIPELINE_RUN_ID}}\n  \
+             ONEPIPELINE_RUNS_DIR: ${{ONEPIPELINE_RUNS_DIR}}\n",
+            serde_json::to_string(crate::harness::MONITOR_TASK).expect("the task is quoted"),
+            world.harness_config("monitor"),
+            judge.display()
+        ),
+    )
+    .expect("the observer graph is written");
+    path.display().to_string()
+}
+
+/// A launch of `world`'s engine whose two-party members run through the real
+/// `oneharness` CLI, over the doubled paid harness filing each conversation
+/// under the world's own Claude Code store at [`MONITOR_CONTEXT`] tokens.
+fn filing_conversations(
+    world: &World,
+    args: &[&str],
+) -> onepipeline_testfakes::profile::process::Command {
+    world.script("claude.context-tokens", &MONITOR_CONTEXT.to_string());
+    let mut command = world.agentgraph_cmd(args);
+    command
+        .env(
+            "ONEAGENTGRAPH_ONEHARNESS_BIN",
+            crate::harness::oneharness_binary(),
+        )
+        .env("CLAUDE_CONFIG_DIR", world.root.join("claude-store"))
+        .env_remove("ONEHARNESS_CONFIG");
+    command
+}
+
+// llmlint: ignore-block[tests_mirror_real_usage] the claim is what the run's own journal
+// carries, and the merged store is the contract's per-run artifact rather than an internal:
+// `monitor` renders it through a profile, while the records' order and payloads are read here.
+/// The observer's own records in `run`'s journal for its `monitor`, of `kind`.
+fn monitor_events(world: &World, run: &str, kind: &str) -> Vec<Value> {
+    world
+        .journal(run)
+        .into_iter()
+        .filter(|event| {
+            event["source"] == "agentgraph"
+                && event["labels"]["node"].is_null()
+                && event["labels"]["member"] == "monitor"
+                && event["kind"] == kind
+        })
+        .collect()
+}
+
+/// The monitor's agent-side turns `run`'s journal records as `kind`.
+fn agent_turns(world: &World, run: &str, kind: &str) -> Vec<Value> {
+    monitor_events(world, run, kind)
+        .into_iter()
+        .filter(|event| event["payload"]["role"] == "assistant")
+        .collect()
+}
+// llmlint: ignore-end[tests_mirror_real_usage]
+
+/// A schema-12 observer whose paused monitor sits above its agent threshold has
+/// that side compacted between its first turn and its next, and the run's own
+/// journal carries the one `conversation-compacted` the linked graph reported.
+#[test]
+fn a_paused_monitor_above_its_threshold_is_compacted_and_the_journal_carries_it() {
+    let world = World::new("idle-compact");
+    world.write_graphs();
+    world.script("turn.hold", "hold");
+    let run = "idle-compact";
+    let path = world.plan(run, &plan_of(run, vec![agent("build", &[])]));
+    let graph = write_idle_compacting_observer(&world, 12);
+    // Attached, so the driver hosts the graph in-process and relays every
+    // record it says into the run's journal.
+    let mut child =
+        filing_conversations(&world, &["start", &path, "--attach", "--dag-graph", &graph])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the attached launch starts");
+    world.until(
+        "the monitor's agent side to be compacted while it waits",
+        |world| !monitor_events(world, run, "conversation-compacted").is_empty(),
+    );
+    assert_eq!(
+        agent_turns(&world, run, "turn-started").len(),
+        1,
+        "the monitor's next turn began before its pause was compacted: {}",
+        world.dump()
+    );
+    // The next turn, opened by hand rather than by the hour-long schedule.
+    let graph_run = graph_run(&world, run);
+    let triggered = std::process::Command::new(oneagentgraph_binary())
+        .args(["trigger", &graph_run, "monitor"])
+        .env("ONEAGENTGRAPH_STATE_DIR", world.graph_state())
+        .output()
+        .expect("the trigger runs");
+    assert!(
+        triggered.status.success(),
+        "the trigger was refused: {}",
+        String::from_utf8_lossy(&triggered.stderr)
+    );
+    world.until("the monitor's second turn to complete", |world| {
+        agent_turns(world, run, "turn-completed").len() == 2
+    });
+
+    let seq = |event: &Value| event["seq"].as_u64().expect("a relayed record has a seq");
+    let compacted = monitor_events(&world, run, "conversation-compacted");
+    assert_eq!(compacted.len(), 1, "{compacted:#?}");
+    let payload = &compacted[0]["payload"];
+    assert_eq!(payload["member"], "monitor", "{payload}");
+    assert_eq!(payload["side"], "agent", "{payload}");
+    assert_eq!(payload["status"], "compacted", "{payload}");
+    assert_eq!(payload["context_tokens"], MONITOR_CONTEXT, "{payload}");
+    let completed = agent_turns(&world, run, "turn-completed");
+    let started = agent_turns(&world, run, "turn-started");
+    assert!(
+        seq(&completed[0]) < seq(&compacted[0]) && seq(&compacted[0]) < seq(&started[1]),
+        "the compaction is not between the monitor's first turn and its next: {:#?}",
+        world.journal(run)
+    );
+    // This launch's own child, and the doubles it holds, released rather than
+    // signalled through `stop`, as the attached journey above ends.
+    world.release("turn.go");
+    world.release("turn.settle");
+    child.kill().expect("the attached launch is ended");
+    child.wait().expect("the attached launch is reaped");
+}
+
+/// The same observer declaring schema 11, which has no `idle_compact`, is
+/// refused before anything runs, naming the field.
+#[test]
+fn an_observer_setting_idle_compact_under_schema_11_is_refused_naming_the_field() {
+    let world = World::new("idle-compact-11");
+    world.write_graphs();
+    let run = "idle-compact-11";
+    let path = world.plan(run, &plan_of(run, vec![agent("build", &[])]));
+    let graph = write_idle_compacting_observer(&world, 11);
+    let refused = world.run_on(
+        filing_conversations(&world, &["start", &path, "--detach", "--dag-graph", &graph]),
+        "start",
+    );
+    assert_ne!(refused.code, 0, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains(
+            "member \"monitor\" uses onejudge `idle_compact`, which requires graph schema version 12"
+        ),
+        "the refusal does not name the field: {}",
+        refused.stderr
+    );
+}
