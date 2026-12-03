@@ -155,7 +155,7 @@ const FIXED_SESSION: &str = "fake-claude-session";
 /// other starts one under a token of its own.
 struct Conversation {
     /// The native session id this launch runs under.
-    token: String,
+    token: ConversationToken,
     /// Where this launch's conversation is filed.
     transcript: std::path::PathBuf,
     /// The context size each filed turn records.
@@ -171,11 +171,11 @@ impl Conversation {
         };
         let project = project_dir()?;
         let token = match fake::flag(args, "--resume") {
-            Some(token) => conversation_token(token)?,
-            None => mint_token(),
+            Some(token) => ConversationToken::parse(token)?,
+            None => ConversationToken::mint(),
         };
         Ok(Some(Self {
-            transcript: project.join(format!("{token}.jsonl")),
+            transcript: token.transcript_in(&project),
             token,
             tokens,
         }))
@@ -186,7 +186,7 @@ impl Conversation {
         file_lines(
             &self.transcript,
             &[
-                serde_json::json!({"type": "user", "sessionId": self.token,
+                serde_json::json!({"type": "user", "sessionId": self.token.as_str(),
                        "message": {"role": "user", "content": prompt}}),
                 assistant_line(&self.token, answer, self.tokens),
             ],
@@ -231,27 +231,43 @@ fn project_dir() -> Result<std::path::PathBuf, String> {
     Ok(project)
 }
 
-/// `token`, when it can name a conversation file under the store.
-fn conversation_token(token: String) -> Result<String, String> {
-    if oneharness_core::domain::context::is_conversation_file_token(&token) {
-        Ok(token)
-    } else {
-        Err(format!("--resume {token:?} names no conversation file"))
-    }
-}
+/// A native session id that names one conversation file under the store: one
+/// plain file-name component, as oneharness's own reader requires, so joining it
+/// can never reach outside the store.
+struct ConversationToken(String);
 
-/// A token no other conversation of this host has: the process and the clock.
-fn mint_token() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    format!("fake-claude-{}-{nanos}", std::process::id())
+impl ConversationToken {
+    /// `token`, when it can name a conversation file.
+    fn parse(token: String) -> Result<Self, String> {
+        if oneharness_core::domain::context::is_conversation_file_token(&token) {
+            Ok(Self(token))
+        } else {
+            Err(format!("--resume {token:?} names no conversation file"))
+        }
+    }
+
+    /// A token no other conversation of this host has: the process and the clock.
+    fn mint() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        Self(format!("fake-claude-{}-{nanos}", std::process::id()))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The transcript this conversation is filed as under `project`.
+    fn transcript_in(&self, project: &std::path::Path) -> std::path::PathBuf {
+        project.join(format!("{}.jsonl", self.0))
+    }
 }
 
 /// One assistant message of a filed conversation, recording `tokens` as the
 /// context its model call read.
-fn assistant_line(token: &str, text: &str, tokens: u64) -> serde_json::Value {
-    serde_json::json!({"type": "assistant", "sessionId": token,
+fn assistant_line(token: &ConversationToken, text: &str, tokens: u64) -> serde_json::Value {
+    serde_json::json!({"type": "assistant", "sessionId": token.as_str(),
         "message": {"model": "fake-model", "role": "assistant",
                     "content": [{"type": "text", "text": text}],
                     "usage": {"input_tokens": tokens, "output_tokens": 5,
@@ -276,28 +292,31 @@ fn file_lines(path: &std::path::Path, lines: &[serde_json::Value]) {
 // through `oneharness_core::domain::compact::read_claude`, so a field it stops
 // reading fails `tests/e2e/observer_follow.rs`'s idle-compaction journey.
 fn compact(args: &[String], dir: &std::path::Path) -> ExitCode {
-    let (Ok(project), Some(Ok(token))) = (
-        project_dir(),
-        fake::flag(args, "--resume").map(conversation_token),
-    ) else {
-        return fake::refuse(
-            "a /compact needs claude.context-tokens, CLAUDE_CONFIG_DIR and --resume",
-        );
+    let compacted = (|| {
+        filed_size(dir)?.ok_or("a /compact needs claude.context-tokens to file its fork")?;
+        let project = project_dir()?;
+        let token = ConversationToken::parse(
+            fake::flag(args, "--resume").ok_or("a /compact needs --resume")?,
+        )?;
+        let original = token.transcript_in(&project);
+        let transcript = std::fs::read_to_string(&original)
+            .map_err(|error| format!("no conversation at {}: {error}", original.display()))?;
+        let before = context_size(&transcript)
+            .map_err(|why| format!("{} cannot be compacted: {why}", original.display()))?;
+        Ok::<_, String>((project, token, transcript, before))
+    })();
+    let (project, token, transcript, before) = match compacted {
+        Ok(compacted) => compacted,
+        Err(refusal) => return fake::refuse(&refusal),
     };
-    let original = project.join(format!("{token}.jsonl"));
-    let Ok(transcript) = std::fs::read_to_string(&original) else {
-        return fake::refuse(&format!("no conversation at {}", original.display()));
-    };
-    let before = transcript
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter_map(|line| line.pointer("/message/usage/input_tokens")?.as_u64())
-        .next_back()
-        .unwrap_or(0);
     let after = (before / 10).max(1);
-    let fork = mint_token();
-    fake::record(dir, "claude-compact", &[token, fork.clone()]);
-    let filed = project.join(format!("{fork}.jsonl"));
+    let fork = ConversationToken::mint();
+    fake::record(
+        dir,
+        "claude-compact",
+        &[token.as_str().to_owned(), fork.as_str().to_owned()],
+    );
+    let filed = fork.transcript_in(&project);
     if let Err(error) = std::fs::write(&filed, &transcript) {
         return fake::refuse(&format!(
             "cannot file the fork {}: {error}",
@@ -307,15 +326,15 @@ fn compact(args: &[String], dir: &std::path::Path) -> ExitCode {
     file_lines(
         &filed,
         &[
-            serde_json::json!({"type": "system", "subtype": "compact_boundary", "sessionId": fork}),
+            serde_json::json!({"type": "system", "subtype": "compact_boundary", "sessionId": fork.as_str()}),
             assistant_line(&fork, "summary", after),
         ],
     );
     for line in [
-        serde_json::json!({"type": "system", "subtype": "init", "session_id": fork}),
-        serde_json::json!({"type": "system", "subtype": "compact_boundary", "session_id": fork,
+        serde_json::json!({"type": "system", "subtype": "init", "session_id": fork.as_str()}),
+        serde_json::json!({"type": "system", "subtype": "compact_boundary", "session_id": fork.as_str(),
                "compact_metadata": {"pre_tokens": before, "post_tokens": after}}),
-        serde_json::json!({"type": "result", "subtype": "success", "result": "", "session_id": fork,
+        serde_json::json!({"type": "result", "subtype": "success", "result": "", "session_id": fork.as_str(),
                "compact_result": "success",
                "usage": {"input_tokens": 3, "output_tokens": 2}}),
     ] {
@@ -1085,11 +1104,31 @@ fn result(outcome: Outcome, prompt: &str, args: &[String], dir: &std::path::Path
     println!("{document}");
 }
 
+/// The context size a transcript's last model call read: the `input_tokens` of
+/// its last line carrying a `usage`. Every line must be JSON, and one must carry
+/// a usage, because a compaction of a size nothing recorded would report a
+/// figure no conversation had.
+fn context_size(transcript: &str) -> Result<u64, String> {
+    let mut size = None;
+    for (at, line) in transcript.lines().enumerate() {
+        let line: serde_json::Value = serde_json::from_str(line)
+            .map_err(|error| format!("line {} is not JSON: {error}", at + 1))?;
+        if let Some(usage) = line.pointer("/message/usage") {
+            size = Some(
+                usage["input_tokens"]
+                    .as_u64()
+                    .ok_or_else(|| format!("line {} has a usage with no input_tokens", at + 1))?,
+            );
+        }
+    }
+    size.ok_or_else(|| "no line records a usage".to_owned())
+}
+
 /// The native session id this launch answers under: its filed conversation's
 /// token, or the fixed one when the journey files none.
 fn session_id() -> &'static str {
     match CONVERSATION.get() {
-        Some(Some(conversation)) => &conversation.token,
+        Some(Some(conversation)) => conversation.token.as_str(),
         _ => FIXED_SESSION,
     }
 }
