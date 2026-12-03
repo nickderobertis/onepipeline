@@ -5,7 +5,7 @@
 //
 //   1. The uniform target set. `just build` (and its siblings) promise *every
 //      project's* artifact, but the promise is spelled once in the justfile, once
-//      in `nx.json`'s caching defaults, and once per `project.json`. A project
+//      in `nx.base.json`'s caching defaults, and once per `project.json`. A project
 //      that never declared the target is not an error to Nx — `run-many` simply
 //      finds nothing to run there — so the repo-wide verb quietly stops covering
 //      it. Only a gate catches that.
@@ -37,6 +37,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readNxConfig } from "../../scripts/nx-config.mjs";
 import { GATE_DEBUG_BUILD } from "./install-support.mjs";
 import { spawnable } from "./spawn-support.mjs";
 
@@ -76,7 +77,7 @@ const justfile = readFileSync(join(root, "justfile"), "utf8");
 // (scripts/nx-recipe-input.mjs) stays real, or no two runs would share a hash.
 const REAL_JUST = execFileSync("bash", ["-c", "command -v just"], { encoding: "utf8" }).trim();
 const PASS_DUMP_TO_REAL_JUST = `[ "$1" != --dump ] || exec "${REAL_JUST}" "$@"\n`;
-const nxJson = JSON.parse(readFileSync(join(root, "nx.json"), "utf8"));
+const nxJson = readNxConfig(root);
 
 /**
  * Run a script and capture both streams and the exit code.
@@ -250,9 +251,12 @@ describe("the uniform target set", () => {
   // The caching default is the fourth place the target set is spelled. A
   // cacheable target with no default here still runs, but pays full cost every
   // time, which reads as a slow gate rather than as a missing declaration.
-  it("gives every cacheable target an nx.json caching default", () => {
+  it("gives every cacheable target an nx.base.json caching default", () => {
     for (const target of UNIFORM_TARGETS) {
-      assert.ok(nxJson.targetDefaults[target], `nx.json declares no default for \`${target}\``);
+      assert.ok(
+        nxJson.targetDefaults[target],
+        `nx.base.json declares no default for \`${target}\``,
+      );
     }
   });
 });
@@ -279,7 +283,11 @@ describe("the live and network tiers", () => {
         false,
         `${name}:${target} could replay a live answer`,
       );
-      assert.equal(nxJson.targetDefaults[target]?.cache, false, `nx.json caches \`${target}\``);
+      assert.equal(
+        nxJson.targetDefaults[target]?.cache,
+        false,
+        `nx.base.json caches \`${target}\``,
+      );
       for (const owner of projects) {
         const needs = JSON.stringify(owner.targets?.check?.dependsOn ?? []);
         assert.doesNotMatch(
@@ -308,7 +316,7 @@ describe("the workload tiers", () => {
     ]);
     const body = justfile.split("\nworkload:\n")[1]?.split("\n\n")[0] ?? "";
     assert.match(body, /scripts\/nx\.sh run-many -t workload(\s|$)/, body);
-    assert.equal(nxJson.targetDefaults.workload?.cache, false, "nx.json caches `workload`");
+    assert.equal(nxJson.targetDefaults.workload?.cache, false, "nx.base.json caches `workload`");
   });
 
   for (const declared of WORKLOAD) {
@@ -1237,7 +1245,7 @@ echo "end $1 $(now)" >> "$JUST_CALLS"
   });
 
   it("times only in `timed`: uncached, alone, and reached by no per-change target", () => {
-    assert.equal(nxJson.targetDefaults.timed?.cache, false, "nx.json caches `timed`");
+    assert.equal(nxJson.targetDefaults.timed?.cache, false, "nx.base.json caches `timed`");
     const timed = projects.filter((declared) => declared.targets?.timed);
     assert.ok(
       timed.some((declared) => declared.name === "onepipeline-stop-verdict"),

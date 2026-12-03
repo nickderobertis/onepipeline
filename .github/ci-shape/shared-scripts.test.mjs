@@ -56,6 +56,11 @@ test("formatter and linter exclusions add only the digest-guarded upstream copie
   const after = parse(current("llmlint.yml"));
   assert.deepEqual(after.files.exclude.filter((p) => !before.files.exclude.includes(p)), exact);
   after.files.exclude = after.files.exclude.filter((p) => !exact.includes(p));
+  // The graph-uniformity rule followed the workspace configuration into `nx.base.json` after
+  // this was pinned: a wider scope, never a looser one, so exactly that file is set aside.
+  const uniform = after.rules.find((rule) => rule.name === "new_projects_keep_the_graph_uniform");
+  assert.ok(uniform.files.include.includes("nx.base.json"), "the graph-uniformity rule no longer reads nx.base.json");
+  uniform.files.include = uniform.files.include.filter((p) => p !== "nx.base.json");
   assert.deepEqual(after, before, "no other lint rule or setting may be loosened");
   const biome = JSON.parse(current("biome.jsonc").split("\n").filter((line) => !line.trim().startsWith("//")).join("\n"));
   assert.deepEqual(biome.files.includes.filter((p) => p.startsWith("!!")), exact.map((p) => `!!${p}`));

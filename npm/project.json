@@ -48,6 +48,8 @@
         "{workspaceRoot}/scripts/test-profile-report.mjs",
         "{workspaceRoot}/scripts/crate-split-replay.mjs",
         "{workspaceRoot}/scripts/crate-split/**/*",
+        "{workspaceRoot}/scripts/nx-config.mjs",
+        "{workspaceRoot}/nx.base.json",
         "{workspaceRoot}/tests/golden/test-profile-record-v2.json",
         "{workspaceRoot}/tests/golden/test-profile-record-v3.json",
         "{workspaceRoot}/tests/golden/span-profile-record-v1.json",
@@ -107,7 +109,13 @@
       "executor": "nx:noop",
       "cache": false,
       "//": "Selection-only manifest edges: Nx affected ignores runtime inputs. Hashing stays in the version-free runtime inputs of the tasks that run.",
-      "inputs": ["justfileSelection", "cargoSelection", "npmSelection", "pythonSelection"]
+      "inputs": [
+        "justfileSelection",
+        "cargoSelection",
+        "npmSelection",
+        "pythonSelection",
+        "nxConfigSelection"
+      ]
     }
   }
 }

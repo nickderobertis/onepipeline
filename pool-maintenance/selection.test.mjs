@@ -45,7 +45,7 @@ describe("the pool-maintenance budget", () => {
     "pool-maintenance/measure.sh",
     "pool-maintenance/budgets.yaml",
     "pool-maintenance/project.json",
-    "nx.json",
+    "nx.base.json",
     "justfile",
   ]) {
     it(`is not reached by the affected run over a change to ${file}`, () => {

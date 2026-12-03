@@ -750,7 +750,7 @@ fn a_live_add_routed_to_the_second_source_lands_in_a_member_project_created_for_
 
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this journey proves
 // the order a stop in `src/driver.rs` and the write-back worker in `src/writeback.rs`
-// take the landing in, so any change under `src/` can move it. `nx.json`'s
+// take the landing in, so any change under `src/` can move it. `nx.base.json`'s
 // `noteJourneySource`, the one separately edged Rust test input, itself begins
 // `{workspaceRoot}/src/**/*`, so no narrower edge exists.
 /// A stop made while the routed copy of a live `add` has landed its item and the landed

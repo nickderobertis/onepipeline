@@ -368,7 +368,7 @@ print("remaining", sorted(n for n in os.environ if n.startswith("GIT_")))
 
     /// A tree `screenshots/capture.py` can be run in as its own repository: the
     /// capture's Python and the lane derivation copied in, and the files its
-    /// reconciliations read — nx.json and the visual-docs workflow — taken from
+    /// reconciliations read — nx.base.json and the visual-docs workflow — taken from
     /// this repository so only `screencomp.toml` differs from what really ships.
     ///
     /// `screenshots/world.py` resolves the shipped plan store as it is imported,
@@ -390,7 +390,7 @@ print("remaining", sorted(n for n in os.environ if n.startswith("GIT_")))
             )
             .unwrap_or_else(|why| panic!("the fixture carries this repository's {name}: {why}"));
         }
-        for name in ["nx.json", ".github/workflows/visual-docs.yml"] {
+        for name in ["nx.base.json", ".github/workflows/visual-docs.yml"] {
             fs::copy(real.join(name), root.join(name)).unwrap_or_else(|why| {
                 panic!("the fixture carries this repository's {name}: {why}")
             });
@@ -440,7 +440,7 @@ print("remaining", sorted(n for n in os.environ if n.startswith("GIT_")))
     }
 
     /// `[guard].paths` decides what the local guard pays for a recapture over,
-    /// and `capture.py` reconciles it against nx.json's `visualDocsSource` so a
+    /// and `capture.py` reconciles it against nx.base.json's `visualDocsSource` so a
     /// path the guard watches cannot be one a cached target replays past.
     ///
     /// Stated twice, that reconciliation reads one block and leaves the other

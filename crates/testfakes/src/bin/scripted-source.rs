@@ -97,7 +97,7 @@
 
 // llmlint: ignore-file[new_code_lands_in_a_project] `crates/testfakes` has no `project.json`
 // of its own, like every double beside this file: its files are inputs of the
-// `onepipeline-note-journeys` project (`noteJourneySource` lists `crates/**/*` in `nx.json`)
+// `onepipeline-note-journeys` project (`noteJourneySource` lists `crates/**/*` in `nx.base.json`)
 // and of the root project's `visualDocsSource`, and the crate is a member of the one Cargo
 // workspace those projects build. It ships nowhere, and a project of its own would restate
 // their targets over the same build unit.

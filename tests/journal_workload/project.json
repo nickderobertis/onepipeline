@@ -106,7 +106,8 @@
       "inputs": [
         "justfileSelection",
         "cargoSelection",
-        "npmSelection"
+        "npmSelection",
+        "nxConfigSelection"
       ]
     }
   }

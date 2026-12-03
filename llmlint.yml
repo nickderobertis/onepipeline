@@ -55,7 +55,7 @@ rules:
   - name: new_projects_keep_the_graph_uniform
     override: true
     files:
-      include: ["nx.json", "**/project.json"]
+      include: ["nx.json", "nx.base.json", "**/project.json"]
       # Manager-approved exception: this task requires the release-only workload
       # outside test selection. Its check still reaches format-check and lint.
       # The same exception, for the same reason, holds the journal workload

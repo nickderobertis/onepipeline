@@ -1,0 +1,586 @@
+{
+  "defaultBase": "main",
+  "cacheDirectory": ".nx/cache",
+  "namedInputs": {
+    "sharedGlobals": [
+      "{workspaceRoot}/.github/ci-tool-versions.json",
+      "{workspaceRoot}/.github/read-ci-tool-versions.mjs",
+      "{workspaceRoot}/.github/onevcs-cli-version",
+      {
+        "runtime": "node scripts/nx-version-free-inputs.mjs --ecosystem npm"
+      },
+      "{workspaceRoot}/scripts/nx-version-free-inputs.mjs",
+      "{workspaceRoot}/scripts/nx-recipe-input.mjs",
+      "{workspaceRoot}/.github/nx-version-files",
+      {
+        "runtime": "node scripts/nx-version-free-inputs.mjs --ecosystem files"
+      }
+    ],
+    "default": [
+      "{projectRoot}/**/*",
+      "sharedGlobals",
+      "!{projectRoot}/CHANGELOG.md",
+      "!{projectRoot}/**/CHANGELOG.md"
+    ],
+    "wholeWorkspace": [
+      "{workspaceRoot}/**/*"
+    ],
+    "rustBuild": [
+      "{workspaceRoot}/src/**/*",
+      "{workspaceRoot}/crates/**/*",
+      "{workspaceRoot}/schemas/**/*",
+      {
+        "runtime": "node scripts/nx-version-free-inputs.mjs --ecosystem cargo"
+      },
+      "{workspaceRoot}/rust-toolchain.toml",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/scripts/cc-lld-debug.sh",
+      "{workspaceRoot}/.config/nextest.toml",
+      "sharedGlobals",
+      "{workspaceRoot}/scripts/ensure-test-archive.sh"
+    ],
+    "crateSource": [
+      "rustBuild",
+      "{workspaceRoot}/tests/**/*",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml",
+      "{workspaceRoot}/docs/contract.md",
+      "{workspaceRoot}/docs/contract-divergences.md",
+      "{workspaceRoot}/README.md",
+      "{workspaceRoot}/.github/workflows/visual-docs.yml"
+    ],
+    "crateTestSource": [
+      "crateTestSourceWithoutDocs",
+      "{workspaceRoot}/docs/**/*"
+    ],
+    "e2eSource": [
+      "e2eSourceWithoutDocs",
+      "{workspaceRoot}/docs/**/*"
+    ],
+    "contractSource": [
+      "contractSourceWithoutDocs",
+      "{workspaceRoot}/docs/**/*"
+    ],
+    "noteJourneySource": [
+      "rustBuild",
+      "{workspaceRoot}/tests/note/**/*",
+      "{workspaceRoot}/tests/e2e/harness.rs",
+      "{workspaceRoot}/personas/**/*",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml",
+      "{workspaceRoot}/tests/e2e/hook.*",
+      "{workspaceRoot}/tests/e2e/probe.*"
+    ],
+    "smokeSource": [
+      "rustBuild",
+      "{workspaceRoot}/tests/smoke/**/*",
+      "{workspaceRoot}/tests/e2e/harness.rs",
+      "{workspaceRoot}/personas/**/*",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/scripts/release-probe.sh",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml"
+    ],
+    "poolWorkloadSource": [
+      "rustBuild",
+      "{workspaceRoot}/tests/pool_workload/**/*",
+      "{workspaceRoot}/tests/e2e/harness.rs",
+      "{workspaceRoot}/personas/**/*",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml"
+    ],
+    "releaseCompatSource": [
+      "rustBuild",
+      "{workspaceRoot}/tests/release_channel/**/*",
+      "{workspaceRoot}/tests/e2e/harness.rs",
+      "{workspaceRoot}/tests/e2e/recorded_support.rs",
+      "{workspaceRoot}/tests/recorded/**/*",
+      "{workspaceRoot}/personas/**/*",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml"
+    ],
+    "visualDocsSource": [
+      "{workspaceRoot}/src/**/*",
+      "{workspaceRoot}/crates/**/*",
+      "{workspaceRoot}/examples/**/*",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/tests/recorded/run-root/**/*",
+      "{workspaceRoot}/screenshots/**/*",
+      "{workspaceRoot}/screencomp.toml",
+      "{workspaceRoot}/nx.base.json",
+      "{workspaceRoot}/.github/workflows/visual-docs.yml",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/rust-toolchain.toml",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/scripts/cc-lld-debug.sh",
+      "{workspaceRoot}/.config/nextest.toml",
+      "sharedGlobals"
+    ],
+    "codexServerSource": [
+      "{workspaceRoot}/tests/codex_server/**/*",
+      {
+        "runtime": "node scripts/nx-version-free-inputs.mjs --ecosystem cargo"
+      },
+      "{workspaceRoot}/crates/testfakes/src/lib.rs",
+      "{workspaceRoot}/crates/testfakes/src/codex_app_server.rs",
+      "{workspaceRoot}/crates/testfakes/src/bin/fake-codex.rs",
+      "{workspaceRoot}/rust-toolchain.toml",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/scripts/cc-lld-debug.sh",
+      "{workspaceRoot}/.config/nextest.toml",
+      "{workspaceRoot}/rustfmt.toml",
+      "{workspaceRoot}/clippy.toml",
+      "sharedGlobals"
+    ],
+    "pooledSlotSource": [
+      "rustBuild",
+      "{workspaceRoot}/tests/pooled_slot/**/*",
+      "{workspaceRoot}/tests/e2e/harness.rs",
+      "{workspaceRoot}/tests/e2e/hook.*",
+      "{workspaceRoot}/tests/e2e/probe.*",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/personas/**/*",
+      "{workspaceRoot}/oneharness.toml",
+      "{workspaceRoot}/justfile",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml",
+      "{workspaceRoot}/tests/e2e/pool_support.rs",
+      "{workspaceRoot}/tests/e2e/pool_hand_back.rs"
+    ],
+    "narrowWriteSource": [
+      "rustBuild",
+      "{workspaceRoot}/tests/narrow_write/**/*",
+      "{workspaceRoot}/tests/e2e/harness.rs",
+      "{workspaceRoot}/tests/e2e/hook.*",
+      "{workspaceRoot}/tests/e2e/probe.*",
+      "{workspaceRoot}/tests/e2e/github_world.py",
+      "{workspaceRoot}/tests/e2e/github_world_support.rs",
+      "{workspaceRoot}/tests/e2e/mixed_world_support.rs",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/personas/**/*",
+      "{workspaceRoot}/oneharness.toml",
+      "{workspaceRoot}/justfile",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml"
+    ],
+    "justfileSelection": [
+      "{workspaceRoot}/justfile"
+    ],
+    "nxConfigSelection": [
+      "{workspaceRoot}/nx.base.json"
+    ],
+    "cargoSelection": [
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/**/Cargo.toml"
+    ],
+    "npmSelection": [
+      "{workspaceRoot}/package.json",
+      "{workspaceRoot}/package-lock.json",
+      "{workspaceRoot}/**/package.json",
+      "{workspaceRoot}/**/package-lock.json"
+    ],
+    "pythonSelection": [
+      "{workspaceRoot}/pyproject.toml"
+    ],
+    "e2eSourceWithoutDocs": [
+      "rustBuild",
+      "{workspaceRoot}/tests/e2e/**/*",
+      "{workspaceRoot}/tests/fixtures/check-visibility/**/*",
+      "{workspaceRoot}/tests/fixtures/human-items-v0.115/**/*",
+      "{workspaceRoot}/tests/golden/**/*",
+      "{workspaceRoot}/tests/recorded/**/*",
+      "{workspaceRoot}/examples/**/*",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/personas/**/*",
+      "{workspaceRoot}/scripts/stacked-spikes-budget.mjs",
+      "{workspaceRoot}/scripts/record-channel-answers.sh",
+      "{workspaceRoot}/oneharness.toml",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml",
+      "{workspaceRoot}/scripts/host-view-measure.mjs",
+      "{workspaceRoot}/scripts/host-view-budget.mjs",
+      "{workspaceRoot}/scripts/test-profile-report.mjs",
+      "{workspaceRoot}/budgets.yaml",
+      "{workspaceRoot}/scripts/review-round-quota-budget.sh"
+    ],
+    "e2eCoverageSource": [
+      "e2eSourceWithoutDocs",
+      "{workspaceRoot}/docs/contract.md",
+      "{workspaceRoot}/docs/contract-divergences.md",
+      "{workspaceRoot}/docs/stop-guard.md"
+    ],
+    "crateTestSourceWithoutDocs": [
+      "rustBuild",
+      "{workspaceRoot}/justfile",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml",
+      "{workspaceRoot}/README.md",
+      "{workspaceRoot}/.editorconfig",
+      "{workspaceRoot}/.gitattributes",
+      "{workspaceRoot}/.gitignore",
+      "{workspaceRoot}/tests/*.rs",
+      "{workspaceRoot}/tests/fixtures/**/*",
+      "{workspaceRoot}/tests/golden/**/*",
+      "{workspaceRoot}/tests/recorded/**/*",
+      "{workspaceRoot}/tests/e2e/adoption.rs",
+      "{workspaceRoot}/tests/e2e/host_view.rs",
+      "{workspaceRoot}/tests/e2e/loopcost.rs",
+      "{workspaceRoot}/tests/smoke/repo.rs",
+      "{workspaceRoot}/examples/**/*",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/personas/**/*",
+      "{workspaceRoot}/scripts/**/*",
+      "{workspaceRoot}/release/release.py",
+      "{workspaceRoot}/screenshots/**/*",
+      "{workspaceRoot}/.github/**/*",
+      "{workspaceRoot}/AGENTS.md",
+      "{workspaceRoot}/CODEOWNERS",
+      "{workspaceRoot}/biome.jsonc",
+      "{workspaceRoot}/budgets.yaml",
+      "{workspaceRoot}/deny.toml",
+      "{workspaceRoot}/gh-secrets.json",
+      "{workspaceRoot}/llmlint.yml",
+      "{workspaceRoot}/oneharness.toml",
+      "{workspaceRoot}/project.json",
+      "{workspaceRoot}/nx.base.json",
+      {
+        "runtime": "node scripts/nx-version-free-inputs.mjs --ecosystem python"
+      },
+      "{workspaceRoot}/release-plz.toml",
+      "{workspaceRoot}/release-targets.toml",
+      "{workspaceRoot}/screencomp.toml",
+      "{workspaceRoot}/npm/onepipeline-cli/**/*"
+    ],
+    "crateCoverageSource": [
+      "crateTestSourceWithoutDocs",
+      "{workspaceRoot}/docs/contract.md",
+      "{workspaceRoot}/docs/contract-divergences.md",
+      "{workspaceRoot}/docs/stop-guard.md"
+    ],
+    "coverageTierKey": [
+      "rustBuild",
+      "{workspaceRoot}/scripts/coverage-unit.sh",
+      "{workspaceRoot}/scripts/coverage-merge.mjs",
+      {
+        "env": "COVERAGE_UNIT_IGNORE_REGEX"
+      },
+      {
+        "env": "NEXTEST_PROFILE"
+      },
+      {
+        "runtime": "bash scripts/coverage-unit.sh --tool-version rustc"
+      },
+      {
+        "runtime": "bash scripts/coverage-unit.sh --tool-version cargo-llvm-cov"
+      },
+      {
+        "runtime": "bash scripts/coverage-unit.sh --tool-version cargo-nextest"
+      },
+      {
+        "runtime": "bash scripts/coverage-unit.sh --tool-version llvm-profdata"
+      },
+      {
+        "runtime": "bash scripts/coverage-unit.sh --tool-version llvm-cov"
+      },
+      {
+        "runtime": "bash scripts/coverage-unit.sh --tool-version llvm-readobj"
+      }
+    ],
+    "contractSourceWithoutDocs": [
+      "rustBuild",
+      "{workspaceRoot}/tests/fixtures/human-items*",
+      "{workspaceRoot}/tests/contract.rs",
+      "{workspaceRoot}/tests/contract/**/*",
+      "{workspaceRoot}/tests/golden/**/*",
+      "{workspaceRoot}/tests/recorded/**/*",
+      "{workspaceRoot}/tests/e2e/channel.rs",
+      "{workspaceRoot}/README.md",
+      "{workspaceRoot}/examples/**/*",
+      "{workspaceRoot}/graphs/**/*",
+      "{workspaceRoot}/personas/**/*",
+      "{workspaceRoot}/scripts/check-node.sh",
+      "{workspaceRoot}/scripts/review-envelope.sh",
+      "{workspaceRoot}/scripts/smoke-published.sh",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml"
+    ],
+    "versionContractCoverageSource": [
+      "contractSourceWithoutDocs",
+      "{workspaceRoot}/docs/contract.md"
+    ]
+  },
+  "targetDefaults": {
+    "bootstrap": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "build": {
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": []
+    },
+    "format": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "format-check": {
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": []
+    },
+    "lint": {
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": []
+    },
+    "coverage-clean": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "test-archive": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "test-quick-archive": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "test-rest": {
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": []
+    },
+    "test": {
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": []
+    },
+    "test-quick": {
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "env": "ONEPIPELINE_TEST_PARTITION"
+        },
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": []
+    },
+    "doc": {
+      "cache": true,
+      "inputs": [
+        "default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": []
+    },
+    "msrv": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "deps-check": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "smoke": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "release-compat": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "release-journeys": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "workload": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "timed": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "lint-llm-diff": {
+      "cache": true,
+      "inputs": [
+        "wholeWorkspace",
+        {
+          "env": "LLMLINT_DIFF_BASE_SHA"
+        },
+        {
+          "runtime": "llmlint fingerprint"
+        },
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": []
+    },
+    "check": {
+      "cache": false,
+      "dependsOn": [
+        "format-check",
+        "lint",
+        "test"
+      ],
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "screenshots": {
+      "cache": true,
+      "inputs": [
+        "visualDocsSource",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": []
+    },
+    "screenshots-bless": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "budgets": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "budgets-host": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    }
+  },
+  "plugins": [
+    "./scripts/nx-remote-cache.mjs"
+  ]
+}

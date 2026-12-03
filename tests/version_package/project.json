@@ -65,7 +65,8 @@
         "justfileSelection",
         "cargoSelection",
         "npmSelection",
-        "pythonSelection"
+        "pythonSelection",
+        "nxConfigSelection"
       ]
     },
     "bootstrap": {

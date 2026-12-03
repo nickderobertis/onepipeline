@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { nxConfigPath } from "../../scripts/nx-config.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -251,11 +252,12 @@ describe("just lint-llm-diff", () => {
     // Counterfactual: without the fingerprint input, an unavailable runner
     // replays the successful judgement. The same refusal assertion detects it.
     const broken = new Workspace(t);
-    const nx = JSON.parse(readFileSync(join(broken.root, "nx.json"), "utf8"));
+    const config = nxConfigPath(broken.root);
+    const nx = JSON.parse(readFileSync(config, "utf8"));
     nx.targetDefaults["lint-llm-diff"].inputs = nx.targetDefaults["lint-llm-diff"].inputs.filter(
       (input) => input.runtime !== "llmlint fingerprint",
     );
-    broken.write("nx.json", JSON.stringify(nx));
+    writeFileSync(config, JSON.stringify(nx));
     judged(broken, "judged-base");
     assert.throws(() => refuses(broken), /a failed fingerprint must fail the task/);
   });

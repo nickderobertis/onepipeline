@@ -103,8 +103,9 @@ def screencomp_pin_refusal() -> str | None:
 #: `screencomp.toml`'s visual scope list. The two are deliberately
 #: different shapes — Nx enumerates directories a cached target re-runs on, the
 #: scope enumerates files that can affect a capture — so they are
-#: reconciled by containment rather than by equality.
-NAMED_INPUTS = Path("nx.json")
+#: reconciled by containment rather than by equality. The named inputs live in
+#: what `nx.json` extends, which holds every key but `$schema` and `extends`.
+NAMED_INPUTS = Path("nx.base.json")
 
 
 def uncovered_guard_path_refusal() -> str | None:
@@ -142,7 +143,7 @@ def uncovered_guard_path_refusal() -> str | None:
         if not any(bare == entry or bare.startswith(entry) for entry in declared):
             return (
                 f"screenshots: screencomp.toml's [guard].paths names {path!r}, which "
-                "no `visualDocsSource` entry in nx.json covers — so a change there "
+                f"no `visualDocsSource` entry in {NAMED_INPUTS} covers — so a change there "
                 "would make the local guard recapture while the cached target "
                 "replayed a stale result. Add it to that named input."
             )

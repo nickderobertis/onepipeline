@@ -22,6 +22,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { inputFiles, sourceFingerprint } from "./stop-guard-unpublished-build.mjs";
+import { readNxConfig } from "./nx-config.mjs";
 import { hostShaped, readRecord, slowest } from "./stop-guard-unpublished-record.mjs";
 
 const schema = JSON.parse(
@@ -712,10 +713,11 @@ test("the build-input manifest is refused unless every entry is a repository-rel
 
 test("the fingerprint and the producing tier's Nx inputs name one set of files", () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
-  const nx = JSON.parse(readFileSync(join(root, "nx.json"), "utf8"));
+  const nx = readNxConfig(root);
   const tier = JSON.parse(readFileSync(join(root, "tests/stop_verdict/project.json"), "utf8"));
   // Runtime digests cover manifest inputs, while the platform and digest script
-  // are cache machinery rather than files compiled into the producing binary.
+  // are cache machinery rather than files compiled into the producing binary, and
+  // the Nx configuration and its reader are what this test reads to expand them.
   const expand = (input) => {
     if (typeof input === "string") {
       if (
@@ -724,6 +726,8 @@ test("the fingerprint and the producing tier's Nx inputs name one set of files",
           "{workspaceRoot}/scripts/nx-recipe-input.mjs",
           "{workspaceRoot}/.github/nx-version-files",
           "{workspaceRoot}/scripts/ensure-test-archive.sh",
+          "{workspaceRoot}/scripts/nx-config.mjs",
+          "{workspaceRoot}/nx.base.json",
         ].includes(input)
       )
         return [];

@@ -65,11 +65,13 @@ before(() => {
     "crates/beta/src/moved.rs": "a module that later moves crates\n",
     "tests/one.rs": "seed\n",
     "tests/two.rs": "seed\n",
-    // Today's shape, for --today: one crate, every test in one suite.
-    "nx.json": JSON.stringify({
+    // Today's shape, for --today: one crate, every test in one suite, configured as
+    // this repository is, through an `nx.json` that extends the editable file.
+    "nx.json": JSON.stringify({ extends: "./nx.base.json" }),
+    "nx.base.json": JSON.stringify({
       namedInputs: {
-        sharedGlobals: ["{workspaceRoot}/nx.json"],
-        rustBuild: ["{workspaceRoot}/crates/**/*", "{workspaceRoot}/Cargo.lock", "sharedGlobals"],
+        nxConfigSelection: ["{workspaceRoot}/nx.base.json"],
+        rustBuild: ["{workspaceRoot}/crates/**/*", "{workspaceRoot}/Cargo.lock"],
         e2eSource: ["rustBuild", "{workspaceRoot}/tests/**/*"],
       },
     }),
@@ -94,6 +96,11 @@ before(() => {
   // A name git quotes in its line-separated output.
   commit("feat: a file git quotes the name of", "2026-10-28T00:00:00Z", {
     "crates/beta/src/naïve.rs": "b\n",
+  });
+  // An edit to the workspace configuration alone, which names no crate or test.
+  const config = JSON.parse(readFileSync(join(repo, "nx.base.json"), "utf8"));
+  commit("ci: the Nx configuration", "2026-10-30T00:00:00Z", {
+    "nx.base.json": JSON.stringify({ ...config, defaultBase: "main" }),
   });
 
   const records = join(scratch, "records", "e2e");
@@ -365,7 +372,7 @@ test("the Markdown result tables each suite", () => {
   assert.match(text, /Source files no crate claims: crates\/gamma\/src\/lib\.rs\./);
 });
 
-test("--today reads today's shape from the repository's own nx.json and e2e binary", () => {
+test("--today reads today's shape from the repository's own Nx configuration and e2e binary", () => {
   const result = written(["--today", ...window()]);
   assert.deepEqual(Object.keys(result.suites), ["e2e"]);
   // Every change in the window but the readme touches the crate, the lock or the tests.
@@ -534,7 +541,43 @@ test("a mapping's containers and names are its own, not an array's or an object'
   );
 });
 
-test("--today refuses an nx.json whose inputs cannot be expanded", () => {
+test("--today charges an edit to the configuration nx.json extends to every suite", () => {
+  const result = written([
+    "--today",
+    "--repo",
+    repo,
+    "--ref",
+    "main",
+    "--since",
+    "2026-10-29T00:00:00Z",
+    "--until",
+    "2026-10-31T00:00:00Z",
+  ]);
+  assert.deepEqual(affectedBySubject(result), { "ci: the Nx configuration": ["e2e"] });
+});
+
+test("--today run from the repository with no --repo reads its configuration there", () => {
+  const out = join(scratch, "today-from-cwd.json");
+  const args = [
+    "--today",
+    "--ref",
+    "main",
+    "--since",
+    "2026-10-29T00:00:00Z",
+    "--until",
+    "2026-10-31T00:00:00Z",
+  ];
+  const ran = spawnSync(process.execPath, [script, ...args, "--out", out, "--json"], {
+    cwd: repo,
+    encoding: "utf8",
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(affectedBySubject(JSON.parse(readFileSync(out, "utf8"))), {
+    "ci: the Nx configuration": ["e2e"],
+  });
+});
+
+test("--today refuses an Nx configuration whose inputs cannot be expanded", () => {
   const dir = join(scratch, "cyclic");
   mkdirSync(join(dir, "tests", "e2e"), { recursive: true });
   writeFileSync(join(dir, "tests", "e2e", "main.rs"), "mod one;\n");
@@ -584,7 +627,12 @@ test("--today refuses an nx.json whose inputs cannot be expanded", () => {
   writeFileSync(join(dir, "nx.json"), "{ not json");
   refused(
     ["--today", "--repo", dir, "--out", join(scratch, "x")],
-    /nx\.json cannot give today's shape: .*JSON/,
+    /the Nx configuration cannot give today's shape: .*JSON/,
+  );
+  writeFileSync(join(dir, "nx.json"), JSON.stringify({ extends: "./missing.json" }));
+  refused(
+    ["--today", "--repo", dir, "--out", join(scratch, "x")],
+    /the Nx configuration cannot give today's shape: .*missing\.json/,
   );
   today({ rustBuild: ["{workspaceRoot}/crates/**/*"], e2eSource: [] });
   rmSync(join(dir, "tests", "e2e", "main.rs"));

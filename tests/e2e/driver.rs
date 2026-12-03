@@ -224,7 +224,7 @@ fn a_run_whose_plan_states_no_goal_is_launched_saying_so() {
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] these journeys prove
 // the launch's own override-list resolution and pre-launch refusals — flag, environment
 // and config precedence in `src/driver.rs` and the graph checks in `src/graph.rs` — so any
-// change under `src/` can move them. `nx.json`'s `noteJourneySource`, the one separately
+// change under `src/` can move them. `nx.base.json`'s `noteJourneySource`, the one separately
 // edged Rust test input, itself begins `{workspaceRoot}/src/**/*`, so no narrower edge
 // exists.
 #[test]
@@ -2812,7 +2812,7 @@ fn a_run_belongs_to_the_session_that_launched_it() {
 
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this journey proves
 // the order `start` in `src/driver.rs` writes the launch record and the journal's first
-// append in, so any change under `src/` can move it. `nx.json`'s `noteJourneySource`, the
+// append in, so any change under `src/` can move it. `nx.base.json`'s `noteJourneySource`, the
 // one separately edged Rust test input, itself begins `{workspaceRoot}/src/**/*`, so no
 // narrower edge exists. Its one second wait is the observer startup bound the refusal
 // needs, overridden down from the default.
@@ -3764,7 +3764,7 @@ fn a_launch_record_the_driver_cannot_write_does_not_end_a_working_observer() {
     let run = start_detached_observed(&world, "unwritable", vec![agent("build", &[])]);
     // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this diff changes only how an existing
     // journey waits, not where it lives. It drives the driver's dispatch registry and observer restarts under `src/`, and
-    // `nx.json`'s `noteJourneySource` — the one separately edged test project's input —
+    // `nx.base.json`'s `noteJourneySource` — the one separately edged test project's input —
     // itself begins `{workspaceRoot}/src/**/*`, so a narrower edge would drop it out of
     // `nx affected` for the changes it exists to catch.
     // In flight **on the record**, and not only invoked: the dispatch's registry
@@ -6671,7 +6671,7 @@ fn a_registry_entry_from_another_build_is_read_and_its_work_is_still_stopped() {
     let tree: Vec<u32> = std::iter::once(driver).chain(dispatches(driver)).collect();
     // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this diff changes only how an existing
     // journey waits, not where it lives. It drives the driver's dispatch registry and `stop` under `src/`, and
-    // `nx.json`'s `noteJourneySource` — the one separately edged test project's input —
+    // `nx.base.json`'s `noteJourneySource` — the one separately edged test project's input —
     // itself begins `{workspaceRoot}/src/**/*`, so a narrower edge would drop it out of
     // `nx affected` for the changes it exists to catch.
     // Recorded, and not only running: the entry is written once the launch has
@@ -7207,7 +7207,7 @@ fn adopting_a_run_whose_dispatch_was_in_flight_leaves_that_dispatchs_work_reacha
 }
 
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the edge this asks for
-// does not exist here. `nx.json`'s `noteJourneySource` — the input of the one separately
+// does not exist here. `nx.base.json`'s `noteJourneySource` — the input of the one separately
 // edged Rust test project — itself begins `{workspaceRoot}/src/**/*`, so a journey moved
 // behind it is invalidated by exactly the unrelated source changes the rule is about. And
 // these journeys are of the crate's own ownership lock, handover gate and command queue,
@@ -7639,7 +7639,7 @@ fn a_queued_edit_the_run_refuses_is_refused_to_the_reply_that_took_the_run_over(
 
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this journey proves
 // what `attach` in `src/driver.rs` prints of the records a whole run journals, so any
-// change under `src/` can move it. `nx.json`'s `noteJourneySource`, the one separately
+// change under `src/` can move it. `nx.base.json`'s `noteJourneySource`, the one separately
 // edged Rust test input, itself begins `{workspaceRoot}/src/**/*`, so no narrower edge
 // exists.
 /// An attached launch streams each record of its run exactly once: the records the run

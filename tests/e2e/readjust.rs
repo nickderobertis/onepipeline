@@ -2118,7 +2118,7 @@ fn ended_complete(world: &World, run: &str, ended: &std::process::Output) {
 
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this journey proves
 // what a failed run's journal records for the node that failed, which any change under
-// `src/` can move. `nx.json`'s `noteJourneySource`, the one separately edged Rust test
+// `src/` can move. `nx.base.json`'s `noteJourneySource`, the one separately edged Rust test
 // input, itself begins `{workspaceRoot}/src/**/*`, so no narrower edge exists.
 /// When a journey's adopting driver ends with a node failed, what the journey says names that
 /// node and the detail its settlement carries in the run's journal, which the driver's own

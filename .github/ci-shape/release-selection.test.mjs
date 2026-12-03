@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { readNxConfig } from "../../scripts/nx-config.mjs";
 import { workspace, command } from "./support/cache-workspace.mjs";
 
 // One case per job over one fixture release commit: each job's plan is its own Nx affected
@@ -42,7 +43,7 @@ test("every task selected on multiple OS legs, including bootstrap and uncached 
   const { parse } = await import("yaml");
   const ws = workspace();
   try {
-    const nx = JSON.parse(readFileSync(join(ws.dir, "nx.json")));
+    const nx = readNxConfig(ws.dir);
     const paths = execFileSync("git", ["ls-files", "-z"], { cwd: ws.dir, encoding: "utf8" }).split("\0").filter((p) => /(^|\/)project\.json$/.test(p));
     const projects = new Map(paths.map((p) => { const project = JSON.parse(readFileSync(join(ws.dir, p))); return [project.name, project]; }));
     const ci = parse(readFileSync(join(ws.dir, ".github/workflows/ci.yml"), "utf8"));

@@ -35,7 +35,7 @@ embed_limit = 10             # embed images inline when <= N shots differ (0 dis
 # carries the two screencomp pins `capture.py` reconciles, and a capture that
 # never ran that reconciliation is the one way the gallery and the gate can come
 # from two releases. So it is listed below, and — because `capture.py` refuses a
-# guard path no `visualDocsSource` entry covers — in `nx.json` beside it, which
+# guard path no `visualDocsSource` entry covers — in `nx.base.json` beside it, which
 # is what stops a cached target replaying a capture from before the pins parted.
 # llmlint: ignore[changed_behavior_has_e2e] this list decides only whether the *local*
 # hook pays for a capture before a push. CI re-captures on every pull request whatever it

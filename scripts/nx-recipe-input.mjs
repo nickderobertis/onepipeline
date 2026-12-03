@@ -8,7 +8,7 @@
 // text names, every exported variable (they reach every recipe's environment) and the
 // settings. `--variable` adds one the task reads some other way. It is a runtime input and
 // not a file input because Nx's affected selection reads a file input as "this project is
-// touched"; `justfileSelection` in nx.json is what selects, and a selected task whose digest
+// touched"; `justfileSelection` in nx.base.json is what selects, and a selected task whose digest
 // did not move replays.
 //
 // Nx hashes a failed runtime command's output as an ordinary input, so a failure prints a

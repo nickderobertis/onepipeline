@@ -79,7 +79,10 @@ consuming `project.json` — an undeclared one silently drops that project out o
 A cached target that runs `just <recipe>` names `node scripts/nx-recipe-input.mjs <recipe>`
 among its inputs, and one whose code reads the `justfile` names the file: it is no global
 input, so an edit moves only the hashes it really changes. `justfileSelection` is what still
-selects each project. `nx.json` stays global because Nx's own hash planner adds it to every task.
+selects each project. The workspace configuration follows the same rule: Nx hashes `nx.json`
+into every task, so it holds only `$schema` and `extends`, and the configuration lives in
+`nx.base.json`, which a task hashes only where it reads it and `nxConfigSelection` on every
+project's `input-selection` selects. Scripts read it through `scripts/nx-config.mjs`.
 
 ## Invariants (non-negotiable)
 

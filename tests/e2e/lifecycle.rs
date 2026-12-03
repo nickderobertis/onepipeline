@@ -8710,7 +8710,7 @@ fn a_workspace_held_node_reads_as_held_for_concurrency_while_the_host_is_full_an
     // the host, so the same pass's record names both reasons.
     // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this diff changes only how an existing
     // journey waits, not where it lives. It drives the engine's concurrency and workspace holds under `src/`, and
-    // `nx.json`'s `noteJourneySource` — the one separately edged test project's input —
+    // `nx.base.json`'s `noteJourneySource` — the one separately edged test project's input —
     // itself begins `{workspaceRoot}/src/**/*`, so a narrower edge would drop it out of
     // `nx affected` for the changes it exists to catch.
     world.until("the second node to be held for its workspace", |world| {
