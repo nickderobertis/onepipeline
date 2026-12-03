@@ -2818,7 +2818,27 @@ pub(crate) fn line_naming<'a>(stream: &'a str, run: &str) -> Option<&'a str> {
 
 /// That `world`'s session owes `run` no watch because it waits on `item`: not on
 /// standard output, named on standard error with the item, and no status.
+///
+/// Asked once the run's summary document is current for its journal. The driver
+/// appends a record and only then rewrites the document, and the verb reads a
+/// document behind its journal as possibly behind the very record that ended the
+/// wait, so it leaves the run owed — the product's rule, not this one's to prove.
 pub(crate) fn waits_on_its_person(world: &World, run: &str, item: &str) {
+    let paths = paths_of(world, run);
+    world.until(
+        &format!("{run}'s summary to catch up with its journal"),
+        |_| {
+            std::fs::read_to_string(paths.summary())
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .is_some_and(|left| {
+                    (
+                        left["journal_len"].as_u64(),
+                        left["journal_mtime_ms"].as_u64(),
+                    ) == stamp_of(&paths)
+                })
+        },
+    );
     let asked = world.run(&["unwatched"]);
     assert!(
         line_naming(&asked.stdout, run).is_none(),
@@ -3023,6 +3043,12 @@ fn a_run_waiting_only_on_a_person_is_owed_no_watch_until_its_wait_ends() {
                 .to_string(),
         )
         .exited(0);
+    world.until("the added node to be committed", |world| {
+        world
+            .events_of(&behind, "edit-committed")
+            .iter()
+            .any(|event| event["payload"]["command"]["op"] == json!("add"))
+    });
     read_every_surface(&world, &behind);
     waits_on_its_person(&world, &behind, &item);
     // And a retry cannot reach a run in this standing: `retry` takes a running,
