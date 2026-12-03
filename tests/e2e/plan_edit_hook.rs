@@ -460,6 +460,137 @@ fn each_op_that_changes_what_a_node_is_judged_against_is_offered_once_and_no_oth
     }
 }
 
+/// A `retry` is judged beside the plan it leaves: its document names the node it replaces, and
+/// its context lists every task of the plan but that node's — so a hook does not read the failed
+/// task as another open task beside its identical replacement. An `add`, a `requeue` and an
+/// `amend` of the same run are handed the document they always were: no `replaces`, and the
+/// failed node's task listed among the plan's.
+#[test]
+fn a_retry_names_the_node_it_replaces_and_its_context_leaves_that_task_out() {
+    let world = World::new("plan-edit-hook-retry-replaces");
+    world.script("broken.fail", "");
+    let launch = config(&world, 60);
+    let run = held(
+        &world,
+        "hookretry",
+        vec![noted("broken", &[]), noted("other", &["slow"])],
+        &["--launch-config", &launch],
+    );
+    world.until("the broken node to fail", |world| {
+        world
+            .run(&["results", &run])
+            .stdout
+            .lines()
+            .any(|line| line.trim_start().starts_with("broken") && line.contains("failed"))
+    });
+    let reply = |commands: Value| {
+        world
+            .run_with_stdin(&["reply", &run], &envelope(commands))
+            .exited(0)
+            .out_has("\"applied\"");
+    };
+    let mut parked = noted("tasked", &["slow"]);
+    parked["parked"] = json!(true);
+    reply(json!([{"op": "add", "node": parked}]));
+    reply(json!([{"op": "requeue", "id": "tasked", "amend": {
+        "task": "## What\nDo tasked again.\n\n## Acceptance criteria\n- tasked is done."
+    }}]));
+    // The same task as the failed node's, under a new id: what a host's judge reads as a
+    // duplicate when the failed task is listed beside it. Beside an `amend` in one reply, so
+    // both are judged beside one read of the plan.
+    let mut mended = noted("broken", &[]);
+    mended["id"] = json!("mended");
+    reply(json!([
+        {"op": "amend", "id": "other", "text": RULING},
+        {"op": "retry", "id": "broken", "node": mended},
+    ]));
+
+    let documents = offers(&world);
+    assert_eq!(
+        offered(&world),
+        [
+            ("add", "tasked"),
+            ("requeue", "tasked"),
+            ("amend", "other"),
+            ("retry", "mended"),
+        ]
+        .map(|(op, id)| (op.to_owned(), id.to_owned())),
+    );
+    let nodes = |document: &Value| -> Vec<String> {
+        let mut nodes: Vec<String> = document["context"]["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .map(|task| task["node"].as_str().expect("a node").to_owned())
+            .collect();
+        nodes.sort();
+        nodes
+    };
+    let task_id = |document: &Value, node: &str| -> String {
+        document["context"]["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .find(|task| task["node"] == node)
+            .and_then(|task| task["id"].as_str())
+            .unwrap_or_else(|| panic!("{node} is not in the context: {document}"))
+            .to_owned()
+    };
+
+    // Every other op: the document as it always was, the failed node's task listed.
+    let shape = stated("plan_edit_hook_document");
+    let amend = &documents[2];
+    let broken = task_id(amend, "broken");
+    for document in &documents[..3] {
+        assert_eq!(keys(document), keys(&shape), "{document}");
+        assert!(document.get("replaces").is_none(), "{document}");
+        assert!(
+            nodes(document).contains(&"broken".to_owned()),
+            "the failed task left a {} document's context: {document}",
+            document["op"]
+        );
+    }
+
+    // The retry: it names the node it replaces, and leaves only that task out.
+    let retry = &documents[3];
+    assert_eq!(
+        keys(retry),
+        keys(&stated("plan_edit_hook_retry_document")),
+        "{retry}"
+    );
+    assert_eq!(retry["replaces"], "broken", "{retry}");
+    assert_eq!(retry["node"]["id"], "mended");
+    assert_eq!(retry["record"], Value::Null, "{retry}");
+    assert!(
+        !retry["context"].to_string().contains(&broken),
+        "the replaced task reached the retry's context: {retry}"
+    );
+    let without = |document: &Value| -> Vec<Value> {
+        let mut tasks: Vec<Value> = document["context"]["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .filter(|task| task["node"] != "broken")
+            .cloned()
+            .collect();
+        tasks.sort_by_key(|task| task["id"].to_string());
+        tasks
+    };
+    assert!(!without(retry).is_empty());
+    assert_eq!(
+        without(retry),
+        without(amend),
+        "the plan's other tasks are not listed as before"
+    );
+    assert_eq!(retry["context"]["project"], amend["context"]["project"]);
+    assert!(
+        rejected(&world, &run).is_empty(),
+        "{:?}",
+        rejected(&world, &run)
+    );
+    world.run(&["stop", &run]);
+}
+
 /// A run adopted after its driver stopped still offers an `amend` to the hook its launch
 /// named — by `--plan-edit-hook`, replayed off the launch record — and its refusal still
 /// refuses the reply.

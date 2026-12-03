@@ -187,6 +187,43 @@ pub(crate) struct Context {
 }
 
 impl Context {
+    /// This context without the task of node `replaced`: the plan a `retry` replacing that node
+    /// is judged beside, which no longer carries the node it supersedes. Every edge touching that
+    /// task goes with it, as a withdrawn task's do; every other task is listed as before.
+    fn without(&self, replaced: &str) -> Self {
+        let Some(gone) = self
+            .tasks
+            .iter()
+            .find(|task| task.node == replaced)
+            .map(|task| task.id.clone())
+        else {
+            return self.clone();
+        };
+        Self {
+            project: self.project.clone(),
+            tasks: self
+                .tasks
+                .iter()
+                .filter(|task| task.id != gone)
+                .map(|task| ContextTask {
+                    depends_on: task
+                        .depends_on
+                        .iter()
+                        .filter(|dep| **dep != gone)
+                        .cloned()
+                        .collect(),
+                    ..task.clone()
+                })
+                .collect(),
+            edges: self
+                .edges
+                .iter()
+                .filter(|edge| edge.from != gone && edge.to != gone)
+                .cloned()
+                .collect(),
+        }
+    }
+
     /// The context of `read`, the plan `project` loaded as.
     pub(crate) fn of(read: &crate::taskgraph::Read, project: &QualifiedId) -> Self {
         let owned = crate::writeback::writeback_keys();
@@ -279,6 +316,10 @@ struct Document<'a> {
     node: Option<Offered<'a>>,
     task: Task,
     record: Option<Record>,
+    /// The id of the node a `retry` replaces, written on a `retry`'s document alone and omitted
+    /// from every other, so theirs are byte for byte what they were before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replaces: Option<&'a str>,
     context: &'a Context,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
@@ -308,6 +349,7 @@ impl<'a> Document<'a> {
                 body,
             },
             record,
+            replaces: None,
             context,
         }
     }
@@ -421,15 +463,25 @@ pub(crate) fn judge(
                     kind: RecordKind::Task,
                     id: id.clone(),
                 });
-                let document = serde_json::to_vec(&Document::of(
-                    &paths.run,
-                    &launch.project,
-                    op,
-                    node,
-                    body,
-                    record,
-                    &plan.context,
-                ))
+                // A retry is judged beside the plan it leaves: the node it replaces is named,
+                // and is no open task beside its own replacement.
+                let replaces = match command {
+                    Command::Retry { id, .. } => Some(id.as_str()),
+                    _ => None,
+                };
+                let context = replaces.map(|replaced| plan.context.without(replaced));
+                let document = serde_json::to_vec(&Document {
+                    replaces,
+                    ..Document::of(
+                        &paths.run,
+                        &launch.project,
+                        op,
+                        node,
+                        body,
+                        record,
+                        context.as_ref().unwrap_or(&plan.context),
+                    )
+                })
                 .map_err(|error| {
                     decided(
                         index,
@@ -554,6 +606,7 @@ pub(crate) fn review(
             body: review.body,
         },
         record: Some(review.record.record()),
+        replaces: None,
         context,
     };
     let document = match serde_json::to_vec(&document) {
@@ -610,18 +663,21 @@ pub(crate) fn every_field() -> Value {
             to: qualified("source:project/task"),
         }],
     };
-    let document = Document::of(
-        "run",
-        "source:project",
-        "amend",
-        &node,
-        "body".into(),
-        Some(Record {
-            kind: RecordKind::Task,
-            id: qualified("source:project/task"),
-        }),
-        &context,
-    );
+    let document = Document {
+        replaces: Some("replaced"),
+        ..Document::of(
+            "run",
+            "source:project",
+            "amend",
+            &node,
+            "body".into(),
+            Some(Record {
+                kind: RecordKind::Task,
+                id: qualified("source:project/task"),
+            }),
+            &context,
+        )
+    };
     serde_json::to_value(&document).unwrap_or(Value::Null)
 }
 
@@ -816,6 +872,56 @@ mod tests {
             graph.insert(node);
         }
         graph
+    }
+
+    #[test]
+    fn a_retrys_context_leaves_out_the_replaced_task_and_every_edge_naming_it() {
+        let qualified = |id: &str| -> QualifiedId { id.parse().expect("a qualified id") };
+        let task = |node: &str, deps: &[&str]| ContextTask {
+            id: qualified(&format!("s:p/{node}")),
+            node: node.into(),
+            repo: None,
+            title: node.into(),
+            body: String::new(),
+            status: Standing::Open,
+            depends_on: deps
+                .iter()
+                .map(|dep| qualified(&format!("s:p/{dep}")))
+                .collect(),
+            metadata: Map::new(),
+            amendment: None,
+        };
+        let edge = |from: &str, to: &str| Edge {
+            from: qualified(&format!("s:p/{from}")),
+            to: qualified(&format!("s:p/{to}")),
+        };
+        let context = Context {
+            project: ContextProject {
+                id: qualified("s:p"),
+                title: "p".into(),
+                body: String::new(),
+                metadata: Map::new(),
+            },
+            tasks: vec![
+                task("base", &[]),
+                task("broken", &["base"]),
+                task("after", &["base", "broken"]),
+            ],
+            edges: vec![
+                edge("base", "broken"),
+                edge("base", "after"),
+                edge("broken", "after"),
+            ],
+        };
+        let left = context.without("broken");
+        let nodes: Vec<&str> = left.tasks.iter().map(|task| task.node.as_str()).collect();
+        assert_eq!(nodes, ["base", "after"]);
+        assert_eq!(left.tasks[1].depends_on, [qualified("s:p/base")]);
+        assert_eq!(left.edges, [edge("base", "after")]);
+        // A node the store holds no task for leaves the context as it was.
+        let same = context.without("absent");
+        assert_eq!(same.tasks.len(), 3);
+        assert_eq!(same.edges, context.edges);
     }
 
     #[test]
