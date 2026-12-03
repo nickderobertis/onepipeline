@@ -460,9 +460,9 @@ fn run(args: &[String], dir: &std::path::Path) -> ExitCode {
         Ok(graph) => graph,
         Err(refusal) => return refusal,
     };
-    // The real CLI requires a task and the output, so a caller that stopped
-    // sending either would otherwise go unnoticed here and fail only against the
-    // sibling itself.
+    // A task and the JSON output are required here, the first more strictly than
+    // the sibling requires it (see `requested_task`): every launch this crate makes
+    // sends both, so one that stopped would otherwise go unnoticed here.
     let task = match requested_task(args) {
         Ok(task) => task,
         Err(refusal) => return refusal,
