@@ -98,7 +98,12 @@ fn main() -> ExitCode {
         return outlive(&args);
     }
     let dir = fake::script_dir();
-    fake::record(&dir, "oneagentgraph", &args);
+    // A task handed over in a file is recorded with the file's text, read now:
+    // the file is its launch's and is gone once that launch is.
+    match fake::flag(&args, "--task-file").map(std::fs::read_to_string) {
+        Some(Ok(task)) => fake::record_with_task(&dir, "oneagentgraph", &args, &task),
+        _ => fake::record(&dir, "oneagentgraph", &args),
+    }
 
     match args.first().map(String::as_str) {
         Some("run") => run(&args, &dir),
@@ -407,16 +412,60 @@ fn interrupt(args: &[String], dir: &std::path::Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `oneagentgraph run GRAPH --task T --output json [--label k=v]...`
+/// The task a `run` names, read the way the real CLI reads it.
+///
+/// Which flag carries it is the sibling's own parser's answer, not a copy kept
+/// here. The two refusals after it — both flags, and a file that cannot be read —
+/// are the sibling's `requested_task`, which its binary keeps private, so they are
+/// spelled here in its words and exit code, and
+/// `dispatch::the_oneagentgraph_double_refuses_a_task_as_the_released_sibling_does`
+/// holds them to the released binary's. Neither flag is refused too, more strictly
+/// than the sibling, which answers that only where a member carries no task of its
+/// own: every launch this crate makes hands one, so a launch that stopped is a
+/// regression this double reports rather than a graph it runs.
+fn requested_task(args: &[String]) -> Result<String, ExitCode> {
+    use clap::Parser as _;
+    let argv = std::iter::once("oneagentgraph".to_owned()).chain(args.iter().cloned());
+    let run = match oneagentgraph::cli::Cli::try_parse_from(argv) {
+        Ok(oneagentgraph::cli::Cli {
+            command: oneagentgraph::cli::Command::Run(run),
+        }) => run,
+        Ok(other) => return Err(fake::refuse(&format!("not a run: {other:?}"))),
+        Err(error) => return Err(fake::refuse(&error.to_string())),
+    };
+    let refused = |message: String| {
+        eprintln!("oneagentgraph: invalid config: {message}");
+        invalid_config()
+    };
+    match (run.task, run.task_file) {
+        (Some(_), Some(_)) => Err(refused(
+            "--task and --task-file both name the task; give exactly one".into(),
+        )),
+        (Some(task), None) => Ok(task),
+        (None, Some(path)) => std::fs::read_to_string(&path).map_err(|error| {
+            refused(format!(
+                "cannot read --task-file {}: {error}",
+                path.display()
+            ))
+        }),
+        (None, None) => Err(fake::refuse(
+            "oneagentgraph run was handed no task: --task or --task-file",
+        )),
+    }
+}
+
+/// `oneagentgraph run GRAPH (--task T | --task-file PATH) --output json [--label k=v]...`
 fn run(args: &[String], dir: &std::path::Path) -> ExitCode {
     let graph = match fake::required(args, 1, "GRAPH") {
         Ok(graph) => graph,
         Err(refusal) => return refusal,
     };
-    // The real CLI requires both, so a caller that stopped sending either would
-    // otherwise go unnoticed here and fail only against the sibling itself.
-    let Some(task) = fake::flag(args, "--task") else {
-        return fake::refuse("oneagentgraph run requires --task");
+    // A task and the JSON output are required here, the first more strictly than
+    // the sibling requires it (see `requested_task`): every launch this crate makes
+    // sends both, so one that stopped would otherwise go unnoticed here.
+    let task = match requested_task(args) {
+        Ok(task) => task,
+        Err(refusal) => return refusal,
     };
     if fake::flag(args, "--output").as_deref() != Some("json") {
         return fake::refuse("oneagentgraph run requires --output json");

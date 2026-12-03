@@ -618,6 +618,93 @@ struct ProcessGraphRun {
     started_with: Vec<String>,
     /// The graph run's own id, read off its announcement.
     run_id: Option<GraphRunId>,
+    /// The file the task was handed over in, held for as long as this launch is:
+    /// the child reads it after it starts, so it is removed with this launch and
+    /// never before.
+    _task: TaskFile,
+}
+
+/// A retained launch's task, written to a file in a directory of the launch's
+/// own.
+///
+/// A file rather than an argument because an argv is bounded per argument —
+/// Linux refuses any one over 128 KiB before the child exists — and a task is
+/// prose of whatever length its plan wrote. Both binaries a retained launch can
+/// run read it the same way: this build's own `drive` and the sibling's `run`
+/// each take `--task-file`, and hand the members the file's text unchanged.
+///
+/// The directory is made for this launch alone and removed, whole, when the
+/// launch is dropped — after the child has read it, since a graph reads its task
+/// before it announces itself, and the launch outlives that announcement.
+#[derive(Debug)]
+struct TaskFile {
+    /// The directory this launch made, and the only thing it removes.
+    dir: PathBuf,
+    /// What `--task-file` names: absolute, because the child reads it from its own `--dir`.
+    path: PathBuf,
+}
+
+impl TaskFile {
+    /// Make a directory of this launch's own and write `task` into it.
+    ///
+    /// Uniqueness is the directory's *creation*, as a dispatch's scratch is:
+    /// `create_dir` refuses one already there, which a minted name alone would
+    /// not, since a host reissues pids.
+    fn write(task: &str) -> Result<Self> {
+        /// Enough names that a directory another launch left behind is never
+        /// why this one fails, and few enough that one nothing can be created in
+        /// fails rather than spinning.
+        const TRIES: u64 = 4096;
+        static MINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let cannot = |path: &Path, error: std::io::Error| {
+            sibling(format!(
+                "cannot write the task file for a retained launch at {}: {error}",
+                path.display()
+            ))
+        };
+        // Absolute, because the child is started in a working directory of its
+        // own choosing and reads the path it is given from there.
+        let base = std::env::temp_dir().join("onepipeline-task");
+        let base = std::path::absolute(&base).map_err(|error| cannot(&base, error))?;
+        std::fs::create_dir_all(&base).map_err(|error| cannot(&base, error))?;
+        let pid = std::process::id();
+        for _ in 0..TRIES {
+            let dir = base.join(format!(
+                "{pid}-{}",
+                MINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => {
+                    let made = Self {
+                        path: dir.join("task.md"),
+                        dir,
+                    };
+                    // Written once the guard exists, so a write that fails
+                    // still takes its directory with it.
+                    std::fs::write(&made.path, task).map_err(|error| cannot(&made.path, error))?;
+                    return Ok(made);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(cannot(&dir, error)),
+            }
+        }
+        Err(cannot(
+            &base,
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "no directory of this launch's own could be created",
+            ),
+        ))
+    }
+}
+
+impl Drop for TaskFile {
+    fn drop(&mut self) {
+        // Best effort: a directory that cannot be removed is litter in the
+        // host's temporary directory, and never a reason to fail a launch that
+        // has already run.
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// How long the relayed stream goes quiet before it asks whether the graph
@@ -1176,10 +1263,12 @@ fn retainable() -> bool {
 /// whatever the host installed — a second parser that can refuse what the
 /// attached path accepts. [`BINARY_ENV`] is the explicit, all-or-nothing
 /// override, and the only way an installed sibling is composed instead.
-fn retained_command(launch: &Launch<'_>) -> Result<Command> {
+///
+/// The task is never spelled on that command line: it goes as `--task-file`,
+/// naming `task_file`, to whichever binary this is. See [`TaskFile`].
+fn retained_command(launch: &Launch<'_>, task_file: &Path) -> Result<Command> {
     let Launch {
         graph,
-        task,
         dir,
         sets,
         filter,
@@ -1225,7 +1314,7 @@ fn retained_command(launch: &Launch<'_>) -> Result<Command> {
             command
         }
     };
-    command.arg("--task").arg(task);
+    command.arg("--task-file").arg(task_file);
     command.arg("--dir").arg(dir);
     for label in &labels {
         command.arg("--label").arg(label);
@@ -1283,7 +1372,8 @@ impl ProcessGraphRun {
     /// Start a graph, with its envelopes going wherever `output` says.
     pub fn start(launch: &Launch<'_>) -> Result<Self> {
         let output = launch.output;
-        let mut command = retained_command(launch)?;
+        let task = TaskFile::write(launch.task)?;
+        let mut command = retained_command(launch, &task.path)?;
         for (key, value) in launch.env {
             command.env(key, value);
         }
@@ -1345,6 +1435,7 @@ impl ProcessGraphRun {
             output,
             started_with: Vec::new(),
             run_id: None,
+            _task: task,
         })
     }
 
@@ -2134,6 +2225,31 @@ impl GraphRun {
     }
 }
 
+/// The task a `drive` invocation names, from whichever of its two flags carries
+/// it.
+///
+/// The parser has already refused both and neither, so exactly one is here. The
+/// file is read whole and must be UTF-8: a task is prose, and one that is not
+/// text is refused naming the file rather than handed on with its bytes
+/// replaced, because the members would then work on a task nobody wrote.
+/// Modelled on the sibling's own `run`, which takes the same pair.
+fn requested_task(args: &crate::cli::DriveArgs) -> Result<String> {
+    match (&args.task, &args.task_file) {
+        (Some(text), None) => Ok(text.clone()),
+        (None, Some(path)) => std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                String::from_utf8(bytes).map_err(|error| format!("it is not UTF-8: {error}"))
+            })
+            .map_err(|why| {
+                Error::Invalid(format!("cannot read --task-file {}: {why}", path.display()))
+            }),
+        _ => Err(Error::Invalid(
+            "give the task with exactly one of --task and --task-file".into(),
+        )),
+    }
+}
+
 /// Run a graph in **this** process, streaming its envelopes as NDJSON on stdout.
 ///
 /// The retained half of [`retained_command`]. What it writes is the same NDJSON
@@ -2178,9 +2294,10 @@ pub fn drive(args: &crate::cli::DriveArgs) -> Result<i32> {
                 .map_err(|error| sibling(format!("`--continues`: {error}")))
         })
         .transpose()?;
+    let task = requested_task(args)?;
     let mut run = GraphRun::in_library(&LibraryLaunch {
         graph: &args.graph,
-        task: &args.task,
+        task: &task,
         dir: &args.dir,
         labels: &args.labels,
         env: &[],

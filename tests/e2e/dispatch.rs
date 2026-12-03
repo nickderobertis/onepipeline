@@ -2427,6 +2427,63 @@ fn the_siblings_own_refusals_still_exit_with_the_codes_this_crate_maps_onto() {
     );
 } // llmlint: ignore-end[tests_mirror_real_usage]
 
+/// The `oneagentgraph` double refuses a `run`'s task where the released sibling
+/// does, in its words and with its code.
+///
+/// Which flag carries the task is read by the sibling's own parser inside the
+/// double, but the two refusals after it live in the sibling's private
+/// `requested_task`, so the double spells them — and this holds that copy to the
+/// released binary: a task named twice, and a task file that cannot be read.
+// llmlint: ignore-block[tests_mirror_real_usage] a drift gate over a *double* against the
+// sibling it stands in for, not a journey: both sides are the two executables themselves,
+// and driving `onepipeline` between them would put this crate's own launch in front of the
+// refusals being compared. The journeys that reach the double through the binary are the
+// retained-launch ones above, which hand it `--task-file` the way every launch does.
+#[test]
+fn the_oneagentgraph_double_refuses_a_task_as_the_released_sibling_does() {
+    let world = World::new("task-refusal-drift");
+    world.write_graphs();
+    let graph = world.graphs().join("node-scope.yaml");
+    let graph = graph.to_string_lossy();
+    let file = world.root.join("task.md");
+    std::fs::write(&file, "Do the work.").expect("the task file is written");
+    let file = file.to_string_lossy();
+    let missing = world.root.join("no-such-task.md");
+    let missing = missing.to_string_lossy();
+    let refusal = |program: std::path::PathBuf, args: &[&str]| {
+        let output = onepipeline_testfakes::profile::process::Command::new(program)
+            .arg("run")
+            .arg(graph.as_ref())
+            .args(args)
+            .args(["--output", "json"])
+            .env("ONEAGENTGRAPH_STATE_DIR", world.root.join("graph-state"))
+            .env("ONEPIPELINE_FAKE_DIR", &world.fakes)
+            .output()
+            .expect("the program runs");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        )
+    };
+    for args in [
+        vec!["--task", "Do the work.", "--task-file", file.as_ref()],
+        vec!["--task-file", missing.as_ref()],
+    ] {
+        let real = refusal(crate::harness::oneagentgraph_binary(), &args);
+        let double = refusal(crate::harness::double("fake-oneagentgraph"), &args);
+        assert_eq!(
+            real.0,
+            Some(oneagentgraph::error::EXIT_INVALID_CONFIG),
+            "the sibling no longer refuses {args:?}: {}",
+            real.1
+        );
+        assert_eq!(
+            double, real,
+            "the double refuses {args:?} unlike the sibling"
+        );
+    }
+} // llmlint: ignore-end[tests_mirror_real_usage]
+
 /// The double standing at the paid model turn refuses an argument Claude Code
 /// does not take.
 ///
@@ -3092,6 +3149,235 @@ fn a_retained_driver_carries_a_failing_graphs_own_exit_code() {
         "the graph never started a member, so its code is not a settlement:\n{}",
         failed.stdout
     );
+}
+
+/// Linux's ceiling on one argument (`MAX_ARG_STRLEN`): what a task handed over on
+/// an argv could not exceed without the child being refused before it started.
+const SINGLE_ARGUMENT_LIMIT: usize = 128 * 1024;
+
+/// A writer's brief of about 200 KiB, as the `## What` of a plan node's task.
+///
+/// Every line is numbered, so a task cut short or reordered anywhere is a
+/// different string, and one carries text outside ASCII, so a hand-off that
+/// re-encoded it would be one too.
+fn a_brief_over_the_argument_limit() -> String {
+    let mut what = String::from("## What\nWrite the long-form chapter — every section below.\n");
+    let mut line = 0;
+    while what.len() < 200 * 1024 {
+        what.push_str(&format!(
+            "{line:05}. A paragraph of the brief the writer must carry.\n"
+        ));
+        line += 1;
+    }
+    assert!(
+        what.len() > SINGLE_ARGUMENT_LIMIT,
+        "the brief must exceed one argument"
+    );
+    what
+}
+
+/// A plan of one node whose task opens with `what`.
+fn a_plan_with_a_task_of(world: &World, name: &str, what: &str) -> String {
+    world.plan(
+        name,
+        &plan_of(
+            name,
+            vec![json!({
+                "id": "writer",
+                "persona": "engineer",
+                "task": format!(
+                    "{what}\n## Why\nSo the run can settle.\n\n## Acceptance criteria\n- writer is done."
+                ),
+                "deps": [],
+            })],
+        ),
+    )
+}
+
+/// A node whose task is larger than one argument may be starts through the
+/// retained path under this build's own `drive`, and its member is handed all of
+/// it.
+///
+/// The retained launch is the one every dispatch from the command line takes, so
+/// a task over Linux's single-argument limit spelled onto its argv failed before
+/// the child existed — as an infrastructure failure, retried into the same
+/// refusal. No `ONEPIPELINE_ONEAGENTGRAPH_BIN`, so the child is this binary's
+/// `drive`, and what is asserted is the prose the member's turn was given.
+#[test]
+fn a_task_over_the_argument_limit_reaches_its_member_through_the_retained_drive() {
+    let world = World::new("drive-long-task");
+    world.write_graphs();
+    let what = a_brief_over_the_argument_limit();
+    let path = a_plan_with_a_task_of(&world, "long", &what);
+    world
+        .run_on_agentgraph(&[
+            "start",
+            &path,
+            "--attach",
+            "--dag-graph",
+            &world.dag_graph(),
+        ])
+        .exited(0)
+        .settled();
+
+    let prompt = world.turn_of("worker");
+    assert!(
+        prompt.contains(&what),
+        "the member was not handed the whole {}-byte brief; its turn held {} bytes:\n{}",
+        what.len(),
+        prompt.len(),
+        world.dump()
+    );
+}
+
+/// The same node under the `oneagentgraph` override: the sibling's `run` is
+/// handed `--task-file`, never `--task`, and reads the whole task out of it.
+///
+/// The file is the launch's own, so it is gone once the launch is — a task file
+/// left behind is a copy of every task a host ever ran, in its temporary
+/// directory.
+#[test]
+fn a_task_over_the_argument_limit_reaches_the_overridden_sibling_as_a_file() {
+    let world = World::new("override-long-task");
+    world.write_graphs();
+    let what = a_brief_over_the_argument_limit();
+    let path = a_plan_with_a_task_of(&world, "long", &what);
+    world.run(&["start", &path, "--attach"]).exited(0).settled();
+
+    let launched: Vec<Value> = world
+        .invocations()
+        .into_iter()
+        .filter(|call| {
+            call["tool"] == "oneagentgraph"
+                && call["args"][0] == "run"
+                && call["args"]
+                    .as_array()
+                    .is_some_and(|args| args.iter().any(|arg| arg == "onepipeline.node=writer"))
+        })
+        .collect();
+    let first = launched
+        .first()
+        .unwrap_or_else(|| panic!("the node was never launched:\n{}", world.dump()));
+    let args: Vec<&str> = first["args"]
+        .as_array()
+        .expect("an invocation carries args")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        !args.contains(&"--task"),
+        "the sibling was handed the task inline: {args:?}"
+    );
+    let file = args
+        .iter()
+        .position(|arg| *arg == "--task-file")
+        .and_then(|at| args.get(at + 1))
+        .unwrap_or_else(|| panic!("the sibling was handed no --task-file: {args:?}"));
+    let handed = crate::harness::task_handed(first).expect("the sibling read a task");
+    assert!(
+        handed.contains(&what),
+        "the sibling read {} bytes, not the whole {}-byte brief",
+        handed.len(),
+        what.len()
+    );
+    assert!(
+        !std::path::Path::new(file).exists(),
+        "the launch's task file outlived the launch: {file}"
+    );
+}
+
+/// `drive` takes its task from a file as it does inline, and the member is given
+/// the same text either way, byte for byte.
+#[test]
+fn the_retained_driver_hands_its_members_the_same_task_inline_or_from_a_file() {
+    let world = World::new("drive-task-forms");
+    world.write_graphs();
+    let graph = world.graphs().join("node-scope.yaml");
+    let dir = world.root.join("driven");
+    std::fs::create_dir_all(&dir).expect("a directory for the driven graph");
+    // Trailing whitespace and text outside ASCII: what a reader that trimmed or
+    // re-encoded the file would change.
+    let task = "Do the work — and settle.\n\n  Then stop.  \n";
+    let file = world.root.join("task.md");
+    std::fs::write(&file, task).expect("the task file is written");
+
+    for form in [["--task", task], ["--task-file", &file.to_string_lossy()]] {
+        world
+            .run_on(
+                world.agentgraph_cmd(&[
+                    "drive",
+                    &graph.to_string_lossy(),
+                    form[0],
+                    form[1],
+                    "--dir",
+                    &dir.to_string_lossy(),
+                ]),
+                &format!("drive {}", form[0]),
+            )
+            .exited(0);
+    }
+
+    let prompts: Vec<String> = world
+        .turns()
+        .into_iter()
+        .filter(|turn| turn.member == "worker")
+        .map(|turn| turn.prompt)
+        .collect();
+    assert_eq!(prompts.len(), 2, "one turn per drive: {prompts:?}");
+    assert!(prompts[0].contains(task), "{:?}", prompts[0]);
+    assert_eq!(
+        prompts[0], prompts[1],
+        "the file form handed the member a different task from the inline one"
+    );
+}
+
+/// `drive` refuses a task given twice or not at all, and a task file it cannot
+/// read as text, naming that file.
+#[test]
+fn the_retained_driver_refuses_an_ambiguous_missing_or_unreadable_task() {
+    let world = World::new("drive-task-refused");
+    world.write_graphs();
+    let graph = world.graphs().join("node-scope.yaml");
+    let graph = graph.to_string_lossy();
+    let dir = world.root.join("driven");
+    std::fs::create_dir_all(&dir).expect("a directory for the driven graph");
+    let dir = dir.to_string_lossy();
+    let file = world.root.join("task.md");
+    std::fs::write(&file, "Do the work.").expect("the task file is written");
+    let file = file.to_string_lossy();
+    let drive = |extra: &[&str], what: &str| {
+        let mut args = vec!["drive", graph.as_ref(), "--dir", dir.as_ref()];
+        args.extend_from_slice(extra);
+        world.run_on(world.agentgraph_cmd(&args), what)
+    };
+
+    let both = drive(&["--task", "Do the work.", "--task-file", &file], "both");
+    assert_ne!(both.code, 0, "both forms at once were accepted");
+    both.err_has("--task-file").err_has("cannot be used with");
+
+    let neither = drive(&[], "neither");
+    assert_ne!(neither.code, 0, "a drive with no task was accepted");
+    neither.err_has("--task");
+
+    let missing = world.root.join("no-such-task.md");
+    let missing = missing.to_string_lossy();
+    let unreadable = drive(&["--task-file", &missing], "an unreadable task file");
+    assert_ne!(unreadable.code, 0, "an unreadable task file was accepted");
+    unreadable.err_has(&format!("cannot read --task-file {missing}"));
+
+    let binary = world.root.join("binary-task.md");
+    std::fs::write(&binary, [0x66, 0x6f, 0xff, 0xfe]).expect("the task file is written");
+    let binary = binary.to_string_lossy();
+    let not_text = drive(&["--task-file", &binary], "a task file that is not UTF-8");
+    assert_ne!(
+        not_text.code, 0,
+        "a task file that is not UTF-8 was accepted"
+    );
+    not_text
+        .err_has(&format!("cannot read --task-file {binary}"))
+        .err_has("not UTF-8");
+    // Refused before a graph started, so no member was handed anything.
+    assert!(world.turns().is_empty(), "a refused drive ran a turn");
 }
 
 /// A classification the harness's own record contradicts does not kill the

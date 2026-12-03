@@ -14233,3 +14233,60 @@ fn the_user_words_amendment_is_what_the_binary_and_oneharness_answer() {
         assert!(named.contains(event), "the prose does not name `{event}`");
     }
 }
+
+/// `drive`'s two task forms are the ones the contract's grammar spells, read out
+/// of that grammar and driven through the real parser into `DriveArgs`.
+///
+/// The usage line is the source: each alternative of its `(--a X | --b Y)` group
+/// is a flag `drive` takes alone, filling the one field the contract names for it,
+/// and the two together, or neither, are refused — so a flag renamed on either
+/// side, or a group the parser stops enforcing, fails here.
+#[test]
+fn drives_task_forms_are_the_contracts_grammar() {
+    let usage = backticked()
+        .into_iter()
+        .find(|code| code.starts_with("onepipeline drive GRAPH"))
+        .expect("the contract states drive's grammar");
+    let group = usage
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(group, _)| group)
+        .unwrap_or_else(|| panic!("drive's grammar names its task forms as a group: {usage}"));
+    let forms: Vec<&str> = group
+        .split('|')
+        .map(|form| {
+            form.split_whitespace()
+                .next()
+                .expect("a form names its flag")
+        })
+        .collect();
+    // Inline first and the file second, as the grammar orders them; the flags
+    // themselves are the parser's to accept below.
+    assert_eq!(forms.len(), 2, "{usage}");
+    // The fields the contract names, held to their types by this pattern.
+    for field in ["task: Option<String>", "task_file: Option<PathBuf>"] {
+        assert!(
+            CONTRACT.contains(field),
+            "the contract no longer names {field}"
+        );
+    }
+
+    let parse = |extra: &[&str]| {
+        let mut argv = vec!["onepipeline", "drive", "graph.yaml", "--dir", "."];
+        argv.extend_from_slice(extra);
+        Cli::try_parse_from(argv).map(|cli| match cli.command {
+            Command::Drive(args) => args,
+            other => panic!("that is not a drive: {other:?}"),
+        })
+    };
+    let onepipeline::cli::DriveArgs {
+        task, task_file, ..
+    } = parse(&[forms[0], "Do it."]).expect("the inline form parses alone");
+    assert_eq!((task.as_deref(), task_file), (Some("Do it."), None));
+    let onepipeline::cli::DriveArgs {
+        task, task_file, ..
+    } = parse(&[forms[1], "task.md"]).expect("the file form parses alone");
+    assert_eq!((task, task_file), (None, Some(PathBuf::from("task.md"))));
+    parse(&[forms[0], "Do it.", forms[1], "task.md"]).expect_err("both forms at once");
+    parse(&[]).expect_err("neither form");
+}

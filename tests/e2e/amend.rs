@@ -62,11 +62,7 @@ fn tasks_dispatched(world: &World, node: &str) -> Vec<String> {
         .invocations()
         .into_iter()
         .filter(|call| call["tool"] == "oneagentgraph")
-        .filter_map(|call| {
-            let args = call["args"].as_array()?.clone();
-            let at = args.iter().position(|arg| arg == "--task")?;
-            args.get(at + 1)?.as_str().map(str::to_owned)
-        })
+        .filter_map(|call| crate::harness::task_handed(&call))
         .filter(|task| task.starts_with(&mine))
         .collect()
 }
@@ -409,11 +405,7 @@ fn a_plan_may_state_an_amendment_and_every_step_of_an_amended_node_is_handed_it(
         .invocations()
         .into_iter()
         .filter(|call| call["tool"] == "oneagentgraph")
-        .filter_map(|call| {
-            let args = call["args"].as_array()?.clone();
-            let at = args.iter().position(|arg| arg == "--task")?;
-            args.get(at + 1)?.as_str().map(str::to_owned)
-        })
+        .filter_map(|call| crate::harness::task_handed(&call))
         .filter(|task| {
             task.starts_with("## What\nimplement") || task.starts_with("## What\nreview")
         })

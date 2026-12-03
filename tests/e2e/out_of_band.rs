@@ -168,7 +168,8 @@ fn publish_branch_lands_a_change_request_with_the_body_its_branch_was_drafted() 
     let drafts = drafting_dispatches(&world);
     assert_eq!(drafts.len(), 1, "{drafts:?}");
     assert_eq!(drafts[0]["args"][1], graph.as_str(), "{}", drafts[0]);
-    let task = flag_of(&drafts[0], "--task");
+    let task = crate::harness::task_handed(&drafts[0])
+        .unwrap_or_else(|| panic!("the dispatch was handed no task: {}", drafts[0]));
     assert!(task.starts_with(DRAFTING_TASK), "{task}");
     for said in [
         "This branch is `widget`, and its base is `origin/main`.",
@@ -923,7 +924,8 @@ fn the_base_is_found_however_the_checkout_knows_its_origins_default() {
 
         let drafts = drafting_dispatches(&world);
         assert_eq!(drafts.len(), 1, "{case}");
-        let task = flag_of(&drafts[0], "--task");
+        let task = crate::harness::task_handed(&drafts[0])
+            .unwrap_or_else(|| panic!("the dispatch was handed no task: {}", drafts[0]));
         assert!(
             task.contains("its base is `origin/main`"),
             "{case}: the task names another base:\n{task}"
@@ -966,7 +968,8 @@ fn a_branch_with_nothing_past_its_base_is_drafted_from_its_diff_alone() {
 
     let drafts = drafting_dispatches(&world);
     assert_eq!(drafts.len(), 1, "{}", world.dump());
-    let task = flag_of(&drafts[0], "--task");
+    let task = crate::harness::task_handed(&drafts[0])
+        .unwrap_or_else(|| panic!("the dispatch was handed no task: {}", drafts[0]));
     assert!(
         task.contains(
             "The branch carries no commit its base does not, so its diff is the only record \

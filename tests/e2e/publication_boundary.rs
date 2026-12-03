@@ -606,11 +606,7 @@ pub(crate) fn tasks_of(world: &World, node: &str) -> Vec<String> {
         .invocations()
         .into_iter()
         .filter(|call| call["tool"] == "oneagentgraph")
-        .filter_map(|call| {
-            let args = call["args"].as_array()?.clone();
-            let at = args.iter().position(|arg| arg == "--task")?;
-            args.get(at + 1)?.as_str().map(str::to_owned)
-        })
+        .filter_map(|call| crate::harness::task_handed(&call))
         .filter(|task| task.starts_with(&mine))
         .collect()
 }
@@ -1236,11 +1232,7 @@ fn a_public_consumer_starts_from_one_neutral_export_commit_and_the_edge_adds_no_
             .invocations()
             .into_iter()
             .filter(|call| call["tool"] == "oneagentgraph" && call["args"][0] == "run")
-            .filter_map(|call| {
-                let args = call["args"].as_array()?.clone();
-                let at = args.iter().position(|arg| arg == "--task")?;
-                args.get(at + 1)?.as_str().map(str::to_owned)
-            })
+            .filter_map(|call| crate::harness::task_handed(&call))
             .filter(|task| task.starts_with(&mine))
             .collect()
     };
@@ -3268,11 +3260,7 @@ fn drafter_inputs(world: &World, node: &str) -> Vec<String> {
                         && args.iter().any(|arg| arg == named.as_str())
                 })
         })
-        .filter_map(|call| {
-            let args = call["args"].as_array()?.clone();
-            let at = args.iter().position(|arg| arg == "--task")?;
-            args.get(at + 1)?.as_str().map(str::to_owned)
-        })
+        .filter_map(|call| crate::harness::task_handed(&call))
         .collect()
 }
 
@@ -4289,11 +4277,7 @@ fn every_public_surface_of_a_mixed_run_names_nothing_of_its_private_side() {
                         && args.iter().any(|arg| arg == "onepipeline.node=examples")
                 })
         })
-        .filter_map(|call| {
-            let args = call["args"].as_array()?.clone();
-            let at = args.iter().position(|arg| arg == "--task")?;
-            args.get(at + 1)?.as_str().map(str::to_owned)
-        })
+        .filter_map(|call| crate::harness::task_handed(&call))
         .collect();
     assert!(
         !drafts.is_empty(),
@@ -5649,11 +5633,7 @@ fn every_side_of_a_mixed_plan_is_told_which_it_is_on() {
             .invocations()
             .into_iter()
             .filter(|call| call["tool"] == "oneagentgraph")
-            .filter_map(|call| {
-                let args = call["args"].as_array()?.clone();
-                let at = args.iter().position(|arg| arg == "--task")?;
-                args.get(at + 1)?.as_str().map(str::to_owned)
-            })
+            .filter_map(|call| crate::harness::task_handed(&call))
             .find(|task| task.starts_with(opening))
             .unwrap_or_else(|| panic!("no dispatch opened {opening:?}"))
     };

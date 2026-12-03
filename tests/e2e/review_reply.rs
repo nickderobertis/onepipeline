@@ -107,11 +107,7 @@ pub(crate) fn drafter_tasks(world: &World) -> Vec<String> {
         .invocations()
         .into_iter()
         .filter(|call| call["tool"] == "oneagentgraph")
-        .filter_map(|call| {
-            let args = call["args"].as_array()?.clone();
-            let at = args.iter().position(|arg| arg == "--task")?;
-            args.get(at + 1)?.as_str().map(str::to_owned)
-        })
+        .filter_map(|call| crate::harness::task_handed(&call))
         .filter(|task| task.starts_with(PREAMBLE))
         .collect()
 }
@@ -134,7 +130,7 @@ pub(crate) fn worker_dispatches(world: &World, node: &str) -> usize {
                         && (pair[1] == "onepipeline.persona=pr-author"
                             || pair[1] == "onepipeline.persona=review-reply")
                 })
-                && args.contains(&"--task")
+                && crate::harness::task_handed(call).is_some()
         })
         .count()
 }
