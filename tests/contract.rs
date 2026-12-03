@@ -13652,7 +13652,9 @@ fn the_generic_primitives_block_is_what_this_build_reads() {
 /// `generic_primitives` block states them, held to the engine's own declarations: each example
 /// document — a live `amend`'s and a `review`'s — carries exactly the fields
 /// `plan_edit_hook_document_fields()` serializes from the types a hook is handed, at every level
-/// (a `metadata` map is the record's own, so its keys are the example's), the two op lists are
+/// (a `metadata` map is the record's own, so its keys are the example's), less `replaces`, which
+/// a `retry`'s example alone carries — naming the node it replaces, whose task, and every edge
+/// naming it, its context leaves out — the two op lists are
 /// `PLAN_EDIT_HOOK_OPS` and `PLAN_EDIT_HOOK_REVIEW_OPS`, and every flag is `plan review`'s. What
 /// the engine hands a hook is held to the same block by `tests/e2e/plan_edit_hook.rs` and
 /// `tests/e2e/plan_review.rs`.
@@ -13662,8 +13664,47 @@ fn the_plan_edit_hook_documents_and_ops_are_what_the_engine_declares() {
         .expect("the block is JSON");
     let block = &block["generic_primitives"];
     let declared = onepipeline::filter::plan_edit_hook_document_fields();
+    // `replaces` is a `retry`'s alone: every other op's document is the declared shape without
+    // it, and a retry's carries it, naming the replaced node and its stored task.
+    let mut without_replaces = declared.clone();
+    without_replaces
+        .as_object_mut()
+        .expect("a document is an object")
+        .remove("replaces")
+        .expect("the engine declares `replaces`");
     for key in ["plan_edit_hook_document", "plan_edit_hook_review_document"] {
-        same_fields(&block[key], &declared, key);
+        same_fields(&block[key], &without_replaces, key);
+    }
+    let retry = &block["plan_edit_hook_retry_document"];
+    same_fields(retry, &declared, "plan_edit_hook_retry_document");
+    assert_eq!(retry["op"], json!("retry"));
+    assert!(onepipeline::filter::PLAN_EDIT_HOOK_OPS.contains(&"retry"));
+    let replaced = retry["replaces"]["id"].as_str().expect("the replaced node");
+    assert_ne!(retry["node"]["id"], json!(replaced));
+    assert_eq!(
+        retry["replaces"]["record"]["kind"],
+        json!("task"),
+        "a retry names the stored task it replaces"
+    );
+    // Its context leaves the replaced node's task, and every edge naming it, out.
+    let replaced_record = &retry["replaces"]["record"]["id"];
+    let context = &retry["context"];
+    for task in context["tasks"].as_array().expect("tasks") {
+        assert_ne!(task["node"], json!(replaced), "{context}");
+        assert_ne!(&task["id"], replaced_record, "{context}");
+        assert!(
+            !task["depends_on"]
+                .as_array()
+                .expect("depends_on")
+                .contains(replaced_record),
+            "{context}"
+        );
+    }
+    for edge in context["edges"].as_array().expect("edges") {
+        assert!(
+            &edge["from"] != replaced_record && &edge["to"] != replaced_record,
+            "{context}"
+        );
     }
     assert_eq!(
         block["plan_edit_hook_ops"],

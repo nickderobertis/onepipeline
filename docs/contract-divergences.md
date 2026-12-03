@@ -14559,3 +14559,30 @@ states as its contract.
 
 **Ruling:** the task of the node delivering onepipeline#774 directs it; it awaits the planner
 who owns the contract.
+
+## 175. A `retry`'s plan-edit hook document names the node it replaces — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording an additive field on the
+amendment** *The plan-edit hook judges a stored record beside its plan, and reviews a plan
+before launch* (entry 172), which the task of node `op-retry-hook-names-replaced` directs.
+
+- **`replaces`**, `{"id": "<node id>", "record": {"kind": "task", "id": "<qualified id>"}|null}`,
+  is on a `retry`'s document alone: the node the retry supersedes, and the stored task carrying
+  it, or `null` where the store holds none. Every other op's document — `add`, `requeue`,
+  `amend` and `review` — omits the key, and is byte-for-byte what it was.
+- **A `retry`'s `context`** leaves out the replaced node's task, and every `depends_on` entry
+  and edge naming it, as it leaves out a withdrawn task: `edges` still run only between tasks
+  the context lists. Every other task is listed as any document lists it. Before this, the
+  context listed the failed node's task as an open task beside an identical retry, and a hook
+  judging the retry beside the plan refused it as a duplicate.
+- **Additive:** `schema_version` stays `1`; a hook ignoring `replaces` behaves as before but for
+  the one task a retry's context no longer lists. `plan_edit_hook_document_fields()` carries
+  `replaces`, the `generic_primitives` block gains `plan_edit_hook_retry_document`, and
+  `tests/contract.rs` holds it to those fields and the other two examples to them less
+  `replaces`.
+- `a_retry_names_the_node_it_replaces_and_its_context_leaves_that_node_out` in
+  `tests/e2e/plan_edit_hook.rs` reads it back from a live `retry`, and an `add`, `requeue` and
+  `amend` of the same run, each against the shape the block states.
+
+**Ruling:** the task of node `op-retry-hook-names-replaced` directs it; it awaits the planner
+who owns the contract.

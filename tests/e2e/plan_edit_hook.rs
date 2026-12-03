@@ -2102,3 +2102,152 @@ fn a_live_edit_is_judged_beside_the_plan_the_launch_directorys_store_holds() {
     assert_eq!(held, ["approve", "later"]);
     world.run(&["stop", name]);
 }
+
+/// A `retry` supersedes the node it names, so the hook judging it is told which node that is
+/// and is not shown that node's task as another task of the plan beside its replacement — the
+/// duplicate a host's judge would otherwise refuse it as. One reply adding a node, requeueing
+/// another with a new task, amending a third and retrying a failed fourth is judged beside one
+/// read of the plan: the `add`, `requeue` and `amend` documents are the contract's shape with
+/// no `replaces`, and their context lists the failed node's task and the edge into its
+/// dependent; the `retry`'s names the failed node and its stored task under `replaces`, and its
+/// context is theirs less that task and every dependency on it.
+#[test]
+fn a_retry_names_the_node_it_replaces_and_its_context_leaves_that_node_out() {
+    let world = World::new("plan-edit-hook-retry");
+    let launch = config(&world, 60);
+    world.script("slow.wait", "hold");
+    world.script("broken.fail", "");
+    let name = "hookretry";
+    let mut tasked = agent("tasked", &["slow"]);
+    tasked["parked"] = json!(true);
+    let project = world.plan(
+        name,
+        &plan_of(
+            name,
+            vec![
+                agent("slow", &[]),
+                agent("broken", &[]),
+                agent("after", &["broken"]),
+                noted("waiting", &["slow"]),
+                tasked,
+            ],
+        ),
+    );
+    world
+        .run(&["start", &project, "--detach", "--launch-config", &launch])
+        .exited(0);
+    world.until("the broken node to fail", |world| {
+        world
+            .run(&["results", name])
+            .stdout
+            .lines()
+            .any(|line| line.trim_start().starts_with("broken") && line.contains("failed"))
+    });
+    let mut fresh = agent("fresh", &["slow"]);
+    fresh["parked"] = json!(true);
+    world
+        .run_with_stdin(
+            &["reply", name],
+            &envelope(json!([
+                {"op": "add", "node": fresh},
+                {"op": "requeue", "id": "tasked", "amend": {
+                    "task": "## What\nDo tasked again.\n\n## Acceptance criteria\n- tasked is done."
+                }},
+                {"op": "amend", "id": "waiting", "text": RULING},
+                {"op": "retry", "id": "broken", "node": agent("mended", &[])},
+            ])),
+        )
+        .exited(0)
+        .out_has("\"applied\"");
+    let offer = offers(&world);
+    let ops: Vec<(String, String)> = offered(&world);
+    assert_eq!(
+        ops,
+        [
+            ("add", "fresh"),
+            ("requeue", "tasked"),
+            ("amend", "waiting"),
+            ("retry", "mended"),
+        ]
+        .map(|(op, id)| (op.to_owned(), id.to_owned())),
+    );
+    let broken = world
+        .store_tasks(&project)
+        .into_iter()
+        .find(|task| task["item"]["metadata"]["onepipeline.id"] == "broken")
+        .expect("the board holds the failed node's task")["id"]
+        .as_str()
+        .expect("an id")
+        .to_owned();
+
+    // Every op but a retry: the shape the contract states, no `replaces`, and the plan in full.
+    let shape = stated("plan_edit_hook_document");
+    let full = &offer[0]["context"];
+    for document in &offer[..3] {
+        assert_eq!(keys(document), keys(&shape), "{document}");
+        assert!(document.get("replaces").is_none(), "{document}");
+        assert_eq!(
+            &document["context"], full,
+            "one reply, one read of the plan"
+        );
+    }
+    let listed = |context: &Value| -> Vec<String> {
+        context["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .map(|task| task["node"].as_str().expect("a node").to_owned())
+            .collect()
+    };
+    assert!(listed(full).contains(&"broken".to_owned()), "{full}");
+    assert!(
+        full["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .any(|edge| edge["from"] == json!(broken)),
+        "the failed node's dependent is not its edge: {full}"
+    );
+
+    // The retry: the contract's retry shape, naming the node it replaces and its stored task.
+    let retry = &offer[3];
+    let retry_shape = stated("plan_edit_hook_retry_document");
+    assert_eq!(keys(retry), keys(&retry_shape), "{retry}");
+    assert_eq!(keys(&retry["replaces"]), keys(&retry_shape["replaces"]));
+    assert_eq!(retry["op"], "retry");
+    assert_eq!(retry["node"]["id"], "mended");
+    assert_eq!(retry["record"], Value::Null, "{retry}");
+    assert_eq!(
+        retry["replaces"],
+        json!({"id": "broken", "record": {"kind": "task", "id": broken}})
+    );
+    // Its context: the same read, less the replaced task and every dependency on it.
+    let mut expected = full.clone();
+    let tasks = expected["tasks"].as_array_mut().expect("tasks");
+    tasks.retain(|task| task["node"] != "broken");
+    for task in tasks.iter_mut() {
+        task["depends_on"]
+            .as_array_mut()
+            .expect("depends_on")
+            .retain(|dep| *dep != json!(broken));
+    }
+    expected["edges"]
+        .as_array_mut()
+        .expect("edges")
+        .retain(|edge| edge["from"] != json!(broken) && edge["to"] != json!(broken));
+    assert_eq!(retry["context"], expected);
+    assert!(
+        !retry["context"].to_string().contains(&broken),
+        "the replaced task reached the retry's context: {}",
+        retry["context"]
+    );
+    let mut others = listed(full);
+    others.retain(|node| node != "broken");
+    assert_eq!(listed(&retry["context"]), others);
+    assert!(
+        rejected(&world, name).is_empty(),
+        "{:?}",
+        rejected(&world, name)
+    );
+    world.run(&["stop", name]);
+}

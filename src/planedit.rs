@@ -187,6 +187,39 @@ pub(crate) struct Context {
 }
 
 impl Context {
+    /// This context less the task carrying `node` and every dependency edge touching it: what a
+    /// `retry` replacing `node` is judged beside, so the node it supersedes is not read as
+    /// another task of the plan beside its replacement.
+    fn without(&self, node: &str) -> Self {
+        let Some(gone) = self.tasks.iter().find(|task| task.node == node) else {
+            return self.clone();
+        };
+        let gone = gone.id.clone();
+        Self {
+            project: self.project.clone(),
+            tasks: self
+                .tasks
+                .iter()
+                .filter(|task| task.id != gone)
+                .map(|task| ContextTask {
+                    depends_on: task
+                        .depends_on
+                        .iter()
+                        .filter(|dep| **dep != gone)
+                        .cloned()
+                        .collect(),
+                    ..task.clone()
+                })
+                .collect(),
+            edges: self
+                .edges
+                .iter()
+                .filter(|edge| edge.from != gone && edge.to != gone)
+                .cloned()
+                .collect(),
+        }
+    }
+
     /// The context of `read`, the plan `project` loaded as.
     pub(crate) fn of(read: &crate::taskgraph::Read, project: &QualifiedId) -> Self {
         let owned = crate::writeback::writeback_keys();
@@ -263,6 +296,14 @@ impl Context {
     }
 }
 
+/// The node a `retry` replaces, as its document names it: the node's id, and the stored task
+/// carrying it — `null` where the store holds none — which the document's `context` leaves out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Replaced {
+    id: String,
+    record: Option<Record>,
+}
+
 /// The one document a hook reads on its stdin for one record.
 // llmlint: ignore-block[invalid_states_unrepresentable] `op` is `channel::op_of`'s own word
 // for the command — or `REVIEW` — produced rather than accepted, exactly as the envelope
@@ -279,6 +320,10 @@ struct Document<'a> {
     node: Option<Offered<'a>>,
     task: Task,
     record: Option<Record>,
+    /// The node a `retry` replaces; absent from every other op's document, which reads
+    /// exactly as it did before a `retry` named it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replaces: Option<Replaced>,
     context: &'a Context,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
@@ -308,6 +353,7 @@ impl<'a> Document<'a> {
                 body,
             },
             record,
+            replaces: None,
             context,
         }
     }
@@ -417,19 +463,41 @@ pub(crate) fn judge(
                 "the plan it is judged beside could not be read from the store: {why}"
             )),
             Ok(plan) => {
-                let record = plan.records.get(&node.id).map(|id| Record {
-                    kind: RecordKind::Task,
-                    id: id.clone(),
-                });
-                let document = serde_json::to_vec(&Document::of(
-                    &paths.run,
-                    &launch.project,
-                    op,
-                    node,
-                    body,
-                    record,
-                    &plan.context,
-                ))
+                let record_of = |node: &str| {
+                    plan.records.get(node).map(|id| Record {
+                        kind: RecordKind::Task,
+                        id: id.clone(),
+                    })
+                };
+                // A retry supersedes the node it names: the document says which, and the plan
+                // it is judged beside no longer carries that node's task as one of its own.
+                let replaces = match command {
+                    Command::Retry { id, .. } => Some(Replaced {
+                        id: id.clone(),
+                        record: record_of(id),
+                    }),
+                    _ => None,
+                };
+                let without;
+                let context = match &replaces {
+                    Some(replaced) => {
+                        without = plan.context.without(&replaced.id);
+                        &without
+                    }
+                    None => &plan.context,
+                };
+                let document = serde_json::to_vec(&Document {
+                    replaces,
+                    ..Document::of(
+                        &paths.run,
+                        &launch.project,
+                        op,
+                        node,
+                        body,
+                        record_of(&node.id),
+                        context,
+                    )
+                })
                 .map_err(|error| {
                     decided(
                         index,
@@ -554,6 +622,7 @@ pub(crate) fn review(
             body: review.body,
         },
         record: Some(review.record.record()),
+        replaces: None,
         context,
     };
     let document = match serde_json::to_vec(&document) {
@@ -610,18 +679,27 @@ pub(crate) fn every_field() -> Value {
             to: qualified("source:project/task"),
         }],
     };
-    let document = Document::of(
-        "run",
-        "source:project",
-        "amend",
-        &node,
-        "body".into(),
-        Some(Record {
-            kind: RecordKind::Task,
-            id: qualified("source:project/task"),
+    let document = Document {
+        replaces: Some(Replaced {
+            id: "replaced".into(),
+            record: Some(Record {
+                kind: RecordKind::Task,
+                id: qualified("source:project/replaced"),
+            }),
         }),
-        &context,
-    );
+        ..Document::of(
+            "run",
+            "source:project",
+            "amend",
+            &node,
+            "body".into(),
+            Some(Record {
+                kind: RecordKind::Task,
+                id: qualified("source:project/task"),
+            }),
+            &context,
+        )
+    };
     serde_json::to_value(&document).unwrap_or(Value::Null)
 }
 
