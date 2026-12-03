@@ -75,7 +75,7 @@ async function capture(workspace, ids, out) {
       `task-hashes: Nx could not read ${root}'s project graph: ${error.message}`,
     );
     console.error(
-      "ACTION: fix the nx.json or project.json Nx names, check it with 'nx show projects', then capture again",
+      "ACTION: fix the nx.base.json or project.json Nx names, check it with 'nx show projects', then capture again",
     );
     process.exit(1);
   }

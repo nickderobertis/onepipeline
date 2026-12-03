@@ -102,7 +102,7 @@
       "executor": "nx:noop",
       "cache": false,
       "//": "Selection-only manifest edges: Nx affected ignores runtime inputs. A version-only Cargo edit, and a justfile edit to no recipe packagingHash names, are dropped from this project's selection by scripts/nx-version-free-selection.mjs.",
-      "inputs": ["justfileSelection", "cargoSelection"]
+      "inputs": ["justfileSelection", "cargoSelection", "nxConfigSelection"]
     }
   }
 }

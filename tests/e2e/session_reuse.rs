@@ -988,7 +988,7 @@ fn every_other_shape_cuts_a_fresh_session_onto_its_branch_or_from_the_base() {
     git(&world, &finished.worktree, &["add", "-A"]);
     // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this diff changes only how an existing
     // journey waits, not where it lives. It drives the session the engine opens and closes through `onevcs` under `src/`, and
-    // `nx.json`'s `noteJourneySource` — the one separately edged test project's input —
+    // `nx.base.json`'s `noteJourneySource` — the one separately edged test project's input —
     // itself begins `{workspaceRoot}/src/**/*`, so a narrower edge would drop it out of
     // `nx affected` for the changes it exists to catch.
     // Without git's own housekeeping: since git 2.47 a commit ends by starting

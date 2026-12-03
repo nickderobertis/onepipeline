@@ -561,7 +561,8 @@ fn the_wheel_check_is_gated_on_inputs_carrying_what_its_build_reads() {
         )
         .expect("the file is JSON")
     };
-    let nx = read_json("nx.json");
+    // The named inputs live in what `nx.json` extends; `nx.json` itself holds none.
+    let nx = read_json("nx.base.json");
     let project = read_json("project.json");
     // The target's inputs with every named input expanded, as Nx resolves them.
     let mut pending: Vec<serde_json::Value> = project["targets"]["test-rest"]["inputs"]

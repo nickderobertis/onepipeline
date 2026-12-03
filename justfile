@@ -1082,7 +1082,7 @@ screenshots-bless:
 # two third-party tools the gate does not install, and hanging it off the
 # application would put it behind that project's whole dependency surface.
 # Through Nx so its inputs are declared in the build graph — `visualDocsSource`
-# in nx.json enumerates every path that can change a rendered shot — rather than
+# in nx.base.json enumerates every path that can change a rendered shot — rather than
 # being a command nothing knows the inputs of.
 _visual-docs-capture:
     @bash screenshots/capture.sh

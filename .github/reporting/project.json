@@ -48,6 +48,12 @@
     "check": {
       "executor": "nx:noop",
       "dependsOn": ["format-check", "lint"]
+    },
+    "input-selection": {
+      "executor": "nx:noop",
+      "cache": false,
+      "//": "Selection-only edges: Nx affected reads a target's file inputs as project touches.",
+      "inputs": ["nxConfigSelection"]
     }
   }
 }

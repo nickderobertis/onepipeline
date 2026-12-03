@@ -42,7 +42,7 @@
       "executor": "nx:noop",
       "cache": false,
       "//": "Selection-only edges: Nx affected reads a target's file inputs as project touches. A version-only Cargo edit is dropped from this project's selection by scripts/nx-version-free-selection.mjs.",
-      "inputs": ["installSmokeSelection", "cargoSelection"]
+      "inputs": ["installSmokeSelection", "cargoSelection", "nxConfigSelection"]
     }
   }
 }

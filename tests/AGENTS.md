@@ -43,7 +43,7 @@ other binary here.
   complement of the others, so a new binary lands in the crate's tier rather
   than in none. A new tier project adds its filter there, its binary to
   `rest-tier`'s exclusions, and its `test` to `onepipeline:test`'s `dependsOn`.
-- **A tier's inputs are what its tests read.** Its named input in `nx.json`
+- **A tier's inputs are what its tests read.** Its named input in `nx.base.json`
   lists the sources it compiles *and* every file it opens at run time; one it
   misses replays a cached green run over a change it would have failed on.
 - **One coverage floor.** An offline tier's `test` runs through

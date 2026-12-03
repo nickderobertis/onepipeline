@@ -28,6 +28,7 @@
       "inputs": [
         "{projectRoot}/**/*",
         "{workspaceRoot}/**/project.json",
+        "{workspaceRoot}/nx.base.json",
         "{workspaceRoot}/justfile",
         "{workspaceRoot}/rust-toolchain.toml",
         "{workspaceRoot}/.github/workflows/*.yml",
@@ -54,7 +55,8 @@
       "//": "Selection-only manifest edges: Nx affected ignores runtime inputs. Hashing stays in the version-free runtime inputs of the tasks that run.",
       "inputs": [
         "justfileSelection",
-        "npmSelection"
+        "npmSelection",
+        "nxConfigSelection"
       ]
     }
   }

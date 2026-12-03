@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
+import { nxConfigPath } from "../../scripts/nx-config.mjs";
 import { keyGaps, readSets } from "./read-set.mjs";
 import {
   TIERS,
@@ -120,7 +121,7 @@ test("a tier that leaves out a file only its journeys read at run time is named,
   );
 
   const repaired = (workspace) => {
-    const path = join(workspace, "nx.json");
+    const path = nxConfigPath(workspace);
     const nx = JSON.parse(readFileSync(path, "utf8"));
     nx.namedInputs.noteJourneySource.push(`{workspaceRoot}/${SECRET}`);
     writeFileSync(path, `${JSON.stringify(nx, null, 2)}\n`);

@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { test } from "node:test";
+import { nxConfigPath } from "../../scripts/nx-config.mjs";
 import { TIERS, nx, realTool, scratch, test_all, tierOutcome, wrapper } from "./support.mjs";
 
 const sorted = [...TIERS].sort();
@@ -76,7 +76,7 @@ test("an input taken out of a tier's key is what assertReruns catches", {
   timeout: 600000,
 }, (t) => {
   const dir = scratch(t);
-  const path = join(dir, "nx.json");
+  const path = nxConfigPath(dir);
   const nxJson = JSON.parse(readFileSync(path, "utf8"));
   nxJson.namedInputs.coverageTierKey = nxJson.namedInputs.coverageTierKey.filter(
     (input) => input?.env !== "COVERAGE_UNIT_IGNORE_REGEX",

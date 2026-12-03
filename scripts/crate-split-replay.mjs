@@ -7,8 +7,9 @@
 //        [--run RUN_ID] [--json]
 //
 // --today replays today's shape instead of a proposal: one crate and the whole e2e
-// binary as one suite, read from the repository's own `nx.json` (`rustBuild` and
-// `e2eSource`) and `tests/e2e/main.rs`, so it cannot drift from what Nx does now.
+// binary as one suite, read from the repository's own Nx configuration (`rustBuild`,
+// `e2eSource` and `nxConfigSelection`) and `tests/e2e/main.rs`, so it cannot drift from
+// what Nx does now.
 //
 // Each first-parent commit on REF (default `origin/main`) committed in [since, until)
 // is one squash-merged pull request, except those whose subject matches --exclude
@@ -43,6 +44,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readNxConfig } from "./nx-config.mjs";
 import { loadRecords, moduleOf, Refusal, selectRun } from "./test-profile-report.mjs";
 
 /** A glob over repository-relative paths: `**` crosses directories, `*` and `?` do not. */
@@ -380,16 +382,16 @@ function render(result) {
   return lines.join("\n");
 }
 
-/** Today's shape, read from `nx.json` and `tests/e2e/main.rs` in `repo`. */
+/** Today's shape, read from the Nx configuration and `tests/e2e/main.rs` in `repo`. */
 export function todaysMapping(repo) {
   const refuse = (why) =>
     new Refusal(
-      `nx.json cannot give today's shape: ${why}`,
+      `the Nx configuration cannot give today's shape: ${why}`,
       "run --today from this repository's root, or replay a --mapping",
     );
   let named;
   try {
-    named = JSON.parse(readFileSync(join(repo, "nx.json"), "utf8")).namedInputs;
+    named = readNxConfig(repo).namedInputs;
   } catch (error) {
     throw refuse(error.message);
   }
@@ -430,8 +432,14 @@ export function todaysMapping(repo) {
   const modules = [...main.matchAll(/^mod (\w+);/gm)]
     .map((m) => m[1])
     .filter((m) => m !== "harness");
+  // Nx selects every project on an edit to `nx.json`, and this workspace's
+  // `nxConfigSelection` does the same for the configuration it extends.
+  const config = [
+    "nx.json",
+    ...(Object.hasOwn(named, "nxConfigSelection") ? expand("nxConfigSelection") : []),
+  ];
   return {
-    shared: build.filter((glob) => !sources.includes(glob)),
+    shared: [...new Set([...build.filter((glob) => !sources.includes(glob)), ...config])],
     sources,
     fallback: "onepipeline",
     crates: { onepipeline: { paths: sources, deps: [] } },

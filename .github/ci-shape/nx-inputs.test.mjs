@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { nxConfigPath, readNxConfig } from "../../scripts/nx-config.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const helper = fileURLToPath(new URL("./support/nx-hashes.mjs", import.meta.url));
@@ -188,7 +189,7 @@ test("real Nx hashes preserve proven results across the recorded release edits",
 
     // Prove this test can detect a missing input through real Nx, rather than
     // merely mirroring the declarative definition it is meant to guard.
-    const nxPath = join(dir, "nx.json");
+    const nxPath = nxConfigPath(dir);
     const nxText = readFileSync(nxPath, "utf8");
     const nx = JSON.parse(nxText);
     nx.namedInputs.rustBuild = nx.namedInputs.rustBuild.filter((input) => input !== "{workspaceRoot}/src/**/*");
@@ -320,22 +321,64 @@ test("a justfile edit moves the tasks that run or read what it changed, and no o
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// nx.json stays a global input, and not by choice: Nx's own hash planner adds it (and
-// .gitignore) to every task, named or not. A later Nx that stops doing so fails this,
-// which is when narrowing it becomes possible.
-test("Nx itself hashes nx.json into every task, so no input setting can narrow it", { timeout: 300000 }, () => {
+// Nx's own hash planner adds nx.json to every task, named or not, so nx.json is a constant
+// entry point and the configuration a person edits is the file it extends, nx.base.json,
+// which a task hashes only where its own inputs name it.
+const SAMPLED = ["onepipeline-e2e:test-quick", "onepipeline-contract:lint", "pool-maintenance:format-check"];
+const PROBE = "{workspaceRoot}/LICENSE";
+function editConfig(dir, change) {
+  const path = nxConfigPath(dir);
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, `${JSON.stringify(change(JSON.parse(original)), null, 2)}\n`);
+  return () => writeFileSync(path, original);
+}
+function assertMovedOnly(dir, before, change, expected, what) {
+  const restore = editConfig(dir, change);
+  try { assertMoved(before, capture(dir, SAMPLED), expected, what); } finally { restore(); }
+}
+
+test("a configuration edit moves only the tasks that use it, because nx.json stays constant", { timeout: 300000 }, () => {
   const dir = fixture();
   try {
-    const tasks = ["onepipeline-e2e:test-quick", "onepipeline-contract:lint", "pool-maintenance:format-check"];
-    const path = join(dir, "nx.json");
-    const nx = JSON.parse(readFileSync(path, "utf8"));
-    nx.namedInputs.sharedGlobals = nx.namedInputs.sharedGlobals.filter((input) => input !== "{workspaceRoot}/nx.json");
-    writeFileSync(path, JSON.stringify(nx));
-    const before = capture(dir, tasks);
-    for (const id of tasks) assert.ok(before[id].sourceFiles.includes("nx.json"), `${id} no longer hashes nx.json`);
-    writeFileSync(path, JSON.stringify({ ...nx, namedInputs: { ...nx.namedInputs, inputProbe: ["{workspaceRoot}/LICENSE"] } }));
-    const after = capture(dir, tasks);
-    for (const id of tasks) assert.notEqual(after[id].hash, before[id].hash, `${id} kept its hash, so nx.json can be narrowed now`);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "nx.json"), "utf8")), { $schema: "./node_modules/nx/schemas/nx-schema.json", extends: "./nx.base.json" });
+    assert.equal(nxConfigPath(dir), join(dir, "nx.base.json"));
+    const before = capture(dir, SAMPLED);
+    for (const id of SAMPLED) {
+      assert.ok(before[id].sourceFiles.includes("nx.json"), `${id} no longer hashes nx.json, so the entry point need not stay constant`);
+      assert.ok(!before[id].sourceFiles.includes("nx.base.json"), `${id} hashes nx.base.json though nothing it runs reads it`);
+    }
+    assertMovedOnly(dir, before, (nx) => ({ ...nx, namedInputs: { ...nx.namedInputs, inputProbe: [PROBE] } }), [], "a named input no task uses");
+    assertMovedOnly(dir, before, (nx) => ({ ...nx, namedInputs: { ...nx.namedInputs, e2eSource: [...nx.namedInputs.e2eSource, PROBE] } }), ["onepipeline-e2e:test-quick"], "a named input one task uses");
+    assertMovedOnly(dir, before, (nx) => ({ ...nx, targetDefaults: { ...nx.targetDefaults, "format-check": { ...nx.targetDefaults["format-check"], inputs: [...nx.targetDefaults["format-check"].inputs, PROBE] } } }), ["pool-maintenance:format-check"], "the target defaults one task takes its inputs from");
+    // Counterfactual: the unused input written into nx.json itself moves every task.
+    const entry = join(dir, "nx.json"), entryText = readFileSync(entry, "utf8");
+    writeFileSync(entry, JSON.stringify({ ...JSON.parse(entryText), namedInputs: { ...readNxConfig(dir).namedInputs, inputProbe: [PROBE] } }));
+    try { assertMoved(before, capture(dir, SAMPLED), SAMPLED, "the same unused input in nx.json"); } finally { writeFileSync(entry, entryText); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Nx's affected locator selects every project for nx.json, but sees nx.base.json as one
+// file of the root project; `nxConfigSelection` on every `input-selection` adds the rest.
+test("an edit to nx.base.json selects every project, the ones whose hashes it moved among them", { timeout: 300000 }, () => {
+  const dir = fixture();
+  try {
+    const nx = (...args) => {
+      rmSync(join(dir, ".nx/workspace-data"), { recursive: true, force: true });
+      return JSON.parse(run(dir, process.execPath, ["node_modules/nx/dist/bin/nx.js", ...args, "--json"])).sort();
+    };
+    const projects = nx("show", "projects");
+    const restore = editConfig(dir, (config) => ({ ...config, namedInputs: { ...config.namedInputs, e2eSource: [...config.namedInputs.e2eSource, PROBE] } }));
+    try {
+      const selected = nx("show", "projects", "--affected", "--files", "nx.base.json");
+      assert.ok(selected.includes("onepipeline-e2e"), "the e2eSource edit does not select the project whose hash it moves");
+      assert.deepEqual(selected, projects, "an nx.base.json edit leaves projects unselected");
+    } finally { restore(); }
+    // Counterfactual: without the selection input, the edit reaches only the projects
+    // whose own inputs name the file, and CI would skip the moved e2e tier.
+    editConfig(dir, (config) => ({ ...config, namedInputs: { ...config.namedInputs, nxConfigSelection: [] } }));
+    const unselected = nx("show", "projects", "--affected", "--files", "nx.base.json");
+    assert.ok(!unselected.includes("onepipeline-e2e"), "the counterfactual no longer narrows selection");
+    assert.ok(unselected.length < projects.length);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -368,7 +411,7 @@ test("a task that runs a recipe hashes that recipe, and the justfile is not glob
       return recipe && !definition.inputs.some((input) => new RegExp(`^node scripts/nx-recipe-input\\.mjs ${recipe}( |$)`).test(input.runtime ?? ""));
     }).map(([id]) => id);
     assert.deepEqual(missing, []);
-    const { sharedGlobals } = JSON.parse(readFileSync(join(dir, "nx.json"), "utf8")).namedInputs;
+    const { sharedGlobals } = readNxConfig(dir).namedInputs;
     assert.ok(!sharedGlobals.includes("{workspaceRoot}/justfile"), "the justfile is global again");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -445,7 +488,7 @@ test("every cached CI task hashes exact tool pins and rejects a missing runner i
       for (const id of tasks) assert.notEqual(changed[id].hash, before[id].hash, `${id} lost ${tool}'s version`);
     }
     writeFileSync(path, original);
-    const nxPath = join(dir, "nx.json"), nxText = readFileSync(nxPath, "utf8"), nx = JSON.parse(nxText);
+    const nxPath = nxConfigPath(dir), nxText = readFileSync(nxPath, "utf8"), nx = JSON.parse(nxText);
     nx.namedInputs.sharedGlobals = nx.namedInputs.sharedGlobals.filter((input) => input !== `{workspaceRoot}/${file}`);
     writeFileSync(nxPath, JSON.stringify(nx));
     assert.throws(() => guard(capture(dir, tasks)), /lost the exact tool-version input/);
@@ -582,7 +625,7 @@ test("no project a CI job selects names a workspace-wide file input", { timeout:
     const script = readFileSync(join(dir, "scripts/ci-job.sh"), "utf8");
     const jobTargets = new Set([...script.matchAll(/targets="([^"]+)"/g)].flatMap((match) => match[1].split(",")));
     assert.ok(jobTargets.has("test-ci-shape"), "scripts/ci-job.sh's target lists were not read");
-    const namedInputs = JSON.parse(readFileSync(join(dir, "nx.json"), "utf8")).namedInputs;
+    const namedInputs = readNxConfig(dir).namedInputs;
     // Nx's affected selection reads every `{workspaceRoot}/` input of every target of a
     // project, selected or not, as "this project is touched when that file changes".
     const expand = (inputs, named) => inputs.flatMap((input) => {

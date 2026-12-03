@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { readNxConfig } from "../../scripts/nx-config.mjs";
 import { OP_NX_COMMIT, PROMOTION_BRANCH_PATTERN } from "../../scripts/nx-remote-cache.mjs";
 
 const workflow = (name) => parse(readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), "utf8"));
@@ -67,7 +69,7 @@ test("promotion runs on merge or the dedicated branch, before main-only release 
 });
 
 test("cached test targets retain platform isolation and only named profile or report outputs", () => {
-  const nx = JSON.parse(readFileSync(new URL("../../nx.json", import.meta.url)));
+  const nx = readNxConfig(fileURLToPath(new URL("../../", import.meta.url)));
   const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { encoding: "utf8" }).split("\0").filter((p) => /(^|\/)project\.json$/.test(p));
   for (const path of files) {
     const project = JSON.parse(readFileSync(path, "utf8"));
@@ -98,14 +100,14 @@ test("cancel steps are bare controls, rejecting the properties GitHub rejected",
 });
 
 test("visual capture retains the raw manifest path inputs its guard reconciles", () => {
-  const nx = JSON.parse(readFileSync(new URL("../../nx.json", import.meta.url)));
+  const nx = readNxConfig(fileURLToPath(new URL("../../", import.meta.url)));
   const paths = nx.namedInputs.visualDocsSource;
   assert.ok(paths.every((entry) => typeof entry === "string"), "visualDocsSource must remain path strings for screenshots/capture.py");
   for (const path of ["Cargo.toml", "Cargo.lock"]) assert.ok(paths.includes(`{workspaceRoot}/${path}`), `visual capture lost ${path}`);
 });
 
 test("each coverage tier replays its one LCOV report while the aggregate always merges", () => {
-  const nx = JSON.parse(readFileSync(new URL("../../nx.json", import.meta.url)));
+  const nx = readNxConfig(fileURLToPath(new URL("../../", import.meta.url)));
   const paths = execFileSync("git", ["ls-files", "*project.json"], { encoding: "utf8" }).trim().split("\n");
   let tiers = 0;
   for (const path of paths) {
