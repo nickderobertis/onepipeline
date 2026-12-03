@@ -14515,3 +14515,26 @@ before launch*, which the task of node `op-plan-review` directs.
 
 **Ruling:** the task of node `op-plan-review` directs the amendment, and manager ruling `a0`
 the split of the ops; it awaits the planner who owns the contract.
+
+## 173. Each task of a plan-edit hook document's `context` names its repository — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording an additive field on the
+amendment** *The plan-edit hook judges a stored record beside its plan, and reviews a plan
+before launch* (entry 172), which the task of node `op-context-task-repo` directs.
+
+- **`context.tasks[].repo`** is the task's node `repo` exactly as the plan composes it at rest —
+  the value `node.repo` holds in the document whose record is that task: a hosted
+  repository's normalized identity `host/owner/name`, or the local checkout
+  `onepipeline.repo` names — and `null` for a task naming no repository, a direct or
+  `kind: human` node. It is on every document that carries `context`, `op: review` and every
+  live op alike, so a hook learns every repository the plan changes from the one document it
+  reads, with no store read of its own.
+- **Additive:** `schema_version` stays `1`, and every other field keeps its shape and meaning;
+  a hook ignoring `repo` behaves as before. The example documents of the `generic_primitives`
+  block carry it, and `tests/contract.rs` holds them to `plan_edit_hook_document_fields()`.
+- `a_hooks_context_names_each_tasks_repository_as_its_own_document_does` in
+  `tests/e2e/plan_edit_hook.rs` reads it back from a `review` and a live `amend` over a plan
+  naming a hosted repository, a local checkout and none.
+
+**Ruling:** the task of node `op-context-task-repo` directs it; it awaits the planner who owns
+the contract.

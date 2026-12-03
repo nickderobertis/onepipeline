@@ -22,7 +22,9 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use crate::harness::{agent, human, plan_of, posix_script, repo_file, shell_path, World, REFUSED};
+use crate::harness::{
+    agent, human, lifecycle, plan_of, posix_script, repo_file, shell_path, World, REFUSED,
+};
 
 /// What the contract's `generic_primitives` block states about one of its keys.
 ///
@@ -1788,6 +1790,119 @@ fn a_hook_reads_the_record_and_the_plan_as_loaded_for_a_review_and_a_live_amend(
     assert_eq!(added[0]["op"], "add");
     assert_eq!(added[0]["record"], Value::Null, "{}", added[0]);
     assert_eq!(edges(&added[0]), expected_edges);
+    world.run(&["stop", name]);
+}
+
+/// Every task of a document's `context` names the repository its node changes — exactly the
+/// `node.repo` that task's own document carries — so a hook learns every repository the plan
+/// touches from the one document it reads. Over a plan whose tasks name a hosted repository, a
+/// local checkout (which the store carries under `onepipeline.repo`) and none, each `review`
+/// document's and a live `amend`'s context gives each task that value, and `null` for the task
+/// naming none.
+#[test]
+fn a_hooks_context_names_each_tasks_repository_as_its_own_document_does() {
+    let world = World::new("plan-edit-hook-context-repo");
+    let checkout = world.repository("local-direct", &[]).checkout;
+    let local = checkout.display().to_string();
+    let launch = config(&world, 60);
+    world.script("slow.wait", "hold");
+    let name = "hookrepos";
+    let mut hosted = lifecycle("hosted", &["slow"]);
+    hosted["repo"] = json!("github.com/owner/service");
+    let mut checked_out = lifecycle("checkout", &["slow"]);
+    checked_out["repo"] = json!(local);
+    let project = world.plan(
+        name,
+        &plan_of(
+            name,
+            vec![
+                agent("slow", &[]),
+                hosted,
+                checked_out,
+                agent("direct", &["slow"]),
+            ],
+        ),
+    );
+    let want = |node: &str| -> Value {
+        match node {
+            "hosted" => json!("github.com/owner/service"),
+            "checkout" => json!(local),
+            _ => Value::Null,
+        }
+    };
+
+    world
+        .run(&[
+            "plan",
+            "review",
+            &project,
+            "--kind",
+            "plan-review",
+            "--bar",
+            "sha256:now",
+            "--by",
+            "review-plan",
+            "--plan-edit-hook",
+            &hook(&world).display().to_string(),
+        ])
+        .exited(0);
+    let reviews: Vec<Value> = offers(&world)
+        .into_iter()
+        .filter(|document| document["record"]["kind"] == "task")
+        .collect();
+    // The `node.repo` each task's own review document carries, by node.
+    let own = |node: &str| -> Value {
+        reviews
+            .iter()
+            .find(|document| document["node"]["id"] == node)
+            .unwrap_or_else(|| panic!("{node} was not reviewed: {reviews:?}"))["node"]["repo"]
+            .clone()
+    };
+    for node in ["slow", "hosted", "checkout", "direct"] {
+        assert_eq!(own(node), want(node), "{node}'s own document");
+    }
+
+    world
+        .run(&["start", &project, "--detach", "--launch-config", &launch])
+        .exited(0);
+    world.until("the held node to be running", |world| {
+        world
+            .run(&["status", name])
+            .stdout
+            .contains("slow: running")
+    });
+    let before = offers(&world).len();
+    world
+        .run_with_stdin(
+            &["reply", name],
+            &envelope(json!([{"op": "amend", "id": "hosted", "text": RULING}])),
+        )
+        .exited(0)
+        .out_has("\"applied\"");
+    let amend = offers(&world)[before..].to_vec();
+    assert_eq!(amend.len(), 1, "{amend:?}");
+    assert_eq!(amend[0]["op"], "amend");
+    assert_eq!(amend[0]["node"]["repo"], want("hosted"));
+
+    for document in reviews.iter().chain(&amend) {
+        let tasks = document["context"]["tasks"].as_array().expect("tasks");
+        let mut named: Vec<&str> = tasks
+            .iter()
+            .map(|task| task["node"].as_str().expect("a node"))
+            .collect();
+        named.sort_unstable();
+        assert_eq!(
+            named,
+            ["checkout", "direct", "hosted", "slow"],
+            "{document}"
+        );
+        for task in tasks {
+            let node = task["node"].as_str().expect("a node");
+            assert!(task.get("repo").is_some(), "{node} carries no repo: {task}");
+            assert_eq!(task["repo"], own(node), "{node}: not its own node.repo");
+            assert_eq!(task["repo"], want(node), "{node}");
+        }
+    }
     world.run(&["stop", name]);
 }
 
