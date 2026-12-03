@@ -640,7 +640,7 @@ struct ProcessGraphRun {
 struct TaskFile {
     /// The directory this launch made, and the only thing it removes.
     dir: PathBuf,
-    /// The task, inside it.
+    /// What `--task-file` names: absolute, because the child reads it from its own `--dir`.
     path: PathBuf,
 }
 
