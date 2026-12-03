@@ -246,6 +246,18 @@ pub fn record(dir: &Path, tool: &str, args: &[String]) {
     append(&dir.join("invocations.jsonl"), &line);
 }
 
+/// Record one invocation that was handed its task in a file, with the text that
+/// file held when the double read it.
+///
+/// The file belongs to the launch that wrote it and goes when that launch does,
+/// so a test reading the invocation afterwards has only this copy of what the
+/// child was given. `args` is recorded as it was, `--task-file` and all, so the
+/// form the task arrived in stays assertable beside the text.
+pub fn record_with_task(dir: &Path, tool: &str, args: &[String], task: &str) {
+    let line = serde_json::json!({"tool": tool, "args": args, "task": task}).to_string();
+    append(&dir.join("invocations.jsonl"), &line);
+}
+
 /// How many times this double has been asked for `what`, counting this one.
 ///
 /// A file per counter rather than a count of `invocations.jsonl` lines: several

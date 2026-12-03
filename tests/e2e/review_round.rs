@@ -215,7 +215,7 @@ fn phase(
                 .iter()
                 .filter_map(Value::as_str)
                 .collect();
-            args.contains(&"--task").then(|| {
+            crate::harness::task_handed(call).is_some().then(|| {
                 args.iter()
                     .find_map(|arg| arg.strip_prefix("onepipeline.persona="))
                     .map_or("worker", |persona| match persona {

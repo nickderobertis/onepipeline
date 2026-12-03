@@ -98,7 +98,12 @@ fn main() -> ExitCode {
         return outlive(&args);
     }
     let dir = fake::script_dir();
-    fake::record(&dir, "oneagentgraph", &args);
+    // A task handed over in a file is recorded with the file's text, read now:
+    // the file is its launch's and is gone once that launch is.
+    match fake::flag(&args, "--task-file").map(std::fs::read_to_string) {
+        Some(Ok(task)) => fake::record_with_task(&dir, "oneagentgraph", &args, &task),
+        _ => fake::record(&dir, "oneagentgraph", &args),
+    }
 
     match args.first().map(String::as_str) {
         Some("run") => run(&args, &dir),
@@ -407,16 +412,35 @@ fn interrupt(args: &[String], dir: &std::path::Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `oneagentgraph run GRAPH --task T --output json [--label k=v]...`
+/// The task a `run` names, from whichever of `--task` and `--task-file` carries
+/// it — the real CLI's `requested_task`, refusing both and an unreadable file the
+/// way it does.
+fn requested_task(args: &[String]) -> Result<String, ExitCode> {
+    match (fake::flag(args, "--task"), fake::flag(args, "--task-file")) {
+        (Some(_), Some(_)) => Err(fake::refuse(
+            "--task and --task-file both name the task; give exactly one",
+        )),
+        (Some(task), None) => Ok(task),
+        (None, Some(path)) => std::fs::read_to_string(&path)
+            .map_err(|error| fake::refuse(&format!("cannot read --task-file {path}: {error}"))),
+        (None, None) => Err(fake::refuse(
+            "oneagentgraph run requires --task or --task-file",
+        )),
+    }
+}
+
+/// `oneagentgraph run GRAPH (--task T | --task-file PATH) --output json [--label k=v]...`
 fn run(args: &[String], dir: &std::path::Path) -> ExitCode {
     let graph = match fake::required(args, 1, "GRAPH") {
         Ok(graph) => graph,
         Err(refusal) => return refusal,
     };
-    // The real CLI requires both, so a caller that stopped sending either would
-    // otherwise go unnoticed here and fail only against the sibling itself.
-    let Some(task) = fake::flag(args, "--task") else {
-        return fake::refuse("oneagentgraph run requires --task");
+    // The real CLI requires a task and the output, so a caller that stopped
+    // sending either would otherwise go unnoticed here and fail only against the
+    // sibling itself.
+    let task = match requested_task(args) {
+        Ok(task) => task,
+        Err(refusal) => return refusal,
     };
     if fake::flag(args, "--output").as_deref() != Some("json") {
         return fake::refuse("oneagentgraph run requires --output json");

@@ -118,11 +118,7 @@ fn dag_launch_tasks(world: &World) -> Vec<String> {
                     .as_str()
                     .is_some_and(|graph| graph.ends_with("dag-scope.yaml"))
         })
-        .filter_map(|call| {
-            let args = call["args"].as_array()?;
-            let at = args.iter().position(|arg| arg == "--task")?;
-            args.get(at + 1)?.as_str().map(str::to_string)
-        })
+        .filter_map(|call| crate::harness::task_handed(&call))
         .collect()
 }
 // llmlint: ignore-end[tests_mirror_real_usage]

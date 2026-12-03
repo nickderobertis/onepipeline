@@ -1672,13 +1672,22 @@ pub struct LandArgs {
 /// The arguments a graph run needs and no more, spelled as `oneagentgraph run`
 /// spells them: this is the same launch, made by this build's own copy of that
 /// library rather than by whichever one the host has installed.
+///
+/// The task comes inline or from a file, and exactly one of the two: both, or
+/// neither, is refused by the parser. Either form hands the graph's members the
+/// same text; the file form is the one every retained launch uses, because a
+/// task larger than the host's single-argument limit cannot ride an argv.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[command(group = clap::ArgGroup::new("task_source").required(true).args(["task", "task_file"]))]
 pub struct DriveArgs {
     /// The agent-graph config to run.
     pub graph: String,
     /// The task prose every member without its own is given.
     #[arg(long, value_name = "TEXT")]
-    pub task: String,
+    pub task: Option<String>,
+    /// A UTF-8 file holding the task prose, read whole, in place of `--task`.
+    #[arg(long, value_name = "PATH")]
+    pub task_file: Option<PathBuf>,
     /// The directory the graph's members work in.
     #[arg(long, value_name = "DIR")]
     pub dir: PathBuf,

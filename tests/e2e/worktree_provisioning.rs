@@ -66,10 +66,8 @@ fn first_turn(world: &World, node: &str) -> String {
         .into_iter()
         .filter(|call| call["tool"] == "oneagentgraph")
         .find_map(|call| {
-            let args = call["args"].as_array()?.clone();
-            let at = args.iter().position(|arg| arg == "--task")?;
-            let task = args.get(at + 1)?.as_str()?;
-            task.starts_with(&mine).then(|| task.to_owned())
+            let task = crate::harness::task_handed(&call)?;
+            task.starts_with(&mine).then_some(task)
         })
         .unwrap_or_else(|| panic!("no dispatch of {node}: {:?}", world.invocations()))
 }

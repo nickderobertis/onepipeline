@@ -10744,18 +10744,28 @@ pub fn edit_hook_body(world: &World, node: &str) -> String {
         .unwrap_or_else(|| panic!("the hook was never offered {node}:\n{}", world.dump()))
 }
 
-/// The `--task` of every `oneagentgraph run` this world's binary issued whose task opens with
+/// The task one recorded `oneagentgraph` invocation was handed, in whichever form it came.
+///
+/// A retained launch hands it over as `--task-file`, which the double reads and records beside
+/// the arguments, because the file is gone once its launch is; an inline `--task` is read off
+/// the arguments themselves. `None` for an invocation that was handed no task.
+pub fn task_handed(call: &Value) -> Option<String> {
+    if let Some(task) = call["task"].as_str() {
+        return Some(task.to_owned());
+    }
+    let args = call["args"].as_array()?;
+    let at = args.iter().position(|arg| arg == "--task")?;
+    args.get(at + 1)?.as_str().map(str::to_owned)
+}
+
+/// The task of every `oneagentgraph run` this world's binary issued whose task opens with
 /// `opening`, in order: what each such dispatch was given.
 pub fn dispatched_tasks(world: &World, opening: &str) -> Vec<String> {
     world
         .invocations()
         .into_iter()
         .filter(|call| call["tool"] == "oneagentgraph")
-        .filter_map(|call| {
-            let args = call["args"].as_array()?.clone();
-            let at = args.iter().position(|arg| arg == "--task")?;
-            args.get(at + 1)?.as_str().map(str::to_owned)
-        })
+        .filter_map(|call| task_handed(&call))
         .filter(|task| task.starts_with(opening))
         .collect()
 }
