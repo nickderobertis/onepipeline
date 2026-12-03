@@ -1644,6 +1644,9 @@ tokio = "1"
 serde-saphyr = "1.3"
 # Windows only, and for the same reason: each member names the features it calls.
 windows-sys = "0.61"
+# The command-line parser: this crate's own, and the trait the `oneagentgraph` double
+# parses a `run` through the sibling's own `Cli` with. One requirement for both.
+clap = { version = "4.6", features = ["derive"] }
 
 
 [package]
@@ -1730,7 +1733,7 @@ path = "src/lib.rs"
 # The selective journal read (`src/journal_selected.rs`) walks every line of a 100 MB
 # journal and a whole first screen waits on it; already in the tree through serde_json.
 memchr = "2"
-clap = { version = "4.6", features = ["derive"] }
+clap = { workspace = true }
 # A release target's adoption instructions are a minijinja template the producer
 # wrote, which `onevcs` carries through the three layers and parses but never
 # renders — where a template renders, and against what, is the consumer's. This

@@ -32,7 +32,7 @@ serde_json = "1"
 oneagentgraph = { workspace = true }
 # The trait the sibling's own `Cli` parses through, so the `oneagentgraph` double
 # reads which flag carries a `run`'s task by that parser rather than a copy of it.
-clap = "4.6"
+clap = { workspace = true }
 onemessagebus = { workspace = true }
 # The session stream's own envelope, so a double writing a record to one writes
 # the shape `onevcs` declares — a restatement here would keep parsing after that
