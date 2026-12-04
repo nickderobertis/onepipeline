@@ -62,12 +62,15 @@ fn invoked_since(world: &World, from: usize) -> Vec<String> {
     invoked(world).into_iter().skip(from).collect()
 }
 
-/// `hook migrate`, answering the record it printed.
+/// `hook migrate`, answering the record it printed — and leaving `launch.json`
+/// byte-for-byte as it found it.
 fn migrate(world: &World, run: &str, hook: &str, to: &str, reason: &str) -> Value {
+    let before = read(&world.run_file(run, "launch.json"));
     let migrated = world.run(&[
         "hook", "migrate", run, "--hook", hook, "--to", to, "--reason", reason,
     ]);
     migrated.exited(0);
+    unchanged(world, run, &before, &format!("migrating {hook} to {to}"));
     let record = migrated.json();
     assert_eq!(record["hook"], json!(hook), "{record}");
     assert_eq!(record["to"], json!(to), "{record}");
@@ -114,29 +117,79 @@ fn envelope_file(world: &World, name: &str, commands: Value) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// A launch record without the fields an adoption rewrites as it claims the run —
-/// the driver holding it and the count of adoptions — so everything the launch
-/// itself recorded, every hook among it.
-fn without_driver(record: &Value) -> Value {
-    let mut record = record.clone();
-    if let Some(fields) = record.as_object_mut() {
-        for driver in [
-            "pid",
-            "host",
-            "started",
-            "graph_run",
-            "observer_runs",
-            "observer_ending",
-            "adoptions",
-        ] {
-            fields.remove(driver);
-        }
-    }
-    record
-}
+/// Exactly the fields of `launch.json` an adoption rewrites as it claims the run,
+/// by existing design: the driver holding it (`pid` and `started`, which
+/// `LaunchRecord::driven_by_this_process` writes), the observer graph watching it
+/// (`graph_run`, `observer_runs` and `observer_ending`, which
+/// `LaunchRecord::watched_by` writes), and the count of adoptions. These are the
+/// only fields the adoption comparison excludes; every other field, every
+/// launch-recorded hook among them, is compared.
+const ADOPTION_REWRITES: [&str; 6] = [
+    "pid",
+    "started",
+    "graph_run",
+    "observer_runs",
+    "observer_ending",
+    "adoptions",
+];
+
+/// Every hook field a launch record can name, spelled as the record spells it.
+const HOOK_FIELDS: [&str; 6] = [
+    "node_validator",
+    "envelope_reviewer",
+    "success_hook",
+    "failure_hook",
+    "dispatch_env_hook",
+    "plan_edit_hook",
+];
 
 fn read(path: &Path) -> Vec<u8> {
     std::fs::read(path).expect("the file reads")
+}
+
+/// `launch.json` is byte-for-byte what it was `before` the step named `after`.
+fn unchanged(world: &World, run: &str, before: &[u8], after: &str) {
+    assert!(
+        read(&world.run_file(run, "launch.json")) == before,
+        "{after} rewrote launch.json:\nbefore {}\nafter  {}",
+        String::from_utf8_lossy(before),
+        String::from_utf8_lossy(&read(&world.run_file(run, "launch.json")))
+    );
+}
+
+/// Across an adoption, `launch.json` differs from `before` in none but the
+/// [`ADOPTION_REWRITES`] fields: every other field is byte-for-byte what it was,
+/// and each hook in `hooks` is one the launch recorded and still records.
+fn kept_across_adoption(world: &World, run: &str, before: &[u8], hooks: &[&str]) {
+    let fields = |bytes: &[u8]| -> serde_json::Map<String, Value> {
+        match serde_json::from_slice(bytes).expect("the launch record is JSON") {
+            Value::Object(fields) => fields,
+            other => panic!("the launch record is not an object: {other}"),
+        }
+    };
+    let was = fields(before);
+    let now = fields(&read(&world.run_file(run, "launch.json")));
+    let keys: std::collections::BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+    for key in keys {
+        if ADOPTION_REWRITES.contains(&key.as_str()) {
+            continue;
+        }
+        let spelled = |value: Option<&Value>| value.map(Value::to_string);
+        assert_eq!(
+            spelled(now.get(key)),
+            spelled(was.get(key)),
+            "an adoption rewrote launch.json's `{key}`, which it does not own"
+        );
+    }
+    for hook in hooks {
+        assert!(HOOK_FIELDS.contains(hook), "{hook} is not a launch hook");
+        assert!(was.contains_key(*hook), "the launch recorded no {hook}");
+        assert_eq!(
+            now.get(*hook),
+            was.get(*hook),
+            "an adoption moved the launch-recorded {hook}"
+        );
+    }
 }
 
 /// The run-end and reply hooks: a run nothing drives, launched with an envelope
@@ -253,11 +306,7 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
             "the verb printed another record than it appended"
         );
     }
-    assert_eq!(
-        read(&world.run_file(run, "launch.json")),
-        launched,
-        "a migration rewrote launch.json"
-    );
+    unchanged(&world, run, &launched, "five migrations");
 
     // `status` names the second command of each hook migrated twice.
     world
@@ -279,11 +328,7 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
         )
         .exited(0);
     assert_eq!(invoked(&world), ["reviewer-2"]);
-    assert_eq!(
-        read(&world.run_file(run, "launch.json")),
-        launched,
-        "a reply rewrote launch.json"
-    );
+    unchanged(&world, run, &launched, "a reply");
 
     // An adoption by a fresh driver, which replays the journal — the reply was reviewed
     // as it was taken, so nothing reviews it again — and ends the run failed: the
@@ -292,11 +337,9 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
     let before = invoked(&world).len();
     world.run(&["adopt", run]).settled();
     assert_eq!(invoked_since(&world, before), ["failure-1"]);
-    assert_eq!(
-        without_driver(&world.run_json(run, "launch.json")),
-        without_driver(&serde_json::from_slice(&launched).expect("the launch record is JSON")),
-        "an adoption rewrote what the launch recorded"
-    );
+    let hooks = ["envelope_reviewer", "success_hook", "failure_hook"];
+    kept_across_adoption(&world, run, &launched, &hooks);
+    let adopted = read(&world.run_file(run, "launch.json"));
 
     // A retry reviewed again, and an adoption that carries the run to complete: the
     // second success hook fires.
@@ -311,6 +354,7 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
         )
         .exited(0);
     assert_eq!(invoked_since(&world, before), ["reviewer-2"]);
+    unchanged(&world, run, &adopted, "a retry's reply");
     world
         .run(&["adopt", run])
         .exited(0)
@@ -341,8 +385,9 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
         );
     }
 
-    // The adoptions recorded their own drivers on the record, and left every hook it
-    // names as the run was launched with.
+    // The second adoption, carrying the run to its end, recorded its own driver on
+    // the record and left every other field as the run was launched with.
+    kept_across_adoption(&world, run, &launched, &hooks);
     let record = world.run_json(run, "launch.json");
     assert_eq!(record["envelope_reviewer"], json!(old_reviewer));
     assert_eq!(record["success_hook"], json!(old_success));
@@ -404,6 +449,7 @@ fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_sur
     for retired in [&old_validator, &old_env, &old_plan_edit] {
         retire(retired);
     }
+    let launched = read(&world.run_file(run, "launch.json"));
 
     let validator = hook_named(&world, "validator-1");
     let env_1 = hook_named(&world, "env-1");
@@ -469,6 +515,7 @@ fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_sur
         })
         .collect();
     assert_eq!(added.len(), 1, "the raced edit: {added:?}");
+    unchanged(&world, run, &launched, "a migration racing a reply");
     let journalled = migrations(&world, run);
     assert_eq!(journalled.len(), 4, "{journalled:?}");
     for record in &journalled {
@@ -488,6 +535,13 @@ fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_sur
     let before = invoked(&world).len();
     world.run(&["adopt", run, "--detach"]).exited(0);
     world.waiting_driver(run);
+    kept_across_adoption(
+        &world,
+        run,
+        &launched,
+        &["node_validator", "dispatch_env_hook", "plan_edit_hook"],
+    );
+    let adopted = read(&world.run_file(run, "launch.json"));
     world
         .run_with_stdin(
             &["reply", run],
@@ -498,8 +552,10 @@ fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_sur
     let edited = invoked_since(&world, before);
     assert!(edited.contains(&"validator-1".to_owned()), "{edited:?}");
     assert!(edited.contains(&"plan-edit-1".to_owned()), "{edited:?}");
+    unchanged(&world, run, &adopted, "a reply to the adopted run");
     world.run(&["attest", run, "gate"]).exited(0);
     assert_eq!(world.until_continued(run), "complete", "{}", world.dump());
+    unchanged(&world, run, &adopted, "the run's end");
     let after = invoked_since(&world, before);
     assert_eq!(
         after.iter().filter(|name| *name == "env-2").count(),
