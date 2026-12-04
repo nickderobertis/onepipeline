@@ -767,3 +767,168 @@ fn every_member_that_has_named_a_turn_is_asked_to_stop() {
     let settled = settlement(&world, &run, "slow");
     assert_eq!(settled["payload"]["status"], "cancelled", "{settled}");
 }
+
+/// How a supervised journey's run is launched: attached, with this process
+/// waiting on the driver it started, or detached, with the driver retained.
+#[derive(Clone, Copy)]
+enum Launched {
+    Attached,
+    Detached,
+}
+
+/// Start a run whose one node is a **two-party** member on the real sibling,
+/// whose supervisor would send the worker back once, and whose worker turn is
+/// held open — and wait until that turn is live.
+///
+/// The returned child is the attached driver, for the journey to wait on; a
+/// detached launch has already returned.
+fn supervised_and_held(
+    world: &World,
+    run: &str,
+    grace: &str,
+    launched: Launched,
+) -> Option<onepipeline_testfakes::profile::process::Child> {
+    world.write_graphs();
+    world.write_supervised_node_graph();
+    // The supervisor that would carry on: its first decision asks the worker to
+    // go again, which is what a cancelled dispatch's supervisor did in every
+    // recorded sighting.
+    world.script("judge.asks-again", "Run the check again and report it.");
+    world.script("turn.hold", "hold");
+    let path = world.plan(run, &plan_of(run, vec![agent("build", &[])]));
+    let attached = match launched {
+        Launched::Detached => {
+            let mut launch = world.agentgraph_cmd(&["start", &path, "--detach"]);
+            launch.env(CANCEL_GRACE_ENV, grace);
+            world.run_on(launch, "start --detach").exited(0);
+            None
+        }
+        Launched::Attached => {
+            let mut launch = world.agentgraph_cmd(&["start", &path]);
+            launch
+                .env(CANCEL_GRACE_ENV, grace)
+                .stdout(std::process::Stdio::null())
+                .stderr(
+                    std::fs::File::create(world.root.join(format!("{run}.stderr")))
+                        .expect("the attached driver's log"),
+                );
+            Some(launch.spawn().expect("the attached launch starts"))
+        }
+    };
+    world.until("the worker's turn to open", |world| {
+        !world.events_of(run, "turn-started").is_empty()
+    });
+    attached
+}
+
+/// The cancelled conversation the whole of onejudge#249 is about: the worker's
+/// interrupted turn closes, and **neither party takes another turn** — the
+/// supervisor that would have told the worker to carry on is never asked — and
+/// the dispatch settles as one that stopped, without its deadline being reached.
+///
+/// The deadline is a minute, so a dispatch that only ended because it was
+/// killed would show it in the settlement and in a `dispatch-killed` surface;
+/// and a conversation that went on would show it as a second `turn-started`.
+fn a_cancelled_conversation_opens_no_further_turn(name: &str, launched: Launched) {
+    let world = World::new(name);
+    let run = name.replace('-', "");
+    let attached = supervised_and_held(&world, &run, "60", launched);
+    let opened = world.events_of(&run, "turn-started");
+    assert_eq!(
+        opened.len(),
+        1,
+        "only the worker's turn is open: {opened:?}"
+    );
+
+    cancel(&world, &run, "build");
+    world.until("the interrupt to be recorded", |world| {
+        !world.events_of(&run, "turn-interrupted").is_empty()
+    });
+    // The worker ends the turn it was asked to end — the double offers no
+    // control of its own, so the journey is what closes it.
+    world.release("turn.go");
+    world.release("turn.settle");
+
+    let settled = settlement(&world, &run, "build");
+    assert_eq!(settled["payload"]["status"], "cancelled", "{settled}");
+    let detail = settled["payload"]["detail"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a cancelled node says nothing about how it stopped: {settled}"));
+    assert!(
+        detail.contains("stopped after its turn was asked to commit and end"),
+        "the settlement does not say the dispatch stopped when it was asked: {detail}"
+    );
+
+    // The worker's turn closed, and nothing opened after it: no supervisor turn
+    // asking it to go on, and no worker turn answering one.
+    let started = world.events_of(&run, "turn-started");
+    assert_eq!(
+        started.len(),
+        1,
+        "the cancelled conversation opened another turn after the worker's closed: {:?}",
+        started
+            .iter()
+            .map(|event| (&event["payload"]["turn"], &event["payload"]["role"]))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !world.events_of(&run, "turn-completed").is_empty(),
+        "the worker's interrupted turn never closed: {:?}",
+        world.kinds(&run)
+    );
+    assert!(
+        surfaces(&world, &run, "dispatch-killed").is_empty(),
+        "a dispatch that finished when it was asked was reported as one that was killed"
+    );
+
+    match attached {
+        Some(mut driver) => {
+            let status = driver.wait().expect("the attached launch ends");
+            assert!(
+                status.code().is_some(),
+                "the attached launch did not exit: {status:?}"
+            );
+        }
+        None => world.until_driver_exited(&run),
+    }
+}
+
+#[test]
+fn an_attached_cancelled_conversation_opens_no_further_turn_and_is_not_killed() {
+    a_cancelled_conversation_opens_no_further_turn("cancel-finish-attached", Launched::Attached);
+}
+
+#[test]
+fn a_detached_cancelled_conversation_opens_no_further_turn_and_is_not_killed() {
+    a_cancelled_conversation_opens_no_further_turn("cancel-finish-detached", Launched::Detached);
+}
+
+/// The backstop beside the finish: a two-party worker whose turn never closes
+/// is still killed at the deadline, and its settlement says so.
+///
+/// The finish ends a member only at the close of its live turn and reaps
+/// nothing, so a turn that holds on through the ask is the deadline's to end —
+/// exactly as it was before the finish existed.
+#[test]
+fn a_cancelled_conversation_whose_turn_never_closes_is_killed_at_the_deadline() {
+    let world = World::new("cancel-finish-killed");
+    let run = "cancelfinishkilled";
+    supervised_and_held(&world, run, SHORT_GRACE, Launched::Detached);
+
+    cancel(&world, run, "build");
+    let killed = world.surfaced(run, "dispatch-killed");
+    assert_eq!(killed["labels"]["node"], "build", "{killed}");
+
+    let settled = settlement(&world, run, "build");
+    assert_eq!(settled["payload"]["status"], "cancelled", "{settled}");
+    let detail = settled["payload"]["detail"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a reaped node says nothing about how it ended: {settled}"));
+    assert!(
+        detail.contains("had not exited") && detail.contains("killed"),
+        "the settlement does not say the dispatch was killed: {detail}"
+    );
+    world.until_driver_exited(run);
+    world.release("turn.go");
+    world.release("turn.settle");
+}

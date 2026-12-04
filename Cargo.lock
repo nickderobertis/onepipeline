@@ -1583,9 +1583,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneagentgraph"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b771b7037aa5b49b59b9743106971a900323fee3f9d511d7ad65f26ea74243b6"
+checksum = "86c889f208f53ab1bec5e9aa896122b291048151d3513a44b380f34d0d021210"
 dependencies = [
  "clap",
  "libc",
@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "onepipeline"
-version = "0.126.2"
+version = "0.126.3"
 dependencies = [
  "async-trait",
  "clap",

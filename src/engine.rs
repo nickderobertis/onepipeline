@@ -11336,7 +11336,9 @@ pub(crate) fn drain(
         match asked_at {
             None if cancel.is_cancelled() => {
                 // Cooperative: the dispatch is asked to stop and preserve its
-                // work, which killing the process would not.
+                // work, which killing the process would not. The graph's finish
+                // signal is written first, so the turn the interrupt below ends
+                // closes with it already there and its member opens no other.
                 handle.cancel(CancelMode::Cooperative);
                 let said = interrupt_turns(tx, node, &addresses, grace);
                 report(tx, node, CancelPhase::Interrupted, said);

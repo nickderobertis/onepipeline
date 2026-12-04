@@ -927,15 +927,19 @@ impl DispatchHandle for LocalDispatch {
     /// Stop this dispatch, as far as the mode asks.
     ///
     /// Both modes raise the cooperative signal, because both are the caller
-    /// changing its mind. `Kill` additionally tears the graph run down —
+    /// changing its mind. `Cooperative` also asks the graph to **finish** —
+    /// each member lets its live turn close and then ends without opening
+    /// another, so a two-party member's supervisor never gets to tell a worker
+    /// that stopped to carry on — and the engine interrupts that turn straight
+    /// after, asking it to commit and end. `Kill` tears the graph run down —
     /// `GraphRun::cancel` acts on either backend and reaps the process tree —
-    /// which is what a `Cooperative` stop deliberately does not do: the engine
-    /// asks the live turn to commit and end first, and escalates to this only
-    /// when the dispatch has not exited by its deadline.
+    /// which is what the engine escalates to only when the dispatch has not
+    /// exited by its deadline.
     fn cancel(&self, mode: CancelMode) {
         self.cancel.cancel();
-        if mode == CancelMode::Kill {
-            self.run.cancel();
+        match mode {
+            CancelMode::Cooperative => self.run.finish(),
+            CancelMode::Kill => self.run.cancel(),
         }
     }
 }
