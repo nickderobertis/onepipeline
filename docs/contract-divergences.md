@@ -14584,3 +14584,32 @@ before launch* (entry 172), which the task of node `op-retry-hook-names-replaced
 
 **Ruling:** the task of node `op-retry-hook-names-replaced` directs it; it awaits the planner
 who owns the contract.
+
+## 176. A retained launch's task file has no name on disk once its child exists — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, amending the amendment** *A retained
+launch hands its task over in a file* (entry 174), which says the file is written "in a
+directory of the launch's own" and "is removed with that directory when the launch ends, never
+before". A launcher killed outright runs no removal, so that wording left the task — and,
+since 0.126.0, a shared `onepipeline-task` directory — in the host's temporary directory for
+every launch whose driver was signalled or killed. The task of the node that fixes that leak
+directs this, and the manager's ruling `c44.0` holds that the criterion is the launch never
+being without its complete task, not the file staying on disk, provided nothing reads the
+file again.
+
+- **Unix:** the file `<temp dir>/onepipeline-task-<pid>-<n>.md` is written and **unlinked
+  before the child is started**, and `--task-file` names `/dev/fd/N`, a descriptor the child
+  alone inherits. The text lives as long as the child holds that descriptor; nothing of it is in
+  the temporary directory once the child exists, whatever ends the launcher.
+- **Windows:** the same file is opened delete-on-close and shared for deletion, so the child
+  opens it by name and the system removes it when the last handle closes — the launch's own,
+  or a killed launcher's, which the system closes.
+- No directory is made, shared or per launch. The child reads the task whole, once, at its
+  start, and nothing reads it again. A `--task-file` an operator hands `drive` is read and left
+  where it is.
+- `tests/e2e/dispatch.rs` holds it in a temporary directory of the world's own: after a
+  launch settles on both binaries, and with the driver killed before and after the dispatch
+  announces itself, under the override and under this build's `drive`.
+
+**Ruling:** the task of the node fixing the task-file leak directs it, under the manager's
+ruling `c44.0`; it awaits the planner who owns the contract.

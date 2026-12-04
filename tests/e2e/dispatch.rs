@@ -3176,6 +3176,33 @@ fn a_brief_over_the_argument_limit() -> String {
     what
 }
 
+/// A world whose every process resolves its temporary directory to one of the
+/// world's own, so what a launch leaves there is this journey's to count and no
+/// concurrent journey's. All three names, because Unix reads `TMPDIR` and
+/// Windows `TMP` and then `TEMP`.
+fn a_world_with_its_own_temp(name: &str) -> (World, std::path::PathBuf) {
+    let world = World::new(name);
+    let temp = world.root.join("temp");
+    std::fs::create_dir_all(&temp).expect("the world's temporary directory");
+    let named = temp.to_string_lossy().into_owned();
+    let world = world
+        .with_env("TMPDIR", &named)
+        .with_env("TMP", &named)
+        .with_env("TEMP", &named);
+    (world, temp)
+}
+
+/// Everything of a retained launch's task in `temp`: any entry named for one,
+/// the directory every launch once shared included.
+fn task_leftovers(temp: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(temp)
+        .expect("the world's temporary directory reads")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("onepipeline-task"))
+        .collect()
+}
+
 /// A plan of one node whose task opens with `what`.
 fn a_plan_with_a_task_of(world: &World, name: &str, what: &str) -> String {
     world.plan(
@@ -3205,7 +3232,7 @@ fn a_plan_with_a_task_of(world: &World, name: &str, what: &str) -> String {
 /// `drive`, and what is asserted is the prose the member's turn was given.
 #[test]
 fn a_task_over_the_argument_limit_reaches_its_member_through_the_retained_drive() {
-    let world = World::new("drive-long-task");
+    let (world, temp) = a_world_with_its_own_temp("drive-long-task");
     world.write_graphs();
     let what = a_brief_over_the_argument_limit();
     let path = a_plan_with_a_task_of(&world, "long", &what);
@@ -3228,6 +3255,12 @@ fn a_task_over_the_argument_limit_reaches_its_member_through_the_retained_drive(
         prompt.len(),
         world.dump()
     );
+    // The launch has ended, and nothing of its task is left where it was handed over.
+    assert_eq!(
+        task_leftovers(&temp),
+        Vec::<String>::new(),
+        "a settled launch left its task in the temporary directory"
+    );
 }
 
 /// The same node under the `oneagentgraph` override: the sibling's `run` is
@@ -3238,7 +3271,7 @@ fn a_task_over_the_argument_limit_reaches_its_member_through_the_retained_drive(
 /// directory.
 #[test]
 fn a_task_over_the_argument_limit_reaches_the_overridden_sibling_as_a_file() {
-    let world = World::new("override-long-task");
+    let (world, temp) = a_world_with_its_own_temp("override-long-task");
     world.write_graphs();
     let what = a_brief_over_the_argument_limit();
     let path = a_plan_with_a_task_of(&world, "long", &what);
@@ -3268,11 +3301,10 @@ fn a_task_over_the_argument_limit_reaches_the_overridden_sibling_as_a_file() {
         !args.contains(&"--task"),
         "the sibling was handed the task inline: {args:?}"
     );
-    let file = args
-        .iter()
-        .position(|arg| *arg == "--task-file")
-        .and_then(|at| args.get(at + 1))
-        .unwrap_or_else(|| panic!("the sibling was handed no --task-file: {args:?}"));
+    assert!(
+        args.contains(&"--task-file"),
+        "the sibling was handed no --task-file: {args:?}"
+    );
     let handed = crate::harness::task_handed(first).expect("the sibling read a task");
     assert!(
         handed.contains(&what),
@@ -3280,9 +3312,131 @@ fn a_task_over_the_argument_limit_reaches_the_overridden_sibling_as_a_file() {
         handed.len(),
         what.len()
     );
+    assert_eq!(
+        task_leftovers(&temp),
+        Vec::<String>::new(),
+        "the launch's task outlived the launch in the temporary directory"
+    );
+}
+
+/// A retained launch whose driver is killed outright — no drop, no cleanup, no
+/// later driver — leaves nothing of its task in the temporary directory, and
+/// still acts on the whole of it.
+///
+/// Both moments a kill can land, under the `oneagentgraph` override whose `run`
+/// removes nothing of its own: before the dispatch has said a word (`.wait`
+/// alone holds it silent, which is the window before any announcement), and
+/// after it has opened its turn (`.turn-open`). The dispatch is held while its
+/// driver is killed, so the absence is read with the launch still running — the
+/// task cannot have been cleaned up by its ending.
+#[cfg(unix)]
+#[test]
+fn a_killed_driver_leaves_no_task_behind_and_its_dispatch_keeps_the_whole_task() {
+    for (moment, scripts) in [
+        ("before-announcing", &["writer.wait"][..]),
+        ("after-announcing", &["writer.wait", "writer.turn-open"][..]),
+    ] {
+        let (world, temp) = a_world_with_its_own_temp(&format!("killed-{moment}"));
+        world.write_graphs();
+        for script in scripts {
+            world.script(script, "hold");
+        }
+        let what = a_brief_over_the_argument_limit();
+        let path = a_plan_with_a_task_of(&world, "long", &what);
+        world.run(&["start", &path, "--detach"]).exited(0);
+
+        let handed = |world: &World| {
+            world
+                .invocations()
+                .into_iter()
+                .filter(|call| {
+                    call["tool"] == "oneagentgraph"
+                        && call["args"].as_array().is_some_and(|args| {
+                            args.iter().any(|arg| arg == "onepipeline.node=writer")
+                        })
+                })
+                .find_map(|call| crate::harness::task_handed(&call))
+        };
+        world.until("the held dispatch to have read its task", |world| {
+            handed(world).is_some()
+        });
+        if moment == "after-announcing" {
+            world.until("the dispatch's turn to reach the run", |world| {
+                world
+                    .journal("long")
+                    .iter()
+                    .any(|event| event["source"] == "agentgraph")
+            });
+        }
+        crate::harness::end_driver(&world, "long");
+
+        // The driver is gone and the launch is not: nothing of its task is left.
+        assert_eq!(
+            task_leftovers(&temp),
+            Vec::<String>::new(),
+            "{moment}: a launch whose driver was killed left its task behind"
+        );
+        // What the dispatch acts on is the task it read whole, once, at its start.
+        let task = handed(&world).unwrap_or_default();
+        assert!(
+            task.contains(&what),
+            "{moment}: the dispatch held {} bytes, not the whole {}-byte brief",
+            task.len(),
+            what.len()
+        );
+        // Released with nothing driving it, it runs on to its end.
+        world.release("writer.go");
+        assert_eq!(
+            task_leftovers(&temp),
+            Vec::<String>::new(),
+            "{moment}: the ended launch left its task behind"
+        );
+    }
+}
+
+/// A retained `drive` whose driver is killed outright keeps its member's whole
+/// task, and nothing of it is left in the temporary directory — while the turn
+/// runs on without a driver, and after.
+///
+/// The default path, so the child is this build's own `drive` composing the real
+/// sibling, and the member's turn is held so the driver dies mid-dispatch.
+#[cfg(unix)]
+#[test]
+fn a_retained_drive_outlives_its_killed_driver_with_its_whole_task_and_leaves_nothing() {
+    let (world, temp) = a_world_with_its_own_temp("drive-killed");
+    world.write_graphs();
+    world.script("turn.hold", "hold");
+    let what = a_brief_over_the_argument_limit();
+    let path = a_plan_with_a_task_of(&world, "long", &what);
+    world
+        .run_on_agentgraph(&["start", &path, "--detach"])
+        .exited(0);
+    world.until("the dispatch to report a turn", |world| {
+        !world.events_of("long", "turn-activity").is_empty()
+    });
+    crate::harness::end_driver(&world, "long");
+    assert_eq!(
+        task_leftovers(&temp),
+        Vec::<String>::new(),
+        "a drive whose driver was killed left its task behind"
+    );
+
+    world.release("turn.go");
+    world.release("turn.settle");
+    world.until("the member's turn to be recorded", |world| {
+        world.turns().iter().any(|turn| turn.member == "worker")
+    });
+    let prompt = world.turn_of("worker");
     assert!(
-        !std::path::Path::new(file).exists(),
-        "the launch's task file outlived the launch: {file}"
+        prompt.contains(&what),
+        "the member was not handed the whole {}-byte brief; its turn held {} bytes",
+        what.len(),
+        prompt.len()
+    );
+    assert_eq!(
+        task_leftovers(&temp),
+        Vec::<String>::new(),
+        "the drive left its task behind"
     );
 }
 

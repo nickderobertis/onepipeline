@@ -13,6 +13,9 @@
 use onepipeline_testfakes as fake;
 use std::process::ExitCode;
 
+/// The one read of a `--task-file` this invocation makes, from `main`.
+static HANDED: std::sync::OnceLock<Option<std::io::Result<String>>> = std::sync::OnceLock::new();
+
 /// A readable document a settlement can be made to *point at* but which nothing
 /// should ever read back.
 ///
@@ -98,12 +101,16 @@ fn main() -> ExitCode {
         return outlive(&args);
     }
     let dir = fake::script_dir();
-    // A task handed over in a file is recorded with the file's text, read now:
-    // the file is its launch's and is gone once that launch is.
-    match fake::flag(&args, "--task-file").map(std::fs::read_to_string) {
-        Some(Ok(task)) => fake::record_with_task(&dir, "oneagentgraph", &args, &task),
+    // A task handed over in a file is recorded with the file's text, read now and
+    // once: it is a descriptor the launch handed this process alone, with no name
+    // left on disk, and where `/dev/fd/N` duplicates rather than reopens it — as
+    // on macOS — a second read starts where the first ended.
+    let handed = fake::flag(&args, "--task-file").map(std::fs::read_to_string);
+    match &handed {
+        Some(Ok(task)) => fake::record_with_task(&dir, "oneagentgraph", &args, task),
         _ => fake::record(&dir, "oneagentgraph", &args),
     }
+    let _ = HANDED.set(handed);
 
     match args.first().map(String::as_str) {
         Some("run") => run(&args, &dir),
@@ -442,12 +449,15 @@ fn requested_task(args: &[String]) -> Result<String, ExitCode> {
             "--task and --task-file both name the task; give exactly one".into(),
         )),
         (Some(task), None) => Ok(task),
-        (None, Some(path)) => std::fs::read_to_string(&path).map_err(|error| {
-            refused(format!(
+        // The read `main` made, and not a second one: see there.
+        (None, Some(path)) => match HANDED.get() {
+            Some(Some(Ok(task))) => Ok(task.clone()),
+            Some(Some(Err(error))) => Err(refused(format!(
                 "cannot read --task-file {}: {error}",
                 path.display()
-            ))
-        }),
+            ))),
+            _ => Err(fake::refuse("main read no --task-file")),
+        },
         (None, None) => Err(fake::refuse(
             "oneagentgraph run was handed no task: --task or --task-file",
         )),
