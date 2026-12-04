@@ -3273,7 +3273,9 @@ mod tests {
     /// text and host paths stood in for. A kind whose payload takes more than one
     /// shape — `run-hook-fired`'s `null` reason for success and a reason listing
     /// nodes for failure, `node-requeued`'s first attempt and its pinned
-    /// re-dispatch carrying `branch` and `attempt` — is recorded once in each.
+    /// re-dispatch carrying `branch` and `attempt`, `hook-migrated` as the verb
+    /// writes it for a run nothing drives and with the `envelope` a driver that
+    /// appended it names — is recorded once in each.
     const RECORDED: &str = include_str!("../tests/recorded/pipeline-kinds.jsonl");
 
     /// Every recorded envelope is admitted by its kind's registered document, every
