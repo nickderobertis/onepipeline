@@ -2185,9 +2185,18 @@ impl GraphRun {
     /// run has nothing to address, and one whose signal cannot be written is
     /// said so on stderr and left to the deadline.
     pub fn finish(&self) {
+        // llmlint: ignore[changed_behavior_has_e2e] covered: `cancellation.rs`'s
+        // `a_cancel_of_a_silent_dispatch_asks_nothing_and_still_carries_a_deadline`
+        // cancels a process-backend dispatch held before its graph says anything,
+        // which is this branch, and asserts the deadline it is left to.
         let (Some(root), Some(id)) = (self.root(), self.run_id()) else {
             return;
         };
+        // llmlint: ignore[changed_behavior_has_e2e] a journey cannot make this one write
+        // fail without failing the backstop it would assert: the run's own `signals`
+        // directory is where the deadline's kill writes its stop too, and the graph
+        // reads any entry named `finish`, a directory included, as the finish itself.
+        // A failure leaves the dispatch where every cooperative cancel was before.
         if let Err(error) = crate::spans::within("oneagentgraph:run::cancel", || {
             oneagentgraph::run::cancel(
                 &root,
