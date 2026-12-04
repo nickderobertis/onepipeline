@@ -319,8 +319,14 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
             }
             match crate::graph::check(&read.plan)
                 .and_then(|()| check_node_sets(&read.plan))
-                .and_then(|()| crate::templates::check_plan(&templates, &read, &working_dir))
-            {
+                .and_then(|()| {
+                    crate::templates::check_plan(
+                        &templates,
+                        &read,
+                        &working_dir,
+                        &std::collections::BTreeSet::new(),
+                    )
+                }) {
                 Err(refusal) => refusal,
                 Ok(()) => {
                     // Last of the loader's refusals, as `start` makes it: whether each

@@ -65,17 +65,17 @@ impl Whole for Run {
     }
 }
 
-fn write(path: &Path, text: &str) {
+pub(crate) fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
     std::fs::write(path, text).expect("the file is written");
 }
 
-fn text(path: &Path) -> String {
+pub(crate) fn text(path: &Path) -> String {
     path.to_str().expect("a path as text").to_owned()
 }
 
 /// A host root registering [`REGISTRATION`]'s names, holding no template file yet.
-fn host(world: &World) -> PathBuf {
+pub(crate) fn host(world: &World) -> PathBuf {
     let root = world.root.join("host");
     write(&root.join("templates.yaml"), REGISTRATION);
     root
@@ -83,7 +83,7 @@ fn host(world: &World) -> PathBuf {
 
 /// A role-`task` template: it extends the base, states `what` before the criteria, and
 /// carries `marker` so a journey can tell which file rendered.
-fn task_template(marker: &str) -> String {
+pub(crate) fn task_template(marker: &str) -> String {
     format!(
         "---\nonetaskgraph_template: 1\nvariables:\n  what:\n    description: What the task \
          builds.\n    type: text\n---\n{{% extends \"{BASE}\" %}}\n{{% block before_criteria \
@@ -103,7 +103,7 @@ fn template_for(name: &str, marker: &str) -> String {
     }
 }
 
-fn verb(world: &World, dir: &Path, root: &Path, args: &[&str]) -> Run {
+pub(crate) fn verb(world: &World, dir: &Path, root: &Path, args: &[&str]) -> Run {
     let mut all = vec!["template"];
     all.extend_from_slice(args);
     all.extend(["--template-root", root.to_str().expect("a path")]);
@@ -111,7 +111,7 @@ fn verb(world: &World, dir: &Path, root: &Path, args: &[&str]) -> Run {
 }
 
 /// The released `onetaskgraph`, wired to this world's store — and `stdin`, where given.
-fn otg(world: &World, args: &[&str], stdin: Option<&str>) -> Run {
+pub(crate) fn otg(world: &World, args: &[&str], stdin: Option<&str>) -> Run {
     otg_with(world, args, stdin, &[])
 }
 
@@ -135,20 +135,20 @@ fn otg_with(world: &World, args: &[&str], stdin: Option<&str>, env: &[(String, S
 
 /// A project of this world's store with no tasks yet: the id `start` takes, and its native
 /// half, which `onetaskgraph task create --project` takes.
-fn project(world: &World, name: &str) -> (String, String) {
+pub(crate) fn project(world: &World, name: &str) -> (String, String) {
     let id = world.plan(name, &plan_of(name, vec![]));
     let native = id.split_once(':').expect("a qualified id").1.to_owned();
     (id, native)
 }
 
-fn answers(what: &str, criteria: &[&str]) -> String {
+pub(crate) fn answers(what: &str, criteria: &[&str]) -> String {
     onepipeline_testfakes::yaml::to_string(&json!({"what": what, "acceptance_criteria": criteria}))
         .expect("answers serialise")
 }
 
 /// A node `node` of `native`, created by the released `onetaskgraph` from `loader` — this
 /// build's `template resolve --json` — with `answers`: its qualified id and its file.
-fn created(
+pub(crate) fn created(
     world: &World,
     native: &str,
     node: &str,

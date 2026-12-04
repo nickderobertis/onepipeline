@@ -4224,3 +4224,262 @@ fn a_takeover_after_a_shutdown_that_missed_a_dispatch_being_admitted_starts_once
     );
     drop(successor);
 }
+
+/// How a journey launches the project again: as its own continuing launch, or by taking it
+/// over from a driver a shutdown left claiming it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Relaunch {
+    Continuing,
+    TakingOver,
+}
+
+/// What became of the template the finished node was rendered from before the relaunch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finished {
+    /// Edited, so the node is no longer its template's rendering.
+    Changed,
+    /// Edited to ask for an answer the node's stored answers never gave, so it cannot be
+    /// rendered again at all.
+    Unrenderable,
+}
+
+/// [`crate::templates::task_template`] asking for one more answer, `why`, than the one every
+/// task here was answered with.
+fn template_asking_why() -> String {
+    crate::templates::task_template("asks why").replace(
+        "variables:\n",
+        "variables:\n  why:\n    description: Why the task is wanted.\n    type: text\n",
+    )
+}
+
+/// A project of two rendered nodes — `finished`, from the host's `follow-up`, and `open`,
+/// from its `plan-task` — whose first run settles `finished` done and leaves `open`
+/// unfinished. Its `finished` template then goes stale, and the project is launched again
+/// by `relaunch` under the rendered-only check: the continuation starts and dispatches
+/// `open` alone, since `finished` is inherited and never runs again. Every node the launch
+/// could still dispatch is held to its rendering all the same — an unfinished one, a
+/// `--fresh` launch's every node, and a finished node redone because its task changed.
+fn a_continuation_holds_only_what_it_can_dispatch_to_its_rendering(
+    name: &str,
+    relaunch: Relaunch,
+    finished: Finished,
+) {
+    use crate::templates::{
+        answers, created, host, otg, project, task_template, text, verb, write,
+    };
+    use onepipeline::templates::{BUILT_IN, RULE_TEMPLATE_CHANGED};
+
+    let world = World::new(name)
+        .with_env(CLAIM_INTERVAL_ENV, "5")
+        .with_env(crate::harness::CANCEL_GRACE_ENV, "1");
+    let root = host(&world);
+    let follow_up = root.join("follow-up.md.j2");
+    let plan_task = root.join("plan-task.md.j2");
+    write(&follow_up, &task_template("first"));
+    write(&plan_task, &task_template("open"));
+    let (project, native) = project(&world, name);
+    let resolved = |template: &str| {
+        verb(
+            &world,
+            &world.project,
+            &root,
+            &["resolve", template, "--json"],
+        )
+        .exited(0)
+        .stdout
+        .clone()
+    };
+    let (finished_id, _) = created(
+        &world,
+        &native,
+        "finished",
+        &resolved("follow-up"),
+        &answers("Finish it.", &["It is finished."]),
+        &[],
+    );
+    created(
+        &world,
+        &native,
+        "open",
+        &resolved(BUILT_IN),
+        &answers("Open it.", &["It is open."]),
+        &[],
+    );
+    let root_text = text(&root);
+    let checked = |host: &World, extra: &[&str]| {
+        let mut args = vec![
+            "start",
+            project.as_str(),
+            "--require-rendered",
+            "true",
+            "--template-root",
+            root_text.as_str(),
+        ];
+        args.extend_from_slice(extra);
+        host.run_from(&host.project, &args)
+    };
+    let stale = |node: &str| format!("node '{node}': {RULE_TEMPLATE_CHANGED}");
+
+    // The first run: `finished` settles done and `open` is left unfinished — failed, or
+    // mid-dispatch under a driver a shutdown ended, whose claim a takeover has to pass.
+    let run = name;
+    match relaunch {
+        Relaunch::Continuing => {
+            world.script("open.fail", "1");
+            checked(&world, &["--attach"]);
+            assert!(
+                world.run_file(run, "result.json").is_file(),
+                "{}",
+                world.dump()
+            );
+            world.unscript("open.fail");
+            assert_eq!(settled(&world, run, "open")["status"], "failed");
+        }
+        Relaunch::TakingOver => {
+            world.script("open.wait", "hold");
+            checked(&world, &["--detach"]).exited(0);
+            world.until("finished to settle and open to be dispatched", |world| {
+                stored_settlements(world, &project).contains_key("finished")
+                    && dispatched(world, run).contains(&"open".to_owned())
+            });
+            let shutdown = world.run(&["shutdown", run, "--grace", "1"]);
+            assert!([0, 2].contains(&shutdown.code), "{}", shutdown.stderr);
+            assert!(
+                stored_claim(&world, &project).is_object(),
+                "the shutdown let go"
+            );
+        }
+    }
+    assert_eq!(settled(&world, run, "finished")["status"], "done");
+
+    // The finished node's template goes stale, and the relaunch's host is ready.
+    match finished {
+        Finished::Changed => write(&follow_up, &task_template("second")),
+        Finished::Unrenderable => {
+            write(&follow_up, &template_asking_why());
+            let mut render = world.cmd_on(
+                &crate::harness::onetaskgraph_binary(),
+                &[
+                    "task",
+                    "render",
+                    &finished_id,
+                    "--template-loader",
+                    "-",
+                    "--no-interactive",
+                ],
+            );
+            render.current_dir(&world.project);
+            let refused = world.run_with_stdin_on(render, &resolved("follow-up"));
+            assert_ne!(
+                refused.code, 0,
+                "the stored answers still render finished:\n{}",
+                refused.stdout
+            );
+        }
+    }
+    let successor = (relaunch == Relaunch::TakingOver).then(|| {
+        world
+            .on_host("host-b")
+            .with_env(CLAIM_INTERVAL_ENV, "5")
+            .with_env(crate::harness::CANCEL_GRACE_ENV, "1")
+    });
+    let relauncher = successor.as_ref().unwrap_or(&world);
+    // The successor's runs root is its own, so it mints the run id the first run had.
+    let (relaunch_flags, again) = match relaunch {
+        Relaunch::Continuing => (vec!["--attach"], format!("{run}-2")),
+        Relaunch::TakingOver => (vec!["--detach", "--take-over"], run.to_owned()),
+    };
+
+    // An unfinished node whose rendering is stale is still refused, by either launch, before
+    // anything is taken over or minted; `--fresh`, continuing nothing, still holds every node.
+    if finished == Finished::Changed {
+        if relaunch == Relaunch::Continuing {
+            checked(&world, &["--attach", "--fresh"])
+                .exited(crate::harness::REFUSED)
+                .err_has(&stale("finished"));
+        }
+        let claim = stored_claim(&world, &project);
+        write(&plan_task, &task_template("stale"));
+        checked(relauncher, &relaunch_flags)
+            .exited(crate::harness::REFUSED)
+            .err_has(&stale("open"));
+        assert_eq!(
+            stored_claim(&world, &project),
+            claim,
+            "a refused launch took the claim"
+        );
+        write(&plan_task, &task_template("open"));
+    }
+
+    // The relaunch starts, dispatches `open` alone, and continues `finished` from the store.
+    checked(relauncher, &relaunch_flags).exited(0);
+    if relaunch == Relaunch::TakingOver {
+        world.release("open.go");
+    }
+    relauncher.until("the relaunch to settle", |host| {
+        host.run_file(&again, "result.json").is_file()
+    });
+    assert_eq!(dispatched(relauncher, &again), vec!["open".to_owned()]);
+    assert_eq!(
+        settled(relauncher, &again, "finished")["continued"]["source"],
+        "store"
+    );
+    assert_eq!(settled(relauncher, &again, "open")["status"], "done");
+
+    // A finished node redone because its task changed dispatches again, so its rendering is
+    // held: re-rendered, then its template edited once more.
+    if finished == Finished::Changed {
+        otg(
+            &world,
+            &[
+                "task",
+                "render",
+                &finished_id,
+                "--template-loader",
+                "-",
+                "--no-interactive",
+            ],
+            Some(&resolved("follow-up")),
+        );
+        write(&follow_up, &task_template("third"));
+        checked(relauncher, &relaunch_flags)
+            .exited(crate::harness::REFUSED)
+            .err_has(&stale("finished"));
+    }
+}
+
+#[test]
+fn a_continuing_launch_dispatches_past_a_finished_node_whose_template_changed() {
+    a_continuation_holds_only_what_it_can_dispatch_to_its_rendering(
+        "continue-stale-finished",
+        Relaunch::Continuing,
+        Finished::Changed,
+    );
+}
+
+#[test]
+fn a_continuing_launch_dispatches_past_a_finished_node_its_answers_no_longer_render() {
+    a_continuation_holds_only_what_it_can_dispatch_to_its_rendering(
+        "continue-unrenderable-finished",
+        Relaunch::Continuing,
+        Finished::Unrenderable,
+    );
+}
+
+#[test]
+fn a_takeover_dispatches_past_a_finished_node_whose_template_changed() {
+    a_continuation_holds_only_what_it_can_dispatch_to_its_rendering(
+        "takeover-stale-finished",
+        Relaunch::TakingOver,
+        Finished::Changed,
+    );
+}
+
+#[test]
+fn a_takeover_dispatches_past_a_finished_node_its_answers_no_longer_render() {
+    a_continuation_holds_only_what_it_can_dispatch_to_its_rendering(
+        "takeover-unrenderable-finished",
+        Relaunch::TakingOver,
+        Finished::Unrenderable,
+    );
+}
