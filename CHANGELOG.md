@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.127.3](https://github.com/nickderobertis/onepipeline/compare/v0.127.2...v0.127.3) - 2026-12-04
+
+### Fixed
+
+- *(driver)* keep a redo held for workspace capacity driven until both continuations complete ([#1974](https://github.com/nickderobertis/onepipeline/pull/1974))
+
 ## [0.127.2](https://github.com/nickderobertis/onepipeline/compare/v0.127.1...v0.127.2) - 2026-12-04
 
 ### Fixed
