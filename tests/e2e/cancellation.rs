@@ -834,7 +834,11 @@ fn a_cancelled_conversation_opens_no_further_turn(name: &str, launched: Launched
     let run = name.replace('-', "");
     let attached = supervised_and_held(&world, &run, "60", launched);
     let opened = world.events_of(&run, "turn-started");
-    assert_eq!(opened.len(), 1, "only the worker's turn is open: {opened:?}");
+    assert_eq!(
+        opened.len(),
+        1,
+        "only the worker's turn is open: {opened:?}"
+    );
 
     cancel(&world, &run, "build");
     world.until("the interrupt to be recorded", |world| {
