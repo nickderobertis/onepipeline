@@ -43,7 +43,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use onevcs::{Bound, Ineligibility, IneligibleSlot, SessionRequest, WorkspaceCapacity};
+use onevcs::{
+    Bound, Ineligibility, IneligibleSlot, SessionRequest, SessionToken, WorkspaceCapacity,
+};
 use serde_json::{json, Value};
 
 use crate::channel::Surface;
@@ -291,7 +293,7 @@ pub(crate) struct Workspaces {
     occupied: BTreeMap<String, PathBuf>,
     /// The directory each earlier session a reopening request names worked in, read
     /// off its record once it reads, by token.
-    earlier: BTreeMap<String, PathBuf>,
+    earlier: BTreeMap<SessionToken, PathBuf>,
     /// The nodes held this pass, and the reading each is held on.
     held: BTreeMap<String, WorkspaceHold>,
     /// The idle slots each node held this pass cannot take, where its reading named
@@ -425,9 +427,9 @@ impl Workspaces {
         let Some(token) = request.worktree_of.as_ref() else {
             return false;
         };
-        if !self.earlier.contains_key(&token.0) {
+        if !self.earlier.contains_key(token) {
             if let Some(session) = crate::vcs::working_session(token) {
-                self.earlier.insert(token.0.clone(), session.worktree);
+                self.earlier.insert(token.clone(), session.worktree);
             }
         }
         let mut others = self
@@ -435,7 +437,7 @@ impl Workspaces {
             .iter()
             .filter(|(other, _)| other.as_str() != node)
             .map(|(_, worktree)| worktree);
-        match self.earlier.get(&token.0) {
+        match self.earlier.get(token) {
             Some(earlier) => others.any(|worktree| worktree == earlier),
             None => others.next().is_some(),
         }
@@ -864,7 +866,7 @@ mod tests {
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
-            worktree_of: Some(onevcs::SessionToken(token.to_owned())),
+            worktree_of: Some(SessionToken(token.to_owned())),
         };
         let slot = PathBuf::from("/w/pool/1/worktree");
         let mut workspaces = Workspaces::new();
@@ -874,10 +876,12 @@ mod tests {
         assert!(workspaces.reopens_occupied("b", &request("s-unrecorded")));
         assert!(!workspaces.reopens_occupied("a", &request("s-unrecorded")));
         workspaces.earlier.insert(
-            "s-elsewhere".to_owned(),
+            SessionToken("s-elsewhere".to_owned()),
             PathBuf::from("/w/runs/s-2/worktree"),
         );
-        workspaces.earlier.insert("s-there".to_owned(), slot);
+        workspaces
+            .earlier
+            .insert(SessionToken("s-there".to_owned()), slot);
         assert!(!workspaces.reopens_occupied("b", &request("s-elsewhere")));
         assert!(workspaces.reopens_occupied("b", &request("s-there")));
         assert!(!workspaces.reopens_occupied(
