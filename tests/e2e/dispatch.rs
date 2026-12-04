@@ -3392,6 +3392,10 @@ fn a_killed_driver_leaves_no_task_behind_and_its_dispatch_keeps_the_whole_task()
         );
 
         // The driver is gone and the launch is not: nothing of its task is left.
+        // Unix alone, because only there is the file unlinked before the child
+        // exists. On Windows the running child holds it open by name until it
+        // ends, by design, and the reading after its end below is the bar there.
+        #[cfg(unix)]
         assert_eq!(
             task_leftovers(&temp),
             Vec::<String>::new(),
@@ -3795,6 +3799,9 @@ fn an_observer_outlives_its_killed_driver_on_its_whole_task_and_leaves_nothing()
 fn a_detached_run_that_settles_leaves_no_task_of_its_dispatch_or_observer() {
     let (world, temp) = a_world_with_its_own_temp("observer-settled");
     world.write_graphs();
+    // Held until its pid is read, so a run that settles at once cannot end the
+    // observer between its being listed and its pid being taken.
+    world.script("observer.wait", "hold");
     let what = a_brief_over_the_argument_limit();
     let run = "settled-long";
     let mut plan = plan_of(
@@ -3819,10 +3826,13 @@ fn a_detached_run_that_settles_leaves_no_task_of_its_dispatch_or_observer() {
             &world.dag_graph(),
         ])
         .exited(0);
+    let mut listed = None;
     world.until("the observer's drive to be listed", |world| {
-        observer_drive(world, run).is_some()
+        listed = observer_drive(world, run);
+        listed.is_some()
     });
-    let observer = observer_drive(&world, run).expect("the observer's drive");
+    let observer = listed.expect("the observer's drive");
+    world.release("observer.go");
     world.until_driver_exited(run);
     until_ended(&world, "the observer to end", observer);
     assert!(
