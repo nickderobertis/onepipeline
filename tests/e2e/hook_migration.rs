@@ -228,7 +228,7 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
     // An adoption by a fresh driver, which replays the journal and ends the run failed:
     // the migrated failure hook fires.
     world.run(&["attest", run, "approve"]).exited(0);
-    world.until_continued(run);
+    world.run(&["adopt", run]).settled();
     assert_eq!(invoked(&world), ["reviewer-2", "failure-1"]);
 
     // A retry reviewed again, and an adoption that carries the run to complete: the
@@ -282,15 +282,27 @@ fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_sur
             vec![human("gate", &[]), agent("work", &["gate"])],
         ),
     );
-    let run = world.start_paused(&[
-        &path,
-        "--node-validator",
-        &old_validator,
-        "--dispatch-env-hook",
-        &old_env,
-        "--plan-edit-hook",
-        &old_plan_edit,
-    ]);
+    // Launched from the project, as a host launches, so its dispatches find the
+    // graphs the project carries.
+    let started = world.run_from(
+        &world.project,
+        &[
+            "start",
+            &path,
+            "--detach",
+            "--node-validator",
+            &old_validator,
+            "--dispatch-env-hook",
+            &old_env,
+            "--plan-edit-hook",
+            &old_plan_edit,
+        ],
+    );
+    started.exited(0);
+    let run = started.json()["run_id"]
+        .as_str()
+        .expect("a detached launch names its run")
+        .to_owned();
     let run = run.as_str();
     // The paused run's driver waits on its decision, holding the run.
     world.waiting_driver(run);
@@ -394,7 +406,7 @@ fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_sur
     assert!(edited.contains(&"validator-1".to_owned()), "{edited:?}");
     assert!(edited.contains(&"plan-edit-1".to_owned()), "{edited:?}");
     world.run(&["attest", run, "gate"]).exited(0);
-    assert_eq!(world.until_continued(run), "complete");
+    assert_eq!(world.until_continued(run), "complete", "{}", world.dump());
     let after = invoked_since(&world, before);
     assert_eq!(
         after.iter().filter(|name| *name == "env-2").count(),
