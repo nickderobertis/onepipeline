@@ -319,7 +319,9 @@ pub(crate) fn migrate(
     let channel = ChannelState::of_run(paths, &launch);
     let deadline = std::time::Instant::now()
         .checked_add(timeout)
-        .ok_or_else(|| Error::Invalid("the reply timeout is too large for this host's clock".to_owned()))?;
+        .ok_or_else(|| {
+            Error::Invalid("the reply timeout is too large for this host's clock".to_owned())
+        })?;
     match crate::engine::accept_as(paths, &channel, Author::planner(), &[command], VERB)? {
         crate::engine::Accepted::NothingIsDriving(lock) => {
             let state = crate::checkpoint::fold_and_checkpoint(paths);
@@ -362,7 +364,9 @@ fn recorded_by_envelope(paths: &RunPaths, envelope: u64) -> Result<Recorded> {
         .into_iter()
         .rev()
         .filter(|event| event.kind.0 == PipelineKind::HookMigrated.as_str())
-        .filter_map(|event| serde_json::from_value::<Recorded>(serde_json::Value::Object(event.payload)).ok())
+        .filter_map(|event| {
+            serde_json::from_value::<Recorded>(serde_json::Value::Object(event.payload)).ok()
+        })
         .find(|record| record.envelope == Some(envelope))
         .ok_or_else(|| {
             Error::Invalid(format!(
@@ -388,7 +392,9 @@ mod tests {
             .unwrap_err()
             .contains("on PATH"));
         std::fs::create_dir_all(dir.join("sub")).expect("a subdirectory");
-        assert!(executable("./sub", &dir).unwrap_err().contains("not a file"));
+        assert!(executable("./sub", &dir)
+            .unwrap_err()
+            .contains("not a file"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -401,7 +407,10 @@ mod tests {
                 .contains("not executable"));
             std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755))
                 .expect("modes");
-            assert_eq!(executable("./plain", &dir).expect("runnable"), dir.join("./plain"));
+            assert_eq!(
+                executable("./plain", &dir).expect("runnable"),
+                dir.join("./plain")
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

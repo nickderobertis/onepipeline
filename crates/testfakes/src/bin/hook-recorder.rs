@@ -30,7 +30,10 @@ fn main() {
     let _ = std::io::stdin().read_to_end(&mut stdin);
     let name = std::env::current_exe()
         .ok()
-        .and_then(|path| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
         .unwrap_or_else(|| fake::fail("the hook cannot name itself"));
     let hook = std::env::var("ONEPIPELINE_HOOK").unwrap_or_default();
     fake::append(
@@ -41,7 +44,11 @@ fn main() {
         println!("{{\"version\":1,\"env\":{{}}}}");
     } else {
         let mut stdout = std::io::stdout();
-        if stdout.write_all(&stdin).and_then(|()| stdout.flush()).is_err() {
+        if stdout
+            .write_all(&stdin)
+            .and_then(|()| stdout.flush())
+            .is_err()
+        {
             fake::fail("the hook cannot hand back the document it was offered");
         }
     }

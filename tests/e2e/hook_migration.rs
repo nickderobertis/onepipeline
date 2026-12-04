@@ -153,7 +153,10 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
     let run = "migratedending";
     let path = world.plan(
         run,
-        &plan_of(run, vec![human("approve", &[]), agent("after", &["approve"])]),
+        &plan_of(
+            run,
+            vec![human("approve", &[]), agent("after", &["approve"])],
+        ),
     );
     world
         .run_from(
@@ -187,11 +190,41 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
     let success_2 = hook_named(&world, "success-2");
     let failure_1 = hook_named(&world, "failure-1");
     let printed = [
-        migrate(&world, run, "envelope_reviewer", &reviewer_1, "review-envelope.sh was retired"),
-        migrate(&world, run, "envelope_reviewer", &reviewer_2, "its replacement moved again"),
-        migrate(&world, run, "success_hook", &success_1, "follow-up.sh was retired"),
-        migrate(&world, run, "success_hook", &success_2, "its replacement moved again"),
-        migrate(&world, run, "failure_hook", &failure_1, "report-failure.sh was retired"),
+        migrate(
+            &world,
+            run,
+            "envelope_reviewer",
+            &reviewer_1,
+            "review-envelope.sh was retired",
+        ),
+        migrate(
+            &world,
+            run,
+            "envelope_reviewer",
+            &reviewer_2,
+            "its replacement moved again",
+        ),
+        migrate(
+            &world,
+            run,
+            "success_hook",
+            &success_1,
+            "follow-up.sh was retired",
+        ),
+        migrate(
+            &world,
+            run,
+            "success_hook",
+            &success_2,
+            "its replacement moved again",
+        ),
+        migrate(
+            &world,
+            run,
+            "failure_hook",
+            &failure_1,
+            "report-failure.sh was retired",
+        ),
     ];
 
     // One record per migration, in order, each naming what was in force before it —
@@ -210,9 +243,15 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
         assert_eq!(record["from"], json!(from), "{record}");
         assert_eq!(record["author"], json!("planner"), "{record}");
         assert_eq!(record["provenance"], json!("manager"), "{record}");
-        assert!(record["at"].as_str().is_some_and(|at| !at.is_empty()), "{record}");
+        assert!(
+            record["at"].as_str().is_some_and(|at| !at.is_empty()),
+            "{record}"
+        );
         assert!(record.get("envelope").is_none(), "{record}");
-        assert_eq!(record, printed, "the verb printed another record than it appended");
+        assert_eq!(
+            record, printed,
+            "the verb printed another record than it appended"
+        );
     }
     assert_eq!(
         read(&world.run_file(run, "launch.json")),
@@ -277,13 +316,25 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
         .exited(0)
         .out_has("\"settlement\":\"complete\"");
     let ended = invoked_since(&world, before);
-    assert_eq!(ended.last().map(String::as_str), Some("success-2"), "{ended:?}");
+    assert_eq!(
+        ended.last().map(String::as_str),
+        Some("success-2"),
+        "{ended:?}"
+    );
     assert!(
-        ended.iter().all(|name| name == "reviewer-2" || name == "success-2"),
+        ended
+            .iter()
+            .all(|name| name == "reviewer-2" || name == "success-2"),
         "{ended:?}"
     );
     let all = invoked(&world);
-    for never in ["old-reviewer", "old-success", "old-failure", "reviewer-1", "success-1"] {
+    for never in [
+        "old-reviewer",
+        "old-success",
+        "old-failure",
+        "reviewer-1",
+        "success-1",
+    ] {
         assert!(
             !all.contains(&never.to_owned()),
             "{never} was invoked after it stopped being in force: {all:?}"
@@ -308,8 +359,7 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
 /// whole; and after a fresh driver replays the journal, the next edit and the next
 /// dispatches run the latest replacement of each, and never a retired command.
 #[test]
-fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_survive_a_fresh_one(
-) {
+fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_survive_a_fresh_one() {
     // A launch naming a dispatch-env hook reads every config its node-scope graph
     // names, and the shipped graph names configs it does not ship: this world's own
     // graph is launched, with a real worker config beside it.
@@ -407,9 +457,7 @@ fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_sur
     let lines = journal_lines(&world, run);
     let raced: Vec<&Value> = lines
         .iter()
-        .filter(|event| {
-            event["kind"] == "hook-migrated" && event["payload"]["to"] == json!(env_2)
-        })
+        .filter(|event| event["kind"] == "hook-migrated" && event["payload"]["to"] == json!(env_2))
         .collect();
     assert_eq!(raced.len(), 1, "the raced migration: {raced:?}");
     assert_eq!(raced[0]["payload"]["from"], json!(env_1));
@@ -495,16 +543,44 @@ fn a_migration_naming_what_the_run_cannot_take_is_refused_and_appends_nothing() 
         assert_eq!(read(&journal), before, "{argv:?} wrote to the journal");
     };
     refused(
-        &["nosuchrun", "--hook", "success_hook", "--to", &replacement, "--reason", "r"],
+        &[
+            "nosuchrun",
+            "--hook",
+            "success_hook",
+            "--to",
+            &replacement,
+            "--reason",
+            "r",
+        ],
         "nosuchrun",
     );
     refused(
-        &[run, "--hook", "failure_hook", "--to", &replacement, "--reason", "r"],
+        &[
+            run,
+            "--hook",
+            "failure_hook",
+            "--to",
+            &replacement,
+            "--reason",
+            "r",
+        ],
         "was not launched with a failure_hook",
     );
-    let missing = world.root.join("no-such-hook").to_string_lossy().into_owned();
+    let missing = world
+        .root
+        .join("no-such-hook")
+        .to_string_lossy()
+        .into_owned();
     refused(
-        &[run, "--hook", "success_hook", "--to", &missing, "--reason", "r"],
+        &[
+            run,
+            "--hook",
+            "success_hook",
+            "--to",
+            &missing,
+            "--reason",
+            "r",
+        ],
         "is not an executable",
     );
     #[cfg(unix)]
@@ -513,21 +589,55 @@ fn a_migration_naming_what_the_run_cannot_take_is_refused_and_appends_nothing() 
         std::fs::write(&plain, "not a program").expect("a file");
         let plain = plain.to_string_lossy().into_owned();
         refused(
-            &[run, "--hook", "success_hook", "--to", &plain, "--reason", "r"],
+            &[
+                run,
+                "--hook",
+                "success_hook",
+                "--to",
+                &plain,
+                "--reason",
+                "r",
+            ],
             "is not executable",
         );
     }
     refused(
-        &[run, "--hook", "success_hook", "--to", &replacement, "--reason", "  "],
+        &[
+            run,
+            "--hook",
+            "success_hook",
+            "--to",
+            &replacement,
+            "--reason",
+            "  ",
+        ],
         "--reason is blank",
     );
     let answer = world.run(&[
-        "hook", "migrate", run, "--hook", "success_hook", "--to", &replacement, "--reason", "r",
+        "hook",
+        "migrate",
+        run,
+        "--hook",
+        "success_hook",
+        "--to",
+        &replacement,
+        "--reason",
+        "r",
     ]);
     answer.exited(0);
     assert_eq!(migrations(&world, run).len(), 1);
     // A refusal exits as every refused invocation does.
     world
-        .run(&["hook", "migrate", run, "--hook", "failure_hook", "--to", &replacement, "--reason", "r"])
+        .run(&[
+            "hook",
+            "migrate",
+            run,
+            "--hook",
+            "failure_hook",
+            "--to",
+            &replacement,
+            "--reason",
+            "r",
+        ])
         .exited(REFUSED);
 }

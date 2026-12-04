@@ -2437,22 +2437,22 @@ pub fn migrate_hook(
 ) -> Result<HookMigration> {
     Ok(
         match crate::hookmigrate::migrate(paths, hook, to, reason, timeout)? {
-            crate::hookmigrate::Outcome::Recorded(record) => HookMigration::Recorded(MigratedHook {
-                hook: record.hook,
-                from: record.from,
-                to: record.to,
-                reason: record.reason,
-                at: record.at,
-                author: serde_json::to_value(&record.author)
-                    .ok()
-                    .and_then(|word| word.as_str().map(str::to_owned))
-                    .unwrap_or_default(),
-                provenance: record.provenance,
-                envelope: record.envelope,
-            }),
-            crate::hookmigrate::Outcome::Requested(request) => {
-                HookMigration::Requested { request }
+            crate::hookmigrate::Outcome::Recorded(record) => {
+                HookMigration::Recorded(MigratedHook {
+                    hook: record.hook,
+                    from: record.from,
+                    to: record.to,
+                    reason: record.reason,
+                    at: record.at,
+                    author: serde_json::to_value(&record.author)
+                        .ok()
+                        .and_then(|word| word.as_str().map(str::to_owned))
+                        .unwrap_or_default(),
+                    provenance: record.provenance,
+                    envelope: record.envelope,
+                })
             }
+            crate::hookmigrate::Outcome::Requested(request) => HookMigration::Requested { request },
         },
     )
 }
