@@ -3429,22 +3429,41 @@ fn a_killed_driver_leaves_no_task_behind_and_its_dispatch_keeps_the_whole_task()
     }
 }
 
-/// A launch whose driver is killed **before the launch has read its task** still
-/// reads all of it, and leaves nothing behind once it ends.
+/// A launch whose driver is killed **at the handoff** — the instant its child
+/// exists, before the driver has done anything more for it, and before the child
+/// has read its task — still reads all of it, and leaves nothing behind once it
+/// ends.
 ///
-/// The window a launcher-owned file loses: the double is held before it opens
-/// its `--task-file` (`task-file.wait`), the driver is killed and confirmed gone,
-/// and only then is the read let go. Whatever the task is held by has to be the
-/// launch's own, since the process that wrote it no longer exists. Run on every
-/// platform, because each holds the file by a different mechanism.
+/// The window a launcher-owned file loses. The driver is held at the failpoint it
+/// meets the moment its child is created, and killed there; the double is held
+/// before it opens its `--task-file` (`task-file.wait`), and its read is let go
+/// only once the driver is confirmed gone. Whatever holds the task then has to be
+/// the child's own from its creation, since the process that wrote it no longer
+/// exists and did nothing past the spawn. Run on every platform, because each
+/// holds the file by a different mechanism.
 #[test]
 fn a_launch_whose_driver_dies_before_it_reads_its_task_still_reads_all_of_it() {
+    // llmlint: ignore-block[tests_mirror_real_usage] where the driver is held is the
+    // property, and no user-facing input can place it. The failpoint only orders the
+    // real binary; the launch and the double are the binary's own.
+    let handed = crate::harness::Rendezvous::failpoint();
     let (world, temp) = a_world_with_its_own_temp("killed-before-read");
+    let world = world.with_env("ONEPIPELINE_TEST_TASK_HANDED_GATE", &handed.address());
+    // llmlint: ignore-end[tests_mirror_real_usage]
     world.write_graphs();
     world.script("task-file.wait", "hold");
     let what = a_brief_over_the_argument_limit();
     let path = a_plan_with_a_task_of(&world, "long", &what);
     world.run(&["start", &path, "--detach"]).exited(0);
+
+    let held = handed.arrived_within_a_step(&world, "the driver to hand its child its task");
+    let driver = crate::harness::end_driver(&world, "long");
+    assert_eq!(held.pid, driver, "the handoff was met by another process");
+    assert!(
+        crate::harness::process_ended(driver),
+        "the driver outlived its kill"
+    );
+    drop(held);
 
     let arrived = world.fakes.join("task-file.arrived");
     world.until("the launch to wait before reading its task", |_| {
@@ -3459,11 +3478,6 @@ fn a_launch_whose_driver_dies_before_it_reads_its_task_still_reads_all_of_it() {
     assert!(
         writer_calls(&world, "oneagentgraph").is_empty(),
         "the launch read its task before it was held"
-    );
-    let driver = crate::harness::end_driver(&world, "long");
-    assert!(
-        crate::harness::process_ended(driver),
-        "the driver outlived its kill"
     );
 
     world.release("task-file.go");

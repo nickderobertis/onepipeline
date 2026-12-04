@@ -14601,12 +14601,16 @@ file again.
   before the child is started**, and `--task-file` names `/dev/fd/N`, a descriptor the child
   alone inherits. The text lives as long as the child holds that descriptor; nothing of it is in
   the temporary directory once the child exists, whatever ends the launcher.
-- **Windows:** the same file is opened delete-on-close and shared for deletion, and once the
-  child exists the launcher duplicates its handle into that child alone — never inheritable,
-  so no other process the launcher starts can come to hold it. The child opens it by name for
-  as long as it runs, a launcher killed before that read included, and the system removes it
-  once the child has ended. A launcher killed between the child's creation and that
-  duplication leaves a child that refuses an unreadable task, and nothing behind.
+- **Windows:** the same file is opened delete-on-close and shared for deletion, and the child
+  is created holding a handle of its own to it: a duplicate of the launcher's handle is the
+  child's **standard input**, which the standard library makes inheritable only inside that
+  one spawn, under the lock all of its spawns take — so the child holds it from the instant it
+  exists, and no other process the launcher starts can come to hold it. The child opens it by
+  name for as long as it runs, whatever becomes of the launcher, and the system removes it
+  once the child, and whatever inherited its standard input, has ended. Read as input it is
+  empty: its position is where the write left it, at the end. (The standard library's own
+  handle-list attribute, which would name the handle without making it standard input, is
+  unstable on this toolchain.)
 - No directory is made, shared or per launch. The child reads the task whole, once, at its
   start, and nothing reads it again. A `--task-file` an operator hands `drive` is read and left
   where it is.
@@ -14618,6 +14622,8 @@ file again.
   killed driver is confirmed gone, and goes on with its whole task.
   A launch's task is gone once it has ended while an unrelated child of the same driver — a
   `kind: command` node — is still alive.
+  A driver killed at the private failpoint `ONEPIPELINE_TEST_TASK_HANDED_GATE`, met the
+  instant its child exists, leaves a child that still reads its whole task.
 
 **Ruling:** the task of the node fixing the task-file leak directs it, under the manager's
 ruling `c44.0`; it awaits the planner who owns the contract.

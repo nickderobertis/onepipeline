@@ -646,15 +646,17 @@ struct ProcessGraphRun {
 ///   lives as long as some process holds that descriptor, which the child does
 ///   for as long as it runs.
 /// - **Windows:** the file is opened delete-on-close and shared for deletion, and
-///   the moment the child exists this launch duplicates its handle **into that
-///   child**, which no other process can receive: the handle is never made
-///   inheritable, so nothing else this process starts can come to hold the file.
-///   The file is removed only once every handle to it has closed, so it stays
-///   there to be opened by name for as long as the child runs — a launcher killed
-///   after the spawn takes nothing from the child — and is gone once the child
-///   has ended. The one window is between the child's creation and the
-///   duplication, a few instructions long: a launcher killed inside it leaves the
-///   child unable to open its task, which it refuses — leaving nothing behind.
+///   the child is created already holding a handle of its own to it: a duplicate
+///   of this launch's handle is the child's **standard input**, and the standard
+///   library makes a stdio handle inheritable only inside the spawn, under the
+///   lock every one of its spawns takes, so that child alone receives it and it
+///   holds it from the instant it exists. There is no moment at which the child
+///   exists and the file is this launch's alone. The file is removed only once
+///   every handle to it has closed, so it stays there to be opened by name for as
+///   long as the child runs, whatever becomes of this launch, and is gone once
+///   the child and whatever inherited its standard input have ended. Read as
+///   input it is empty: the duplicate shares this handle's position, which the
+///   write left at its end.
 ///
 /// Either way the child reads the whole task once, at its start, and nothing
 /// reads the file again.
@@ -745,6 +747,7 @@ impl TaskFile {
             FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE, FILE_SHARE_READ,
         };
         std::fs::OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
@@ -798,45 +801,24 @@ impl TaskFile {
         command.spawn()
     }
 
-    /// Start `command`, and hand its child a handle of its own to this file,
-    /// held for as long as the child runs.
+    /// Start `command`, its child created holding a handle of its own to this
+    /// file — as its standard input — for as long as it runs.
     ///
-    /// Duplicated into that one process rather than inherited: an inheritable
-    /// handle reaches every process this one starts while it is so, and a child
-    /// of some other launch that held it would keep the file past this launch's
-    /// end. The duplicate is not inheritable in the child either, so it is closed
-    /// when the child exits, by whatever means.
+    /// Not an inheritable handle of this process's, which every process it
+    /// started while so would receive, nor one duplicated into the child once it
+    /// exists, which leaves a moment in which a killed launcher takes the file
+    /// from a child that has not opened it yet: a stdio handle is the one the
+    /// standard library hands to exactly the child it creates, at its creation.
     #[cfg(windows)]
     fn spawn(&self, command: &mut Command) -> std::io::Result<Child> {
-        use std::os::windows::io::AsRawHandle as _;
-        use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
-        use windows_sys::Win32::System::Threading::GetCurrentProcess;
-        let mut child = command.spawn()?;
-        let mut held: HANDLE = std::ptr::null_mut();
-        // SAFETY: both process handles and the file handle are open for the
-        // whole call — this process's pseudo-handle always is, `child` holds the
-        // child's, and `self` the file's — and `held` is a valid place to write
-        // the duplicate, which belongs to the child and is never used here.
-        let duplicated = unsafe {
-            DuplicateHandle(
-                GetCurrentProcess(),
-                self.file.as_raw_handle(),
-                child.as_raw_handle(),
-                &mut held,
-                0,
-                0,
-                DUPLICATE_SAME_ACCESS,
-            )
-        };
-        if duplicated == 0 {
-            let error = std::io::Error::last_os_error();
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
-        Ok(child)
+        command.stdin(Stdio::from(self.file.try_clone()?));
+        command.spawn()
     }
 }
+
+/// The test failpoint a retained launch meets the instant its child exists,
+/// before this process does anything more for it.
+const TASK_HANDED_GATE_ENV: &str = "ONEPIPELINE_TEST_TASK_HANDED_GATE";
 
 /// How long the relayed stream goes quiet before it asks whether the graph
 /// process is still there.
@@ -1508,6 +1490,8 @@ impl ProcessGraphRun {
         for (key, value) in launch.env {
             command.env(key, value);
         }
+        // Nothing to read — except on Windows, where the child's standard input
+        // is the handle by which it holds its task: see [`TaskFile::spawn`].
         command.stdin(Stdio::null());
         // Where this launch's own output will start, read **before** the child
         // exists so that nothing it writes is counted as somebody else's. A file
@@ -1540,6 +1524,14 @@ impl ProcessGraphRun {
         let mut child = task
             .spawn(&mut command)
             .map_err(|e| sibling(format!("cannot start `{} run`: {e}", binary())))?;
+        // The instant the child exists and has been handed its task: where a
+        // journey ends this launcher, to show the child owns its task from its
+        // creation rather than from anything this process does after it.
+        if let Err(error) = crate::ordering::meet(TASK_HANDED_GATE_ENV) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
         let pid = child.id();
         // The destination asked for is the destination recorded, so the two
         // cannot come apart: a relayed launch reads its pipe even on the host
