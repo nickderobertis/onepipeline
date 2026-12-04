@@ -3693,7 +3693,11 @@ fn observer_drive(world: &World, run: &str) -> Option<u32> {
 /// and the goal here is the brief of over one argument. The observer's turn is
 /// held, the driver killed and confirmed gone, and only then is the turn
 /// released: what it records then, with the prompt it goes on with, is the
-/// launch acting on its task after its driver's death. The run is then stopped, as an operator
+/// launch acting on its task after its driver's death. The turn is held open
+/// again once it has recorded that, until the test has checked that the observer
+/// is still running. This graph's observer ends soon after its one turn does, so
+/// without that hold the check raced the observer's normal exit and failed on
+/// macOS whenever the exit won. The run is then stopped, as an operator
 /// would stop a run whose driver died, and the last reading waits for the
 /// observer to end.
 #[cfg(unix)]
@@ -3705,6 +3709,9 @@ fn an_observer_outlives_its_killed_driver_on_its_whole_task_and_leaves_nothing()
     // observer still observing — when its driver is killed.
     world.script("turn.hold", "hold");
     world.script("observer.wait", "hold");
+    // Held open again once it has acted, so asking whether the observer is
+    // still running is not a race against the end of its only turn.
+    world.script("observed.hold", "hold");
     let what = a_brief_over_the_argument_limit();
     let run = "observed-long";
     let mut plan = plan_of(run, vec![agent("build", &[])]);
@@ -3759,7 +3766,7 @@ fn an_observer_outlives_its_killed_driver_on_its_whole_task_and_leaves_nothing()
     );
 
     world.release("observer.go");
-    world.until("the observer's turn to end", |world| {
+    world.until("the observer to act on its task", |world| {
         !ended(world).is_empty()
     });
     let prompt = ended(&world)[0]["args"][0]
@@ -3776,6 +3783,7 @@ fn an_observer_outlives_its_killed_driver_on_its_whole_task_and_leaves_nothing()
         !crate::harness::process_ended(observer),
         "the observer acted and was gone, rather than outliving its driver"
     );
+    world.release("observed.go");
 
     world.run_on_agentgraph(&["stop", run]).exited(0);
     world.release("turn.go");
