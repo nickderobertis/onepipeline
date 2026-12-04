@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.127.2](https://github.com/nickderobertis/onepipeline/compare/v0.127.1...v0.127.2) - 2026-12-04
+
+### Fixed
+
+- *(deps)* link the onevcs that reads a repository's auto-merge setting through gh's GraphQL API ([#1975](https://github.com/nickderobertis/onepipeline/pull/1975))
+
 ## [0.127.1](https://github.com/nickderobertis/onepipeline/compare/v0.127.0...v0.127.1) - 2026-12-04
 
 ### Fixed
