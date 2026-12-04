@@ -14601,11 +14601,12 @@ file again.
   before the child is started**, and `--task-file` names `/dev/fd/N`, a descriptor the child
   alone inherits. The text lives as long as the child holds that descriptor; nothing of it is in
   the temporary directory once the child exists, whatever ends the launcher.
-- **Windows:** the same file is opened delete-on-close and shared for deletion, and the child
-  is started holding a handle of its own to it (the launcher's handle is inheritable for that
-  spawn alone). The child opens it by name for as long as it runs, a launcher killed before
-  that read included, and the system removes it once the child, and whatever it started
-  holding the handle, has ended.
+- **Windows:** the same file is opened delete-on-close and shared for deletion, and once the
+  child exists the launcher duplicates its handle into that child alone — never inheritable,
+  so no other process the launcher starts can come to hold it. The child opens it by name for
+  as long as it runs, a launcher killed before that read included, and the system removes it
+  once the child has ended. A launcher killed between the child's creation and that
+  duplication leaves a child that refuses an unreadable task, and nothing behind.
 - No directory is made, shared or per launch. The child reads the task whole, once, at its
   start, and nothing reads it again. A `--task-file` an operator hands `drive` is read and left
   where it is.
@@ -14615,6 +14616,8 @@ file again.
   before and after it announces itself, under the override and under this build's `drive`.
   The observer, the retained launch meant to outlive its driver, is released only once its
   killed driver is confirmed gone, and goes on with its whole task.
+  A launch's task is gone once it has ended while an unrelated child of the same driver — a
+  `kind: command` node — is still alive.
 
 **Ruling:** the task of the node fixing the task-file leak directs it, under the manager's
 ruling `c44.0`; it awaits the planner who owns the contract.

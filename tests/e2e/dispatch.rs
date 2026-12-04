@@ -3319,20 +3319,25 @@ fn a_task_over_the_argument_limit_reaches_the_overridden_sibling_as_a_file() {
     );
 }
 
-/// The `oneagentgraph` invocations this world recorded under `tool` for node
-/// `writer`, newest last.
-fn writer_calls(world: &World, tool: &str) -> Vec<Value> {
+/// The `oneagentgraph` invocations this world recorded under `tool` for `node`,
+/// oldest first.
+fn calls_for(world: &World, tool: &str, node: &str) -> Vec<Value> {
+    let label = format!("onepipeline.node={node}");
     world
         .invocations()
         .into_iter()
         .filter(|call| {
             call["tool"] == tool
-                && call["args"].as_array().is_some_and(|args| {
-                    args.iter()
-                        .any(|arg| arg == "onepipeline.node=writer" || arg == "writer")
-                })
+                && call["args"]
+                    .as_array()
+                    .is_some_and(|args| args.iter().any(|arg| *arg == *label || arg == node))
         })
         .collect()
+}
+
+/// [`calls_for`] node `writer`.
+fn writer_calls(world: &World, tool: &str) -> Vec<Value> {
+    calls_for(world, tool, "writer")
 }
 
 /// Wait until the process `pid` has ended: the launch is over, so what it left
@@ -3480,6 +3485,98 @@ fn a_launch_whose_driver_dies_before_it_reads_its_task_still_reads_all_of_it() {
         task_leftovers(&temp),
         Vec::<String>::new(),
         "the ended launch left its task behind"
+    );
+}
+
+/// A retained launch's task is gone from the temporary directory once that
+/// launch has ended, while a process its driver started for something else
+/// entirely is still alive — so no process but the launch's own can be what
+/// keeps it.
+///
+/// The other process is a `kind: command` node: a plain child of the same
+/// driver, started beside the launch and not one, held open by the double's
+/// `outlive-the-dispatch` until this journey lets it go — which it does only
+/// after the reading. The launch's own end is waited for by its pid, and the
+/// reading is waited for as long as a reading ever is, never for the command.
+#[test]
+fn a_launchs_task_is_gone_while_an_unrelated_child_of_its_driver_lives_on() {
+    let (world, temp) = a_world_with_its_own_temp("unrelated-child");
+    world.write_graphs();
+    world.script("first.wait", "hold");
+    let what = a_brief_over_the_argument_limit();
+    let go = world.fakes.join("keeper.go");
+    let gone = world.fakes.join("keeper.gone");
+    let run = "unrelated";
+    let plan = plan_of(
+        run,
+        vec![
+            json!({
+                "id": "first",
+                "persona": "engineer",
+                "task": format!(
+                    "{what}\n## Why\nSo the run can settle.\n\n## Acceptance criteria\n- first is done."
+                ),
+                "deps": [],
+            }),
+            json!({
+                "id": "keeper",
+                "kind": "command",
+                "command": [
+                    crate::harness::double("fake-oneagentgraph").display().to_string(),
+                    "outlive-the-dispatch",
+                    go.display().to_string(),
+                    gone.display().to_string(),
+                ],
+                "deps": [],
+            }),
+        ],
+    );
+    let path = world.plan(run, &plan);
+    world.run(&["start", &path, "--detach"]).exited(0);
+
+    let journalled = |world: &World, kind: &str, node: &str| {
+        world
+            .events_of(run, kind)
+            .iter()
+            .any(|event| event["labels"]["node"] == node)
+    };
+    world.until("both nodes to be running", |world| {
+        journalled(world, "command-started", "keeper")
+            && !calls_for(world, "oneagentgraph", "first").is_empty()
+    });
+    world.release("first.go");
+    world.until("the launch to act once released", |world| {
+        !calls_for(world, "oneagentgraph-released", "first").is_empty()
+    });
+    let released = calls_for(&world, "oneagentgraph-released", "first").remove(0);
+    assert!(
+        released["task"]
+            .as_str()
+            .is_some_and(|task| task.contains(&what)),
+        "the launch did not work on its whole task"
+    );
+    let pid = released["args"][0]
+        .as_str()
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .unwrap_or_else(|| panic!("the release names no pid: {released}"));
+    until_ended(&world, "the launch to end", pid);
+
+    world.until(
+        "the ended launch's task to leave the temporary directory",
+        |_| task_leftovers(&temp).is_empty(),
+    );
+    // Read only now, so the reading above was taken with the command still alive.
+    assert!(
+        !gone.exists() && !journalled(&world, "command-exited", "keeper"),
+        "the unrelated child ended before the reading, so it proves nothing"
+    );
+
+    world.release("keeper.go");
+    world.until_driver_exited(run);
+    assert_eq!(
+        task_leftovers(&temp),
+        Vec::<String>::new(),
+        "the settled run left a launch's task behind"
     );
 }
 

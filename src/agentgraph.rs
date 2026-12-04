@@ -646,12 +646,15 @@ struct ProcessGraphRun {
 ///   lives as long as some process holds that descriptor, which the child does
 ///   for as long as it runs.
 /// - **Windows:** the file is opened delete-on-close and shared for deletion, and
-///   the child is started holding a handle of its own to it: this launch's
-///   handle is made inheritable for that one spawn and no longer. The file is
-///   removed only once every handle to it has closed, so it stays there to be
-///   opened by name for as long as the child runs — a launcher killed before the
-///   child got to read it takes nothing from the child — and is gone once the
-///   child, and anything it started holding the handle, has ended.
+///   the moment the child exists this launch duplicates its handle **into that
+///   child**, which no other process can receive: the handle is never made
+///   inheritable, so nothing else this process starts can come to hold the file.
+///   The file is removed only once every handle to it has closed, so it stays
+///   there to be opened by name for as long as the child runs — a launcher killed
+///   after the spawn takes nothing from the child — and is gone once the child
+///   has ended. The one window is between the child's creation and the
+///   duplication, a few instructions long: a launcher killed inside it leaves the
+///   child unable to open its task, which it refuses — leaving nothing behind.
 ///
 /// Either way the child reads the whole task once, at its start, and nothing
 /// reads the file again.
@@ -795,37 +798,38 @@ impl TaskFile {
         command.spawn()
     }
 
-    /// Start `command`, its child inheriting a handle to this file and holding
-    /// it for as long as it runs.
+    /// Start `command`, and hand its child a handle of its own to this file,
+    /// held for as long as the child runs.
     ///
-    /// Inheritable for the spawn alone, and serialised against every other
-    /// launch's: a process another thread starts inside that window inherits the
-    /// handle too, which keeps the file only until that process ends.
+    /// Duplicated into that one process rather than inherited: an inheritable
+    /// handle reaches every process this one starts while it is so, and a child
+    /// of some other launch that held it would keep the file past this launch's
+    /// end. The duplicate is not inheritable in the child either, so it is closed
+    /// when the child exits, by whatever means.
     #[cfg(windows)]
     fn spawn(&self, command: &mut Command) -> std::io::Result<Child> {
         use std::os::windows::io::AsRawHandle as _;
-        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
-        static SPAWNING: Mutex<()> = Mutex::new(());
-        let _held = SPAWNING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let handle = self.file.as_raw_handle();
-        let inheritable = |flag| {
-            // SAFETY: `handle` is this launch's own open file handle, alive for
-            // the whole call because `self` holds it.
-            match unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, flag) } {
-                0 => Err(std::io::Error::last_os_error()),
-                _ => Ok(()),
-            }
+        use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut child = command.spawn()?;
+        let mut held: HANDLE = std::ptr::null_mut();
+        // SAFETY: both process handles and the file handle are open for the
+        // whole call — this process's pseudo-handle always is, `child` holds the
+        // child's, and `self` the file's — and `held` is a valid place to write
+        // the duplicate, which belongs to the child and is never used here.
+        let duplicated = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                self.file.as_raw_handle(),
+                child.as_raw_handle(),
+                &mut held,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
         };
-        inheritable(HANDLE_FLAG_INHERIT)?;
-        let spawned = command.spawn();
-        let restored = inheritable(0);
-        let child = spawned?;
-        // A handle left inheritable would reach every later spawn of this
-        // process; better that this launch fail than leak that.
-        if let Err(error) = restored {
-            let mut child = child;
+        if duplicated == 0 {
+            let error = std::io::Error::last_os_error();
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);
