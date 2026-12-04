@@ -4249,9 +4249,10 @@ fn an_elapsed_summary_names_every_hold_the_run_records() {
 }
 
 /// A default watch armed with the cursor an earlier watch ended on keeps waiting
-/// through a blocking question `next` handed out and nobody has answered — the
-/// question the earlier watch already reported — and ends `surface-waiting` once a
-/// surface arrives past that cursor. `status` reports the question throughout.
+/// through what was standing at that cursor — a blocking question `next` handed
+/// out and nobody has answered, and a report nobody has read — and ends
+/// `surface-waiting` once a surface arrives past that cursor, raised while it
+/// waits or before it armed. `status` reports the question throughout.
 #[test]
 fn a_cursored_watch_waits_through_a_read_question_and_ends_on_a_newer_surface() {
     let world = World::new("watch-cursored-read-question").on_journey_clock();
@@ -4339,6 +4340,58 @@ fn a_cursored_watch_waits_through_a_read_question_and_ends_on_a_newer_surface() 
     assert_eq!(code, SURFACE_WAITING, "{last}\n{said}");
     assert_eq!(last["condition"], json!("surface-waiting"), "{last}");
     assert_eq!(last["unread"]["count"], json!(1), "{last}");
+    asked();
+    // Still news from the first cursor; and the watch that says so read the
+    // journal after `surface` had recorded the report, so its cursor is past it.
+    let again = world.run(&[
+        "watch",
+        &run,
+        "--cursor",
+        &cursor,
+        "--timeout",
+        "30",
+        "--tick-interval",
+        "0",
+    ]);
+    agreed(&again, "surface-waiting", SURFACE_WAITING);
+    let after = returned(&again)["cursor"]
+        .as_str()
+        .expect("the watch ended on a cursor")
+        .to_string();
+
+    // From that one's cursor, neither the question nor the report it ended on —
+    // still unread — is news: the watch waits out its window again.
+    let window = world.clock().passing(&["wait:watch"]);
+    let waited = world.run(&[
+        "watch",
+        &run,
+        "--cursor",
+        &after,
+        "--timeout",
+        "2",
+        "--tick-interval",
+        "0",
+    ]);
+    drop(window);
+    agreed(&waited, "elapsed", WATCH_ELAPSED);
+    assert_eq!(returned(&waited)["unread"]["count"], json!(1));
+    asked();
+
+    // A surface raised past that cursor before a watch arms from it is news, and
+    // the watch ends on it at once.
+    surfaced(&world, &run, "finding", "the gate moved");
+    let newer = world.run(&[
+        "watch",
+        &run,
+        "--cursor",
+        &after,
+        "--timeout",
+        "30",
+        "--tick-interval",
+        "0",
+    ]);
+    agreed(&newer, "surface-waiting", SURFACE_WAITING);
+    assert_eq!(returned(&newer)["unread"]["count"], json!(2));
     asked();
 
     // Answered, as a planner would, so its asker is not left to sit out its window.

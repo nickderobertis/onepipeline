@@ -1430,10 +1430,14 @@ impl Earlier {
             meaningful(record)
                 && PipelineKind::from_wire(&record.kind) == Some(PipelineKind::PlannerSurfaceQueued)
         }) {
-            if let Some(id) = record
-                .payload
-                .get("surface")
-                .and_then(serde_json::Value::as_u64)
+            // Read through the record's own declaration, so this reader and the
+            // writer cannot spell the surface's id two ways.
+            let queued = serde_json::from_value::<crate::payload::PlannerSurfaceQueued>(
+                serde_json::Value::Object(record.payload.clone()),
+            );
+            if let Ok(crate::payload::PlannerSurfaceQueued {
+                surface: Some(id), ..
+            }) = queued
             {
                 self.ids.remove(&id);
             }

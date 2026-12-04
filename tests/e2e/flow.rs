@@ -2910,9 +2910,10 @@ fn a_flows_reply_a_hook_reroutes_names_no_delivered_verdict() {
 }
 
 /// A flow watch armed with the cursor an earlier one ended on keeps waiting
-/// through a blocking question a member run's planner read and has not answered —
-/// the question that earlier watch reported — and ends `surface` once a newer
-/// surface arrives on that run.
+/// through what a member run held at that cursor — a blocking question its
+/// planner read and has not answered, and a report nobody has read — and ends
+/// `surface` once a newer surface arrives on that run, raised before it armed or
+/// while it waits.
 #[test]
 fn a_cursored_flow_watch_waits_through_a_read_question_and_ends_on_a_newer_surface() {
     use std::io::Write;
@@ -2962,14 +2963,34 @@ fn a_cursored_flow_watch_waits_through_a_read_question_and_ends_on_a_newer_surfa
         .run(&["next", "asked"])
         .exited(0)
         .out_has("which base should asking use?");
+    let raised = |message: &str| {
+        world
+            .run(&[
+                "surface",
+                "asked",
+                "--kind",
+                "finding",
+                "--message",
+                message,
+            ])
+            .exited(0);
+    };
+    // And a report nobody has read.
+    raised("the canary is at 5%");
 
-    // The watch that reports it, and the cursor it ends on.
+    // The watch that reports both, and the cursor it ends on.
     let first = watching(&world, "questioned", &["--timeout", "600"]).returned();
     first.ended_on(SURFACE_WAITING, "surface");
     assert_eq!(first.record["run_id"], json!("asked"), "{}", first.record);
+    assert_eq!(
+        first.record["unread"]["count"],
+        json!(1),
+        "{}",
+        first.record
+    );
 
-    // Re-armed from that cursor, the read question is not news: one look, and the
-    // watch elapses.
+    // Re-armed from that cursor, neither the read question nor the unread report
+    // is news: one look, and the watch elapses.
     watching(
         &world,
         "questioned",
@@ -2978,22 +2999,41 @@ fn a_cursored_flow_watch_waits_through_a_read_question_and_ends_on_a_newer_surfa
     .returned()
     .ended_on(WATCH_ELAPSED, "elapsed");
 
-    // Armed again from the same cursor, a surface raised on the run wakes it.
-    let watch = watching(
+    // A surface raised on the run past that cursor before a watch arms from it
+    // is news, and the watch ends on it at once.
+    raised("the schema moved");
+    let newer = watching(
         &world,
         "questioned",
         &["--timeout", "600", "--cursor", &first.cursor()],
+    )
+    .returned();
+    newer.ended_on(SURFACE_WAITING, "surface");
+    assert_eq!(newer.record["run_id"], json!("asked"), "{}", newer.record);
+    assert_eq!(
+        newer.record["unread"]["count"],
+        json!(2),
+        "{}",
+        newer.record
     );
-    world
-        .run(&[
-            "surface",
-            "asked",
-            "--kind",
-            "finding",
-            "--message",
-            "the schema moved",
-        ])
-        .exited(0);
+
+    // Both reports read, a watch from that cursor looks once and elapses, and
+    // one armed from where that ended wakes on a surface raised while it waits.
+    world.run(&["next", "asked"]).exited(0);
+    world.run(&["next", "asked"]).exited(0);
+    let quiet = watching(
+        &world,
+        "questioned",
+        &["--timeout", "0", "--cursor", &first.cursor()],
+    )
+    .returned();
+    quiet.ended_on(WATCH_ELAPSED, "elapsed");
+    let watch = watching(
+        &world,
+        "questioned",
+        &["--timeout", "600", "--cursor", &quiet.cursor()],
+    );
+    raised("the gate moved");
     let surfaced = watch.returned();
     surfaced.ended_on(SURFACE_WAITING, "surface");
     assert_eq!(
