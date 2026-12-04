@@ -2176,6 +2176,33 @@ pub(crate) struct ConversationFresh {
     pub(crate) reason: String,
 }
 
+/// `hook-migrated`: one of the run's launch-recorded hooks moved onto a
+/// replacement, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct HookMigrated {
+    /// The hook, spelled as the launch record spells it.
+    pub(crate) hook: crate::cli::LaunchHook,
+    // llmlint: ignore[invalid_states_unrepresentable] a hook's command is the `String` the launch record and `run-hook-fired`'s `command` already carry it as: the command itself, run with no shell, checked to resolve to an executable where `onepipeline hook migrate` takes it.
+    /// The command in force before: the launch's own, or the latest earlier
+    /// migration's.
+    pub(crate) from: String,
+    /// The replacement, in force from this record on.
+    pub(crate) to: String,
+    /// Why it moved, as the operator said it. Never blank.
+    pub(crate) reason: String,
+    /// When it was recorded, RFC 3339.
+    pub(crate) at: String,
+    /// Who submitted it.
+    pub(crate) author: AuthorWord,
+    /// Whose words it carried. Always written, unlike an edit's, so the record
+    /// states its provenance on its own.
+    pub(crate) provenance: crate::provenance::Provenance,
+    /// The command envelope that carried it to the run's driver; absent where
+    /// nothing was driving the run and the verb wrote it under the run's lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) envelope: Option<u64>,
+}
+
 /// One branch a restack brings a draft onto, and the head it brings it onto.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RestackOnto {
@@ -3023,6 +3050,7 @@ payload_messages! {
     GuardStarted => "guard-started";
     GuardEvaluated => "guard-evaluated";
     ConversationFresh => "conversation-fresh";
+    HookMigrated => "hook-migrated";
 }
 
 /// Whether a retained numeric field is the zero a new record leaves it at.

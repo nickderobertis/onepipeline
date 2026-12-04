@@ -103,6 +103,7 @@ mod freespace;
 mod graph;
 mod guard;
 mod heartbeat;
+mod hookmigrate;
 mod home;
 mod hooks;
 mod hostphases;

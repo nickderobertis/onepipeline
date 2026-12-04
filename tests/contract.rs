@@ -1037,7 +1037,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("171.")["bundle_versions"]["events"],
+        divergence_block("175.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -1247,7 +1247,7 @@ fn the_contract_states_the_planner_channel_documents_path_version_and_source() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), DOCUMENT_VERSION);
     assert_eq!(
-        divergence_block("157.")["bundle_versions"]["planner_channel"],
+        divergence_block("175.")["bundle_versions"]["planner_channel"],
         DOCUMENT_VERSION,
         "the planner-channel version must be the one the newest entry raising it records"
     );
@@ -2278,6 +2278,7 @@ fn op_of(command: &Edit) -> &'static str {
         Edit::Review { .. } => "review",
         Edit::Readjust { .. } => "readjust",
         Edit::Decline { .. } => "decline",
+        Edit::MigrateHook { .. } => "migrate-hook",
     }
 }
 
@@ -7102,7 +7103,7 @@ fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
     // undocumented wire; a kind the contract lists and the enum does not carry is
     // a promise nothing keeps. `PIPELINE_KINDS` is what `Journal::emit` accepts,
     // so this is the emitted set and not a second copy of it.
-    assert_eq!(PIPELINE_KINDS.len(), 74, "the closed set changed size");
+    assert_eq!(PIPELINE_KINDS.len(), 75, "the closed set changed size");
     // The paragraph's closed list is the enum's, kind for kind and in its order — entry
     // 159 brought it up to date, and this keeps it there.
     let paragraph = CONTRACT

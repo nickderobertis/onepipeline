@@ -222,6 +222,13 @@ pub enum Command {
     Stop(StopArgs),
     /// Replace a run's label overlay.
     Label(LabelArgs),
+    // llmlint: ignore[new_command_or_client_gets_its_own_project] a verb group of this one
+    // binary rather than a new command or client: it journals onto the run store the engine
+    // owns, through the driver's own command queue, and ships in the same artifact on the
+    // same three registries — the shape `label` beside it already has.
+    /// Recover a run whose launch-recorded hook was retired.
+    #[command(subcommand)]
+    Hook(HookCommand),
     /// End the running work on this host: ask every live dispatch to wrap up
     /// and commit, wait, stop what is left, and put every branch on its origin.
     Shutdown(ShutdownArgs),
@@ -2083,4 +2090,115 @@ pub struct LabelArgs {
     /// Override another session's ownership.
     #[arg(long)]
     pub force: bool,
+}
+
+/// `onepipeline hook`: recovery for a run whose launch-recorded hook was retired.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+#[command(rename_all = "kebab-case")]
+pub enum HookCommand {
+    /// Move one of a run's launch-recorded hooks onto a replacement command,
+    /// recorded in the run's journal.
+    ///
+    /// **Recovery, not a way to swap hooks in normal execution.** A run replays
+    /// the hooks its launch recorded for good, so once a host retires one of
+    /// those executables every later reply review, adoption, dispatch and run-end
+    /// hook of the run fails. This names the replacement for one hook of one run.
+    ///
+    /// Validated before anything is written: the run exists, `--hook` names a
+    /// hook its launch recorded, `--to` resolves to an executable — a path
+    /// against the launch directory the hook is spawned in, a bare name on
+    /// `PATH` — and `--reason` is not blank. A refusal names the problem and
+    /// appends nothing.
+    ///
+    /// Recorded as one `hook-migrated` journal record carrying `hook`, `from`
+    /// (the command in force before), `to`, `reason`, `at` and the provenance
+    /// every edit records. A run something drives is reached through its
+    /// driver's own command queue, so its single writer appends the record;
+    /// a run nothing drives is written under its ownership lock.
+    ///
+    /// Replayed from the journal: every later reply, adoption, dispatch and
+    /// run-end hook of the run runs the latest migration's command, and
+    /// `status` names it. `launch.json` stays exactly as it was launched.
+    Migrate(HookMigrateArgs),
+}
+
+/// `onepipeline hook migrate`.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct HookMigrateArgs {
+    /// The recorded run.
+    pub run: String,
+    /// The hook to move, spelled as the launch record spells it.
+    #[arg(long, value_enum, value_name = "NAME")]
+    pub hook: LaunchHook,
+    /// The replacement command: the command itself, with no shell and no
+    /// arguments, as every hook is spawned.
+    #[arg(long, value_name = "COMMAND")]
+    pub to: String,
+    /// Why the hook moved, kept in the run's journal beside the migration.
+    #[arg(long, value_name = "TEXT")]
+    pub reason: String,
+}
+
+/// One of the hooks a run's launch record names, spelled as that record spells
+/// its field.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub enum LaunchHook {
+    /// `node_validator`: offered every op that introduces or changes a node's task.
+    NodeValidator,
+    /// `envelope_reviewer`: reviews a whole reply envelope before it is committed.
+    EnvelopeReviewer,
+    /// `success_hook`: fired once when the run ends with every node `done`.
+    SuccessHook,
+    /// `failure_hook`: fired once when the run ends any other way.
+    FailureHook,
+    /// `dispatch_env_hook`: run before every node-scope dispatch.
+    DispatchEnvHook,
+    /// `plan_edit_hook`: offered every node a live edit introduces or changes.
+    PlanEditHook,
+}
+
+impl LaunchHook {
+    /// Every hook, in the order the launch record declares them.
+    pub const ALL: [LaunchHook; 6] = [
+        LaunchHook::NodeValidator,
+        LaunchHook::EnvelopeReviewer,
+        LaunchHook::SuccessHook,
+        LaunchHook::FailureHook,
+        LaunchHook::DispatchEnvHook,
+        LaunchHook::PlanEditHook,
+    ];
+
+    /// The launch record's own spelling of the field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NodeValidator => "node_validator",
+            Self::EnvelopeReviewer => "envelope_reviewer",
+            Self::SuccessHook => "success_hook",
+            Self::FailureHook => "failure_hook",
+            Self::DispatchEnvHook => "dispatch_env_hook",
+            Self::PlanEditHook => "plan_edit_hook",
+        }
+    }
+}
+
+impl std::fmt::Display for LaunchHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }

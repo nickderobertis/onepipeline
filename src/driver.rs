@@ -431,6 +431,17 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Verb::Attest(args) => said(&verbs::attest(&resolve(&args.run)?, &args.reference)?),
+        Verb::Hook(crate::cli::HookCommand::Migrate(args)) => {
+            let migration = verbs::migrate_hook(
+                &resolve(&args.run)?,
+                args.hook,
+                &args.to,
+                &args.reason,
+                Duration::from_secs(reply_timeout_seconds()),
+            )?;
+            println!("{}", verbs::render_migrated_hook(&migration)?);
+            Ok(EXIT_SUCCESS)
+        }
         Verb::Stop(args) => {
             let paths = resolve(&args.run)?;
             let stopped = verbs::stop(

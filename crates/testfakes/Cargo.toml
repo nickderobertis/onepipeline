@@ -187,6 +187,15 @@ path = "src/bin/envelope-reviewer.rs"
 name = "bus-hook"
 path = "src/bin/bus-hook.rs"
 
+# A real program at every launch-recorded hook seam at once — validator, reviewer,
+# run-end, dispatch-env and plan-edit hook — installed under a name per role, so a
+# journey about which command a run invoked reads it off the process that ran.
+# llmlint: ignore[new_command_or_client_gets_its_own_project] a test program of the
+# e2e suite, like the bins beside it; it is not a command this repository publishes.
+[[bin]]
+name = "hook-recorder"
+path = "src/bin/hook-recorder.rs"
+
 # A host's own channel server, for the journeys that need a surface raised by
 # something other than this crate: a codec over the bus's library server whose
 # stdin frame names the kind. One more fake in this project rather than a project

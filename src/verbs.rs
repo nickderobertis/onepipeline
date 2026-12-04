@@ -2373,3 +2373,103 @@ pub fn label(paths: &RunPaths, request: LabelRequest<'_>) -> Result<LabelOverlay
 pub fn render_labelled(overlay: &LabelOverlay) -> String {
     serde_json::to_string(overlay).expect("an overlay contains only JSON-compatible fields")
 }
+
+/// The `hook-migrated` record `onepipeline hook migrate` appended, as the run's
+/// journal holds it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MigratedHook {
+    /// The hook, spelled as the launch record spells it.
+    pub hook: crate::cli::LaunchHook,
+    /// The command in force before: the launch's own, or the latest earlier
+    /// migration's.
+    pub from: String,
+    /// The replacement, in force from this record on.
+    pub to: String,
+    /// Why it moved.
+    pub reason: String,
+    /// When it was recorded, RFC 3339.
+    pub at: String,
+    /// Who submitted it.
+    pub author: String,
+    /// Whose words it carried.
+    pub provenance: crate::provenance::Provenance,
+    /// The command envelope that carried it to the run's driver; absent where
+    /// nothing was driving the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<u64>,
+}
+
+/// What `onepipeline hook migrate` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookMigration {
+    /// The migration is in the run's journal, appended by its one writer.
+    Recorded(MigratedHook),
+    /// The request is on the driver's command queue, which had not answered it
+    /// before the reply timeout: its driver appends it, or `adopt` does.
+    Requested {
+        /// Its durable command queue id.
+        request: u64,
+    },
+}
+
+/// Move one of a run's launch-recorded hooks onto a replacement command.
+///
+/// Recovery for a run whose hook a host retired, and never a way to swap hooks in
+/// normal execution. Validated before anything is written — the hook is one the
+/// launch recorded, the replacement resolves to an executable, and the reason is
+/// not blank — and recorded as one `hook-migrated` journal record: by the run's
+/// driver, through its own command queue, where something drives the run, and by
+/// this call under the run's ownership lock where nothing does. Every later reply,
+/// adoption, dispatch and run-end hook of the run runs the latest migration's
+/// command; `launch.json` is not rewritten.
+///
+/// # Errors
+/// An unknown run, or a refusal naming the problem — a hook the launch did not
+/// record, a replacement that is not an executable, a blank reason — with nothing
+/// appended; the driver's own refusal of a queued request; a ledger, channel or
+/// journal failure.
+pub fn migrate_hook(
+    paths: &RunPaths,
+    hook: crate::cli::LaunchHook,
+    to: &str,
+    reason: &str,
+    timeout: std::time::Duration,
+) -> Result<HookMigration> {
+    Ok(
+        match crate::hookmigrate::migrate(paths, hook, to, reason, timeout)? {
+            crate::hookmigrate::Outcome::Recorded(record) => HookMigration::Recorded(MigratedHook {
+                hook: record.hook,
+                from: record.from,
+                to: record.to,
+                reason: record.reason,
+                at: record.at,
+                author: serde_json::to_value(&record.author)
+                    .ok()
+                    .and_then(|word| word.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                provenance: record.provenance,
+                envelope: record.envelope,
+            }),
+            crate::hookmigrate::Outcome::Requested(request) => {
+                HookMigration::Requested { request }
+            }
+        },
+    )
+}
+
+/// The text `onepipeline hook migrate` prints: the recorded migration as one JSON
+/// object on one line, or the queued request's id.
+///
+/// # Errors
+/// A record that could not be serialized.
+pub fn render_migrated_hook(migration: &HookMigration) -> Result<String> {
+    match migration {
+        HookMigration::Recorded(record) => serde_json::to_string(record)
+            .map_err(|error| Error::Invalid(format!("the answer does not serialise: {error}"))),
+        HookMigration::Requested { request } => Ok(format!(
+            "hook migration requested ({request}): it is on the run's durable command queue, \
+             and the driver holding the run appends it — or `onepipeline adopt` does if nothing \
+             is driving it. It is not to be sent again."
+        )),
+    }
+}

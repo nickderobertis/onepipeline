@@ -163,7 +163,10 @@ use crate::projection::{self, RunState};
 /// another ending stopped standing as the run-end hook's marker
 /// (`RunState::hook_marker`): a version-15 fold over a journal that holds one
 /// still carries that marker, and resumed from it the hook the run's ending owes
-/// would never fire.
+/// would never fire. Version 17 was cut when the fold started keeping each
+/// launch-recorded hook's latest `hook-migrated` record
+/// (`RunState::migrated_hooks`): a version-16 fold over a journal that holds one
+/// carries none, and resumed from it the run would go on running the retired hook.
 // llmlint: ignore[changed_behavior_has_e2e] a version-1 document is one the build before
 // this one wrote, which no invocation of this build can produce: what a user can reach —
 // a checkpoint at this version being resumed from, and one at a version this build does
@@ -171,7 +174,7 @@ use crate::projection::{self, RunState};
 // refusal of the checked-in version-1 document itself is held by
 // `the_document_the_build_before_this_one_wrote_is_refused_rather_than_read` below, over
 // the real reader and the real file.
-pub(crate) const CHECKPOINT_SCHEMA_VERSION: u32 = 16;
+pub(crate) const CHECKPOINT_SCHEMA_VERSION: u32 = 17;
 
 /// Read the version, refusing a document this build cannot honestly read.
 fn this_version<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<u32, D::Error> {
@@ -1924,7 +1927,7 @@ mod tests {
     /// later build of this crate parses, and the only thing that stops a marker
     /// field being renamed, an absence becoming a zero, the digest turning back
     /// into a number, or the version moving without anyone deciding to move it.
-    const GOLDEN: &str = include_str!("../tests/golden/checkpoint-v16.json");
+    const GOLDEN: &str = include_str!("../tests/golden/checkpoint-v17.json");
 
     /// The document the golden pins, built through the types.
     ///
@@ -1966,6 +1969,16 @@ mod tests {
             // a branch, and pinned here so the names they are written under cannot
             // move without the version.
             bases: BTreeMap::from([("build".to_string(), "main".to_string())]),
+            // Written only for a run whose launch-recorded hook was migrated, and
+            // pinned for the same reason.
+            migrated_hooks: BTreeMap::from([(
+                crate::cli::LaunchHook::SuccessHook,
+                crate::hookmigrate::InForce {
+                    command: "./scripts/follow-up-v2.sh".into(),
+                    reason: "follow-up.sh was retired".into(),
+                    at: "2026-12-03T00:00:00Z".into(),
+                },
+            )]),
             retired_branches: std::collections::BTreeSet::from(["retired/build".to_string()]),
             // Written only for a node that kept its branch, and pinned for the same
             // reason.
@@ -2084,7 +2097,7 @@ mod tests {
     /// is a real document, byte-for-byte the shape this build writes, and the
     /// reader has to refuse it rather than resume from a fold it would not have
     /// computed.
-    const GOLDEN_EARLIER: [(u32, &str); 15] = [
+    const GOLDEN_EARLIER: [(u32, &str); 16] = [
         (1, include_str!("../tests/golden/checkpoint-v1.json")),
         (2, include_str!("../tests/golden/checkpoint-v2.json")),
         (3, include_str!("../tests/golden/checkpoint-v3.json")),
@@ -2100,6 +2113,7 @@ mod tests {
         (13, include_str!("../tests/golden/checkpoint-v13.json")),
         (14, include_str!("../tests/golden/checkpoint-v14.json")),
         (15, include_str!("../tests/golden/checkpoint-v15.json")),
+        (16, include_str!("../tests/golden/checkpoint-v16.json")),
     ];
 
     #[test]
@@ -2116,13 +2130,13 @@ mod tests {
     }
 
     #[test]
-    fn a_schema_16_document_is_the_shape_the_golden_pins() {
+    fn a_schema_17_document_is_the_shape_the_golden_pins() {
         let rendered = serde_json::to_string_pretty(&a_checkpoint()).expect("it serialises");
         if std::env::var_os("ONEPIPELINE_WRITE_CHECKPOINT_GOLDEN").is_some() {
             std::fs::write(
                 concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/tests/golden/checkpoint-v16.json"
+                    "/tests/golden/checkpoint-v17.json"
                 ),
                 format!("{rendered}\n"),
             )
@@ -2132,12 +2146,12 @@ mod tests {
             rendered.trim(),
             GOLDEN.trim(),
             "the checkpoint document changed shape. If that was deliberate, bump \
-             CHECKPOINT_SCHEMA_VERSION and update tests/golden/checkpoint-v16.json together"
+             CHECKPOINT_SCHEMA_VERSION and update tests/golden/checkpoint-v17.json together"
         );
     }
 
     #[test]
-    fn a_schema_16_document_round_trips_and_a_version_this_build_does_not_read_is_refused() {
+    fn a_schema_17_document_round_trips_and_a_version_this_build_does_not_read_is_refused() {
         let read: Checkpoint =
             serde_json::from_str(GOLDEN).expect("the golden reads back into the types");
         // Compared through the wire rather than through `PartialEq`, which the
