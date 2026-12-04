@@ -167,6 +167,7 @@ mod flow;
 mod guard;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 mod holds;
+mod hook_migration;
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the human-item journeys
 // drive the reconcile loop, the driver, the channel and the human-item store together — code
 // any change under `src/` can move — so the narrowest edge they can honestly sit behind is the

@@ -12058,7 +12058,7 @@ launch setting.
   "store_review_keys": [],
   "results_schema_version": 2,
   "results_golden": "tests/golden/review-results-v2.json",
-  "checkpoint_schema_version": 16,
+  "checkpoint_schema_version": 17,
   "test_seams": ["after-reply-post", "after-decline-post", "after-edit-rejected"],
   "bundle_versions": {"events": "1.7.0", "planner_channel": "1.5.0"}
 }
@@ -14584,3 +14584,47 @@ before launch* (entry 172), which the task of node `op-retry-hook-names-replaced
 
 **Ruling:** the task of node `op-retry-hook-names-replaced` directs it; it awaits the planner
 who owns the contract.
+
+## 176. A launch-recorded hook has a journalled migration — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *A
+launch-recorded hook has a journalled migration*, which the task of the node delivering
+onepipeline#1656 states as its contract.
+
+- **`onepipeline hook migrate <RUN> --hook <NAME> --to <COMMAND> --reason <TEXT>`** is a new
+  verb group of the binary, so **`onepipeline::cli::Command`**, a public exhaustive enum,
+  gains `Hook(HookCommand)`, and `cli::HookCommand`, `cli::HookMigrateArgs` and
+  `cli::LaunchHook` are added. The change is announced as breaking (`feat(hook)!`).
+- **`<NAME>`** is one of `node_validator`, `envelope_reviewer`, `success_hook`,
+  `failure_hook`, `dispatch_env_hook` and `plan_edit_hook`, spelled as `launch.json` spells
+  each. `envelope_reviewer_bar` is a fingerprint command rather than a hook, and is not one.
+  A migrated `plan_edit_hook` keeps the launch's `timeout_seconds` and runs the replacement
+  with no arguments, as every other hook is spawned.
+- **The SDK** gains `verbs::migrate_hook(&RunPaths, LaunchHook, &str, &str, Duration) ->
+  Result<HookMigration>`, rendered by `render_migrated_hook(&HookMigration) ->
+  Result<String>`; `HookMigration` is `Recorded(MigratedHook) | Requested { request }`.
+- **The channel** gains the op `migrate-hook` (`channel::Command::MigrateHook`, a public
+  exhaustive enum, and `channel::layout::Op::MigrateHook`, with `Op::ALL` now 21 long): the
+  verb's request on a driven run's command queue, which the driver applies as the run's single
+  writer. Any other route that carries it — a `reply`, an envelope beside other commands — is
+  refused by `edits::compile` naming the verb. The published planner-channel document moves to
+  `3.1.0`: a channel directory `3.0.0` wrote still reads.
+- **The event vocabulary** gains `hook-migrated`, whose payload is `agent.pipeline.hook-migrated@2`
+  in the registry: `hook`, `from`, `to`, `reason`, `at`, `author`, `provenance` (always
+  written) and, where a driver appended it, `envelope`. The published bundle moves to `2.11.0`:
+  a stream an earlier build wrote still validates.
+- **The checkpoint** moves to schema version **17**, because the fold keeps each hook's latest
+  migration.
+- **`status`** prints one line per migrated hook — `hook <name>: <command> — migrated <at>:
+  <reason>` — and nothing for a run whose hooks are all its launch's own.
+- `tests/e2e/hook_migration.rs` drives every hook's migration, the refusals, a driven and an
+  undriven run, a migration racing an edit, and a fresh driver's replay.
+
+**Ruling:** the task of the node delivering onepipeline#1656 directs it; it awaits the planner
+who owns the contract.
+
+```json
+{
+  "bundle_versions": {"events": "2.11.0", "planner_channel": "3.1.0"}
+}
+```

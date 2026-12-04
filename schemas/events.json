@@ -1,5 +1,5 @@
 {
-  "version": "2.10.0",
+  "version": "2.11.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -6564,6 +6564,119 @@
         "description": "`conversation-fresh`: a draft its launch reworked in place starts its worker in a new\nconversation, and why.",
         "title": "ConversationFresh",
         "$schema": "https://json-schema.org/draft/2020-12/schema"
+      }
+    },
+    {
+      "id": "agent.pipeline.hook-migrated@2",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "hook": {
+            "$ref": "#/$defs/LaunchHook",
+            "description": "The hook, spelled as the launch record spells it."
+          },
+          "from": {
+            "type": "string",
+            "description": "The command in force before: the launch's own, or the latest earlier\nmigration's."
+          },
+          "to": {
+            "type": "string",
+            "description": "The replacement, in force from this record on."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it moved, as the operator said it. Never blank."
+          },
+          "at": {
+            "type": "string",
+            "description": "When it was recorded, RFC 3339."
+          },
+          "author": {
+            "$ref": "#/$defs/AuthorWord",
+            "description": "Who submitted it."
+          },
+          "provenance": {
+            "$ref": "#/$defs/Provenance",
+            "description": "Whose words it carried. Always written, unlike an edit's, so the record\nstates its provenance on its own."
+          },
+          "envelope": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The command envelope that carried it to the run's driver; absent where\nnothing was driving the run and the verb wrote it under the run's lock."
+          }
+        },
+        "required": [
+          "hook",
+          "from",
+          "to",
+          "reason",
+          "at",
+          "author",
+          "provenance"
+        ],
+        "description": "`hook-migrated`: one of the run's launch-recorded hooks moved onto a\nreplacement, and why.",
+        "title": "HookMigrated",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+          "LaunchHook": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "node_validator",
+                "description": "`node_validator`: offered every op that introduces or changes a node's task."
+              },
+              {
+                "type": "string",
+                "const": "envelope_reviewer",
+                "description": "`envelope_reviewer`: reviews a whole reply envelope before it is committed."
+              },
+              {
+                "type": "string",
+                "const": "success_hook",
+                "description": "`success_hook`: fired once when the run ends with every node `done`."
+              },
+              {
+                "type": "string",
+                "const": "failure_hook",
+                "description": "`failure_hook`: fired once when the run ends any other way."
+              },
+              {
+                "type": "string",
+                "const": "dispatch_env_hook",
+                "description": "`dispatch_env_hook`: run before every node-scope dispatch."
+              },
+              {
+                "type": "string",
+                "const": "plan_edit_hook",
+                "description": "`plan_edit_hook`: offered every node a live edit introduces or changes."
+              }
+            ],
+            "description": "One of the hooks a run's launch record names, spelled as that record spells\nits field."
+          },
+          "AuthorWord": {
+            "type": "string",
+            "description": "Who submitted a command or a reply."
+          },
+          "Provenance": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "manager",
+                "description": "The manager's own ruling: a strong default a dispatch may decline with its\nreason. What every record written before this field existed reads as."
+              },
+              {
+                "type": "string",
+                "const": "user",
+                "description": "The user's words, relayed by the manager: binding."
+              }
+            ],
+            "description": "Whose words a ruling is. Serialized as the lowercase word; absent, `manager`."
+          }
+        }
       }
     }
   ]

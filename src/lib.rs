@@ -104,6 +104,7 @@ mod graph;
 mod guard;
 mod heartbeat;
 mod home;
+mod hookmigrate;
 mod hooks;
 mod hostphases;
 mod hostview;

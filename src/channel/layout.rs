@@ -700,6 +700,8 @@ pub enum Op {
     Review,
     /// Readjust the run's drafts onto what has landed.
     Readjust,
+    /// Move a launch-recorded hook onto a replacement.
+    MigrateHook,
     /// Replace one node's graph overrides.
     SetNodeSets,
     /// Replace run-wide node graph overrides.
@@ -741,7 +743,7 @@ pub enum Op {
 
 impl Op {
     /// Every op, in the order the contract lists them.
-    pub const ALL: [Op; 20] = [
+    pub const ALL: [Op; 21] = [
         Op::SetNodeSets,
         Op::SetRunNodeSets,
         Op::Add,
@@ -762,6 +764,7 @@ impl Op {
         Op::Review,
         Op::Readjust,
         Op::Decline,
+        Op::MigrateHook,
     ];
 
     /// The op's wire word.
@@ -787,6 +790,7 @@ impl Op {
             Op::Retitle => "retitle",
             Op::Review => "review",
             Op::Readjust => "readjust",
+            Op::MigrateHook => "migrate-hook",
             Op::Decline => "decline",
         }
     }
