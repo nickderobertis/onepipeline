@@ -229,6 +229,7 @@ pub fn op_of(command: &Command) -> &'static str {
         Command::Attest { .. } => "attest",
         Command::Review { .. } => "review",
         Command::Readjust { .. } => "readjust",
+        Command::MigrateHook { .. } => "migrate-hook",
         Command::Complete { .. } => "complete",
         Command::Amend { .. } => "amend",
         Command::Note { .. } => "note",
@@ -265,6 +266,7 @@ pub fn target_of(command: &Command) -> Option<String> {
         Command::WithdrawNote { .. }
         | Command::Review { .. }
         | Command::Readjust { .. }
+        | Command::MigrateHook { .. }
         | Command::Complete { .. } => None,
     }
 }
@@ -366,6 +368,19 @@ pub enum Command {
     /// Readjust the run's drafts onto what has landed, surfacing no comment and
     /// changing no graph.
     Readjust {},
+    /// Move one of the run's launch-recorded hooks onto a replacement command,
+    /// changing no graph: what `onepipeline hook migrate` queues for the driver
+    /// of a run something drives. Recovery for a hook a host retired, requested
+    /// alone and only through that verb.
+    #[serde(rename = "migrate-hook")]
+    MigrateHook {
+        /// The hook, spelled as the launch record spells it.
+        hook: crate::cli::LaunchHook,
+        /// The replacement command.
+        to: String,
+        /// Why it moved. Refused when blank.
+        reason: String,
+    },
     /// Replace one node's ordered graph overrides for its next dispatch.
     #[serde(rename = "set-node-sets")]
     SetNodeSets {

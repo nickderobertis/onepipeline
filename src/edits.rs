@@ -1701,6 +1701,9 @@ fn compile_into(
         Command::Readjust { .. } => {
             Err(refuse("a readjustment must be requested alone".to_owned()))
         }
+        Command::MigrateHook { .. } => Err(refuse(
+            "a hook migration is requested alone, through `onepipeline hook migrate`".to_owned(),
+        )),
         Command::Add { node } => compile_add(graph, node),
         Command::Drop {
             id,

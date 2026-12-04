@@ -5075,6 +5075,22 @@ impl Evidence {
                     serde_json::from_value::<crate::payload::CommandAccepted>(payload).ok()?;
                 applied(accepted.envelope, Some(accepted.command))
             }
+            // The migration a driver appended for a queued `hook migrate`, so a driver
+            // that died before answering it is answered from its record rather than
+            // migrating the hook a second time.
+            journal::PipelineKind::HookMigrated => {
+                let migrated =
+                    serde_json::from_value::<crate::payload::HookMigrated>(payload).ok()?;
+                let command = match serde_json::to_value(Command::MigrateHook {
+                    hook: migrated.hook,
+                    to: migrated.to,
+                    reason: migrated.reason,
+                }) {
+                    Ok(Value::Object(command)) => command,
+                    Ok(_) | Err(_) => return None,
+                };
+                applied(migrated.envelope, Some(command))
+            }
             // llmlint: ignore[changed_behavior_has_e2e] a `note-shown` is written only
             // after the `edit-committed` of the delivery it confirms, so no journal a
             // build writes holds one naming an envelope without that envelope's commit,
@@ -5206,6 +5222,45 @@ fn reconcile_envelope(
         })?;
         return Ok(false);
     }
+    // A hook migration `onepipeline hook migrate` queued for this driver: appended by
+    // this process, the run's single writer, and folded at once so every envelope and
+    // dispatch after it runs the replacement. It changes no graph.
+    if let [command @ Command::MigrateHook { hook, to, reason }] = envelope.commands.as_slice() {
+        let result = channel
+            .allows(envelope.author.clone(), command)
+            .and_then(|()| {
+                crate::hookmigrate::apply(
+                    paths,
+                    journal,
+                    launch,
+                    &state.migrated_hooks,
+                    *hook,
+                    to,
+                    reason,
+                    envelope.author.clone(),
+                    envelope.provenance,
+                    Some(envelope.id),
+                )
+            });
+        if result.is_ok() {
+            state.refresh(paths);
+        }
+        channel.answer_commands(&CommandOutcome {
+            id: envelope.id,
+            applied: result.is_ok(),
+            reason: result.err().map(|error| error.to_string()),
+            results: Vec::new(),
+        })?;
+        return Ok(false);
+    }
+    // The hooks in force: the launch's own, with the latest migration of each.
+    let migrated;
+    let launch = if state.migrated_hooks.is_empty() {
+        launch
+    } else {
+        migrated = crate::hookmigrate::in_force(launch.clone(), &state.migrated_hooks);
+        &migrated
+    };
     let author = envelope.author.clone();
     let commands = &envelope.commands;
 
