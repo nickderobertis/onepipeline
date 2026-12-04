@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.126.3](https://github.com/nickderobertis/onepipeline/compare/v0.126.2...v0.126.3) - 2026-12-04
+
+### Fixed
+
+- *(cancel)* finish a cooperatively cancelled dispatch's conversation once its worker stops ([#1965](https://github.com/nickderobertis/onepipeline/pull/1965))
+
 ## [0.126.2](https://github.com/nickderobertis/onepipeline/compare/v0.126.1...v0.126.2) - 2026-12-04
 
 ### Fixed
