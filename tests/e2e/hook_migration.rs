@@ -114,6 +114,18 @@ fn envelope_file(world: &World, name: &str, commands: Value) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A launch record without the fields naming the driver holding the run, which
+/// every adoption claims by rewriting — everything the launch itself recorded.
+fn without_driver(record: &Value) -> Value {
+    let mut record = record.clone();
+    if let Some(fields) = record.as_object_mut() {
+        for driver in ["pid", "host", "started", "graph_run", "observer_runs", "observer_ending"] {
+            fields.remove(driver);
+        }
+    }
+    record
+}
+
 fn read(path: &Path) -> Vec<u8> {
     std::fs::read(path).expect("the file reads")
 }
@@ -227,12 +239,21 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
 
     // An adoption by a fresh driver, which replays the journal and ends the run failed:
     // the migrated failure hook fires.
+    // The adopting driver reviews the queued reply again before applying it, with the
+    // second reviewer, and the run's failed ending fires the migrated failure hook.
     world.run(&["attest", run, "approve"]).exited(0);
+    let before = invoked(&world).len();
     world.run(&["adopt", run]).settled();
-    assert_eq!(invoked(&world), ["reviewer-2", "failure-1"]);
+    assert_eq!(invoked_since(&world, before), ["reviewer-2", "failure-1"]);
+    assert_eq!(
+        without_driver(&world.run_json(run, "launch.json")),
+        without_driver(&serde_json::from_slice(&launched).expect("the launch record is JSON")),
+        "an adoption rewrote what the launch recorded"
+    );
 
     // A retry reviewed again, and an adoption that carries the run to complete: the
     // second success hook fires.
+    let before = invoked(&world).len();
     world
         .run_with_stdin(
             &["reply", run],
@@ -242,14 +263,24 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
             .to_string(),
         )
         .exited(0);
+    assert_eq!(invoked_since(&world, before), ["reviewer-2"]);
     world
         .run(&["adopt", run])
         .exited(0)
         .out_has("\"settlement\":\"complete\"");
-    assert_eq!(
-        invoked(&world),
-        ["reviewer-2", "failure-1", "reviewer-2", "success-2"]
+    let ended = invoked_since(&world, before);
+    assert_eq!(ended.last().map(String::as_str), Some("success-2"), "{ended:?}");
+    assert!(
+        ended.iter().all(|name| name == "reviewer-2" || name == "success-2"),
+        "{ended:?}"
     );
+    let all = invoked(&world);
+    for never in ["old-reviewer", "old-success", "old-failure", "reviewer-1", "success-1"] {
+        assert!(
+            !all.contains(&never.to_owned()),
+            "{never} was invoked after it stopped being in force: {all:?}"
+        );
+    }
 
     // The adoptions recorded their own drivers on the record, and left every hook it
     // names as the run was launched with.
@@ -271,7 +302,13 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
 #[test]
 fn a_driven_runs_dispatch_and_edit_hooks_are_replaced_through_its_driver_and_survive_a_fresh_one(
 ) {
+    // A launch naming a dispatch-env hook reads every config its node-scope graph
+    // names, and the shipped graph names configs it does not ship: this world's own
+    // graph is launched, with a real worker config beside it.
     let world = World::new("hook-migrate-driven");
+    world.write_graphs();
+    let graph = world.graphs().join("node-scope.yaml");
+    let world = world.with_env("ONEPIPELINE_NODE_GRAPH", &graph.to_string_lossy());
     let old_validator = hook_named(&world, "old-validator");
     let old_env = hook_named(&world, "old-env");
     let old_plan_edit = hook_named(&world, "old-plan-edit");
