@@ -670,6 +670,13 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
     } else {
         Outcome::Answered
     };
+    // What an observing turn goes on with once its watch is let go: recorded
+    // after the hold rather than with the turn's opening, so a journey that ended
+    // the run's driver while the watch was held reads the observer acting on its
+    // task after that driver was gone.
+    if observing {
+        fake::record(dir, "claude-observed", std::slice::from_ref(&prompt));
+    }
     // `thought.hold` and `said.hold` hold a worker turn open just after it has
     // reasoned and just after it has spoken, each until its `.go` gate: the two
     // moments a live readout of a running dispatch has the agent's own words,

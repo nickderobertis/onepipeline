@@ -1331,6 +1331,10 @@ pub(crate) struct Launch {
 /// which is held to C6b alone — is checked where it is stored, its repository layer
 /// resolved against its lifecycle checkout, or `launch_dir` for a direct node.
 ///
+/// A node in `inherited` — one a continuing launch carries on as settled, which it never
+/// dispatches again — is left out: what C7 guards is that nothing dispatches from a stale
+/// task, and that node's template may have moved on, or its answers gone, since it settled.
+///
 /// # Errors
 ///
 /// The first refusal, naming the node.
@@ -1338,6 +1342,7 @@ pub(crate) fn check_plan(
     launch: &Launch,
     read: &crate::taskgraph::Read,
     launch_dir: &Path,
+    inherited: &std::collections::BTreeSet<&str>,
 ) -> std::result::Result<(), crate::refusal::Refusal> {
     use crate::refusal::Refusal;
     let registry = Registry::load(launch.root.as_deref())
@@ -1352,6 +1357,7 @@ pub(crate) fn check_plan(
             node.kind,
             crate::plan::NodeKind::Human | crate::plan::NodeKind::Command
         ) || node.steps.is_some()
+            || inherited.contains(node.id.as_str())
         {
             continue;
         }

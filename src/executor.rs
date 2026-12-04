@@ -829,7 +829,17 @@ fn launched_with(labels: &Labels) -> Result<Option<crate::ledger::LaunchRecord>>
         return Ok(None);
     };
     let paths = crate::ledger::RunPaths::under(&crate::ledger::runs_root(), run);
-    crate::ledger::read_json::<crate::ledger::LaunchRecord>(&paths.launch()).map(Some)
+    let record = crate::ledger::read_json::<crate::ledger::LaunchRecord>(&paths.launch())?;
+    // The dispatch-env hook in force, which a `hook migrate` may have moved off the
+    // command the record names: read off the run's fold only where the launch named
+    // the hook at all, so a run with none reads nothing more than its record.
+    if record.dispatch_env_hook().is_none() {
+        return Ok(Some(record));
+    }
+    Ok(Some(crate::hookmigrate::in_force(
+        record,
+        &crate::checkpoint::current(&paths).migrated_hooks,
+    )))
 }
 
 /// The labels a node's `onevcs` session is opened with.

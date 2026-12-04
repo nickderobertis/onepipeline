@@ -1101,12 +1101,22 @@ fn plain(path: &Path) -> PathBuf {
 /// that never came. `/tmp` resolves to `/private/tmp`, which leaves the session
 /// name about 40 bytes. `a_worlds_control_socket_fits_this_platforms_address_limit`
 /// holds it.
+///
+/// Read once, and under the lock [`WorldEnvironment`] holds while it lends a
+/// world's environment to this whole process: a world that names its own
+/// `TMPDIR` would otherwise, for that moment, be where a world another test is
+/// creating concurrently is rooted — inside the first world, and removed with it.
 fn scratch_base() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        PathBuf::from("/tmp")
-    } else {
-        std::env::temp_dir()
-    }
+    static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BASE.get_or_init(|| {
+        let _held = POINTING.lock().unwrap_or_else(|held| held.into_inner());
+        if cfg!(target_os = "macos") {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        }
+    })
+    .clone()
 }
 
 /// The environment variable the linked `oneharness-core` reads its per-user

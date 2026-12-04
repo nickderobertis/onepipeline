@@ -431,6 +431,17 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Verb::Attest(args) => said(&verbs::attest(&resolve(&args.run)?, &args.reference)?),
+        Verb::Hook(crate::cli::HookCommand::Migrate(args)) => {
+            let migration = verbs::migrate_hook(
+                &resolve(&args.run)?,
+                args.hook,
+                &args.to,
+                &args.reason,
+                Duration::from_secs(reply_timeout_seconds()),
+            )?;
+            println!("{}", verbs::render_migrated_hook(&migration)?);
+            Ok(EXIT_SUCCESS)
+        }
         Verb::Stop(args) => {
             let paths = resolve(&args.run)?;
             let stopped = verbs::stop(
@@ -1816,7 +1827,9 @@ fn start(args: &StartArgs) -> Result<i32> {
             declared.require_rendered,
         )?,
     };
-    crate::templates::check_plan(&templates, &read, &launch_dir)?;
+    // Only what this launch can dispatch: a node the continuation carries on as settled is
+    // never dispatched again, so a template that moved on since it settled refuses nothing.
+    crate::templates::check_plan(&templates, &read, &launch_dir, &continuation.inherited())?;
 
     // Whether each release adoption the plan states can ever complete, as the linked onevcs
     // answers it: a plan onevcs says can never complete is refused here, before any run
@@ -1972,7 +1985,6 @@ fn start(args: &StartArgs) -> Result<i32> {
         read = store.read_plan(&project).map_err(Error::from)?;
         project_origin = crate::labels::origin(&read.project_metadata)?;
         graph::validate(&read.plan)?;
-        crate::templates::check_plan(&templates, &read, &launch_dir)?;
         if !args.fresh {
             continuation = crate::continuation::continuation_of(
                 project.as_str(),
@@ -1982,6 +1994,8 @@ fn start(args: &StartArgs) -> Result<i32> {
                 &redoing,
             )?;
         }
+        // Against the continuation of this read, which may settle what the last one did not.
+        crate::templates::check_plan(&templates, &read, &launch_dir, &continuation.inherited())?;
         (plan, authored) = launched(&read, &continuation)?;
     }
     if args.fresh {

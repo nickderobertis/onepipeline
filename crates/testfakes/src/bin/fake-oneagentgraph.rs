@@ -13,6 +13,9 @@
 use onepipeline_testfakes as fake;
 use std::process::ExitCode;
 
+/// The one read of a `--task-file` this invocation makes, from `main`.
+static HANDED: std::sync::OnceLock<Option<std::io::Result<String>>> = std::sync::OnceLock::new();
+
 /// A readable document a settlement can be made to *point at* but which nothing
 /// should ever read back.
 ///
@@ -98,12 +101,28 @@ fn main() -> ExitCode {
         return outlive(&args);
     }
     let dir = fake::script_dir();
-    // A task handed over in a file is recorded with the file's text, read now:
-    // the file is its launch's and is gone once that launch is.
-    match fake::flag(&args, "--task-file").map(std::fs::read_to_string) {
-        Some(Ok(task)) => fake::record_with_task(&dir, "oneagentgraph", &args, &task),
+    // A task handed over in a file is recorded with the file's text, read now and
+    // once: it is a descriptor the launch handed this process alone, with no name
+    // left on disk, and where `/dev/fd/N` duplicates rather than reopens it — as
+    // on macOS — a second read starts where the first ended.
+    let task_file = fake::flag(&args, "--task-file");
+    // `task-file.wait` holds a launch *before* it reads its task, its pid in
+    // `task-file.arrived`, until `task-file.go`: the window in which a journey
+    // ends the launch's driver, so what this launch then reads is whatever that
+    // driver's death left it — which must be the whole task.
+    if task_file.is_some() && dir.join("task-file.wait").exists() {
+        fake::append(
+            &dir.join("task-file.arrived"),
+            &std::process::id().to_string(),
+        );
+        fake::wait_for(&dir.join("task-file.go"));
+    }
+    let handed = task_file.map(std::fs::read_to_string);
+    match &handed {
+        Some(Ok(task)) => fake::record_with_task(&dir, "oneagentgraph", &args, task),
         _ => fake::record(&dir, "oneagentgraph", &args),
     }
+    let _ = HANDED.set(handed);
 
     match args.first().map(String::as_str) {
         Some("run") => run(&args, &dir),
@@ -442,12 +461,15 @@ fn requested_task(args: &[String]) -> Result<String, ExitCode> {
             "--task and --task-file both name the task; give exactly one".into(),
         )),
         (Some(task), None) => Ok(task),
-        (None, Some(path)) => std::fs::read_to_string(&path).map_err(|error| {
-            refused(format!(
+        // The read `main` made, and not a second one: see there.
+        (None, Some(path)) => match HANDED.get() {
+            Some(Some(Ok(task))) => Ok(task.clone()),
+            Some(Some(Err(error))) => Err(refused(format!(
                 "cannot read --task-file {}: {error}",
                 path.display()
-            ))
-        }),
+            ))),
+            _ => Err(fake::refuse("main read no --task-file")),
+        },
         (None, None) => Err(fake::refuse(
             "oneagentgraph run was handed no task: --task or --task-file",
         )),
@@ -740,6 +762,17 @@ fn run(args: &[String], dir: &std::path::Path) -> ExitCode {
             vec![go]
         };
         hold(args, dir, &key, &node, step.as_deref(), &until);
+        // What the dispatch goes on to work on once released, and who it is:
+        // recorded before anything is written to a stream a dead driver may have
+        // left closed, so a journey that ended that driver reads this launch
+        // acting on its task *after* the driver was gone, and can wait for this
+        // process to end.
+        fake::record_with_task(
+            dir,
+            "oneagentgraph-released",
+            &[std::process::id().to_string(), key.clone()],
+            &task,
+        );
     }
     // Whatever an `interrupt` delivered while the turn was held. Read after the
     // hold, because that is when the running turn would have acted on it.
