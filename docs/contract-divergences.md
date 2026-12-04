@@ -14559,3 +14559,28 @@ states as its contract.
 
 **Ruling:** the task of the node delivering onepipeline#774 directs it; it awaits the planner
 who owns the contract.
+
+## 175. A `retry`'s plan-edit hook document names the node it replaces — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording an additive field on the
+amendment** *The plan-edit hook judges a stored record beside its plan, and reviews a plan
+before launch* (entry 172), which the task of node `op-retry-hook-names-replaced` directs.
+
+- **`replaces`** is written on a `retry`'s document alone: the id of the node the retry
+  replaces. That document's `context` leaves the replaced node's task out, with every edge to
+  or from it and every `depends_on` entry naming it, as a withdrawn task's are; every other
+  task is listed as before. Without it a hook judging the replacement beside the plan read the
+  failed node's task as another open task identical to the retry, and refused it as a
+  duplicate.
+- **Additive:** `schema_version` stays `1`. An `add`'s, `requeue`'s, `amend`'s and `review`'s
+  document carries no `replaces` and is byte for byte what it was. The `generic_primitives`
+  block gains `plan_edit_hook_retry_document` and `plan_edit_hook_retry_fields`;
+  `plan_edit_hook_document_fields()` now declares `replaces`, and `tests/contract.rs` holds the
+  `amend` and `review` examples to the declared fields less it and the `retry` example to all
+  of them.
+- `a_retry_names_the_node_it_replaces_and_its_context_leaves_that_task_out` in
+  `tests/e2e/plan_edit_hook.rs` reads it back from a live `retry` judged in one reply beside an
+  `amend`, and holds an `add`, a `requeue` and that `amend` to the document they always were.
+
+**Ruling:** the task of node `op-retry-hook-names-replaced` directs it; it awaits the planner
+who owns the contract.
