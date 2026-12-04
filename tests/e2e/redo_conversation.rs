@@ -895,6 +895,13 @@ fn graph_runs_of(world: &World, run: &str, node: &str) -> Vec<String> {
 /// both edited: the relaunch holds one under `workspace` while the other works in the slot, both
 /// then work in that slot, and each worker continues its own earlier conversation.
 ///
+/// The ordering a release run met is forced rather than left to the host: the first draft's
+/// close has handed the slot back and its settlement is held, so it is still in flight with the
+/// slot reading free. That is the window in which the release run's close was still tearing
+/// the slot's checkout down, the held draft was started into it, its open was refused, and it
+/// settled `failed`, leaving the attached launch `unattended` with work it could still finish.
+/// The held draft stays held until the first has settled.
+///
 /// Unix only, as every journey here that needs a conversation continued is: see the
 /// module note.
 #[cfg(unix)]
@@ -944,7 +951,83 @@ fn redone_drafts_that_worked_in_one_slot_take_it_in_turn_each_continuing_its_con
     world.script("harness.work", "the second pass\n");
 
     let run = format!("{name}-2");
-    launch_with(&world, &run, &project, &[], &one_slot).exited(0);
+    // llmlint: ignore-block[tests_mirror_real_usage] the property is an order between two
+    // dispatches of one driver, which no user-facing input can set. The failpoints only hold the
+    // real driver in place; the launch, both sessions and every outcome asserted come from the
+    // binary itself.
+    let settling = crate::harness::Rendezvous::failpoint();
+    let starting = crate::harness::Rendezvous::failpoint();
+    let (settling_at, starting_at) = (settling.address(), starting.address());
+    let mut forced = one_slot.to_vec();
+    forced.extend([
+        ("ONEPIPELINE_TEST_SETTLEMENT_NODE", "a"),
+        (
+            "ONEPIPELINE_TEST_SETTLEMENT_BEFORE_QUEUE_GATE",
+            settling_at.as_str(),
+        ),
+        ("ONEPIPELINE_TEST_DISPATCH_BEGIN_NODE", "b"),
+        ("ONEPIPELINE_TEST_DISPATCH_BEGIN_GATE", starting_at.as_str()),
+    ]);
+    let launched = std::thread::scope(|scope| {
+        let launching = scope.spawn(|| launch_with(&world, &run, &project, &[], &forced));
+        // Every start of `b` is handed to the journey as it comes; only the first is held.
+        let (started, starts) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = started.send(starting.arrived());
+            starting.release_the_rest();
+        });
+        // `a` has worked, published and closed its session, handing the slot back; its
+        // settlement is not yet queued, so it is still in flight.
+        let finishing = settling.arrived_within_a_step(&world, "a to finish in the slot");
+        let seen = workspace_holds_of(&world, &run, "b").len();
+        // The driver asks about `b` with the slot reading free: it holds `b` on that reading,
+        // or starts it.
+        let mut early = None;
+        world.until(
+            "the driver to ask about b with the slot handed back",
+            |world| {
+                early = early.take().or_else(|| starts.try_recv().ok());
+                early.is_some()
+                    || workspace_holds_of(world, &run, "b")
+                        .iter()
+                        .skip(seen)
+                        .any(|hold| hold["idle"].as_u64().is_some_and(|idle| idle > 0))
+            },
+        );
+        // A start here is an open into the slot `a`'s close may still be tearing down, which
+        // the sibling refuses as no class marks the host's: the node settled `failed` and the
+        // launch `unattended`, as a release run's did.
+        let early = early.map(|start| {
+            start.release();
+            format!(
+                "b was started while a was still finishing in the slot b reopens: {:#?}",
+                world.journal(&run)
+            )
+        });
+        finishing.release();
+        // Held until `a` has settled, the first start of `b` goes then.
+        if early.is_none() {
+            if let Ok(start) = starts.recv() {
+                start.release();
+            }
+        }
+        if let Some(early) = early {
+            panic!("{early}");
+        }
+        launching.join().expect("the attached launch returns")
+    });
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    launched.exited(0).out_has("\"settlement\":\"complete\"");
+    for node in ["a", "b"] {
+        let settled: Vec<Value> = world
+            .events_of(&run, "node-settled")
+            .into_iter()
+            .filter(|event| event["labels"]["node"] == node)
+            .map(|event| event["payload"].clone())
+            .collect();
+        assert_eq!(settled.len(), 1, "{node}: {settled:#?}");
+        assert_eq!(settled[0]["status"], "done", "{node}: {settled:#?}");
+    }
     let held: Vec<Value> = world
         .events_of(&run, "node-held")
         .into_iter()
@@ -979,6 +1062,23 @@ fn redone_drafts_that_worked_in_one_slot_take_it_in_turn_each_continuing_its_con
             "{node}: {continued:#?}"
         );
     }
+}
+
+/// Every `workspace` reason `run` held `node` under, in the order its `node-held` records say them.
+#[cfg(unix)]
+fn workspace_holds_of(world: &World, run: &str, node: &str) -> Vec<Value> {
+    world
+        .events_of(run, "node-held")
+        .into_iter()
+        .filter(|event| event["labels"]["node"] == node)
+        .flat_map(|event| {
+            event["payload"]["reasons"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|reason| reason["kind"] == "workspace")
+        .collect()
 }
 
 /// A run reworking a draft in place is shut down mid-turn, the session it left open is closed,

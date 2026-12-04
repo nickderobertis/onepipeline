@@ -26,11 +26,21 @@
 //! paced timer as well as on every pass: a session another run closes is not an
 //! event this run sees.
 //!
+//! A node reopening the directory an earlier session worked in is held as well
+//! while a dispatch of **this run** still in flight opened its session there,
+//! whatever the read says. That dispatch closes its session before it leaves
+//! flight, and its close returns the slot before it has finished tearing the
+//! checkout down: a read in that window finds the slot free, and an open in it is
+//! refused as an error no class marks as the host's, which would settle the node
+//! `failed`. Held until the dispatch leaves flight, the node is asked again only
+//! once the close is over.
+//!
 //! The hold sits **beside** the executor's host-wide `capacity()` — slots, load,
 //! memory — and is never folded into it: one is what this host can run, the
 //! other is what one repository identity can place.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use onevcs::{Bound, Ineligibility, IneligibleSlot, SessionRequest, WorkspaceCapacity};
@@ -275,6 +285,13 @@ pub(crate) struct Workspaces {
     /// identity. An entry ends when the session's opening is relayed, or when
     /// the node leaves flight without one.
     placing: BTreeMap<String, String>,
+    /// The directory the session of each dispatch of this run in flight opened in, by
+    /// node: from the session's opening being relayed until the node leaves flight,
+    /// which is after that session's close has finished.
+    occupied: BTreeMap<String, PathBuf>,
+    /// The directory each earlier session a reopening request names worked in, read
+    /// off its record once it reads, by token.
+    earlier: BTreeMap<String, PathBuf>,
     /// The nodes held this pass, and the reading each is held on.
     held: BTreeMap<String, WorkspaceHold>,
     /// The idle slots each node held this pass cannot take, where its reading named
@@ -310,6 +327,8 @@ impl Workspaces {
     pub(crate) fn new() -> Self {
         Self {
             placing: BTreeMap::new(),
+            occupied: BTreeMap::new(),
+            earlier: BTreeMap::new(),
             held: BTreeMap::new(),
             unusable: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -327,12 +346,17 @@ impl Workspaces {
         self.held.clear();
         self.unusable.clear();
         self.placing.retain(|node, _| in_flight(node));
+        self.occupied.retain(|node, _| in_flight(node));
     }
 
-    /// The session `node`'s dispatch opened has been seen: it is on the
-    /// identity's own records now, so a reading counts it.
-    pub(crate) fn placed(&mut self, node: &str) {
+    /// The session `node`'s dispatch opened, in `worktree`, has been seen: it is on
+    /// the identity's own records now, so a reading counts it, and the directory is
+    /// this run's until the node leaves flight.
+    pub(crate) fn placed(&mut self, node: &str, worktree: Option<PathBuf>) {
         self.placing.remove(node);
+        if let Some(worktree) = worktree {
+            self.occupied.insert(node.to_owned(), worktree);
+        }
     }
 
     /// Whether `node`'s session, asked for by `request`, would be placed now.
@@ -368,18 +392,53 @@ impl Workspaces {
                 .count(),
         )
         .unwrap_or(u32::MAX);
+        // Asked whatever the reading says, so the earlier directory is read while
+        // nothing is tearing it down.
+        let reopens = self.reopens_occupied(node, request);
         // The reading is what the open would meet, so it is trusted whole where
         // the loop has nothing outstanding on the identity — a pinned branch an
         // open session already holds is admitted without a slot, and only the
         // reading knows that. Past that, what is left is the headroom the
-        // reading counted, less what the loop has placed and not yet seen.
-        let admitted = capacity.admitted && (already == 0 || capacity.admits.admits(already));
+        // reading counted, less what the loop has placed and not yet seen, and
+        // nothing is placed where this run's own close may still be under way.
+        let admitted =
+            capacity.admitted && (already == 0 || capacity.admits.admits(already)) && !reopens;
         if !admitted {
             self.hold(node, Reading::of(&capacity));
             return Admission::Held;
         }
         self.placing.insert(node.to_owned(), capacity.identity);
         Admission::Admitted
+    }
+
+    /// Whether `request` reopens the directory a dispatch of this run other than
+    /// `node`'s, still in flight, opened its session in: a reading cannot see that
+    /// session's close still under way there. See the module note.
+    ///
+    /// The earlier session's directory is read off its record the first time the
+    /// request is asked about, which is before anything of this run has worked there
+    /// in all but a restored run, and kept. A record that will not read — as one does
+    /// while its directory is being torn down — is read again on the next ask, and
+    /// until it has read the request is held for as long as any dispatch of this run
+    /// occupies a directory at all: at worst a pass behind the one that frees it.
+    fn reopens_occupied(&mut self, node: &str, request: &SessionRequest) -> bool {
+        let Some(token) = request.worktree_of.as_ref() else {
+            return false;
+        };
+        if !self.earlier.contains_key(&token.0) {
+            if let Some(session) = crate::vcs::working_session(token) {
+                self.earlier.insert(token.0.clone(), session.worktree);
+            }
+        }
+        let mut others = self
+            .occupied
+            .iter()
+            .filter(|(other, _)| other.as_str() != node)
+            .map(|(_, worktree)| worktree);
+        match self.earlier.get(&token.0) {
+            Some(earlier) => others.any(|worktree| worktree == earlier),
+            None => others.next().is_some(),
+        }
     }
 
     /// Hold `node` this pass on `reading`, its slots kept apart from the hold so the
@@ -777,5 +836,61 @@ mod tests {
         assert_eq!(workspaces.held().get("service"), Some(&a_hold()));
         assert!(workspaces.next_read() <= Duration::from_secs(3_600));
         assert!(workspaces.next_read() > Duration::from_secs(3_000));
+    }
+
+    /// A reopening request is held only while another dispatch of this run in flight works
+    /// in the directory it reopens — and, while its earlier session's record will not read,
+    /// while another works anywhere — and never on its own node's session or once that
+    /// dispatch has left flight. The journey `redo_conversation`'s
+    /// `redone_drafts_that_worked_in_one_slot_take_it_in_turn_each_continuing_its_conversation`
+    /// drives the hold through the binary; the record that will not read is reached there
+    /// only inside the sibling's teardown, which nothing outside it can place.
+    #[test]
+    fn a_reopening_request_waits_for_this_runs_dispatch_in_its_directory_to_leave_flight() {
+        let _home = crate::vcs::scratch_home_held();
+        let root = std::env::temp_dir().join(format!("onepipeline-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a scratch state root");
+        std::env::set_var("ONEVCS_HOME", &root);
+        let request = |token: &str| SessionRequest {
+            repo: "nowhere".into(),
+            branch: None,
+            branch_name: None,
+            branch_prefix: None,
+            base: None,
+            execution_checkout: None,
+            pool: None,
+            overflow: None,
+            labels: Default::default(),
+            refuse_conflicts: false,
+            caller_merges_base: false,
+            worktree_of: Some(onevcs::SessionToken(token.to_owned())),
+        };
+        let slot = PathBuf::from("/w/pool/1/worktree");
+        let mut workspaces = Workspaces::new();
+        assert!(!workspaces.reopens_occupied("b", &request("s-unrecorded")));
+        workspaces.placed("a", Some(slot.clone()));
+        // No record of the earlier session reads here, so anything occupied holds it.
+        assert!(workspaces.reopens_occupied("b", &request("s-unrecorded")));
+        assert!(!workspaces.reopens_occupied("a", &request("s-unrecorded")));
+        workspaces.earlier.insert(
+            "s-elsewhere".to_owned(),
+            PathBuf::from("/w/runs/s-2/worktree"),
+        );
+        workspaces.earlier.insert("s-there".to_owned(), slot);
+        assert!(!workspaces.reopens_occupied("b", &request("s-elsewhere")));
+        assert!(workspaces.reopens_occupied("b", &request("s-there")));
+        assert!(!workspaces.reopens_occupied(
+            "b",
+            &SessionRequest {
+                worktree_of: None,
+                ..request("s-there")
+            }
+        ));
+        workspaces.begin_pass(|node| node != "a");
+        assert!(!workspaces.reopens_occupied("b", &request("s-there")));
+        assert!(!workspaces.reopens_occupied("b", &request("s-unrecorded")));
+        std::env::remove_var("ONEVCS_HOME");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
