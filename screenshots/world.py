@@ -677,11 +677,19 @@ def _clear_next_approval(world: World) -> None:
 
 
 def _pending_attestations(journal: Path) -> list[str]:
-    """Every human action that has been raised and not yet attested, in order."""
+    """Every human action raised, settled to be answered, and not yet attested, in order.
+
+    Raised is not enough: the driver journals a node's `decision-pending` just
+    before its `node-settled waiting`, and `attest` refuses a node whose recorded
+    settlement is not yet `waiting` (or `failed`). An attestation sent between
+    the two lines is refused, so a reference counts only once its node has
+    settled the way `attest` accepts.
+    """
     if not journal.is_file():
         return []
     raised: list[str] = []
     answered: set[str] = set()
+    settled: dict[str, str] = {}
     for line in journal.read_text(errors="replace").splitlines():
         line = line.strip()
         if not line:
@@ -703,7 +711,16 @@ def _pending_attestations(journal: Path) -> list[str]:
             for name in (payload.get("reference"), labels.get("node")):
                 if isinstance(name, str) and name:
                     answered.add(name)
-    return [name for name in raised if name not in answered]
+        elif kind == "node-settled":
+            node = _mapping(record, "labels").get("node")
+            status = payload.get("status")
+            if isinstance(node, str) and isinstance(status, str):
+                settled[node] = status
+    return [
+        name
+        for name in raised
+        if name not in answered and settled.get(name) in ("waiting", "failed")
+    ]
 
 
 def expect(done: subprocess.CompletedProcess, code: int, what: str) -> None:

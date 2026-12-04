@@ -627,14 +627,14 @@ struct ProcessGraphRun {
     /// [finish](GraphRun::finish) it asks for has to know which run to address.
     /// Shared because the stream is handed to the caller and read on its thread.
     streamed_run_id: Arc<std::sync::OnceLock<GraphRunId>>,
-    /// The file the task was handed over in, held for as long as this launch is:
-    /// the child reads it after it starts, so it is removed with this launch and
-    /// never before.
+    /// The file the task was handed over in, held for as long as this launch is.
+    /// See [`TaskFile`] for why its holding is what keeps it, and its closing
+    /// what removes it.
     _task: TaskFile,
 }
 
-/// A retained launch's task, written to a file in a directory of the launch's
-/// own.
+/// A retained launch's task, handed to its child as a file that no other process
+/// can find on disk once the child exists.
 ///
 /// A file rather than an argument because an argv is bounded per argument —
 /// Linux refuses any one over 128 KiB before the child exists — and a task is
@@ -642,27 +642,57 @@ struct ProcessGraphRun {
 /// run read it the same way: this build's own `drive` and the sibling's `run`
 /// each take `--task-file`, and hand the members the file's text unchanged.
 ///
-/// The directory is made for this launch alone and removed, whole, when the
-/// launch is dropped — after the child has read it, since a graph reads its task
-/// before it announces itself, and the launch outlives that announcement.
+/// What it must never do is outlive its launch in the host's temporary
+/// directory, and a launcher that removes it on drop cannot promise that: a
+/// launcher killed outright runs no drop. So the file's lifetime is the
+/// kernel's to keep, not this process's:
+///
+/// - **Unix:** the file is created, written, and unlinked before the child is
+///   started, so nothing is left in the directory by the time there is a child.
+///   The open descriptor is what the child is given: inherited by it alone —
+///   close-on-exec is cleared in the forked child, never here, so no other spawn
+///   of this process inherits it — and named to it as `/dev/fd/N`. The text
+///   lives as long as some process holds that descriptor, which the child does
+///   for as long as it runs.
+/// - **Windows:** the file is opened delete-on-close and shared for deletion, and
+///   the child is created already holding a handle of its own to it: a duplicate
+///   of this launch's handle is the child's **standard input**, and the standard
+///   library makes a stdio handle inheritable only inside the spawn, under the
+///   lock every one of its spawns takes, so that child alone receives it and it
+///   holds it from the instant it exists. There is no moment at which the child
+///   exists and the file is this launch's alone. The file is removed only once
+///   every handle to it has closed, so it stays there to be opened by name for as
+///   long as the child runs, whatever becomes of this launch, and is gone once
+///   the child and whatever inherited its standard input have ended. Read as
+///   input it is empty: the duplicate shares this handle's position, which the
+///   write left at its end.
+///
+/// Either way the child reads the whole task once, at its start, and nothing
+/// reads the file again.
 #[derive(Debug)]
 struct TaskFile {
-    /// The directory this launch made, and the only thing it removes.
-    dir: PathBuf,
-    /// What `--task-file` names: absolute, because the child reads it from its own `--dir`.
-    path: PathBuf,
+    /// What `--task-file` names to the child.
+    arg: PathBuf,
+    /// The open file: the descriptor the child inherits, or the handle whose
+    /// close removes the file. Held for as long as this launch is.
+    file: std::fs::File,
 }
 
 impl TaskFile {
-    /// Make a directory of this launch's own and write `task` into it.
+    /// What every file a launch writes is named with, ahead of the pid and the
+    /// count that make it the launch's own.
+    const PREFIX: &'static str = "onepipeline-task-";
+
+    /// Write `task` to a file of this launch's own, already as unfindable as the
+    /// platform allows.
     ///
-    /// Uniqueness is the directory's *creation*, as a dispatch's scratch is:
-    /// `create_dir` refuses one already there, which a minted name alone would
-    /// not, since a host reissues pids.
+    /// Uniqueness is the file's *creation*: `create_new` refuses one already
+    /// there, which a minted name alone would not, since a host reissues pids.
     fn write(task: &str) -> Result<Self> {
-        /// Enough names that a directory another launch left behind is never
-        /// why this one fails, and few enough that one nothing can be created in
-        /// fails rather than spinning.
+        use std::io::Write as _;
+        /// Enough names that a file another process left behind is never why
+        /// this one fails, and few enough that a directory nothing can be
+        /// created in fails rather than spinning.
         const TRIES: u64 = 4096;
         static MINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let cannot = |path: &Path, error: std::io::Error| {
@@ -671,50 +701,133 @@ impl TaskFile {
                 path.display()
             ))
         };
-        // Absolute, because the child is started in a working directory of its
-        // own choosing and reads the path it is given from there.
-        let base = std::env::temp_dir().join("onepipeline-task");
+        // Absolute, because on Windows the child is started in a working
+        // directory of its own choosing and opens the path it is given from there.
+        let base = std::env::temp_dir();
         let base = std::path::absolute(&base).map_err(|error| cannot(&base, error))?;
-        std::fs::create_dir_all(&base).map_err(|error| cannot(&base, error))?;
         let pid = std::process::id();
         for _ in 0..TRIES {
-            let dir = base.join(format!(
-                "{pid}-{}",
+            let path = base.join(format!(
+                "{}{pid}-{}.md",
+                Self::PREFIX,
                 MINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));
-            match std::fs::create_dir(&dir) {
-                Ok(()) => {
-                    let made = Self {
-                        path: dir.join("task.md"),
-                        dir,
-                    };
-                    // Written once the guard exists, so a write that fails
-                    // still takes its directory with it.
-                    std::fs::write(&made.path, task).map_err(|error| cannot(&made.path, error))?;
-                    return Ok(made);
+            match Self::create(&path) {
+                Ok(mut file) => {
+                    let written = file.write_all(task.as_bytes());
+                    #[cfg(unix)]
+                    {
+                        // Gone from the directory before anything can fail and
+                        // return, and before there is a child to have outlived.
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    written.map_err(|error| cannot(&path, error))?;
+                    return Self::handed(file, path).map_err(|error| cannot(&base, error));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(cannot(&dir, error)),
+                Err(error) => return Err(cannot(&path, error)),
             }
         }
         Err(cannot(
             &base,
             std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                "no directory of this launch's own could be created",
+                "no file of this launch's own could be created",
             ),
         ))
     }
-}
 
-impl Drop for TaskFile {
-    fn drop(&mut self) {
-        // Best effort: a directory that cannot be removed is litter in the
-        // host's temporary directory, and never a reason to fail a launch that
-        // has already run.
-        let _ = std::fs::remove_dir_all(&self.dir);
+    #[cfg(unix)]
+    fn create(path: &Path) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            // A task is a plan's prose, readable by this user alone.
+            .mode(0o600)
+            .open(path)
+    }
+
+    #[cfg(windows)]
+    fn create(path: &Path) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        };
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            // The child opens it by name while this handle is open, which a
+            // delete-on-close file permits only to an open that shares deletion
+            // — as the standard library's own opens do.
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(path)
+    }
+
+    /// The written file, as the child is to be handed it.
+    #[cfg(unix)]
+    fn handed(mut file: std::fs::File, _path: PathBuf) -> std::io::Result<Self> {
+        use std::io::Seek as _;
+        use std::os::fd::AsRawFd as _;
+        // Back to the start: where `/dev/fd/N` duplicates the descriptor rather
+        // than reopening it, as on macOS, the child reads from this offset.
+        file.rewind()?;
+        Ok(Self {
+            arg: PathBuf::from(format!("/dev/fd/{}", file.as_raw_fd())),
+            file,
+        })
+    }
+
+    /// The written file, as the child is to be handed it.
+    #[cfg(windows)]
+    fn handed(file: std::fs::File, path: PathBuf) -> std::io::Result<Self> {
+        Ok(Self { arg: path, file })
+    }
+
+    /// Start `command`, its child inheriting this file and holding it for as
+    /// long as it runs.
+    #[cfg(unix)]
+    fn spawn(&self, command: &mut Command) -> std::io::Result<Child> {
+        use std::os::fd::AsRawFd as _;
+        use std::os::unix::process::CommandExt as _;
+        let fd = self.file.as_raw_fd();
+        // SAFETY: the closure runs in the forked child before `exec` and calls
+        // only `fcntl`, which is async-signal-safe, on a descriptor this launch
+        // holds open across the spawn; it allocates nothing and touches no lock.
+        // Cleared there and never here, so no other spawn of this process
+        // inherits the descriptor.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.spawn()
+    }
+
+    /// Start `command`, its child created holding a handle of its own to this
+    /// file — as its standard input — for as long as it runs.
+    ///
+    /// Not an inheritable handle of this process's, which every process it
+    /// started while so would receive, nor one duplicated into the child once it
+    /// exists, which leaves a moment in which a killed launcher takes the file
+    /// from a child that has not opened it yet: a stdio handle is the one the
+    /// standard library hands to exactly the child it creates, at its creation.
+    #[cfg(windows)]
+    fn spawn(&self, command: &mut Command) -> std::io::Result<Child> {
+        command.stdin(Stdio::from(self.file.try_clone()?));
+        command.spawn()
     }
 }
+
+/// The test failpoint a retained launch meets the instant its child exists,
+/// before this process does anything more for it.
+const TASK_HANDED_GATE_ENV: &str = "ONEPIPELINE_TEST_TASK_HANDED_GATE";
 
 /// How long the relayed stream goes quiet before it asks whether the graph
 /// process is still there.
@@ -1382,10 +1495,12 @@ impl ProcessGraphRun {
     pub fn start(launch: &Launch<'_>) -> Result<Self> {
         let output = launch.output;
         let task = TaskFile::write(launch.task)?;
-        let mut command = retained_command(launch, &task.path)?;
+        let mut command = retained_command(launch, &task.arg)?;
         for (key, value) in launch.env {
             command.env(key, value);
         }
+        // Nothing to read — except on Windows, where the child's standard input
+        // is the handle by which it holds its task: see [`TaskFile::spawn`].
         command.stdin(Stdio::null());
         // Where this launch's own output will start, read **before** the child
         // exists so that nothing it writes is counted as somebody else's. A file
@@ -1415,9 +1530,17 @@ impl ProcessGraphRun {
                 command.stdout(log(path)?).stderr(log(path)?);
             }
         }
-        let mut child = command
-            .spawn()
+        let mut child = task
+            .spawn(&mut command)
             .map_err(|e| sibling(format!("cannot start `{} run`: {e}", binary())))?;
+        // The instant the child exists and has been handed its task: where a
+        // journey ends this launcher, to show the child owns its task from its
+        // creation rather than from anything this process does after it.
+        if let Err(error) = crate::ordering::meet(TASK_HANDED_GATE_ENV) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
         let pid = child.id();
         // The destination asked for is the destination recorded, so the two
         // cannot come apart: a relayed launch reads its pipe even on the host
