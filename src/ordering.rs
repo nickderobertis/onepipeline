@@ -111,6 +111,18 @@ pub(crate) fn settlement_queued(node: &str) -> Result<()> {
     Ok(())
 }
 
+/// Met each time a pass holds the node `ONEPIPELINE_TEST_WORKSPACE_HELD_NODE` names for
+/// workspace capacity, with the pass open: a journey reads what the run had recorded when
+/// the driver decided to hold it rather than start it. A gate that fails is said on stderr
+/// rather than failing the pass: the journey holding it fails on its own.
+pub(crate) fn workspace_held(node: &str) {
+    if std::env::var("ONEPIPELINE_TEST_WORKSPACE_HELD_NODE").is_ok_and(|target| target == node) {
+        if let Err(error) = meet("ONEPIPELINE_TEST_WORKSPACE_HELD_GATE") {
+            eprintln!("{error}");
+        }
+    }
+}
+
 static LANDING_READ_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PASS_READ_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

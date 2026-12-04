@@ -4450,6 +4450,29 @@ impl Rendezvous {
         Arrival::of(stream)
     }
 
+    /// The arrival waiting now, if one is: for a journey that serves a failpoint met on every
+    /// pass and stops serving it when the run has ended, which a blocking wait could not.
+    pub fn arrived_now(&self) -> Option<Arrival> {
+        self.listener
+            .set_nonblocking(true)
+            .expect("the listener can be polled");
+        let accepted = self.listener.accept();
+        self.listener
+            .set_nonblocking(false)
+            .expect("the listener blocks again");
+        match accepted {
+            Ok((stream, _)) => {
+                // Windows hands an accepted socket the listener's mode.
+                stream
+                    .set_nonblocking(false)
+                    .expect("the arrival's connection blocks");
+                Some(Arrival::of(stream))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+            Err(error) => panic!("the rendezvous failed: {error}"),
+        }
+    }
+
     /// Let every later arrival go as it comes, for the rest of the test: a failpoint
     /// met again past the ordering a journey drives — another identity, another
     /// sweep, another run — holds nothing.

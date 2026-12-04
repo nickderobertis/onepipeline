@@ -9655,6 +9655,7 @@ fn start_ready(
             match workspaces.admit(&node.id, &request) {
                 crate::pool::Admission::Admitted | crate::pool::Admission::Unread => {}
                 crate::pool::Admission::Held => {
+                    crate::ordering::workspace_held(&node.id);
                     workspaces.keep_resuming(&node.id, resume);
                     continue;
                 }
