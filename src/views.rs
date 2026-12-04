@@ -2035,6 +2035,7 @@ impl RunView {
         // no longer grows with them is the fold over them. See
         // [`crate::checkpoint`].
         let mut state = crate::checkpoint::fold_and_checkpoint(paths);
+        let launch = crate::hookmigrate::in_force(launch, &state.migrated_hooks);
         landings_the_run_re_read(&mut state, paths);
         crate::heartbeat::apply(paths, &mut state);
         // A view resolves cross-DAG edges the same way the loop does, so a
@@ -2110,6 +2111,7 @@ impl RunView {
     pub(crate) fn of_state(paths: &RunPaths, mut state: RunState) -> crate::Result<Self> {
         let mut launch: LaunchRecord = ledger::read_json(&paths.launch())?;
         (launch.labels, launch.group) = crate::labels::effective(paths, &launch)?;
+        let launch = crate::hookmigrate::in_force(launch, &state.migrated_hooks);
         landings_the_run_re_read(&mut state, paths);
         crate::heartbeat::apply(paths, &mut state);
         let root = paths
@@ -2245,6 +2247,7 @@ impl RunView {
             .and_then(|stamp| crate::appendstamp::Receipt::read(&journal, stamp));
         let mut launch: LaunchRecord = ledger::read_json(&paths.launch())?;
         (launch.labels, launch.group) = crate::labels::effective(paths, &launch)?;
+        let launch = crate::hookmigrate::in_force(launch, &state.migrated_hooks);
         landings_the_run_re_read(&mut state, paths);
         crate::heartbeat::apply(paths, &mut state);
         let root = paths
@@ -2289,6 +2292,9 @@ impl RunView {
         let stamp = crate::appendstamp::Stamp::read(&journal);
         let mut launch: LaunchRecord = ledger::read_json(&self.paths.launch())?;
         (launch.labels, launch.group) = crate::labels::effective(&self.paths, &launch)?;
+        // Overlaid with the hooks this view's fold holds, so it compares with the
+        // view's own launch; a migration folded below is overlaid once it is.
+        let launch = crate::hookmigrate::in_force(launch, &self.state.migrated_hooks);
         let result = ledger::read_json_opt::<serde_json::Value>(&self.paths.result());
         let resolved = self.refresh.edges;
         let upstreams = upstream_stamps(&self.paths, &self.state, resolved);
@@ -2374,6 +2380,9 @@ impl RunView {
         }
         landings_the_run_re_read(&mut state, &self.paths);
         crate::heartbeat::apply(&self.paths, &mut state);
+        if state.migrated_hooks != self.state.migrated_hooks {
+            self.launch = crate::hookmigrate::in_force(launch, &state.migrated_hooks);
+        }
         self.state = state;
         for event in &grown {
             self.refresh.coverage.absorb(Some(event), 0);
@@ -3731,6 +3740,24 @@ pub(crate) enum Providers {
     Omitted,
 }
 
+/// One line per launch-recorded hook a `hook migrate` moved: the command in force,
+/// which every later invocation of the hook runs, and the latest migration's reason.
+/// Nothing for a run whose hooks are all the launch's own.
+fn migrated_hook_lines(view: &RunView) -> String {
+    view.state
+        .migrated_hooks
+        .iter()
+        .map(|(hook, now)| {
+            format!(
+                "  hook {hook}: {} — migrated {}: {}\n",
+                now.command,
+                now.at,
+                one_line(&now.reason)
+            )
+        })
+        .collect()
+}
+
 /// [`status_of`], with the provider report said or left out.
 pub(crate) fn status_reporting(view: &RunView, providers: Providers) -> String {
     let mut out = String::new();
@@ -3768,6 +3795,7 @@ pub(crate) fn status_reporting(view: &RunView, providers: Providers) -> String {
         out.push_str(&driver_exit_lines(view));
         out.push_str(&check_ending_lines(view));
         out.push_str(&note_lines(view));
+        out.push_str(&migrated_hook_lines(view));
         // What this run carried on from its project's store rather than ran, and where each
         // node it continued stands: a reader of a run launched on a host that never ran
         // them would otherwise find drafts with no dispatch behind them.

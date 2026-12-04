@@ -12058,7 +12058,7 @@ launch setting.
   "store_review_keys": [],
   "results_schema_version": 2,
   "results_golden": "tests/golden/review-results-v2.json",
-  "checkpoint_schema_version": 16,
+  "checkpoint_schema_version": 17,
   "test_seams": ["after-reply-post", "after-decline-post", "after-edit-rejected"],
   "bundle_versions": {"events": "1.7.0", "planner_channel": "1.5.0"}
 }
@@ -14584,3 +14584,90 @@ before launch* (entry 172), which the task of node `op-retry-hook-names-replaced
 
 **Ruling:** the task of node `op-retry-hook-names-replaced` directs it; it awaits the planner
 who owns the contract.
+
+## 176. A launch-recorded hook has a journalled migration — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *A
+launch-recorded hook has a journalled migration*, which the task of the node delivering
+onepipeline#1656 states as its contract.
+
+- **`onepipeline hook migrate <RUN> --hook <NAME> --to <COMMAND> --reason <TEXT>`** is a new
+  verb group of the binary, so **`onepipeline::cli::Command`**, a public exhaustive enum,
+  gains `Hook(HookCommand)`, and `cli::HookCommand`, `cli::HookMigrateArgs` and
+  `cli::LaunchHook` are added. The change is announced as breaking (`feat(hook)!`).
+- **`<NAME>`** is one of `node_validator`, `envelope_reviewer`, `success_hook`,
+  `failure_hook`, `dispatch_env_hook` and `plan_edit_hook`, spelled as `launch.json` spells
+  each. `envelope_reviewer_bar` is a fingerprint command rather than a hook, and is not one.
+  A migrated `plan_edit_hook` keeps the launch's `timeout_seconds` and runs the replacement
+  with no arguments, as every other hook is spawned.
+- **The SDK** gains `verbs::migrate_hook(&RunPaths, LaunchHook, &str, &str, Duration) ->
+  Result<HookMigration>`, rendered by `render_migrated_hook(&HookMigration) ->
+  Result<String>`; `HookMigration` is `Recorded(MigratedHook) | Requested { request }`.
+- **The channel** gains the op `migrate-hook` (`channel::Command::MigrateHook`, a public
+  exhaustive enum, and `channel::layout::Op::MigrateHook`, with `Op::ALL` now 21 long): the
+  verb's request on a driven run's command queue, which the driver applies as the run's single
+  writer. Any other route that carries it — a `reply`, an envelope beside other commands — is
+  refused by `edits::compile` naming the verb. The published planner-channel document moves to
+  `3.1.0`: a channel directory `3.0.0` wrote still reads.
+- **The event vocabulary** gains `hook-migrated`, whose payload is `agent.pipeline.hook-migrated@2`
+  in the registry: `hook`, `from`, `to`, `reason`, `at`, `author`, `provenance` (always
+  written) and, where a driver appended it, `envelope`. The published bundle moves to `2.11.0`:
+  a stream an earlier build wrote still validates.
+- **The checkpoint** moves to schema version **17**, because the fold keeps each hook's latest
+  migration.
+- **`status`** prints one line per migrated hook — `hook <name>: <command> — migrated <at>:
+  <reason>` — and nothing for a run whose hooks are all its launch's own.
+- `tests/e2e/hook_migration.rs` drives every hook's migration, the refusals, a driven and an
+  undriven run, a migration racing an edit, and a fresh driver's replay.
+
+**Ruling:** the task of the node delivering onepipeline#1656 directs it; it awaits the planner
+who owns the contract.
+
+```json
+{
+  "bundle_versions": {"events": "2.11.0", "planner_channel": "3.1.0"}
+}
+```
+
+## 177. A retained launch's task file has no name on disk once its child exists — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, amending the amendment** *A retained
+launch hands its task over in a file* (entry 174), which says the file is written "in a
+directory of the launch's own" and "is removed with that directory when the launch ends, never
+before". A launcher killed outright runs no removal, so that wording left the task — and,
+since 0.126.0, a shared `onepipeline-task` directory — in the host's temporary directory for
+every launch whose driver was signalled or killed. The task of the node that fixes that leak
+directs this, and the manager's ruling `c44.0` holds that the criterion is the launch never
+being without its complete task, not the file staying on disk, provided nothing reads the
+file again.
+
+- **Unix:** the file `<temp dir>/onepipeline-task-<pid>-<n>.md` is written and **unlinked
+  before the child is started**, and `--task-file` names `/dev/fd/N`, a descriptor the child
+  alone inherits. The text lives as long as the child holds that descriptor; nothing of it is in
+  the temporary directory once the child exists, whatever ends the launcher.
+- **Windows:** the same file is opened delete-on-close and shared for deletion, and the child
+  is created holding a handle of its own to it: a duplicate of the launcher's handle is the
+  child's **standard input**, which the standard library makes inheritable only inside that
+  one spawn, under the lock all of its spawns take — so the child holds it from the instant it
+  exists, and no other process the launcher starts can come to hold it. The child opens it by
+  name for as long as it runs, whatever becomes of the launcher, and the system removes it
+  once the child, and whatever inherited its standard input, has ended. Read as input it is
+  empty: its position is where the write left it, at the end. (The standard library's own
+  handle-list attribute, which would name the handle without making it standard input, is
+  unstable on this toolchain.)
+- No directory is made, shared or per launch. The child reads the task whole, once, at its
+  start, and nothing reads it again. A `--task-file` an operator hands `drive` is read and left
+  where it is.
+- `tests/e2e/dispatch.rs` holds it in a temporary directory of the world's own, waiting for
+  each launch to end before its last reading: node dispatches and a detached run's observer
+  after a run that settles, and with the driver killed — before the launch has read its task,
+  before and after it announces itself, under the override and under this build's `drive`.
+  The observer, the retained launch meant to outlive its driver, is released only once its
+  killed driver is confirmed gone, and goes on with its whole task.
+  A launch's task is gone once it has ended while an unrelated child of the same driver — a
+  `kind: command` node — is still alive.
+  A driver killed at the private failpoint `ONEPIPELINE_TEST_TASK_HANDED_GATE`, met the
+  instant its child exists, leaves a child that still reads its whole task.
+
+**Ruling:** the task of the node fixing the task-file leak directs it, under the manager's
+ruling `c44.0`; it awaits the planner who owns the contract.

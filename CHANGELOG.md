@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.127.1](https://github.com/nickderobertis/onepipeline/compare/v0.127.0...v0.127.1) - 2026-12-04
+
+### Fixed
+
+- *(agentgraph)* leave no retained-launch task file in the temporary directory ([#1972](https://github.com/nickderobertis/onepipeline/pull/1972))
+
+## [0.127.0](https://github.com/nickderobertis/onepipeline/compare/v0.126.3...v0.127.0) - 2026-12-04
+
+### Added
+
+- *(hooks)* [**breaking**] move a run's launch-recorded hook to its replacement through a journalled migration ([#1964](https://github.com/nickderobertis/onepipeline/pull/1964))
+
+### Fixed
+
+- *(start)* check renderings only of the tasks a continuing launch can dispatch ([#1969](https://github.com/nickderobertis/onepipeline/pull/1969))
+
 ## [0.126.3](https://github.com/nickderobertis/onepipeline/compare/v0.126.2...v0.126.3) - 2026-12-04
 
 ### Fixed

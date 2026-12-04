@@ -1,5 +1,5 @@
 {
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "The planner-channel layout onepipeline publishes for a host's onemessagebus to link.",
   "schemas": [
     {
@@ -999,7 +999,8 @@
         "retitle",
         "review",
         "readjust",
-        "decline"
+        "decline",
+        "migrate-hook"
       ],
       "authors": {
         "planner": {

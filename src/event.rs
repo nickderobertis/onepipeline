@@ -481,6 +481,14 @@ pub enum PipelineKind {
     /// settling run not on this host, its journal naming no dispatch to continue, or `onevcs`
     /// declining the earlier directory in its own words.
     ConversationFresh,
+    /// One of the run's launch-recorded hooks was moved onto a replacement by
+    /// `onepipeline hook migrate`: the `hook`, the command in force before
+    /// (`from`), the replacement (`to`), the operator's `reason`, when (`at`), and
+    /// who asked (`author`, `provenance`, and the command `envelope` that carried
+    /// it to a driver, where one did). Every later reply, adoption, dispatch and
+    /// run-end hook of the run runs the latest one's `to`; `launch.json` is left
+    /// as it was launched.
+    HookMigrated,
 }
 
 impl PipelineKind {
@@ -561,6 +569,7 @@ impl PipelineKind {
             Self::GuardStarted => "guard-started",
             Self::GuardEvaluated => "guard-evaluated",
             Self::ConversationFresh => "conversation-fresh",
+            Self::HookMigrated => "hook-migrated",
         }
     }
 
@@ -675,6 +684,7 @@ pub const PIPELINE_KINDS: &[PipelineKind] = &[
     PipelineKind::GuardStarted,
     PipelineKind::GuardEvaluated,
     PipelineKind::ConversationFresh,
+    PipelineKind::HookMigrated,
 ];
 
 /// The id of a stored artifact.

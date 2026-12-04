@@ -59,6 +59,11 @@ pub struct RunState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     // llmlint: ignore[invalid_states_unrepresentable] src/AGENTS.md keeps engine-only representations private, and Snapshot’s adjacent node-map suppressions document the String-key convention. These checkpoint keys are graph-validated node ids copied by the fold and joined to the existing String-keyed graph, status and supersession maps; this field retains that serialized identity shape.
     pub(crate) continued_reworks: BTreeMap<String, crate::payload::ContinuedRework>,
+    /// The latest `hook-migrated` record of each launch-recorded hook: the command
+    /// every later invocation of that hook runs in place of the launch record's,
+    /// which is never rewritten. See [`crate::hookmigrate`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) migrated_hooks: crate::hookmigrate::Migrated,
     /// The desired graph the loop is converging toward, with every committed
     /// edit applied.
     pub graph: Graph,
@@ -2074,6 +2079,22 @@ fn fold_record(state: &mut RunState, event: &Envelope, at: Option<u64>) {
         }
         Some(journal::PipelineKind::RunHookFired) => {
             state.let_go_by = DriverClaim::of_stream(&event.stream);
+        }
+        // The latest migration of a hook is the one in force: a later record replaces
+        // an earlier one's, and one this build cannot read changes nothing.
+        Some(journal::PipelineKind::HookMigrated) => {
+            if let Ok(migrated) = serde_json::from_value::<crate::payload::HookMigrated>(
+                Value::Object(payload.clone()),
+            ) {
+                state.migrated_hooks.insert(
+                    migrated.hook,
+                    crate::hookmigrate::InForce {
+                        command: migrated.to,
+                        reason: migrated.reason,
+                        at: migrated.at,
+                    },
+                );
+            }
         }
         Some(journal::PipelineKind::RunStopped) => {
             state.stop = match journal::StopTeardown::of(payload) {
