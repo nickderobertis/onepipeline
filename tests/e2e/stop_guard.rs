@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::harness::{agent, plan_of, World, RUNS_UNWATCHED};
+use crate::harness::{agent, plan_of, World, RUNS_UNWATCHED, SURFACE_WAITING};
 
 /// The session a worker's environment carries: its manager's, never its own.
 const INHERITED: &str = "the-managers-session";
@@ -2031,4 +2031,91 @@ fn a_flow_waiting_only_on_a_person_frees_the_stop_until_each_way_its_wait_ends()
     done_with(flow, &run);
     owner.release("build.go");
     owner.release("beside.go");
+}
+
+/// A default watch re-armed from the cursor an earlier watch ended on, over a run
+/// whose blocking question was read and not answered, stays armed — that question
+/// was the earlier watch's to report — and the guard takes it as watching the
+/// run: the stop is free while it waits, and held on the run again once it is
+/// gone.
+#[test]
+fn a_default_watch_rearmed_past_a_read_question_frees_the_stop() {
+    let owner = World::new("stop-guard-cursored");
+    let world = guarded(&owner);
+    owner.script("build.wait", "hold");
+    let run = held(&owner, "guardcursored");
+    let session = owner.session.clone();
+    let asking = crate::ask::asking(&owner, &run, &["which", "base?"], &[]);
+    let question = crate::ask::question_on(&owner, &run);
+
+    // The watch that reports the question, and the cursor it ends on.
+    let first = owner.run(&["watch", &run, "--timeout", "30"]);
+    first.exited(SURFACE_WAITING);
+    let ended: Value = serde_json::from_str(
+        first
+            .stdout
+            .lines()
+            .last()
+            .expect("the watch wrote its return"),
+    )
+    .expect("the return is one JSON object");
+    assert_eq!(ended["condition"], json!("surface-waiting"), "{ended}");
+    let cursor = ended["cursor"]
+        .as_str()
+        .expect("the watch ended on a cursor")
+        .to_string();
+
+    // Re-armed from that cursor with its default terms, it waits rather than
+    // ending at once on the question it already reported.
+    let mut watch = owner
+        .cmd(&["watch", &run, "--cursor", &cursor, "--timeout", "none"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the watch starts");
+    owner.until("the watch to record itself", |owner| {
+        std::fs::read_dir(owner.run_file(&run, "watchers"))
+            .map(|entries| entries.count() >= 1)
+            .unwrap_or(false)
+    });
+    let told = ask(&world, &json!({"session": session}));
+    told.exited(0);
+    assert_eq!(
+        verdict(&told.stdout),
+        Some(json!({"verdict": "none"})),
+        "{}",
+        told.stdout
+    );
+    assert!(
+        watch.try_wait().expect("the watch is asked").is_none(),
+        "the re-armed watch ended on the question it was armed past"
+    );
+
+    // Gone, and the read question holds the stop on the run again.
+    watch.kill().expect("the watch takes the signal");
+    watch.wait().expect("the watch ends");
+    let held = ask(&world, &json!({"session": session}));
+    held.exited(0);
+    let held = verdict(&held.stdout).expect("a verdict");
+    assert_eq!(held["verdict"], json!("block"), "{held}");
+    assert!(
+        held["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains(&run)),
+        "{held}"
+    );
+
+    owner
+        .run_with_stdin(
+            &[
+                "reply",
+                &run,
+                "--correlation",
+                question["correlation"].as_str().expect("a correlation"),
+            ],
+            &json!({"version": 2, "completion": false, "message": "main"}).to_string(),
+        )
+        .exited(0);
+    assert_eq!(crate::ask::waited(asking).code, 0);
+    owner.release("build.go");
 }
