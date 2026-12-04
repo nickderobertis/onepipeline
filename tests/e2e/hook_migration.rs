@@ -114,12 +114,21 @@ fn envelope_file(world: &World, name: &str, commands: Value) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// A launch record without the fields naming the driver holding the run, which
-/// every adoption claims by rewriting — everything the launch itself recorded.
+/// A launch record without the fields an adoption rewrites as it claims the run —
+/// the driver holding it and the count of adoptions — so everything the launch
+/// itself recorded, every hook among it.
 fn without_driver(record: &Value) -> Value {
     let mut record = record.clone();
     if let Some(fields) = record.as_object_mut() {
-        for driver in ["pid", "host", "started", "graph_run", "observer_runs", "observer_ending"] {
+        for driver in [
+            "pid",
+            "host",
+            "started",
+            "graph_run",
+            "observer_runs",
+            "observer_ending",
+            "adoptions",
+        ] {
             fields.remove(driver);
         }
     }
@@ -237,14 +246,13 @@ fn a_retired_reviewer_and_run_end_hooks_are_replaced_for_every_later_reply_adopt
         "a reply rewrote launch.json"
     );
 
-    // An adoption by a fresh driver, which replays the journal and ends the run failed:
-    // the migrated failure hook fires.
-    // The adopting driver reviews the queued reply again before applying it, with the
-    // second reviewer, and the run's failed ending fires the migrated failure hook.
+    // An adoption by a fresh driver, which replays the journal — the reply was reviewed
+    // as it was taken, so nothing reviews it again — and ends the run failed: the
+    // migrated failure hook fires.
     world.run(&["attest", run, "approve"]).exited(0);
     let before = invoked(&world).len();
     world.run(&["adopt", run]).settled();
-    assert_eq!(invoked_since(&world, before), ["reviewer-2", "failure-1"]);
+    assert_eq!(invoked_since(&world, before), ["failure-1"]);
     assert_eq!(
         without_driver(&world.run_json(run, "launch.json")),
         without_driver(&serde_json::from_slice(&launched).expect("the launch record is JSON")),
