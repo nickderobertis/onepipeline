@@ -1121,6 +1121,15 @@ pub fn decision_outstanding(state: &RunState, paths: &RunPaths) -> bool {
 /// after the thing it asked for is on the graph, which is what
 /// `watch --until surface` returned on for the rest of the run.
 pub(crate) fn blocking_surface(paths: &RunPaths) -> bool {
+    blocking_surface_past(paths, &std::collections::BTreeSet::new())
+}
+
+/// [`blocking_surface`], leaving out the surfaces whose ids are in `earlier`: those
+/// a cursored watch already reported before its cursor.
+pub(crate) fn blocking_surface_past(
+    paths: &RunPaths,
+    earlier: &std::collections::BTreeSet<u64>,
+) -> bool {
     let channel = crate::channel::ChannelState::new(paths);
     let queue = channel.queue();
     let standing = || {
@@ -1128,7 +1137,9 @@ pub(crate) fn blocking_surface(paths: &RunPaths) -> bool {
             .waiting
             .iter()
             .chain(queue.pending.iter())
-            .filter(|surface| surface.blocking && !surface.abandoned)
+            .filter(|surface| {
+                surface.blocking && !surface.abandoned && !earlier.contains(&surface.id)
+            })
     };
     // The reply log is read only where something is standing, so a run with no
     // blocking surface pays one queue read per poll rather than two files.

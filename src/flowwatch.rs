@@ -350,6 +350,21 @@ pub(crate) fn watch(
         Some(token) => resume(root, flow, token)?,
         None => armed_at(root, flow)?,
     };
+    // A member the cursor places leaves out the surfaces it already held there;
+    // one that joined past the cursor, and every member of a watch given no
+    // cursor, leaves out none.
+    let mut earlier: Earliers = match &request.cursor {
+        Some(_) => known
+            .runs
+            .iter()
+            .map(|(run, cursor)| {
+                let paths = RunPaths::under(root, run);
+                let earlier = crate::watch::Earlier::standing(&paths);
+                (run.clone(), (earlier, cursor.clone()))
+            })
+            .collect(),
+        None => Earliers::new(),
+    };
     let filter = &request.filter;
     let _armed = crate::watchers::Armed::arm(&flow.paths, request.timeout, until);
     let mut quiet_since = clock.now()?;
@@ -375,7 +390,7 @@ pub(crate) fn watch(
             return ended(Ending::Elapsed, &known, unread, say);
         }
         first = false;
-        let (ending, waiting) = pass(root, flow, selected, filter, &mut known)?;
+        let (ending, waiting) = pass(root, flow, selected, filter, &mut known, &mut earlier)?;
         unread = waiting;
         if let Some(ending) = ending {
             return ended(ending, &known, unread, say);
@@ -390,6 +405,12 @@ pub(crate) fn watch(
         clock.wait(deadline, request.tick, quiet_since, POLL)?;
     }
 }
+
+/// What a cursored flow watch leaves out on each member its cursor placed, and
+/// how far past that cursor it has read the member's journal for the queued
+/// records that let a surface back in — read apart from the member's own place,
+/// which a settlement read advances only as far as its first settlement.
+type Earliers = BTreeMap<String, (crate::watch::Earlier, Cursor)>;
 
 /// Every member run positioned at the end of its journal as it stands, which is
 /// what a watch given no cursor waits past: what was journalled before it armed
@@ -610,6 +631,7 @@ fn pass(
     selected: Selected,
     filter: &crate::filter::EventFilter,
     known: &mut Known,
+    earlier: &mut Earliers,
 ) -> Result<(Option<Ending>, usize)> {
     let landings = landings_of(flow)?;
     for landing in &landings {
@@ -623,7 +645,14 @@ fn pass(
     }
     let before = known.landings.clone();
     let progress = landing_progress(root, flow, &landings, selected, filter, known)?;
-    let (ending, unread) = runs_pass(root, flow, selected, &mut known.runs, progress.is_some())?;
+    let (ending, unread) = runs_pass(
+        root,
+        flow,
+        selected,
+        &mut known.runs,
+        earlier,
+        progress.is_some(),
+    )?;
     // A joined run and a waiting surface are answered first, as they always
     // were; a landing's event comes before a settlement and the flow's ending,
     // so an operation's notice is never lost behind the flow it ends.
@@ -707,6 +736,7 @@ fn runs_pass(
     flow: &Flow,
     selected: Selected,
     known: &mut BTreeMap<String, Cursor>,
+    earlier: &mut Earliers,
     progress: bool,
 ) -> Result<(Option<Ending>, usize)> {
     let members = flow.members()?;
@@ -745,14 +775,27 @@ fn runs_pass(
         return Ok((Some(Ending::RunJoined(run)), unread));
     }
     if selected.surface {
+        // The flow's own channel is read whole: only `surface --flow` raises on it,
+        // and only a report, so nothing there is read and still waiting — and a
+        // flow's cursor places no point in it to be newer than.
         if crate::watch::surface_waiting(&flow.paths).is_some() {
             return Ok((Some(Ending::SurfaceOnFlow), unread));
         }
-        if let Some(run) = known
-            .keys()
-            .find(|run| crate::watch::surface_waiting(&RunPaths::under(root, run)).is_some())
-        {
-            return Ok((Some(Ending::SurfaceOnRun(run.clone())), unread));
+        let none = crate::watch::Earlier::default();
+        for run in known.keys() {
+            let paths = RunPaths::under(root, run);
+            let left_out = match earlier.get_mut(run) {
+                Some((left_out, scanned)) => {
+                    if !left_out.is_empty() {
+                        left_out.read(&crate::watch::tail(&paths, scanned));
+                    }
+                    &*left_out
+                }
+                None => &none,
+            };
+            if crate::watch::surface_waiting_past(&paths, left_out).is_some() {
+                return Ok((Some(Ending::SurfaceOnRun(run.clone())), unread));
+            }
         }
     }
     if progress {
