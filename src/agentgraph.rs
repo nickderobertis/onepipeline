@@ -581,9 +581,12 @@ struct LibraryGraphRun {
     /// How the relay is asked to end the graph: [`CancelMode::Kill`] by a
     /// [cancel](GraphRun::cancel), [`CancelMode::Stop`] by a
     /// [stop](GraphRun::stop), which ends nothing before the members have seen it.
+    /// [`CancelMode::Finish`] the relay passes on as it does a stop, though
+    /// [finish](GraphRun::finish) writes its signal directly.
     ///
     /// [`CancelMode::Kill`]: oneagentgraph::run::CancelMode::Kill
     /// [`CancelMode::Stop`]: oneagentgraph::run::CancelMode::Stop
+    /// [`CancelMode::Finish`]: oneagentgraph::run::CancelMode::Finish
     cancel: mpsc::Sender<oneagentgraph::run::CancelMode>,
     /// The graph run's own id, as the sibling minted it.
     run_id: GraphRunId,
@@ -618,6 +621,12 @@ struct ProcessGraphRun {
     started_with: Vec<String>,
     /// The graph run's own id, read off its announcement.
     run_id: Option<GraphRunId>,
+    /// The same id, read off the first of the graph's own envelopes the relayed
+    /// stream carries — for a launch nothing ran the handshake on, which is every
+    /// node dispatch: the engine reads the stream straight off the pipe, and a
+    /// [finish](GraphRun::finish) it asks for has to know which run to address.
+    /// Shared because the stream is handed to the caller and read on its thread.
+    streamed_run_id: Arc<std::sync::OnceLock<GraphRunId>>,
     /// The file the task was handed over in, held for as long as this launch is:
     /// the child reads it after it starts, so it is removed with this launch and
     /// never before.
@@ -1435,6 +1444,7 @@ impl ProcessGraphRun {
             output,
             started_with: Vec::new(),
             run_id: None,
+            streamed_run_id: Arc::default(),
             _task: task,
         })
     }
@@ -1726,6 +1736,7 @@ impl ProcessGraphRun {
             return Box::new(std::iter::empty());
         };
         let announced: Vec<_> = std::mem::take(&mut self.started_with);
+        let streamed_run_id = Arc::clone(&self.streamed_run_id);
         Box::new(
             announced
                 .into_iter()
@@ -1734,7 +1745,7 @@ impl ProcessGraphRun {
                     let child = Arc::clone(&self.child);
                     move || over(&child)
                 }))
-                .filter_map(|line| match line {
+                .filter_map(move |line| match line {
                     // A stream that broke is not a stream that ended. Read as the same
                     // thing, a relay stops mid-run and reports a clean finish, and the
                     // turns after the break are lost with nothing saying so.
@@ -1745,6 +1756,15 @@ impl ProcessGraphRun {
                     Ok(line) if line.trim().is_empty() => None,
                     Ok(line) => match serde_json::from_str::<Envelope>(&line) {
                         Ok(mut envelope) => {
+                            // Before the labels are adopted, which fills an
+                            // absent `run_id` with this crate's own run.
+                            if streamed_run_id.get().is_none()
+                                && envelope.source == crate::event::Source::Agentgraph
+                            {
+                                if let Some(id) = announced_run(&envelope) {
+                                    let _ = streamed_run_id.set(id);
+                                }
+                            }
                             adopt_labels(&mut envelope.labels);
                             Some(Ok(envelope))
                         }
@@ -1784,9 +1804,10 @@ impl ProcessGraphRun {
         self.pid
     }
 
-    /// The graph run's own id, once its announcement has been read.
+    /// The graph run's own id, once its announcement or its relayed stream has
+    /// named it.
     pub fn run_id(&self) -> Option<&GraphRunId> {
-        self.run_id.as_ref()
+        self.run_id.as_ref().or_else(|| self.streamed_run_id.get())
     }
 
     /// Whether the graph process has ended, reaping it if it has.
@@ -1952,18 +1973,21 @@ impl GraphRun {
                         if let Err(error) = crate::ordering::meet(RELAYED_CANCEL_GATE_ENV) {
                             eprintln!("onepipeline: {error}");
                         }
+                        // Exhaustive, so a mode the sibling adds is a compile
+                        // error here rather than a kill it was never asked for.
                         let _ = match mode {
-                            oneagentgraph::run::CancelMode::Stop => {
+                            oneagentgraph::run::CancelMode::Stop
+                            | oneagentgraph::run::CancelMode::Finish => {
                                 crate::spans::within("oneagentgraph:run::cancel", || {
                                     oneagentgraph::run::cancel(
                                         &relay_root,
                                         &recorded_as,
                                         &oneagentgraph::run::CancelScope::run(),
-                                        oneagentgraph::run::CancelMode::Stop,
+                                        mode,
                                     )
                                 })
                             }
-                            _ => running.cancel(),
+                            oneagentgraph::run::CancelMode::Kill => running.cancel(),
                         };
                     }
                     match running.recv_timeout(Duration::from_millis(10)) {
@@ -2064,7 +2088,8 @@ impl GraphRun {
     /// `onepipeline` run id would be naming a run the sibling has never heard
     /// of. The library backend is told at startup; the retained-process backend
     /// reads it off the announcement its handshake already waits for, so a
-    /// detached launch knows it too.
+    /// detached launch knows it too — or, where no handshake ran, off the first
+    /// of the graph's own envelopes its relayed stream carries.
     ///
     /// `None` only where the graph started without announcing itself — a run
     /// that succeeded before it said anything — which is the same case that
@@ -2141,6 +2166,46 @@ impl GraphRun {
                 // says how the run actually ended.
                 let _ = crate::sys::stop(run.pid(), crate::sys::Stop::Now);
             }
+        }
+    }
+
+    /// Ask the graph to **finish**: every member lets its live turn close and
+    /// then ends, without opening another turn of either party.
+    ///
+    /// The sibling's `CancelMode::Finish`, written on the caller's thread on
+    /// both backends — the library one's relay is a poll away, and the engine
+    /// interrupts the live turn straight after this returns, so the signal has
+    /// to be on disk before that turn can close. A two-party member reads it at
+    /// that close and ends rather than letting its supervisor ask the worker to
+    /// carry on, which is the whole difference from a bare interrupt. Nothing is
+    /// reaped: a member that never closes its turn is the deadline's
+    /// [cancel](Self::cancel) to end.
+    ///
+    /// Best-effort, as [cancel](Self::cancel) is: a graph that never announced a
+    /// run has nothing to address, and one whose signal cannot be written is
+    /// said so on stderr and left to the deadline.
+    pub fn finish(&self) {
+        // llmlint: ignore[changed_behavior_has_e2e] covered: `cancellation.rs`'s
+        // `a_cancel_of_a_silent_dispatch_asks_nothing_and_still_carries_a_deadline`
+        // cancels a process-backend dispatch held before its graph says anything,
+        // which is this branch, and asserts the deadline it is left to.
+        let (Some(root), Some(id)) = (self.root(), self.run_id()) else {
+            return;
+        };
+        // llmlint: ignore[changed_behavior_has_e2e] a journey cannot make this one write
+        // fail without failing the backstop it would assert: the run's own `signals`
+        // directory is where the deadline's kill writes its stop too, and the graph
+        // reads any entry named `finish`, a directory included, as the finish itself.
+        // A failure leaves the dispatch where every cooperative cancel was before.
+        if let Err(error) = crate::spans::within("oneagentgraph:run::cancel", || {
+            oneagentgraph::run::cancel(
+                &root,
+                id,
+                &oneagentgraph::run::CancelScope::run(),
+                oneagentgraph::run::CancelMode::Finish,
+            )
+        }) {
+            eprintln!("onepipeline: finish graph run {id}: {error}");
         }
     }
 

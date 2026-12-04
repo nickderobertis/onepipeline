@@ -948,7 +948,14 @@ rust-version = "1.97"
 # run's journal like every other graph kind. It requires `onejudge ^0.25.0`, which
 # `^0.24.1` admits no version of, so the two move as one; its `oneharness-core`
 # requirement is unchanged. `tests/e2e/observer_follow.rs` holds it.
-oneagentgraph = "0.15.0"
+#
+# **0.16.0 carries `run::CancelMode::Finish`** (oneagentgraph #310): a member asked
+# to finish lets its live turn close and ends without opening another turn of
+# either party. A cooperative cancel writes it before interrupting the dispatch's
+# turns, so a cancelled two-party dispatch's supervisor never sends a stopped
+# worker back (onejudge#249). Its `onejudge`, `oneharness-core` and bus
+# requirements are 0.15.0's. `tests/e2e/cancellation.rs` holds it.
+oneagentgraph = "0.16.0"
 # 0.60.0 carries full-file exports, accepted opaque content and Git LFS objects;
 # it also carries term replacements and screened sanitizer locators.
 # 0.62 records each `post-checkout` run as `worktree-provisioned` or
