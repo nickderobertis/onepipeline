@@ -885,6 +885,13 @@ pub(crate) struct Continuation {
     pub(crate) carried: BTreeMap<String, crate::ledger::Carried>,
 }
 
+impl Continuation {
+    /// The node ids carried on as settled, which this launch never dispatches again.
+    pub(crate) fn inherited(&self) -> std::collections::BTreeSet<&str> {
+        self.settled.iter().map(|(node, _)| node.as_str()).collect()
+    }
+}
+
 /// A withdrawn task whose stored settlement records a change request, as a continuing launch
 /// reads it to close that change request — or to leave it, where its work landed.
 #[derive(Debug, Clone, PartialEq, Eq)]
