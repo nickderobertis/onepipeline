@@ -1037,7 +1037,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("175.")["bundle_versions"]["events"],
+        divergence_block("176.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -1247,7 +1247,7 @@ fn the_contract_states_the_planner_channel_documents_path_version_and_source() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), DOCUMENT_VERSION);
     assert_eq!(
-        divergence_block("175.")["bundle_versions"]["planner_channel"],
+        divergence_block("176.")["bundle_versions"]["planner_channel"],
         DOCUMENT_VERSION,
         "the planner-channel version must be the one the newest entry raising it records"
     );
@@ -13653,7 +13653,9 @@ fn the_generic_primitives_block_is_what_this_build_reads() {
 /// `generic_primitives` block states them, held to the engine's own declarations: each example
 /// document — a live `amend`'s and a `review`'s — carries exactly the fields
 /// `plan_edit_hook_document_fields()` serializes from the types a hook is handed, at every level
-/// (a `metadata` map is the record's own, so its keys are the example's), the two op lists are
+/// (a `metadata` map is the record's own, so its keys are the example's), less the `replaces` a
+/// `retry`'s document alone carries — its example naming the node it replaces and leaving that
+/// node's task out of its context — the two op lists are
 /// `PLAN_EDIT_HOOK_OPS` and `PLAN_EDIT_HOOK_REVIEW_OPS`, and every flag is `plan review`'s. What
 /// the engine hands a hook is held to the same block by `tests/e2e/plan_edit_hook.rs` and
 /// `tests/e2e/plan_review.rs`.
@@ -13663,9 +13665,47 @@ fn the_plan_edit_hook_documents_and_ops_are_what_the_engine_declares() {
         .expect("the block is JSON");
     let block = &block["generic_primitives"];
     let declared = onepipeline::filter::plan_edit_hook_document_fields();
-    for key in ["plan_edit_hook_document", "plan_edit_hook_review_document"] {
-        same_fields(&block[key], &declared, key);
+    // A `retry`'s document alone names the node it replaces: every other carries the declared
+    // fields less those, and the retry's carries them all.
+    let retry_only: Vec<&str> = block["plan_edit_hook_retry_fields"]
+        .as_array()
+        .expect("the retry's own fields")
+        .iter()
+        .map(|field| field.as_str().expect("a field"))
+        .collect();
+    assert_eq!(retry_only, ["replaces"]);
+    let mut not_retry = declared.clone();
+    for field in &retry_only {
+        assert!(
+            not_retry
+                .as_object_mut()
+                .expect("a document")
+                .remove(*field)
+                .is_some(),
+            "the engine declares no `{field}`"
+        );
     }
+    for key in ["plan_edit_hook_document", "plan_edit_hook_review_document"] {
+        same_fields(&block[key], &not_retry, key);
+    }
+    let retry = &block["plan_edit_hook_retry_document"];
+    same_fields(retry, &declared, "plan_edit_hook_retry_document");
+    assert_eq!(retry["op"], json!("retry"));
+    // It names the node it replaces, which is not its own, and its context lists every task of
+    // the plan but that node's.
+    let replaced = retry["replaces"].as_str().expect("the replaced node's id");
+    assert_ne!(retry["node"]["id"], json!(replaced));
+    let tasks = retry["context"]["tasks"].as_array().expect("the tasks");
+    assert!(
+        tasks.iter().all(|task| task["node"] != json!(replaced)),
+        "the retry's context lists the task it replaces"
+    );
+    assert!(
+        !retry["context"]
+            .to_string()
+            .contains(&format!("/{replaced}\"")),
+        "the retry's context still names the replaced task in an edge"
+    );
     assert_eq!(
         block["plan_edit_hook_ops"],
         json!(onepipeline::filter::PLAN_EDIT_HOOK_OPS)
