@@ -2321,6 +2321,7 @@ fn a_human_action_readied_after_a_decision_is_raised_and_its_attestation_continu
                 .events_of(run, "decision-pending")
                 .iter()
                 .any(|event| event["payload"]["reference"] == "release")
+                && world.attestable(run)
         },
     );
     world.run(&["attest", run, "release"]).exited(0);
