@@ -1110,7 +1110,7 @@ const RECORDED_RED: [(&str, &str, Option<&str>); 3] = [
 fn holdup_standings(set: &[(&str, &str, Option<&str>)]) -> String {
     let mut answer: Value = serde_json::from_str(HOLDUP_STANDINGS).expect("the recording");
     let nodes = answer
-        .pointer_mut("/data/repository/c0/headRef/target/statusCheckRollup/contexts/nodes")
+        .pointer_mut("/data/repository/c0/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
         .and_then(Value::as_array_mut)
         .expect("the recording carries its rollup");
     for (name, status, conclusion) in RECORDED_RED.iter().chain(set) {

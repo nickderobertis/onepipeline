@@ -15,7 +15,11 @@ request, #298.
   sets those three red ones green on its own copy, then sets the `status` and
   `conclusion` of the contexts a journey is about — a failing required check, a failing
   check that is not required, a pending required check — before replaying it, and
-  changes nothing else about the answer.
+  changes nothing else about the answer. Since `onevcs` 0.71 reads a change request's
+  rollup through `commits(last: 1) { nodes { commit { statusCheckRollup … } } }`
+  rather than `headRef { target { … } }` (onevcs #737), the recorded rollup sits
+  under `commits.nodes[0].commit` — moved there unchanged from `headRef.target`,
+  the one edit to the recording, so it answers the query the linked library asks.
 
 `fake-gh` replays them from `gh.holdup-listing` and `gh.holdup-standings`, and records
 each call, with the `rateLimit.cost` the answer reports, in `gh/holdup-reads.jsonl`.
