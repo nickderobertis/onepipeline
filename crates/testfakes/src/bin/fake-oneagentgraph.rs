@@ -105,7 +105,19 @@ fn main() -> ExitCode {
     // once: it is a descriptor the launch handed this process alone, with no name
     // left on disk, and where `/dev/fd/N` duplicates rather than reopens it — as
     // on macOS — a second read starts where the first ended.
-    let handed = fake::flag(&args, "--task-file").map(std::fs::read_to_string);
+    let task_file = fake::flag(&args, "--task-file");
+    // `task-file.wait` holds a launch *before* it reads its task, its pid in
+    // `task-file.arrived`, until `task-file.go`: the window in which a journey
+    // ends the launch's driver, so what this launch then reads is whatever that
+    // driver's death left it — which must be the whole task.
+    if task_file.is_some() && dir.join("task-file.wait").exists() {
+        fake::append(
+            &dir.join("task-file.arrived"),
+            &std::process::id().to_string(),
+        );
+        fake::wait_for(&dir.join("task-file.go"));
+    }
+    let handed = task_file.map(std::fs::read_to_string);
     match &handed {
         Some(Ok(task)) => fake::record_with_task(&dir, "oneagentgraph", &args, task),
         _ => fake::record(&dir, "oneagentgraph", &args),
@@ -750,6 +762,17 @@ fn run(args: &[String], dir: &std::path::Path) -> ExitCode {
             vec![go]
         };
         hold(args, dir, &key, &node, step.as_deref(), &until);
+        // What the dispatch goes on to work on once released, and who it is:
+        // recorded before anything is written to a stream a dead driver may have
+        // left closed, so a journey that ended that driver reads this launch
+        // acting on its task *after* the driver was gone, and can wait for this
+        // process to end.
+        fake::record_with_task(
+            dir,
+            "oneagentgraph-released",
+            &[std::process::id().to_string(), key.clone()],
+            &task,
+        );
     }
     // Whatever an `interrupt` delivered while the turn was held. Read after the
     // hold, because that is when the running turn would have acted on it.

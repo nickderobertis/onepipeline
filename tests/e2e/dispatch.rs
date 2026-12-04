@@ -3319,17 +3319,41 @@ fn a_task_over_the_argument_limit_reaches_the_overridden_sibling_as_a_file() {
     );
 }
 
+/// The `oneagentgraph` invocations this world recorded under `tool` for node
+/// `writer`, newest last.
+fn writer_calls(world: &World, tool: &str) -> Vec<Value> {
+    world
+        .invocations()
+        .into_iter()
+        .filter(|call| {
+            call["tool"] == tool
+                && call["args"].as_array().is_some_and(|args| {
+                    args.iter()
+                        .any(|arg| arg == "onepipeline.node=writer" || arg == "writer")
+                })
+        })
+        .collect()
+}
+
+/// Wait until the process `pid` has ended: the launch is over, so what it left
+/// is what it leaves.
+fn until_ended(world: &World, what: &str, pid: u32) {
+    world.until(what, |_| crate::harness::process_ended(pid));
+}
+
 /// A retained launch whose driver is killed outright — no drop, no cleanup, no
 /// later driver — leaves nothing of its task in the temporary directory, and
-/// still acts on the whole of it.
+/// goes on working on the whole of it with no driver at all.
 ///
-/// Both moments a kill can land, under the `oneagentgraph` override whose `run`
-/// removes nothing of its own: before the dispatch has said a word (`.wait`
-/// alone holds it silent, which is the window before any announcement), and
-/// after it has opened its turn (`.turn-open`). The dispatch is held while its
-/// driver is killed, so the absence is read with the launch still running — the
-/// task cannot have been cleaned up by its ending.
-#[cfg(unix)]
+/// Both moments a kill can land once the launch has read its task, under the
+/// `oneagentgraph` override whose `run` removes nothing of its own: before the
+/// dispatch has said a word (`.wait` alone holds it silent, which is the window
+/// before any announcement), and after it has opened its turn (`.turn-open`).
+/// The dispatch is held while its driver is killed, so the absence is read with
+/// the launch still running and cannot be its ending's doing. It is released
+/// only once the driver is confirmed gone, and what it records on release — the
+/// task it goes on to work on, and its pid — is therefore an act of the launch
+/// after its driver's death; the last reading waits for that process to end.
 #[test]
 fn a_killed_driver_leaves_no_task_behind_and_its_dispatch_keeps_the_whole_task() {
     for (moment, scripts) in [
@@ -3345,20 +3369,8 @@ fn a_killed_driver_leaves_no_task_behind_and_its_dispatch_keeps_the_whole_task()
         let path = a_plan_with_a_task_of(&world, "long", &what);
         world.run(&["start", &path, "--detach"]).exited(0);
 
-        let handed = |world: &World| {
-            world
-                .invocations()
-                .into_iter()
-                .filter(|call| {
-                    call["tool"] == "oneagentgraph"
-                        && call["args"].as_array().is_some_and(|args| {
-                            args.iter().any(|arg| arg == "onepipeline.node=writer")
-                        })
-                })
-                .find_map(|call| crate::harness::task_handed(&call))
-        };
-        world.until("the held dispatch to have read its task", |world| {
-            handed(world).is_some()
+        world.until("the held dispatch to have started", |world| {
+            !writer_calls(world, "oneagentgraph").is_empty()
         });
         if moment == "after-announcing" {
             world.until("the dispatch's turn to reach the run", |world| {
@@ -3368,7 +3380,11 @@ fn a_killed_driver_leaves_no_task_behind_and_its_dispatch_keeps_the_whole_task()
                     .any(|event| event["source"] == "agentgraph")
             });
         }
-        crate::harness::end_driver(&world, "long");
+        let driver = crate::harness::end_driver(&world, "long");
+        assert!(
+            crate::harness::process_ended(driver),
+            "{moment}: the driver outlived its kill"
+        );
 
         // The driver is gone and the launch is not: nothing of its task is left.
         assert_eq!(
@@ -3376,16 +3392,30 @@ fn a_killed_driver_leaves_no_task_behind_and_its_dispatch_keeps_the_whole_task()
             Vec::<String>::new(),
             "{moment}: a launch whose driver was killed left its task behind"
         );
-        // What the dispatch acts on is the task it read whole, once, at its start.
-        let task = handed(&world).unwrap_or_default();
+        assert!(
+            writer_calls(&world, "oneagentgraph-released").is_empty(),
+            "{moment}: the dispatch was released before its driver was killed"
+        );
+
+        // Released with nothing driving it, it goes on with the whole task.
+        world.release("writer.go");
+        world.until("the released dispatch to act", |world| {
+            !writer_calls(world, "oneagentgraph-released").is_empty()
+        });
+        let released = writer_calls(&world, "oneagentgraph-released").remove(0);
+        let task = released["task"].as_str().unwrap_or_default();
         assert!(
             task.contains(&what),
-            "{moment}: the dispatch held {} bytes, not the whole {}-byte brief",
+            "{moment}: after its driver died the dispatch worked on {} bytes, not the whole \
+             {}-byte brief",
             task.len(),
             what.len()
         );
-        // Released with nothing driving it, it runs on to its end.
-        world.release("writer.go");
+        let pid = released["args"][0]
+            .as_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .unwrap_or_else(|| panic!("{moment}: the release names no pid: {released}"));
+        until_ended(&world, "the released dispatch to end", pid);
         assert_eq!(
             task_leftovers(&temp),
             Vec::<String>::new(),
@@ -3394,15 +3424,75 @@ fn a_killed_driver_leaves_no_task_behind_and_its_dispatch_keeps_the_whole_task()
     }
 }
 
-/// A retained `drive` whose driver is killed outright keeps its member's whole
-/// task, and nothing of it is left in the temporary directory — while the turn
-/// runs on without a driver, and after.
+/// A launch whose driver is killed **before the launch has read its task** still
+/// reads all of it, and leaves nothing behind once it ends.
+///
+/// The window a launcher-owned file loses: the double is held before it opens
+/// its `--task-file` (`task-file.wait`), the driver is killed and confirmed gone,
+/// and only then is the read let go. Whatever the task is held by has to be the
+/// launch's own, since the process that wrote it no longer exists. Run on every
+/// platform, because each holds the file by a different mechanism.
+#[test]
+fn a_launch_whose_driver_dies_before_it_reads_its_task_still_reads_all_of_it() {
+    let (world, temp) = a_world_with_its_own_temp("killed-before-read");
+    world.write_graphs();
+    world.script("task-file.wait", "hold");
+    let what = a_brief_over_the_argument_limit();
+    let path = a_plan_with_a_task_of(&world, "long", &what);
+    world.run(&["start", &path, "--detach"]).exited(0);
+
+    let arrived = world.fakes.join("task-file.arrived");
+    world.until("the launch to wait before reading its task", |_| {
+        std::fs::read_to_string(&arrived).is_ok_and(|pids| !pids.trim().is_empty())
+    });
+    let pid: u32 = std::fs::read_to_string(&arrived)
+        .expect("the arrival reads")
+        .lines()
+        .next()
+        .and_then(|pid| pid.trim().parse().ok())
+        .expect("the arrival names a pid");
+    assert!(
+        writer_calls(&world, "oneagentgraph").is_empty(),
+        "the launch read its task before it was held"
+    );
+    let driver = crate::harness::end_driver(&world, "long");
+    assert!(
+        crate::harness::process_ended(driver),
+        "the driver outlived its kill"
+    );
+
+    world.release("task-file.go");
+    world.until("the launch to read its task", |world| {
+        !writer_calls(world, "oneagentgraph").is_empty()
+    });
+    let call = writer_calls(&world, "oneagentgraph").remove(0);
+    let task = crate::harness::task_handed(&call).unwrap_or_default();
+    assert!(
+        task.contains(&what),
+        "a launch whose driver died before it read its task read {} bytes, not the whole \
+         {}-byte brief: {}",
+        task.len(),
+        what.len(),
+        call["args"]
+    );
+    until_ended(&world, "the launch to end", pid);
+    assert_eq!(
+        task_leftovers(&temp),
+        Vec::<String>::new(),
+        "the ended launch left its task behind"
+    );
+}
+
+/// A retained node dispatch under this build's own `drive` whose driver is
+/// killed outright leaves nothing of its task in the temporary directory —
+/// while it runs on without a driver, and once it has ended.
 ///
 /// The default path, so the child is this build's own `drive` composing the real
-/// sibling, and the member's turn is held so the driver dies mid-dispatch.
+/// sibling. The member's turn is held so the driver dies mid-dispatch; the last
+/// reading waits for the `drive` the run registered to end.
 #[cfg(unix)]
 #[test]
-fn a_retained_drive_outlives_its_killed_driver_with_its_whole_task_and_leaves_nothing() {
+fn a_retained_drive_whose_driver_is_killed_leaves_no_task_behind() {
     let (world, temp) = a_world_with_its_own_temp("drive-killed");
     world.write_graphs();
     world.script("turn.hold", "hold");
@@ -3414,7 +3504,26 @@ fn a_retained_drive_outlives_its_killed_driver_with_its_whole_task_and_leaves_no
     world.until("the dispatch to report a turn", |world| {
         !world.events_of("long", "turn-activity").is_empty()
     });
-    crate::harness::end_driver(&world, "long");
+    let records = world.dispatch_records("long");
+    let drive = records
+        .iter()
+        .filter_map(|record| std::fs::read_to_string(record).ok())
+        .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+        .find_map(|entry| {
+            entry["pid"]
+                .as_u64()
+                .and_then(|pid| u32::try_from(pid).ok())
+        })
+        .unwrap_or_else(|| panic!("the run registered no dispatch: {records:?}"));
+    let driver = crate::harness::end_driver(&world, "long");
+    assert!(
+        crate::harness::process_ended(driver),
+        "the driver outlived its kill"
+    );
+    assert!(
+        !crate::harness::process_ended(drive),
+        "the drive ended with its driver, so nothing outlived it"
+    );
     assert_eq!(
         task_leftovers(&temp),
         Vec::<String>::new(),
@@ -3423,20 +3532,196 @@ fn a_retained_drive_outlives_its_killed_driver_with_its_whole_task_and_leaves_no
 
     world.release("turn.go");
     world.release("turn.settle");
-    world.until("the member's turn to be recorded", |world| {
-        world.turns().iter().any(|turn| turn.member == "worker")
+    until_ended(&world, "the drive to end", drive);
+    assert_eq!(
+        task_leftovers(&temp),
+        Vec::<String>::new(),
+        "the ended drive left its task behind"
+    );
+}
+
+/// The pid of the retained `drive` observing `run` in `world`: the one process
+/// whose command line follows that run's journal, which only an observer launch
+/// is handed. Read off `ps`, because no record of the run names the observer's
+/// own process.
+#[cfg(unix)]
+fn observer_drive(world: &World, run: &str) -> Option<u32> {
+    let root = world
+        .root
+        .file_name()
+        .expect("a world's root has a name")
+        .to_string_lossy()
+        .into_owned();
+    let journal = format!("{run}/events.jsonl");
+    let listed = std::process::Command::new("ps")
+        .args(["-eo", "pid=,args="])
+        .output()
+        .expect("this host lists its processes");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter(|line| {
+            line.contains(" drive ")
+                && line.contains("--follow-events")
+                && line.contains(&root)
+                && line.contains(&journal)
+        })
+        .find_map(|line| line.split_whitespace().next()?.parse().ok())
+}
+
+/// A detached run's observer — the retained launch that is meant to outlive the
+/// driver that started it — goes on working on its **whole** task once that
+/// driver is killed, and leaves nothing of the task in the temporary directory,
+/// while it runs and once it has ended.
+///
+/// The default path, so the observer is this build's own `drive` composing the
+/// real sibling. Its task is the run description, which carries the plan's goal,
+/// and the goal here is the brief of over one argument. The observer's turn is
+/// held, the driver killed and confirmed gone, and only then is the turn
+/// released: what it records then, with the prompt it goes on with, is the
+/// launch acting on its task after its driver's death. The run is then stopped, as an operator
+/// would stop a run whose driver died, and the last reading waits for the
+/// observer to end.
+#[cfg(unix)]
+#[test]
+fn an_observer_outlives_its_killed_driver_on_its_whole_task_and_leaves_nothing() {
+    let (world, temp) = a_world_with_its_own_temp("observer-killed");
+    world.write_graphs();
+    // The node's turn is held too, so the run is still in flight — and the
+    // observer still observing — when its driver is killed.
+    world.script("turn.hold", "hold");
+    world.script("observer.wait", "hold");
+    let what = a_brief_over_the_argument_limit();
+    let run = "observed-long";
+    let mut plan = plan_of(run, vec![agent("build", &[])]);
+    plan["goal"] = json!({ "text": what });
+    let path = world.plan(run, &plan);
+    world
+        .run_on_agentgraph(&[
+            "start",
+            &path,
+            "--detach",
+            "--dag-graph",
+            &world.dag_graph(),
+        ])
+        .exited(0);
+    world.until("the observer to be inside its turn", |world| {
+        !world.observer_saw().is_empty()
     });
-    let prompt = world.turn_of("worker");
+    world.until("the observer's drive to be listed", |world| {
+        observer_drive(world, run).is_some()
+    });
+    let observer = observer_drive(&world, run).expect("the observer's drive");
+    let ended = |world: &World| {
+        world
+            .invocations()
+            .into_iter()
+            .filter(|call| {
+                call["tool"] == "claude-observed"
+                    && call["args"][0]
+                        .as_str()
+                        .is_some_and(|prompt| prompt.contains(run))
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let driver = crate::harness::end_driver(&world, run);
     assert!(
-        prompt.contains(&what),
-        "the member was not handed the whole {}-byte brief; its turn held {} bytes",
-        what.len(),
-        prompt.len()
+        crate::harness::process_ended(driver),
+        "the driver outlived its kill"
+    );
+    assert!(
+        !crate::harness::process_ended(observer),
+        "the observer ended with its driver, so nothing outlived it"
+    );
+    assert!(
+        ended(&world).is_empty(),
+        "the observer's watch was let go before its driver was killed"
     );
     assert_eq!(
         task_leftovers(&temp),
         Vec::<String>::new(),
-        "the drive left its task behind"
+        "an observer whose driver was killed left its task behind"
+    );
+
+    world.release("observer.go");
+    world.until("the observer's turn to end", |world| {
+        !ended(world).is_empty()
+    });
+    let prompt = ended(&world)[0]["args"][0]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        prompt.contains(&what),
+        "after its driver died the observer went on with {} bytes, not the whole {}-byte goal",
+        prompt.len(),
+        what.len()
+    );
+    assert!(
+        !crate::harness::process_ended(observer),
+        "the observer acted and was gone, rather than outliving its driver"
+    );
+
+    world.run_on_agentgraph(&["stop", run]).exited(0);
+    world.release("turn.go");
+    world.release("turn.settle");
+    until_ended(&world, "the observer to end", observer);
+    assert_eq!(
+        task_leftovers(&temp),
+        Vec::<String>::new(),
+        "the ended observer left its task behind"
+    );
+}
+
+/// A detached run that settles of itself leaves nothing of any launch's task in
+/// the temporary directory: neither its node's dispatch nor its observer, once
+/// the driver has let go and the observer it retained has ended.
+///
+/// The default path, so both are this build's own `drive`; the observer's task
+/// carries a goal of over one argument, and the node's task a brief of one.
+#[cfg(unix)]
+#[test]
+fn a_detached_run_that_settles_leaves_no_task_of_its_dispatch_or_observer() {
+    let (world, temp) = a_world_with_its_own_temp("observer-settled");
+    world.write_graphs();
+    let what = a_brief_over_the_argument_limit();
+    let run = "settled-long";
+    let mut plan = plan_of(
+        run,
+        vec![json!({
+            "id": "writer",
+            "persona": "engineer",
+            "task": format!(
+                "{what}\n## Why\nSo the run can settle.\n\n## Acceptance criteria\n- writer is done."
+            ),
+            "deps": [],
+        })],
+    );
+    plan["goal"] = json!({ "text": what });
+    let path = world.plan(run, &plan);
+    world
+        .run_on_agentgraph(&[
+            "start",
+            &path,
+            "--detach",
+            "--dag-graph",
+            &world.dag_graph(),
+        ])
+        .exited(0);
+    world.until("the observer's drive to be listed", |world| {
+        observer_drive(world, run).is_some()
+    });
+    let observer = observer_drive(&world, run).expect("the observer's drive");
+    world.until_driver_exited(run);
+    until_ended(&world, "the observer to end", observer);
+    assert!(
+        world.turns().iter().any(|turn| turn.prompt.contains(&what)),
+        "no member was handed the whole brief"
+    );
+    assert_eq!(
+        task_leftovers(&temp),
+        Vec::<String>::new(),
+        "a run that settled left a launch's task behind"
     );
 }
 

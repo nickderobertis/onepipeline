@@ -14601,15 +14601,20 @@ file again.
   before the child is started**, and `--task-file` names `/dev/fd/N`, a descriptor the child
   alone inherits. The text lives as long as the child holds that descriptor; nothing of it is in
   the temporary directory once the child exists, whatever ends the launcher.
-- **Windows:** the same file is opened delete-on-close and shared for deletion, so the child
-  opens it by name and the system removes it when the last handle closes — the launch's own,
-  or a killed launcher's, which the system closes.
+- **Windows:** the same file is opened delete-on-close and shared for deletion, and the child
+  is started holding a handle of its own to it (the launcher's handle is inheritable for that
+  spawn alone). The child opens it by name for as long as it runs, a launcher killed before
+  that read included, and the system removes it once the child, and whatever it started
+  holding the handle, has ended.
 - No directory is made, shared or per launch. The child reads the task whole, once, at its
   start, and nothing reads it again. A `--task-file` an operator hands `drive` is read and left
   where it is.
-- `tests/e2e/dispatch.rs` holds it in a temporary directory of the world's own: after a
-  launch settles on both binaries, and with the driver killed before and after the dispatch
-  announces itself, under the override and under this build's `drive`.
+- `tests/e2e/dispatch.rs` holds it in a temporary directory of the world's own, waiting for
+  each launch to end before its last reading: node dispatches and a detached run's observer
+  after a run that settles, and with the driver killed — before the launch has read its task,
+  before and after it announces itself, under the override and under this build's `drive`.
+  The observer, the retained launch meant to outlive its driver, is released only once its
+  killed driver is confirmed gone, and goes on with its whole task.
 
 **Ruling:** the task of the node fixing the task-file leak directs it, under the manager's
 ruling `c44.0`; it awaits the planner who owns the contract.

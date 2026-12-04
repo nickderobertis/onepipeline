@@ -645,11 +645,13 @@ struct ProcessGraphRun {
 ///   of this process inherits it — and named to it as `/dev/fd/N`. The text
 ///   lives as long as some process holds that descriptor, which the child does
 ///   for as long as it runs.
-/// - **Windows:** the file is opened delete-on-close and shared for deletion, so
-///   the child opens it by name while this launch holds it, and the system
-///   removes it once the last handle closes — this launch's drop, or the
-///   system closing a killed launcher's handles. A graph reads its task before
-///   it announces itself, so the launch outlives the read.
+/// - **Windows:** the file is opened delete-on-close and shared for deletion, and
+///   the child is started holding a handle of its own to it: this launch's
+///   handle is made inheritable for that one spawn and no longer. The file is
+///   removed only once every handle to it has closed, so it stays there to be
+///   opened by name for as long as the child runs — a launcher killed before the
+///   child got to read it takes nothing from the child — and is gone once the
+///   child, and anything it started holding the handle, has ended.
 ///
 /// Either way the child reads the whole task once, at its start, and nothing
 /// reads the file again.
@@ -770,15 +772,18 @@ impl TaskFile {
         Ok(Self { arg: path, file })
     }
 
-    /// Have `command`'s child, and no other process, inherit this file.
+    /// Start `command`, its child inheriting this file and holding it for as
+    /// long as it runs.
     #[cfg(unix)]
-    fn inherit(&self, command: &mut Command) {
+    fn spawn(&self, command: &mut Command) -> std::io::Result<Child> {
         use std::os::fd::AsRawFd as _;
         use std::os::unix::process::CommandExt as _;
         let fd = self.file.as_raw_fd();
         // SAFETY: the closure runs in the forked child before `exec` and calls
         // only `fcntl`, which is async-signal-safe, on a descriptor this launch
         // holds open across the spawn; it allocates nothing and touches no lock.
+        // Cleared there and never here, so no other spawn of this process
+        // inherits the descriptor.
         unsafe {
             command.pre_exec(move || {
                 if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
@@ -787,11 +792,46 @@ impl TaskFile {
                 Ok(())
             });
         }
+        command.spawn()
     }
 
-    /// Have `command`'s child able to open this file: by name, which it already is.
+    /// Start `command`, its child inheriting a handle to this file and holding
+    /// it for as long as it runs.
+    ///
+    /// Inheritable for the spawn alone, and serialised against every other
+    /// launch's: a process another thread starts inside that window inherits the
+    /// handle too, which keeps the file only until that process ends.
     #[cfg(windows)]
-    fn inherit(&self, _command: &mut Command) {}
+    fn spawn(&self, command: &mut Command) -> std::io::Result<Child> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        static SPAWNING: Mutex<()> = Mutex::new(());
+        let _held = SPAWNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let handle = self.file.as_raw_handle();
+        let inheritable = |flag| {
+            // SAFETY: `handle` is this launch's own open file handle, alive for
+            // the whole call because `self` holds it.
+            match unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, flag) } {
+                0 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        };
+        inheritable(HANDLE_FLAG_INHERIT)?;
+        let spawned = command.spawn();
+        let restored = inheritable(0);
+        let child = spawned?;
+        // A handle left inheritable would reach every later spawn of this
+        // process; better that this launch fail than leak that.
+        if let Err(error) = restored {
+            let mut child = child;
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok(child)
+    }
 }
 
 /// How long the relayed stream goes quiet before it asks whether the graph
@@ -1461,7 +1501,6 @@ impl ProcessGraphRun {
         let output = launch.output;
         let task = TaskFile::write(launch.task)?;
         let mut command = retained_command(launch, &task.arg)?;
-        task.inherit(&mut command);
         for (key, value) in launch.env {
             command.env(key, value);
         }
@@ -1494,8 +1533,8 @@ impl ProcessGraphRun {
                 command.stdout(log(path)?).stderr(log(path)?);
             }
         }
-        let mut child = command
-            .spawn()
+        let mut child = task
+            .spawn(&mut command)
             .map_err(|e| sibling(format!("cannot start `{} run`: {e}", binary())))?;
         let pid = child.id();
         // The destination asked for is the destination recorded, so the two
