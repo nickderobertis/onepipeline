@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.127.1](https://github.com/nickderobertis/onepipeline/compare/v0.127.0...v0.127.1) - 2026-12-04
+
+### Fixed
+
+- *(agentgraph)* leave no retained-launch task file in the temporary directory ([#1972](https://github.com/nickderobertis/onepipeline/pull/1972))
+
 ## [0.127.0](https://github.com/nickderobertis/onepipeline/compare/v0.126.3...v0.127.0) - 2026-12-04
 
 ### Added
