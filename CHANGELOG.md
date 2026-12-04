@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.126.2](https://github.com/nickderobertis/onepipeline/compare/v0.126.1...v0.126.2) - 2026-12-04
+
+### Fixed
+
+- *(plan-edit-hook)* name the node a retry replaces and leave it out of the plan context ([#1961](https://github.com/nickderobertis/onepipeline/pull/1961))
+
 ## [0.126.0](https://github.com/nickderobertis/onepipeline/compare/v0.125.0...v0.126.0) - 2026-12-03
 
 ### Fixed
