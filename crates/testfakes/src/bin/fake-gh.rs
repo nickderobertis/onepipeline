@@ -197,9 +197,6 @@ fn main() -> ExitCode {
             held_once_before_editing(&dir);
             holding_the_records(&dir, || edit(&args, &dir))
         }
-        (Some("repo"), Some("view")) if dir.join("gh.auto-merge").exists() => {
-            auto_merge(&args, &dir)
-        }
         (Some("run"), Some("view")) => log(&args),
         (Some(one), Some(two)) => fake::refuse(&format!("unknown gh command '{one} {two}'")),
         (Some(one), None) => fake::refuse(&format!("unknown gh command '{one}'")),
@@ -1150,28 +1147,33 @@ fn state_of_opened(dir: &Path, opened: &Opened) -> Change {
     })
 }
 
-/// `gh repo view R --json autoMergeAllowed`
+/// `gh api graphql -f query=… -f owner=O -f name=N`, selecting
+/// `repository.autoMergeAllowed` — the one route `onevcs` reads auto-merge permission
+/// through, since `gh repo view --json` has no such field.
 ///
 /// Answered only where a journey scripts `gh.auto-merge` — `true` or `false` —
-/// and refused as the unknown command it is otherwise, which `onevcs` reads as a
-/// repository that will not say and arms nothing on: every journey written before
-/// this host could arm a merge meets the host it always met.
-fn auto_merge(args: &[String], dir: &Path) -> ExitCode {
-    if let Err(refusal) = shaped(
-        args,
-        "repo view",
-        3,
-        &[("--json", Shape::Exact("autoMergeAllowed"))],
-        &[],
-    ) {
-        return refusal;
+/// and refused as a query this host does not answer otherwise, which `onevcs` reads
+/// as a repository that will not say and arms nothing on: every journey written
+/// before this host could arm a merge meets the host it always met.
+fn auto_merge(owner: &str, name: &str, dir: &Path) -> ExitCode {
+    if owner.is_empty() || name.is_empty() {
+        return fake::refuse("gh api graphql's autoMergeAllowed read names no repository");
     }
     let allowed = match fake::node_script(dir, "gh", "auto-merge").as_deref() {
+        None => {
+            return fake::refuse(
+                "gh api graphql answers repository.autoMergeAllowed only where a journey \
+                 scripted gh.auto-merge",
+            );
+        }
         Some("true") => true,
         Some("false") => false,
         other => fake::fail(&format!("gh.auto-merge holds {other:?}, not true or false")),
     };
-    println!("{}", serde_json::json!({ "autoMergeAllowed": allowed }));
+    println!(
+        "{}",
+        serde_json::json!({ "data": { "repository": { "autoMergeAllowed": allowed } } })
+    );
     ExitCode::SUCCESS
 }
 
@@ -2689,6 +2691,18 @@ fn review_read(args: &[String], dir: &Path) -> ExitCode {
             dir,
         );
     }
+    if fields.len() == 3
+        && field("query").is_some_and(|query| {
+            query.starts_with("query($owner: String!, $name: String!)")
+                && query.contains("repository(owner: $owner, name: $name) { autoMergeAllowed }")
+        })
+    {
+        return auto_merge(
+            field("owner").unwrap_or_default(),
+            field("name").unwrap_or_default(),
+            dir,
+        );
+    }
     let required = [
         "query",
         "owner",
@@ -3411,7 +3425,8 @@ fn follow_read(owner: &str, name: &str, changes: &[onevcs::ChangeId], dir: &Path
             "headRefOid": if one.superseded { "0".repeat(40) } else { standing.head.0.clone() },
             "mergedAt": Value::Null, "mergeCommit": Value::Null,
             "baseRef": {"name": standing.base},
-            "headRef": {"target": {"statusCheckRollup": {"contexts": page(contexts)}}},
+            // The rollup of the change request's own last commit, as onevcs reads it.
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": page(contexts)}}}]},
             "closingIssuesReferences": {"nodes": closing_issues(dir)},
         });
     }
@@ -3499,7 +3514,7 @@ fn standings_wire(
             "headRefName": standing.head_branch, "headRefOid": standing.head,
             "mergedAt": merged_at, "mergeCommit": commit.map(|commit| json!({"oid": commit})),
             "baseRef": if deleted { Value::Null } else { json!({"name": standing.base}) },
-            "headRef": {"target": {"statusCheckRollup": {"contexts": {"nodes": contexts}}}},
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": contexts}}}}]},
             "closingIssuesReferences": {"nodes": closing_issues(dir)},
         });
         if let Some(read) = reads.get(at) {

@@ -5664,7 +5664,15 @@ fn an_unarmed_unsettled_change_is_redispatched_as_before() {
         .invocations()
         .iter()
         .filter(|call| {
-            call["tool"] == "gh" && call["args"][0] == "repo" && call["args"][1] == "view"
+            call["tool"] == "gh"
+                && call["args"][0] == "api"
+                && call["args"][1] == "graphql"
+                && call["args"].as_array().is_some_and(|args| {
+                    args.iter().any(|arg| {
+                        arg.as_str()
+                            .is_some_and(|arg| arg.contains("autoMergeAllowed"))
+                    })
+                })
         })
         .count();
     assert_eq!(
