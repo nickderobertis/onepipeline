@@ -2680,7 +2680,14 @@ fn converge(
                         // which branch the node is working on, so a host holding
                         // none of this run's state can pin it there.
                         if crate::vcs::is_session_opened(&envelope.kind) {
-                            workspaces.placed(&node);
+                            workspaces.placed(
+                                &node,
+                                envelope
+                                    .payload
+                                    .get("worktree")
+                                    .and_then(Value::as_str)
+                                    .map(std::path::PathBuf::from),
+                            );
                             opened_a_session = true;
                         }
                     }
@@ -9703,6 +9710,7 @@ fn start_ready(
             match workspaces.admit(&node.id, &request) {
                 crate::pool::Admission::Admitted | crate::pool::Admission::Unread => {}
                 crate::pool::Admission::Held => {
+                    crate::ordering::workspace_held(&node.id);
                     workspaces.keep_resuming(&node.id, resume);
                     continue;
                 }

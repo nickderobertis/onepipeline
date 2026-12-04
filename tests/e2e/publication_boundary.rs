@@ -1250,10 +1250,23 @@ fn a_public_consumer_starts_from_one_neutral_export_commit_and_the_edge_adds_no_
     assert_eq!(consumer["status"], "done", "{consumer}\n{}", world.dump());
 
     // Each node is dispatched once, and nothing else is: keeping the producer's work,
-    // exporting it and opening the consumer's session spend no model turn.
-    let dispatched: Vec<String> = world
-        .events_of("exported", "node-dispatched")
+    // exporting it and opening the consumer's session spend no model turn. Windows can
+    // refuse a session's open transiently (`Access is denied` moving its clone); the
+    // engine's retry names that failure and spends no turn, which `runs` below holds.
+    let dispatches = world.events_of("exported", "node-dispatched");
+    for retry in dispatches
         .iter()
+        .filter(|event| event["payload"]["attempt"] != 1)
+    {
+        assert!(
+            retry["payload"]["reason"].is_string(),
+            "a retry that names no failure: {retry}\n{}",
+            world.dump()
+        );
+    }
+    let dispatched: Vec<String> = dispatches
+        .iter()
+        .filter(|event| event["payload"]["attempt"] == 1)
         .map(|event| {
             event["labels"]["node"]
                 .as_str()

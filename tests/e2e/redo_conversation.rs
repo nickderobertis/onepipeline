@@ -895,6 +895,13 @@ fn graph_runs_of(world: &World, run: &str, node: &str) -> Vec<String> {
 /// both edited: the relaunch holds one under `workspace` while the other works in the slot, both
 /// then work in that slot, and each worker continues its own earlier conversation.
 ///
+/// The ordering a release run met is forced rather than left to the host: the first draft's
+/// close has handed the slot back and its settlement is held, so it is still in flight with the
+/// slot reading free. That is the window in which the release run's close was still tearing
+/// the slot's checkout down, the held draft was started into it, its open was refused, and it
+/// settled `failed`, leaving the attached launch `unattended` with work it could still finish.
+/// The held draft stays held until the first has settled.
+///
 /// Unix only, as every journey here that needs a conversation continued is: see the
 /// module note.
 #[cfg(unix)]
@@ -944,7 +951,119 @@ fn redone_drafts_that_worked_in_one_slot_take_it_in_turn_each_continuing_its_con
     world.script("harness.work", "the second pass\n");
 
     let run = format!("{name}-2");
-    launch_with(&world, &run, &project, &[], &one_slot).exited(0);
+    // llmlint: ignore-block[tests_mirror_real_usage] the property is an order between two
+    // dispatches of one driver, which no user-facing input can set. The failpoints only hold the
+    // real driver in place; the launch, both sessions and every outcome asserted come from the
+    // binary itself.
+    let settling = crate::harness::Rendezvous::failpoint();
+    let starting = crate::harness::Rendezvous::failpoint();
+    let holding = crate::harness::Rendezvous::failpoint();
+    let (settling_at, starting_at, holding_at) =
+        (settling.address(), starting.address(), holding.address());
+    let mut forced = one_slot.to_vec();
+    forced.extend([
+        ("ONEPIPELINE_TEST_SETTLEMENT_NODE", "a"),
+        (
+            "ONEPIPELINE_TEST_SETTLEMENT_BEFORE_QUEUE_GATE",
+            settling_at.as_str(),
+        ),
+        ("ONEPIPELINE_TEST_DISPATCH_BEGIN_NODE", "b"),
+        ("ONEPIPELINE_TEST_DISPATCH_BEGIN_GATE", starting_at.as_str()),
+        ("ONEPIPELINE_TEST_WORKSPACE_HELD_NODE", "b"),
+        ("ONEPIPELINE_TEST_WORKSPACE_HELD_GATE", holding_at.as_str()),
+    ]);
+    let (asked, served) = (
+        std::sync::atomic::AtomicBool::new(false),
+        std::sync::atomic::AtomicBool::new(true),
+    );
+    // Served until the scope's body ends, by its return or its panic, so a failing wait
+    // fails the journey rather than leaving the scope waiting on this thread.
+    struct Serving<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Serving<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let launched = std::thread::scope(|scope| {
+        let launching = scope.spawn(|| launch_with(&world, &run, &project, &[], &forced));
+        // Every start of `b` is handed to the journey as it comes; only the first is held.
+        let (started, starts) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = started.send(starting.arrived());
+            starting.release_the_rest();
+        });
+        // Every pass that holds `b` waits at its gate while the journey reads the run as that
+        // pass left it: the driver writes the record alone, so nothing moves under the read.
+        // Whether a hold's `node-held` is recorded at all depends on its reading differing from
+        // the last one, which the host decides, so the pass itself is what the journey watches.
+        scope.spawn(|| {
+            let of_a = |kind: &str| {
+                world
+                    .events_of(&run, kind)
+                    .iter()
+                    .any(|event| event["labels"]["node"] == "a")
+            };
+            while served.load(std::sync::atomic::Ordering::SeqCst) {
+                let Some(hold) = holding.arrived_now() else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    continue;
+                };
+                // `a` has closed its session, handing the slot back, and has not settled.
+                if of_a("session-closed") && !of_a("node-settled") {
+                    asked.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                hold.release();
+            }
+        });
+        let serving = Serving(&served);
+        // `a` has worked, published and closed its session, handing the slot back; its
+        // settlement is not yet queued, so it is still in flight.
+        let finishing = settling.arrived_within_a_step(&world, "a to finish in the slot");
+        // The driver asks about `b` with `a`'s close on the record: it holds `b`, or starts it.
+        let mut early = None;
+        world.until(
+            "the driver to ask about b with the slot handed back",
+            |_| {
+                early = early.take().or_else(|| starts.try_recv().ok());
+                early.is_some() || asked.load(std::sync::atomic::Ordering::SeqCst)
+            },
+        );
+        // A start here is an open into the slot `a`'s close may still be tearing down, which
+        // the sibling refuses as no class marks the host's: the node settled `failed` and the
+        // launch `unattended`, as a release run's did.
+        let early = early.map(|start| {
+            start.release();
+            format!(
+                "b was started while a was still finishing in the slot b reopens: {:#?}",
+                world.journal(&run)
+            )
+        });
+        finishing.release();
+        // Held until `a` has settled, the first start of `b` goes then.
+        if early.is_none() {
+            if let Ok(start) = starts.recv() {
+                start.release();
+            }
+        }
+        let launched = launching.join();
+        drop(serving);
+        if let Some(early) = early {
+            panic!("{early}");
+        }
+        launched.expect("the attached launch returns")
+    });
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    launched.exited(0).out_has("\"settlement\":\"complete\"");
+    for node in ["a", "b"] {
+        let settled: Vec<Value> = world
+            .events_of(&run, "node-settled")
+            .into_iter()
+            .filter(|event| event["labels"]["node"] == node)
+            .map(|event| event["payload"].clone())
+            .collect();
+        assert_eq!(settled.len(), 1, "{node}: {settled:#?}");
+        assert_eq!(settled[0]["status"], "done", "{node}: {settled:#?}");
+    }
     let held: Vec<Value> = world
         .events_of(&run, "node-held")
         .into_iter()
