@@ -3043,12 +3043,25 @@ fn a_run_waiting_only_on_a_person_is_owed_no_watch_until_its_wait_ends() {
                 .to_string(),
         )
         .exited(0);
-    world.until("the added node to be committed", |world| {
-        world
-            .events_of(&behind, "edit-committed")
-            .iter()
-            .any(|event| event["payload"]["command"]["op"] == json!("add"))
-    });
+    // The driver commits the edit, then announces the decision again and holds the
+    // person's node anew; until that last record lands its summary has more to catch.
+    world.until(
+        "the added node to be committed and its person held again",
+        |world| {
+            let journal = world.journal(&behind);
+            journal
+                .iter()
+                .position(|event| {
+                    event["kind"] == "edit-committed"
+                        && event["payload"]["command"]["op"] == json!("add")
+                })
+                .is_some_and(|committed| {
+                    journal[committed..]
+                        .iter()
+                        .any(|event| event["kind"] == "node-held")
+                })
+        },
+    );
     read_every_surface(&world, &behind);
     waits_on_its_person(&world, &behind, &item);
     // And a retry cannot reach a run in this standing: `retry` takes a running,
