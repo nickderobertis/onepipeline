@@ -291,6 +291,12 @@ pub(crate) fn watch(
     // before it armed, and is not one it was asked to wake on: it is emitted as a
     // line like any other record, and answers no condition.
     let ahead = cursored.then_some(&fresh[..]);
+    // Taken after the first read, and let back into by every read after it, so a
+    // surface whose queued record lands past the cursor is never left out.
+    let mut earlier = match cursored {
+        true => Earlier::standing(paths),
+        false => Earlier::default(),
+    };
     let selectors = match request.until.is_empty() {
         true => Selectors::resolve(&DEFAULT_WATCH_UNTIL, Asked::Defaulted, &view, ahead)?,
         false => Selectors::resolve(&request.until, Asked::Named, &view, ahead)?,
@@ -337,6 +343,7 @@ pub(crate) fn watch(
     loop {
         if moved {
             wait.read(&fresh);
+            earlier.read(&fresh);
             for event in fresh.iter().filter(|event| {
                 (meaningful(event) || referenced(event)) && request.filter.matches(event)
             }) {
@@ -353,6 +360,7 @@ pub(crate) fn watch(
                 &view,
                 paths,
                 &selectors,
+                &earlier,
                 settlements,
                 &mut wait.driven,
                 wait.armed_undriven && files_moved,
@@ -1296,10 +1304,14 @@ fn referenced(event: &Envelope) -> bool {
 /// the caller's profile: a profile shapes which events this reader is shown, and
 /// a condition the wait returns on is a fact about the run rather than about the
 /// view over it.
+///
+/// A waiting surface is asked past `earlier`: a watch given a cursor does not end
+/// on a surface that was standing at or before it — see [`Earlier`].
 fn concluded(
     view: &RunView,
     paths: &RunPaths,
     selectors: &Selectors,
+    earlier: &Earlier,
     settlements: &[Envelope],
     driven: &mut bool,
     run_moved: bool,
@@ -1313,7 +1325,7 @@ fn concluded(
         return Some((Ending::NothingDriving, false));
     }
     if selectors.surface {
-        if let Some(blocking) = surface_waiting(paths) {
+        if let Some(blocking) = surface_waiting_past(paths, earlier) {
             return Some((Ending::SurfaceWaiting, blocking));
         }
     }
@@ -1356,11 +1368,85 @@ fn already_ended(settlement: crate::payload::ExitSettlementWord) -> (Ending, boo
 /// The watch consumes nothing: every surface it reports is still there for
 /// `next`.
 pub(crate) fn surface_waiting(paths: &RunPaths) -> Option<bool> {
+    surface_waiting_past(paths, &Earlier::default())
+}
+
+/// [`surface_waiting`], over only the surfaces `earlier` does not leave out.
+pub(crate) fn surface_waiting_past(paths: &RunPaths, earlier: &Earlier) -> Option<bool> {
     let queue = crate::channel::ChannelState::new(paths).queue();
-    let unanswered = || views::blocking_surface(paths);
-    match queue.waiting.is_empty() {
-        false => Some(queue.waiting.iter().any(|surface| surface.blocking) || unanswered()),
+    let unanswered = || views::blocking_surface_past(paths, &earlier.ids);
+    let mut waiting = queue
+        .waiting
+        .iter()
+        .filter(|surface| !earlier.ids.contains(&surface.id))
+        .peekable();
+    match waiting.peek().is_none() {
+        false => Some(waiting.any(|surface| surface.blocking) || unanswered()),
         true => unanswered().then_some(true),
+    }
+}
+
+/// The surfaces a watch armed with a cursor does not end on: those already
+/// standing on the run — unread, or read and unanswered — when it armed, whose
+/// `planner-surface-queued` record lies at or before its cursor.
+///
+/// A cursor is where an earlier watch ended, and every surface standing then was
+/// that watch's to report; re-arming from it asks for what is newer. Without this,
+/// a question read and not yet answered ended every watch re-armed from that
+/// cursor at once, and a supervisor waiting on a person could keep no watch
+/// armed. The question is still a decision the run is held on — `status`, the
+/// unread count and a watch given no cursor all still report it.
+///
+/// A surface is let back in the moment its queued record is read past the
+/// cursor, so one queued in the instant before the watch armed, whose record was
+/// not yet written when the watch first read the journal, is still news. A watch
+/// given no cursor leaves nothing out.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Earlier {
+    ids: std::collections::BTreeSet<u64>,
+}
+
+impl Earlier {
+    /// Every surface standing on the run as it is now, unread or read.
+    pub(crate) fn standing(paths: &RunPaths) -> Self {
+        let queue = crate::channel::ChannelState::new(paths).queue();
+        Self {
+            ids: queue
+                .waiting
+                .iter()
+                .chain(queue.pending.iter())
+                .map(|surface| surface.id)
+                .collect(),
+        }
+    }
+
+    /// Let back in every surface whose queued record is among `records`, which
+    /// were read past the cursor.
+    pub(crate) fn read(&mut self, records: &[Envelope]) {
+        if self.ids.is_empty() {
+            return;
+        }
+        for record in records.iter().filter(|record| {
+            meaningful(record)
+                && PipelineKind::from_wire(&record.kind) == Some(PipelineKind::PlannerSurfaceQueued)
+        }) {
+            // Read through the record's own declaration, so this reader and the
+            // writer cannot spell the surface's id two ways.
+            let queued = serde_json::from_value::<crate::payload::PlannerSurfaceQueued>(
+                serde_json::Value::Object(record.payload.clone()),
+            );
+            if let Ok(crate::payload::PlannerSurfaceQueued {
+                surface: Some(id), ..
+            }) = queued
+            {
+                self.ids.remove(&id);
+            }
+        }
+    }
+
+    /// Whether it leaves nothing out.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ids.is_empty()
     }
 }
 

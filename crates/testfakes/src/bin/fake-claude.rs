@@ -676,6 +676,14 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
     // task after that driver was gone.
     if observing {
         fake::record(dir, "claude-observed", std::slice::from_ref(&prompt));
+        // `observed.hold` keeps the observing turn open past that record until
+        // `observed.go`. A test's observer graph is one member and one turn, so
+        // its process ends soon after the turn does. Without this hold, a journey
+        // that asks whether the observer is still alive after it has acted would
+        // be racing the observer's normal exit, not checking how long it lives.
+        if dir.join("observed.hold").exists() {
+            fake::wait_for(&dir.join("observed.go"));
+        }
     }
     // `thought.hold` and `said.hold` hold a worker turn open just after it has
     // reasoned and just after it has spoken, each until its `.go` gate: the two

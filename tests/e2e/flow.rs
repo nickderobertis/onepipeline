@@ -2908,3 +2908,151 @@ fn a_flows_reply_a_hook_reroutes_names_no_delivered_verdict() {
     flow.open("end");
     assert_eq!(flow.ended(), 0);
 }
+
+/// A flow watch armed with the cursor an earlier one ended on keeps waiting
+/// through what a member run held at that cursor — a blocking question its
+/// planner read and has not answered, and a report nobody has read — and ends
+/// `surface` once a newer surface arrives on that run, raised before it armed or
+/// while it waits.
+#[test]
+fn a_cursored_flow_watch_waits_through_a_read_question_and_ends_on_a_newer_surface() {
+    use std::io::Write;
+
+    let world = World::new("flow-cursored-read-question");
+    let asked = held_plan(&world, "asked", "asking");
+    let flow = Flowing::start(
+        &world,
+        "questioned",
+        &[
+            launch(&asked),
+            mark(&world, "launched"),
+            gate(&world, "end"),
+        ],
+    );
+    flow.reached(&world, "launched");
+    world.until("the asked run to dispatch", |world| {
+        !world.events_of("asked", "node-dispatched").is_empty()
+    });
+
+    // A blocking question whose asker is still waiting, handed out by `next` and
+    // not answered.
+    let mut serving = world
+        .host_channel("asked")
+        // Long enough to outlast every watch below; the journey answers it once
+        // they are done.
+        .env("ONEPIPELINE_REPLY_TIMEOUT_SECONDS", "60")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the channel server starts");
+    let mut stdin = serving.stdin.take().expect("stdin is piped");
+    writeln!(
+        stdin,
+        r#"{{"kind":"blocker","message":"which base should asking use?","blocking":true,"node":"asking"}}"#
+    )
+    .expect("the frame is written");
+    stdin.flush().expect("flushed");
+    world.until("the question to reach the planner", |world| {
+        world
+            .queued_surfaces("asked")
+            .iter()
+            .any(|surface| surface["kind"] == json!("blocker"))
+    });
+    world
+        .run(&["next", "asked"])
+        .exited(0)
+        .out_has("which base should asking use?");
+    let raised = |message: &str| {
+        world
+            .run(&[
+                "surface",
+                "asked",
+                "--kind",
+                "finding",
+                "--message",
+                message,
+            ])
+            .exited(0);
+    };
+    // And a report nobody has read.
+    raised("the canary is at 5%");
+
+    // The watch that reports both, and the cursor it ends on.
+    let first = watching(&world, "questioned", &["--timeout", "600"]).returned();
+    first.ended_on(SURFACE_WAITING, "surface");
+    assert_eq!(first.record["run_id"], json!("asked"), "{}", first.record);
+    assert_eq!(
+        first.record["unread"]["count"],
+        json!(1),
+        "{}",
+        first.record
+    );
+
+    // Re-armed from that cursor, neither the read question nor the unread report
+    // is news: one look, and the watch elapses.
+    watching(
+        &world,
+        "questioned",
+        &["--timeout", "0", "--cursor", &first.cursor()],
+    )
+    .returned()
+    .ended_on(WATCH_ELAPSED, "elapsed");
+
+    // A surface raised on the run past that cursor before a watch arms from it
+    // is news, and the watch ends on it at once.
+    raised("the schema moved");
+    let newer = watching(
+        &world,
+        "questioned",
+        &["--timeout", "600", "--cursor", &first.cursor()],
+    )
+    .returned();
+    newer.ended_on(SURFACE_WAITING, "surface");
+    assert_eq!(newer.record["run_id"], json!("asked"), "{}", newer.record);
+    assert_eq!(
+        newer.record["unread"]["count"],
+        json!(2),
+        "{}",
+        newer.record
+    );
+
+    // Both reports read, a watch from that cursor looks once and elapses, and
+    // one armed from where that ended wakes on a surface raised while it waits.
+    world.run(&["next", "asked"]).exited(0);
+    world.run(&["next", "asked"]).exited(0);
+    let quiet = watching(
+        &world,
+        "questioned",
+        &["--timeout", "0", "--cursor", &first.cursor()],
+    )
+    .returned();
+    quiet.ended_on(WATCH_ELAPSED, "elapsed");
+    let watch = watching(
+        &world,
+        "questioned",
+        &["--timeout", "600", "--cursor", &quiet.cursor()],
+    );
+    raised("the gate moved");
+    let surfaced = watch.returned();
+    surfaced.ended_on(SURFACE_WAITING, "surface");
+    assert_eq!(
+        surfaced.record["run_id"],
+        json!("asked"),
+        "{}",
+        surfaced.record
+    );
+
+    // Answered, as a planner would, so its asker is not left to sit out its window.
+    world
+        .run_with_stdin(
+            &["reply", "asked"],
+            &json!({"completion": false, "message": "main", "reason": "answered"}).to_string(),
+        )
+        .exited(0);
+    drop(stdin);
+    crate::harness::ended(serving);
+    world.release("asking.go");
+    flow.open("end");
+    assert_eq!(flow.ended(), 0);
+}
