@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.127.4](https://github.com/nickderobertis/onepipeline/compare/v0.127.3...v0.127.4) - 2026-12-05
+
+### Fixed
+
+- *(watch)* end a cursored watch only on a surface newly visible after its cursor ([#1978](https://github.com/nickderobertis/onepipeline/pull/1978))
+
 ## [0.127.3](https://github.com/nickderobertis/onepipeline/compare/v0.127.2...v0.127.3) - 2026-12-04
 
 ### Fixed
