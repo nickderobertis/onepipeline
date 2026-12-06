@@ -14671,3 +14671,56 @@ file again.
 
 **Ruling:** the task of the node fixing the task-file leak directs it, under the manager's
 ruling `c44.0`; it awaits the planner who owns the contract.
+
+## 178. A write-back store call that keeps outlasting its deadline stops on its fourth overrun — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, narrowing entry 72's** "Everything
+else is retried exactly as before", which counts "a call cancelled at its deadline" among the
+failures the retry schedule asks again. Read that way, a copy that can never finish inside its
+deadline (entry 71) was cancelled and asked again under the same deadline on the schedule's
+one-minute ceiling for as long as the run lasted: one run on this host made 306 identical
+copies in twelve hours, each repeating the store's whole fixed cost — about 54 MB of Linear
+traffic and 40 s of CPU — and its driver's log said so once (onepipeline#1992). The task of the
+node delivering onepipeline#1992 directs this, under the manager's ruling `a0`, which fixes the
+constants below.
+
+- **The deadline doubles.** Each consecutive overrun of one store call — `project-copy`,
+  `task-update`, `project-metadata-set`, `task-show`, `project-show` or `store-open`, by the name
+  its refusal carries — doubles that call's next deadline: the deadline entry 71 gives it, times
+  2, 4, then 8, which is the cap. A one-item copy gets 72, 144, 288, then 576 seconds; a debug
+  build's time scale scales each alike. The refusal of a stretched attempt names the seconds it
+  was allowed as that multiple of entry 71's account.
+- **The fourth overrun in a row stops the timer.** Its attempt's line in
+  `writeback-projections.jsonl` is classed `refused` with kind `deadline-overrun`; the overruns
+  before it keep the line they carry today, with no class, as entry 72's retried failures do,
+  and `ProjectionRecord` stays at
+  schema version 4, since `kind` is already an open string. Nothing asks again on a timer: as
+  for any refusal, the projection is attempted again when the run's graph or that projection
+  changes, at the capped deadline and never above it, and an overrun there is refused again at
+  once.
+- **A call that answers inside its deadline** — landed, or failed for any other reason — ends
+  that call's streak and its stretch. A failure that is no overrun keeps entry 72's schedule
+  exactly: a refusal, a rate limit's asked-for wait, and every other transient failure.
+- **The planner hears of the stop once**, through the existing `Unprojected` surface at its
+  existing kind. Its text names the call, the consecutive overruns, the seconds they were
+  allowed in all and since when, the deadline the next attempt gets, and
+  `--writeback-item-budget` on `start` or `adopt` as how to give the copy more room. A refusal
+  of an attempt made after the stop raises nothing further until the call answers inside its
+  deadline.
+- **The driver's standard error states every failing streak**, beside entry 72's first-failure
+  line, which stays: each overrun of a streak writes one line naming the call, the count so
+  far, when the streak began and the next attempt's deadline, the stopping one saying it is not
+  retried until the run's graph changes; every other failing streak writes a line at its 1st,
+  2nd, 4th, 8th, … failure, naming the count and when it began; and the attempt that lands
+  after any failing streak names how many attempts failed before it.
+- `tests/e2e/writeback_overrun.rs` drives each named call to overrun on every attempt through
+  `crates/testfakes`' `scripted-source`, reading every deadline off the projection record:
+  four attempts at 1, 2, 4 and 8 times the call's deadline, the `deadline-overrun` refusal, one
+  surface, no further attempt while the graph stands, and exactly one at the eightfold deadline
+  once it changes; a copy needing under twice and one needing under eight times its deadline
+  landing in the same driver; a streak an in-deadline failure broke starting again at the base
+  deadline; and the driver's lines for a four-overrun streak and for nine transient failures
+  that then land.
+
+**Ruling:** the task of the node delivering onepipeline#1992 directs it, under the manager's
+ruling `a0`; it awaits the planner who owns the contract.

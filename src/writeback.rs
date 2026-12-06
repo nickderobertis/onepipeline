@@ -7,6 +7,13 @@
 //! attempted again only when the run's graph does. See [`FailureClass`]. A rate limit that
 //! names how long to wait is waited out in full, with no call of any kind before it passes.
 //!
+//! A store call that outlasts its deadline is a failure of its own: each consecutive overrun
+//! of one call doubles that call's next deadline, to at most eight times its [`Deadline`], and
+//! the fourth in a row is recorded as a refusal of kind `deadline-overrun`, raised with the
+//! planner once and attempted again only when the run's graph changes. The driver's stderr
+//! states every overrun, every other failing streak at each power of two, and how many
+//! attempts failed before the one that lands. See [`Overruns`].
+//!
 //! # Ownership: the write-back owns exactly what the plan document declares
 //!
 //! One rule decides every field of a destination item, and it is the plan document: what a
@@ -159,7 +166,9 @@ fn command_floor() -> Duration {
 // than spending a limiter's whole minutes-long window asking several times a minute. The
 // ceiling is what GitHub's secondary limit — reported by no endpoint a caller can poll —
 // documents as the wait to take: at least one minute. It is a ceiling and not a give-up,
-// because a board nobody projects to stays wrong for the rest of the run.
+// because a board nobody projects to stays wrong for the rest of the run. A call that keeps
+// outlasting its deadline is the exception: it is retried on this schedule under a doubled
+// deadline, and its fourth overrun in a row stops the timer — see [`Overruns`].
 const FIRST_RETRY_AFTER: Duration = Duration::from_millis(250);
 const RETRY_GROWTH: u32 = 4;
 const RETRY_CEILING: Duration = Duration::from_secs(60);
@@ -197,7 +206,8 @@ const STORE_OPEN: &str = "store-open";
 /// rather than the larger of the two, because every write also spends the fixed round trips a
 /// read does: a seven-item copy onto the `plans` board measured 71 to 72 seconds against the 70
 /// the larger of the two allowed it (#521). The account is derived from the figure rather than
-/// stored beside it.
+/// stored beside it. A driven worker gives a call that overran its last attempts a multiple of
+/// it — 2, 4, then at most 8 — which [`Overruns`] keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Deadline {
     /// The fixed floor, which is the whole deadline for a read.
@@ -2102,12 +2112,6 @@ pub(crate) fn release_stopped(paths: &RunPaths, launch: &LaunchRecord) {
     // llmlint: ignore-end[changed_behavior_has_e2e]
 }
 
-/// Where the worker's attempts stand, which decides what the next outcome prints.
-///
-/// One value, because these are mutually exclusive: a projection is landing, or it is part-way
-/// through a streak of failures the schedule retries, or the store refused its last attempt.
-/// A landing after either of the other two is a recovery, and a retried failure after a
-/// refusal starts a streak of its own.
 /// How many consecutive overruns of one store call stop the projection's timer: the attempt
 /// whose call overruns this many times in a row is recorded as a `deadline-overrun` refusal.
 const OVERRUNS_TO_STOP: u32 = 4;
@@ -2249,6 +2253,12 @@ struct FailingStreak {
     began: String,
 }
 
+/// Where the worker's attempts stand, which decides what the next outcome prints.
+///
+/// One value, because these are mutually exclusive: a projection is landing, or it is part-way
+/// through a streak of failures the schedule retries, or the store refused its last attempt.
+/// A landing after either of the other two is a recovery, and a retried failure after a
+/// refusal starts a streak of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Standing {
     Landing,
