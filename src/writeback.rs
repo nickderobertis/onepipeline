@@ -943,8 +943,9 @@ struct Failed {
     /// then the retry schedule decides.
     wait: Option<Duration>,
     /// The store call that outlasted its deadline and was cancelled, where that is how the
-    /// attempt ended: what [`Overruns`] counts.
-    overran: Option<Overran>,
+    /// attempt ended: what [`Overruns`] counts. Boxed, because it is rare and every other
+    /// failure carries it.
+    overran: Option<Box<Overran>>,
 }
 
 /// One store call cancelled at its deadline: which call, and what it was allowed.
@@ -990,11 +991,11 @@ impl Failed {
     /// it before this one.
     fn overran(call: &'static str, deadline: Deadline, factor: u32) -> Self {
         Self {
-            overran: Some(Overran {
+            overran: Some(Box::new(Overran {
                 call,
                 base: deadline.within(),
                 within: deadline.stretched(factor),
-            }),
+            })),
             ..Self::from(deadline.refused_at(call, factor))
         }
     }
@@ -2194,7 +2195,7 @@ impl Overruns {
         let Err(failed) = &mut attempted.result else {
             return None;
         };
-        let overran = failed.overran?;
+        let overran = failed.overran.as_deref().copied()?;
         let streak = self
             .streaks
             .entry(overran.call)
@@ -3555,7 +3556,7 @@ fn project_within(
     let overran = result
         .as_ref()
         .err()
-        .and_then(|failed| failed.overran)
+        .and_then(|failed| failed.overran.as_deref())
         .map(|overran| overran.call);
     returned.extend(
         calls
