@@ -963,7 +963,6 @@ struct Failed {
 /// One store call cancelled at its deadline: which call, and what it was allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Overran {
-    /// The call.
     call: Deadlined,
     /// Its deadline before any overrun stretched it.
     base: Duration,
@@ -2168,7 +2167,6 @@ impl Stretched {
         }
     }
 
-    /// The multiple of the deadline this is.
     fn times(self) -> u32 {
         match self {
             Self::Once => 1,
@@ -2460,7 +2458,6 @@ fn worker(
         // Before the line is written, so the overrun that stops the timer is recorded as the
         // refusal it is.
         let overrun = overruns.observe(&at, &mut attempted);
-        // The run of failed attempts this one ends, or the one it extends.
         let ended = failing.take();
         if attempted.result.is_err() {
             failing = Some(match &ended {
