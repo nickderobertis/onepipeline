@@ -310,12 +310,14 @@ fn a_member_read(name: &str) -> Overrunning {
     let run = "overrunshow";
     let (world, project) = a_launched_held_run(name, run);
     end_driver(&world, run);
-    // llmlint: ignore[tests_mirror_real_usage] no command of this build leaves a run's directory
-    // without its landed baseline; the directory a build from before the baseline launched is
-    // in exactly that state, and adopting it with this build is the real path to `task-show`.
-    // Removing the file is how this journey reaches that directory without an older binary.
+    // llmlint: ignore-block[tests_mirror_real_usage] no command of this build leaves a run's
+    // directory without its landed baseline; the directory a build from before the baseline
+    // launched is in exactly that state, and adopting it with this build is the real path to
+    // `task-show`. Removing the file is how this journey reaches that directory without an older
+    // binary.
     std::fs::remove_file(world.run_file(run, onepipeline::cli::WRITEBACK_LANDED_FILE))
         .expect("the landed baseline is taken away");
+    // llmlint: ignore-end[tests_mirror_real_usage]
     let holding = world.store_holds("get_task");
     let seen = world.clock().waits_for("deadline:store-call").len();
     world.run(&["adopt", run, "--detach"]).exited(0);

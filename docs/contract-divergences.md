@@ -14719,8 +14719,11 @@ constants below.
   surface, no further attempt while the graph stands, and exactly one at the eightfold deadline
   once it changes; a copy needing under twice and one needing under eight times its deadline
   landing in the same driver; a streak an in-deadline failure broke starting again at the base
-  deadline; and the driver's lines for a four-overrun streak and for nine transient failures
-  that then land.
+  deadline; a stopped copy that lands once the graph changes, whose next overrun starts again
+  at the base deadline and is raised afresh; and the driver's lines for a four-overrun streak
+  and for nine transient failures that then land. `src/writeback.rs`'s
+  `divergence_178_states_the_overrun_rule_the_code_applies` reads this entry's figures,
+  threshold, kind, record version and calls back against the code that applies them.
 
 **Ruling:** the task of the node delivering onepipeline#1992 directs it, under the manager's
 ruling `a0`; it awaits the planner who owns the contract.

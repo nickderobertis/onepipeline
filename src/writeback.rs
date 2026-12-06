@@ -10976,4 +10976,68 @@ mod tests {
             "the store was opened over a path it was never handed"
         );
     }
+    /// Entry 178 of `docs/contract-divergences.md` states the overrun rule's figures, threshold,
+    /// kind, record version and calls in prose; each is read back against the code that applies
+    /// it, so the entry cannot drift from it.
+    #[test]
+    fn divergence_178_states_the_overrun_rule_the_code_applies() {
+        use super::{Deadlined, StoreCall, Stretched, DEADLINE_OVERRUN, OVERRUNS_TO_STOP};
+        use crate::cli::{WRITEBACK_COMMAND_FLOOR_SECONDS, WRITEBACK_PROJECTIONS_SCHEMA_VERSION};
+        let record = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/contract-divergences.md"),
+        )
+        .expect("the divergence record ships");
+        let entry = record
+            .split("\n## ")
+            .find(|entry| entry.starts_with("178."))
+            .expect("the record still carries entry 178");
+        let entry = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        let one_item =
+            WRITEBACK_COMMAND_FLOOR_SECONDS + DEFAULT_WRITEBACK_ITEM_BUDGET_SECONDS.get();
+        let [once, twice, fourfold, eightfold] = [
+            Stretched::Once,
+            Stretched::Twice,
+            Stretched::Fourfold,
+            Stretched::Eightfold,
+        ]
+        .map(|stretched| one_item * u64::from(stretched.times()));
+        let stated = [
+            format!("A one-item copy gets {once}, {twice}, {fourfold}, then {eightfold} seconds"),
+            format!(
+                "times {}, {}, then {}, which is the cap",
+                Stretched::Twice.times(),
+                Stretched::Fourfold.times(),
+                Stretched::Eightfold.times()
+            ),
+            format!("kind `{DEADLINE_OVERRUN}`"),
+            format!("schema version {WRITEBACK_PROJECTIONS_SCHEMA_VERSION}"),
+        ];
+        for stated in &stated {
+            assert!(
+                entry.contains(stated.as_str()),
+                "entry 178 does not say: {stated}"
+            );
+        }
+        assert_eq!(Stretched::after(OVERRUNS_TO_STOP - 1), Stretched::Eightfold);
+        let ordinal = ["first", "second", "third", "fourth", "fifth"]
+            [usize::try_from(OVERRUNS_TO_STOP).expect("a small count") - 1];
+        assert!(
+            entry.contains(&format!("stops on its {ordinal} overrun")),
+            "entry 178 does not name the {ordinal} overrun as the stop"
+        );
+        for call in [
+            Deadlined::Store(StoreCall::ProjectCopy),
+            Deadlined::Store(StoreCall::TaskUpdate),
+            Deadlined::Store(StoreCall::ProjectMetadataSet),
+            Deadlined::Store(StoreCall::TaskShow),
+            Deadlined::Store(StoreCall::ProjectShow),
+            Deadlined::Open,
+        ] {
+            assert!(
+                entry.contains(&format!("`{call}`")),
+                "entry 178 does not name {call}"
+            );
+        }
+    }
 }
