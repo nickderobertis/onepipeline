@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.127.4](https://github.com/nickderobertis/onepipeline/compare/v0.127.3...v0.127.4) - 2026-12-06
+
+### Fixed
+
+- *(writeback)* double a write's deadline on each overrun, stop after the fourth, and log every streak's length ([#1995](https://github.com/nickderobertis/onepipeline/pull/1995))
+- *(watch)* end a cursored watch only on a surface newly visible after its cursor ([#1978](https://github.com/nickderobertis/onepipeline/pull/1978))
+
 ## [0.127.3](https://github.com/nickderobertis/onepipeline/compare/v0.127.2...v0.127.3) - 2026-12-04
 
 ### Fixed
