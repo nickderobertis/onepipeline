@@ -243,16 +243,17 @@ impl Deadline {
         }
     }
 
-    /// How long the command is allowed after `factor` overruns' doubling: see [`Overruns`].
-    fn stretched(self, factor: u32) -> Duration {
-        self.within().saturating_mul(factor)
+    /// How long the command is allowed, stretched `factor` times over by the overruns before
+    /// it: see [`Overruns`].
+    fn stretched(self, factor: Stretched) -> Duration {
+        self.within().saturating_mul(factor.times())
     }
 
     /// The one line a call that outlasted this, `factor` times over, is refused with: the
     /// deadline's own account where nothing stretched it, and the multiple of that account
     /// where earlier overruns did.
-    fn refused_at(self, name: &str, factor: u32) -> String {
-        if factor <= 1 {
+    fn refused_at(self, name: &str, factor: Stretched) -> String {
+        if factor == Stretched::Once {
             return self.refusal(name);
         }
         let account = self.refusal(name);
@@ -260,8 +261,9 @@ impl Deadline {
             .strip_prefix(&format!("{name} exceeded "))
             .unwrap_or(&account);
         format!(
-            "{name} exceeded {} seconds, {factor} × its {account}",
-            self.stretched(factor).as_secs()
+            "{name} exceeded {} seconds, {} × its {account}",
+            self.stretched(factor).as_secs(),
+            factor.times()
         )
     }
 
@@ -961,8 +963,8 @@ struct Failed {
 /// One store call cancelled at its deadline: which call, and what it was allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Overran {
-    /// The call, by the name its refusal carries.
-    call: &'static str,
+    /// The call.
+    call: Deadlined,
     /// Its deadline before any overrun stretched it.
     base: Duration,
     /// The deadline it was given and outlasted.
@@ -999,14 +1001,14 @@ impl Failed {
 
     /// A store call cancelled at its deadline, stretched `factor` times over by the overruns of
     /// it before this one.
-    fn overran(call: &'static str, deadline: Deadline, factor: u32) -> Self {
+    fn overran(call: Deadlined, deadline: Deadline, factor: Stretched) -> Self {
         Self {
             overran: Some(Box::new(Overran {
                 call,
                 base: deadline.within(),
                 within: deadline.stretched(factor),
             })),
-            ..Self::from(deadline.refused_at(call, factor))
+            ..Self::from(deadline.refused_at(call.as_str(), factor))
         }
     }
 
@@ -2115,29 +2117,77 @@ pub(crate) fn release_stopped(paths: &RunPaths, launch: &LaunchRecord) {
 /// How many consecutive overruns of one store call stop the projection's timer: the attempt
 /// whose call overruns this many times in a row is recorded as a `deadline-overrun` refusal.
 const OVERRUNS_TO_STOP: u32 = 4;
-/// What each consecutive overrun of one store call multiplies its next deadline by.
-const OVERRUN_GROWTH: u32 = 2;
-/// The most an overrun streak multiplies a call's deadline by: what the fourth attempt gets,
-/// and every attempt after the stop.
-const OVERRUN_CAP: u32 = 8;
 /// The kind the refusal that stops an overrun streak is recorded under, beside class `refused`.
 pub(crate) const DEADLINE_OVERRUN: &str = "deadline-overrun";
 
-/// How many times over its deadline each store call is allowed this attempt, by the name its
-/// refusals carry: 1, the deadline itself, for every call [`Overruns`] does not name.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Stretch(BTreeMap<&'static str, u32>);
+/// A call an attempt waits on under a deadline, whose overruns [`Overruns`] counts: one of the
+/// store's operations, or opening the store itself, which no record line counts as a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Deadlined {
+    Store(StoreCall),
+    /// Building the attempt's store, or checking that a retained one still reads as it did.
+    Open,
+}
 
-impl Stretch {
-    fn factor(&self, call: &str) -> u32 {
-        self.0.get(call).copied().unwrap_or(1)
+impl Deadlined {
+    /// The name its refusal carries.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Store(call) => call.as_str(),
+            Self::Open => STORE_OPEN,
+        }
     }
 }
 
-/// The deadline multiple a call that has overrun `overruns` times in a row is given next:
-/// doubled by each, and capped.
-fn overrun_factor(overruns: u32) -> u32 {
-    OVERRUN_GROWTH.saturating_pow(overruns).min(OVERRUN_CAP)
+impl std::fmt::Display for Deadlined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How many times over its [`Deadline`] a call is allowed: the deadline itself, then doubled by
+/// each consecutive overrun of it, and capped at eight times — what the fourth attempt gets, and
+/// every attempt after the stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stretched {
+    #[default]
+    Once,
+    Twice,
+    Fourfold,
+    Eightfold,
+}
+
+impl Stretched {
+    /// What a call that has overrun `overruns` times in a row is given next.
+    fn after(overruns: u32) -> Self {
+        match overruns {
+            0 => Self::Once,
+            1 => Self::Twice,
+            2 => Self::Fourfold,
+            _ => Self::Eightfold,
+        }
+    }
+
+    /// The multiple of the deadline this is.
+    fn times(self) -> u32 {
+        match self {
+            Self::Once => 1,
+            Self::Twice => 2,
+            Self::Fourfold => 4,
+            Self::Eightfold => 8,
+        }
+    }
+}
+
+/// How far over its deadline each call is allowed this attempt: [`Stretched::Once`] for every
+/// call [`Overruns`] does not name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Stretch(BTreeMap<Deadlined, Stretched>);
+
+impl Stretch {
+    fn factor(&self, call: Deadlined) -> Stretched {
+        self.0.get(&call).copied().unwrap_or_default()
+    }
 }
 
 /// One store call's run of consecutive overruns.
@@ -2153,7 +2203,7 @@ struct OverrunStreak {
 
 /// What one overrun came to, for the driver's log and the stop's refusal.
 struct Overrun {
-    call: &'static str,
+    call: Deadlined,
     streak: OverrunStreak,
     /// The deadline the next attempt's call gets.
     next: Duration,
@@ -2172,11 +2222,11 @@ struct Overrun {
 /// ends its streak and its stretch. A failure that is no overrun is retried as it always was.
 #[derive(Default)]
 struct Overruns {
-    streaks: BTreeMap<&'static str, OverrunStreak>,
+    streaks: BTreeMap<Deadlined, OverrunStreak>,
     /// The calls whose stop has been raised with the planner: a later overrun of one is a
     /// refusal of the projection it already stopped — nothing it carried has landed since — so
     /// it raises nothing more until that call answers inside its deadline.
-    raised: BTreeSet<&'static str>,
+    raised: BTreeSet<Deadlined>,
 }
 
 impl Overruns {
@@ -2184,7 +2234,7 @@ impl Overruns {
         Stretch(
             self.streaks
                 .iter()
-                .map(|(call, streak)| (*call, overrun_factor(streak.count)))
+                .map(|(call, streak)| (*call, Stretched::after(streak.count)))
                 .collect(),
         )
     }
@@ -2211,7 +2261,9 @@ impl Overruns {
         streak.count = streak.count.saturating_add(1);
         streak.elapsed = streak.elapsed.saturating_add(overran.within);
         let stopped = streak.count >= OVERRUNS_TO_STOP;
-        let next = overran.base.saturating_mul(overrun_factor(streak.count));
+        let next = overran
+            .base
+            .saturating_mul(Stretched::after(streak.count).times());
         if stopped {
             failed.reason = format!(
                 "{}; {} overran its deadline {} consecutive times, {} seconds in all since {}, \
@@ -2241,7 +2293,7 @@ impl Overruns {
 
     /// Whether the planner is to hear of this stop: not where it already heard of `call`
     /// stopping and the call has not answered since.
-    fn raise(&mut self, call: &'static str) -> bool {
+    fn raise(&mut self, call: Deadlined) -> bool {
         self.raised.insert(call)
     }
 }
@@ -3088,9 +3140,9 @@ struct Attempted {
     calls: BTreeMap<StoreCall, u64>,
     /// How many items each field was written on by the attempt's targeted updates.
     written: BTreeMap<UpdatedField, u64>,
-    /// The store calls, by the name a refusal carries, that answered inside their deadline —
-    /// landed or failed for another reason — which ends an overrun streak of each.
-    returned: BTreeSet<&'static str>,
+    /// The calls that answered inside their deadline — landed or failed for another reason —
+    /// which ends an overrun streak of each.
+    returned: BTreeSet<Deadlined>,
     result: Result<Landed, Failed>,
 }
 
@@ -3175,7 +3227,7 @@ impl Attempt {
             store,
             flags.clone(),
             Deadline::Floor,
-            stretch.factor(STORE_OPEN),
+            stretch.factor(Deadlined::Open),
         )?
         .map_err(|error| {
             Failed::classed(
@@ -3248,7 +3300,7 @@ impl Attempt {
     ) -> Result<T, Failed> {
         *self.calls.borrow_mut().entry(call).or_default() += 1;
         crate::storeops::record(call.operation());
-        let factor = self.stretch.borrow().factor(call.as_str());
+        let factor = self.stretch.borrow().factor(Deadlined::Store(call));
         self.runtime
             .block_on(crate::timescale::within(
                 "deadline:store-call",
@@ -3257,7 +3309,7 @@ impl Attempt {
             ))
             .map_err(|_| {
                 self.cancelled.set(true);
-                Failed::overran(call.as_str(), deadline, factor)
+                Failed::overran(Deadlined::Store(call), deadline, factor)
             })
     }
 
@@ -3292,7 +3344,7 @@ fn opened_within(
     store: &Store,
     flags: Layer,
     deadline: Deadline,
-    factor: u32,
+    factor: Stretched,
 ) -> Result<Result<crate::taskgraph::Built, ConfigError>, Failed> {
     let (built, arrived) = std::sync::mpsc::channel();
     let store = store.clone();
@@ -3310,7 +3362,7 @@ fn opened_within(
 fn validated_within(
     store: &Store,
     flags: &Layer,
-    factor: u32,
+    factor: Stretched,
 ) -> Result<Result<onetaskgraph_core::Config, ConfigError>, Failed> {
     let (sent, arrived) = std::sync::mpsc::channel();
     let store = store.clone();
@@ -3332,12 +3384,12 @@ fn validated_within(
 fn opened_by<T>(
     arrived: &std::sync::mpsc::Receiver<T>,
     deadline: Deadline,
-    factor: u32,
+    factor: Stretched,
 ) -> Result<T, Failed> {
     crate::timescale::recv_within("deadline:store-open", arrived, deadline.stretched(factor))
         .map_err(|error| match error {
             std::sync::mpsc::RecvTimeoutError::Timeout => {
-                Failed::overran(STORE_OPEN, deadline, factor)
+                Failed::overran(Deadlined::Open, deadline, factor)
             }
             std::sync::mpsc::RecvTimeoutError::Disconnected => Failed::from(format!(
                 "{STORE_OPEN} ended without an answer: building the store stopped short"
@@ -3437,7 +3489,7 @@ fn project_within(
             .collect::<BTreeSet<_>>(),
     );
     let checked = if let Some(attempt) = retained.as_ref() {
-        validated_within(store, &attempt.flags, stretch.factor(STORE_OPEN)).map(|loaded| {
+        validated_within(store, &attempt.flags, stretch.factor(Deadlined::Open)).map(|loaded| {
             loaded
                 .map(|config| config == attempt.config && attempt.term_scope == snapshot.term_scope)
         })
@@ -3464,9 +3516,9 @@ fn project_within(
         });
     // Opening the store — or checking the one kept still reads as it did — answered inside
     // its deadline unless it is what overran.
-    let mut returned: BTreeSet<&'static str> = BTreeSet::new();
+    let mut returned: BTreeSet<Deadlined> = BTreeSet::new();
     if !matches!(&prepared, Err(failed) if failed.overran.is_some()) {
-        returned.insert(STORE_OPEN);
+        returned.insert(Deadlined::Open);
     }
     let (result, calls, written) = match prepared {
         Err(failed) => {
@@ -3571,7 +3623,7 @@ fn project_within(
     returned.extend(
         calls
             .keys()
-            .map(|call| call.as_str())
+            .map(|call| Deadlined::Store(*call))
             .filter(|call| Some(*call) != overran),
     );
     Attempted {
@@ -4431,8 +4483,8 @@ fn plan_sources(snapshot: &Snapshot) -> BTreeSet<SourceName> {
 fn member_sources(store: &Store, project: &QualifiedId) -> Vec<SourceName> {
     let home = project.global();
     let read = || -> Result<Vec<SourceName>, Failed> {
-        let built =
-            opened_within(store, Layer::default(), Deadline::Floor, 1)?.map_err(|error| {
+        let built = opened_within(store, Layer::default(), Deadline::Floor, Stretched::Once)?
+            .map_err(|error| {
                 Failed::classed(
                     format!("the store's configuration cannot be read: {error}"),
                     Classified::of_config(&error),
@@ -7750,7 +7802,8 @@ mod tests {
         .join()
         .expect_err("the build panicked");
         let started = std::time::Instant::now();
-        let failed = super::opened_by(&arrived, Deadline::Floor, 1).expect_err("nothing arrived");
+        let failed = super::opened_by(&arrived, Deadline::Floor, super::Stretched::Once)
+            .expect_err("nothing arrived");
         assert!(
             started.elapsed() < super::COMMAND_FLOOR,
             "the floor was waited out"
@@ -7765,7 +7818,10 @@ mod tests {
 
         let (built, arrived) = std::sync::mpsc::channel();
         built.send(7).expect("the receiver is held");
-        assert_eq!(super::opened_by(&arrived, Deadline::Floor, 1).ok(), Some(7));
+        assert_eq!(
+            super::opened_by(&arrived, Deadline::Floor, super::Stretched::Once).ok(),
+            Some(7)
+        );
     }
 
     #[test]

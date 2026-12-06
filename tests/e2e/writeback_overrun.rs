@@ -306,11 +306,17 @@ fn a_claim(name: &str) -> Overrunning {
 }
 
 /// `task-show`: the read of an item the landed baseline does not hold, by its own id — which an
-/// adopting driver makes of every item when the run's directory has lost that baseline.
+/// adopting driver makes of every item when the run's directory holds no baseline, as the
+/// directory of a run launched by a build from before the baseline does
+/// (`docs/contract-divergences.md` entry 93: a driver of a later build adopting the run).
 fn a_member_read(name: &str) -> Overrunning {
     let run = "overrunshow";
     let (world, project) = a_launched_held_run(name, run);
     end_driver(&world, run);
+    // llmlint: ignore[tests_mirror_real_usage] no command of this build leaves a run's directory
+    // without its landed baseline; the directory a build from before the baseline launched is
+    // in exactly that state, and adopting it with this build is the real path to `task-show`.
+    // Removing the file is how this journey reaches that directory without an older binary.
     std::fs::remove_file(world.run_file(run, onepipeline::cli::WRITEBACK_LANDED_FILE))
         .expect("the landed baseline is taken away");
     let holding = world.store_holds("get_task");
@@ -430,6 +436,11 @@ fn always_overrunning(mut held: Overrunning) {
     assert!(surfaces[0].contains(held.call), "{}", surfaces[0]);
 }
 
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] each journey drives
+// `writeback`, `engine` and `taskgraph` together through the compiled binary and the real store
+// it links, so the narrowest edge it can honestly sit behind is the crate itself, which is this
+// target's; a narrower project would declare the same dependency and skip nothing. The same
+// grounds as the block over `mod writeback_overrun` in `tests/e2e/main.rs`.
 #[test]
 fn a_copy_that_always_overruns_stops_after_its_fourth_deadline() {
     always_overrunning(a_copy("overrun-every-copy"));
@@ -680,6 +691,48 @@ fn a_copy_needing_seven_times_its_deadline_lands_on_the_fourth_attempt() {
     );
 }
 
+/// A copy that was stopped, and then lands at the eightfold deadline once the graph changes, has
+/// ended its streak: a later overrun of it starts again at the one-item deadline, and a second
+/// stop is raised with the planner afresh, since what the first one stopped has landed.
+#[test]
+fn a_stopped_copy_that_then_lands_starts_afresh_and_is_raised_again_when_it_stops_again() {
+    let mut held = a_copy("overrun-copy-rearms");
+    let base = held.base;
+    assert_eq!(held.overrun(4), DOUBLING.map(|times| times * base).to_vec());
+    held.stays_stopped();
+    let run = held.run.clone();
+    held.world
+        .until("the first stop to reach the planner", |world| {
+            stop_surfaces(world, &run).len() == 1
+        });
+
+    // A change to the graph brings the copy again, at the eightfold deadline, and it lands.
+    note(&held.world, &held.run, "the graph moved on");
+    assert_eq!(land_inside(&mut held, base * 7), 8 * base);
+    let project = held.project.clone();
+    held.world.until_store("the added item to land", |world| {
+        on_the_board(world, &project, "added")
+    });
+
+    // A further copy that overruns is the first of a new streak, and its stop is raised again.
+    held.holding = held.world.store_holds("query_tasks");
+    held.seen = held.world.clock().waits_for(held.wait).len();
+    add(&held.world, &held.run, "added2");
+    assert_eq!(held.overrun(4), DOUBLING.map(|times| times * base).to_vec());
+    held.stays_stopped();
+    held.world
+        .until("the second stop to reach the planner", |world| {
+            stop_surfaces(world, &run).len() == 2
+        });
+    let said = log(&held.world, &held.run);
+    assert_eq!(
+        said.matches("project-copy overran its deadline 1 consecutive time since")
+            .count(),
+        2,
+        "{said}"
+    );
+}
+
 /// A call that overruns, then fails for another reason inside its deadline, then overruns again
 /// starts that last overrun at its own deadline, as the first of a new streak.
 #[test]
@@ -791,3 +844,4 @@ fn a_long_failing_streak_is_stated_as_it_grows_and_when_it_ends() {
         "{said}"
     );
 }
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
