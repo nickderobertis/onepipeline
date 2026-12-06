@@ -26,16 +26,16 @@ const MEMBERS: &str = "members";
 /// The source a journey authors its plan in before the routed copy files it.
 const DRAFT: &str = "draft";
 /// The repository the plan source routes to [`MEMBERS`].
-const ROUTED: &str = "github.com/owner/engine";
+pub(super) const ROUTED: &str = "github.com/owner/engine";
 /// The repository that stays in the plan source.
-const HOME: &str = "github.com/owner/service";
+pub(super) const HOME: &str = "github.com/owner/service";
 
 fn root_of(world: &World, source: &str) -> PathBuf {
     world.root.join(format!("{source}-store"))
 }
 
 /// A world whose plan source routes [`ROUTED`] to [`MEMBERS`], with a draft source beside both.
-fn a_routed_world(name: &str) -> World {
+pub(super) fn a_routed_world(name: &str) -> World {
     let plans = STORE_SOURCE.to_uppercase();
     a_world_with_members_and_draft(name)
         .with_env(
@@ -68,7 +68,7 @@ fn a_world_with_members_and_draft(name: &str) -> World {
     configured
 }
 
-fn on(repo: &str, id: &str, deps: &[&str]) -> Value {
+pub(super) fn on(repo: &str, id: &str, deps: &[&str]) -> Value {
     json!({
         "id": id,
         "repo": repo,
@@ -81,7 +81,7 @@ fn on(repo: &str, id: &str, deps: &[&str]) -> Value {
 
 /// Author `plan` in the draft source and file it into the plan source with the store's routed
 /// project copy, answering the home project's qualified id.
-fn filed(world: &World, name: &str, plan: &Value) -> String {
+pub(super) fn filed(world: &World, name: &str, plan: &Value) -> String {
     let (home, _) = filed_anywhere(world, name, plan).unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(
         global(&home).source.as_str(),
@@ -148,7 +148,10 @@ fn plan_tasks(world: &World, home: &str) -> BTreeMap<String, Value> {
 }
 
 /// [`plan_tasks`], or why the store could not answer it.
-fn read_plan_tasks(world: &World, home: &str) -> Result<BTreeMap<String, Value>, String> {
+pub(super) fn read_plan_tasks(
+    world: &World,
+    home: &str,
+) -> Result<BTreeMap<String, Value>, String> {
     let id = global(home);
     world.store_call(|engine| async move {
         let answer = engine

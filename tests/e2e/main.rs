@@ -475,3 +475,10 @@ mod writeback_cost;
 // from nx affected when the projection changes.
 mod writeback_projections;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] these journeys hold a
+// write-back store call past its deadline on a journey's clock, for the reason at the head of
+// `tests/e2e/writeback_overrun.rs`; they exercise `writeback`, `engine` and `taskgraph` together,
+// so a narrower edge would omit them from nx affected when the projection changes — the reason
+// `mod writeback_budget` above records.
+mod writeback_overrun;
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
