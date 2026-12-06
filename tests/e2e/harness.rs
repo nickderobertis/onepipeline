@@ -1808,6 +1808,7 @@ impl World {
                     priorities: Vec::new(),
                     metadata: Vec::new(),
                     origin: None,
+                    projected: Vec::new(),
                     project: onetaskgraph_core::ProjectSelector::Qualified(id.clone()),
                     commented_since: None,
                     include_members: false,

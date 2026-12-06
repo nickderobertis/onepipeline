@@ -737,12 +737,14 @@ fn cause_of(error: &EngineError) -> (String, Option<&SourceError>) {
         // llmlint: ignore[changed_behavior_has_e2e] no backend an offline journey writes through states a body limit — `local-md` holds any body and the loopback Linear stores what it is sent — so only a hosted board reaches it; the word is the store's own, which `writeback::tests::every_engine_failure_is_named_as_the_store_names_it` holds against `onetaskgraph_core::Failure`.
         EngineError::Oversize { .. } => decided("oversize"),
         // llmlint: ignore-block[changed_behavior_has_e2e] unreachable from a write-back: these
-        // refuse a batch document, an unnarrowed `task find`, a `task comments --item` outside
-        // its source, a listing whose source repeats a cursor, an `--if-version` beyond one
-        // task, and a member of a plan graph created from a template — none of which a
-        // write-back sends. `writeback::tests` holds each word.
+        // refuse a batch document, an unnarrowed `task find`, a listing narrowed by a projected
+        // match on a location holding several values, a `task comments --item` outside its
+        // source, a listing whose source repeats a cursor, an `--if-version` beyond one task,
+        // and a member of a plan graph created from a template — none of which a write-back
+        // sends. `writeback::tests` holds each word.
         EngineError::BatchDocument { .. } => decided("invalid-batch"),
         EngineError::UnnarrowedQuery { .. } => decided("unnarrowed-query"),
+        EngineError::ProjectedSeveral { .. } => decided("projected-several"),
         EngineError::ItemOutsideSource { .. } => decided("item-outside-source"),
         EngineError::RepeatedPage { .. } => decided("repeated-page"),
         EngineError::IfVersionOneTask => decided("if-version-one-task"),
@@ -846,6 +848,8 @@ fn cause_of(error: &EngineError) -> (String, Option<&SourceError>) {
         // llmlint: ignore[changed_behavior_has_e2e] unreachable from a write-back: only `project graph` raises these, and a write-back reads and copies but never draws a graph; `writeback::tests` holds each word.
         EngineError::GraphGroupNotText { .. } => decided("graph-group"),
         EngineError::DependencyCycle { .. } => decided("dependency-cycle"),
+        // llmlint: ignore[changed_behavior_has_e2e] unreachable from a write-back: only `Engine::screen` raises it, which a write-back never calls — it copies and updates; `writeback::tests` holds the word.
+        EngineError::ScreenReadsRemote { .. } => decided("screen-reads-remote"),
         // A destination that did not hold its own stored content stable: the follow-up write
         // that sent back exactly what the first write's answer said it stores was answered with
         // other content again. The item was written, so asking again writes the same text and
@@ -7567,6 +7571,9 @@ mod tests {
             EngineError::DependencyCycle {
                 tasks: vec![id(), id()],
             },
+            // The screen failure 0.18.1 added, which only `Engine::screen` raises: a screen asked
+            // about a task of a source that counts its requests.
+            EngineError::ScreenReadsRemote { item: words() },
             EngineError::NotPrivateDestination {
                 item: "plans:a".into(),
                 destination: "plans".into(),
@@ -7684,6 +7691,11 @@ mod tests {
                 why: words(),
             },
             EngineError::UnnarrowedQuery { key: words() },
+            EngineError::ProjectedSeveral {
+                source_name: onetaskgraph_plugin_api::SourceName::new("plans")
+                    .expect("a source name"),
+                message: words(),
+            },
             EngineError::ItemOutsideSource {
                 item: "plans:a".into(),
                 source_name: "board".into(),
