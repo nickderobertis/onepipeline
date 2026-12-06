@@ -506,8 +506,9 @@ fn a_copy_that_never_lands_is_stopped_raised_once_and_tried_once_more_when_the_g
             "write-back for '{project}': project-copy overran its deadline 4 consecutive times \
              since"
         )) && line.contains(&format!("{elapsed} seconds in all"))
-            && line.contains("it is not retried until the run's graph changes")),
-        "no stopping line:\n{said}"
+            && line.contains("it is not retried until the run's graph changes")
+            && line.ends_with(&format!("and then gets {} seconds", 8 * base))),
+        "no stopping line naming the eightfold next deadline:\n{said}"
     );
 
     // The fourth attempt's record line, and the one surface the planner holds for it.
