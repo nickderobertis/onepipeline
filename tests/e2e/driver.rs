@@ -2028,6 +2028,9 @@ fn a_stop_that_refused_leaves_its_runs_observer_restarted() {
 /// as the file it locks.
 fn the_restart_lock_cannot_be_opened(world: &World, run: &str) -> PathBuf {
     let lock = world.run_file(run, "observer-restart.lock");
+    // The driver opens its watch only after its observer is running, so an
+    // observer that has already watched is no sign the lock is made yet.
+    world.until("the driver to make its restart lock", |_| lock.is_file());
     // llmlint: ignore-block[tests_mirror_real_usage] no CLI command makes a run's lock
     // unopenable; a filesystem fault is the failure these journeys must report, so only that
     // premise is arranged directly, the way

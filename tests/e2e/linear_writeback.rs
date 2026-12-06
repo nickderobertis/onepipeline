@@ -1206,6 +1206,20 @@ fn a_retained_stores_blocked_configuration_read_is_bounded_and_rebuilt() {
         json!({}),
         "a blocked configuration reached Linear"
     );
+    // The check's overrun begins a `store-open` streak, so the fresh store the next attempt
+    // builds is given twice the floor.
+    let floor = crate::harness::scaled_secs_by(
+        crate::harness::TIME_SCALE,
+        onepipeline::cli::WRITEBACK_COMMAND_FLOOR_SECONDS,
+    );
+    let said = std::fs::read_to_string(scenario.world.run_file(&scenario.run, "driver.log"))
+        .unwrap_or_default();
+    assert!(
+        said.lines().any(|line| line
+            .contains("store-open overran its deadline 1 consecutive time since")
+            && line.ends_with(&format!("the next attempt gives it {} seconds", 2 * floor))),
+        "the blocked check did not begin a store-open streak:\n{said}"
+    );
     drop(held);
     scenario.replied(
         "the configuration deadline recovery",

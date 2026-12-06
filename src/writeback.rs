@@ -7,6 +7,13 @@
 //! attempted again only when the run's graph does. See [`FailureClass`]. A rate limit that
 //! names how long to wait is waited out in full, with no call of any kind before it passes.
 //!
+//! A store call that outlasts its deadline is a failure of its own: each consecutive overrun
+//! of one call doubles that call's next deadline, to at most eight times its [`Deadline`], and
+//! the fourth in a row is recorded as a refusal of kind `deadline-overrun`, raised with the
+//! planner once and attempted again only when the run's graph changes. The driver's stderr
+//! states every overrun, every other failing streak at each power of two, and how many
+//! attempts failed before the one that lands. See [`Overruns`].
+//!
 //! # Ownership: the write-back owns exactly what the plan document declares
 //!
 //! One rule decides every field of a destination item, and it is the plan document: what a
@@ -159,7 +166,9 @@ fn command_floor() -> Duration {
 // than spending a limiter's whole minutes-long window asking several times a minute. The
 // ceiling is what GitHub's secondary limit — reported by no endpoint a caller can poll —
 // documents as the wait to take: at least one minute. It is a ceiling and not a give-up,
-// because a board nobody projects to stays wrong for the rest of the run.
+// because a board nobody projects to stays wrong for the rest of the run. A call that keeps
+// outlasting its deadline is the exception: it is retried on this schedule under a doubled
+// deadline, and its fourth overrun in a row stops the timer — see [`Overruns`].
 const FIRST_RETRY_AFTER: Duration = Duration::from_millis(250);
 const RETRY_GROWTH: u32 = 4;
 const RETRY_CEILING: Duration = Duration::from_secs(60);
@@ -197,7 +206,8 @@ const STORE_OPEN: &str = "store-open";
 /// rather than the larger of the two, because every write also spends the fixed round trips a
 /// read does: a seven-item copy onto the `plans` board measured 71 to 72 seconds against the 70
 /// the larger of the two allowed it (#521). The account is derived from the figure rather than
-/// stored beside it.
+/// stored beside it. A driven worker gives a call that overran its last attempts a multiple of
+/// it — 2, 4, then at most 8 — which [`Overruns`] keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Deadline {
     /// The fixed floor, which is the whole deadline for a read.
@@ -231,6 +241,30 @@ impl Deadline {
                 command_floor().saturating_add(Self::product(per_item, items))
             }
         }
+    }
+
+    /// How long the command is allowed, stretched `factor` times over by the overruns before
+    /// it: see [`Overruns`].
+    fn stretched(self, factor: Stretched) -> Duration {
+        self.within().saturating_mul(factor.times())
+    }
+
+    /// The one line a call that outlasted this, `factor` times over, is refused with: the
+    /// deadline's own account where nothing stretched it, and the multiple of that account
+    /// where earlier overruns did.
+    fn refused_at(self, name: &str, factor: Stretched) -> String {
+        if factor == Stretched::Once {
+            return self.refusal(name);
+        }
+        let account = self.refusal(name);
+        let account = account
+            .strip_prefix(&format!("{name} exceeded "))
+            .unwrap_or(&account);
+        format!(
+            "{name} exceeded {} seconds, {} × its {account}",
+            self.stretched(factor).as_secs(),
+            factor.times()
+        )
     }
 
     /// The one line a call that outlasted this is refused with.
@@ -920,6 +954,20 @@ struct Failed {
     /// failure carried, read off the store's own typed value. `None` where it gave none, and
     /// then the retry schedule decides.
     wait: Option<Duration>,
+    /// The store call that outlasted its deadline and was cancelled, where that is how the
+    /// attempt ended: what [`Overruns`] counts. Boxed, because it is rare and every other
+    /// failure carries it.
+    overran: Option<Box<Overran>>,
+}
+
+/// One store call cancelled at its deadline: which call, and what it was allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Overran {
+    call: Deadlined,
+    /// Its deadline before any overrun stretched it.
+    base: Duration,
+    /// The deadline it was given and outlasted.
+    within: Duration,
 }
 
 /// How long one source error asked the caller to wait before asking again: the rate limit's
@@ -946,6 +994,20 @@ impl Failed {
             classified: Some(classified),
             delivered: Vec::new(),
             wait: None,
+            overran: None,
+        }
+    }
+
+    /// A store call cancelled at its deadline, stretched `factor` times over by the overruns of
+    /// it before this one.
+    fn overran(call: Deadlined, deadline: Deadline, factor: Stretched) -> Self {
+        Self {
+            overran: Some(Box::new(Overran {
+                call,
+                base: deadline.within(),
+                within: deadline.stretched(factor),
+            })),
+            ..Self::from(deadline.refused_at(call.as_str(), factor))
         }
     }
 
@@ -980,6 +1042,7 @@ impl Failed {
                     .map(|failure| Classified::of_source(&failure.error)),
             ),
             delivered: Vec::new(),
+            overran: None,
             // The longest any of them asked for: asking sooner asks one that said not yet.
             // llmlint: ignore[changed_behavior_has_e2e] every read that reaches `partial` is
             // addressed to one source, for the reason recorded on this function, so the longest
@@ -1021,6 +1084,7 @@ impl From<String> for Failed {
             classified: None,
             delivered: Vec::new(),
             wait: None,
+            overran: None,
         }
     }
 }
@@ -2049,6 +2113,200 @@ pub(crate) fn release_stopped(paths: &RunPaths, launch: &LaunchRecord) {
     // llmlint: ignore-end[changed_behavior_has_e2e]
 }
 
+/// How many consecutive overruns of one store call stop the projection's timer: the attempt
+/// whose call overruns this many times in a row is recorded as a `deadline-overrun` refusal.
+const OVERRUNS_TO_STOP: u32 = 4;
+/// The kind the refusal that stops an overrun streak is recorded under, beside class `refused`.
+pub(crate) const DEADLINE_OVERRUN: &str = "deadline-overrun";
+
+/// A call an attempt waits on under a deadline, whose overruns [`Overruns`] counts: one of the
+/// store's operations, or opening the store itself, which no record line counts as a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Deadlined {
+    Store(StoreCall),
+    /// Building the attempt's store, or checking that a retained one still reads as it did.
+    Open,
+}
+
+impl Deadlined {
+    /// The name its refusal carries.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Store(call) => call.as_str(),
+            Self::Open => STORE_OPEN,
+        }
+    }
+}
+
+impl std::fmt::Display for Deadlined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How many times over its [`Deadline`] a call is allowed: the deadline itself, then doubled by
+/// each consecutive overrun of it, and capped at eight times — what the fourth attempt gets, and
+/// every attempt after the stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stretched {
+    #[default]
+    Once,
+    Twice,
+    Fourfold,
+    Eightfold,
+}
+
+impl Stretched {
+    /// What a call that has overrun `overruns` times in a row is given next.
+    fn after(overruns: u32) -> Self {
+        match overruns {
+            0 => Self::Once,
+            1 => Self::Twice,
+            2 => Self::Fourfold,
+            _ => Self::Eightfold,
+        }
+    }
+
+    fn times(self) -> u32 {
+        match self {
+            Self::Once => 1,
+            Self::Twice => 2,
+            Self::Fourfold => 4,
+            Self::Eightfold => 8,
+        }
+    }
+}
+
+/// How far over its deadline each call is allowed this attempt: [`Stretched::Once`] for every
+/// call [`Overruns`] does not name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Stretch(BTreeMap<Deadlined, Stretched>);
+
+impl Stretch {
+    fn factor(&self, call: Deadlined) -> Stretched {
+        self.0.get(&call).copied().unwrap_or_default()
+    }
+}
+
+/// One store call's run of consecutive overruns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OverrunStreak {
+    /// How many in a row, the first being 1.
+    count: u32,
+    /// When the attempt holding the first of them started, as its record stamps it.
+    began: String,
+    /// The deadlines they outlasted, summed: how long the store was asked for in vain.
+    elapsed: Duration,
+}
+
+/// What one overrun came to, for the driver's log and the stop's refusal.
+struct Overrun {
+    call: Deadlined,
+    streak: OverrunStreak,
+    /// The deadline the next attempt's call gets.
+    next: Duration,
+}
+
+impl Overrun {
+    /// Whether this one stops the timer: the [`OVERRUNS_TO_STOP`]th in a row, or any after it.
+    fn stopped(&self) -> bool {
+        self.streak.count >= OVERRUNS_TO_STOP
+    }
+}
+
+/// The overrun streak of every store call a driven worker makes, which turns a call that never
+/// finishes inside its deadline from a retry every interval for ever into a failure of its own.
+///
+/// Each consecutive overrun of one call doubles that call's next deadline — 2, 4, then 8 times
+/// the [`Deadline`] it would get — and the [`OVERRUNS_TO_STOP`]th is recorded as a refusal of
+/// kind [`DEADLINE_OVERRUN`], which nothing asks again on a timer: the projection is attempted
+/// again when the run's graph changes, at the capped deadline, and an overrun there is refused
+/// again at once. A call that answers inside its deadline, landed or failed for another reason,
+/// ends its streak and its stretch. A failure that is no overrun is retried as it always was.
+#[derive(Default)]
+struct Overruns {
+    streaks: BTreeMap<Deadlined, OverrunStreak>,
+    /// The calls whose stop has been raised with the planner: a later overrun of one is a
+    /// refusal of the projection it already stopped — nothing it carried has landed since — so
+    /// it raises nothing more until that call answers inside its deadline.
+    raised: BTreeSet<Deadlined>,
+}
+
+impl Overruns {
+    fn stretch(&self) -> Stretch {
+        Stretch(
+            self.streaks
+                .iter()
+                .map(|(call, streak)| (*call, Stretched::after(streak.count)))
+                .collect(),
+        )
+    }
+
+    /// Fold one attempt in: end the streak of every call that answered, and count the one that
+    /// overran — recording the stopping overrun as the refusal it is, before its line is written.
+    fn observe(&mut self, at: &str, attempted: &mut Attempted) -> Option<Overrun> {
+        for call in &attempted.returned {
+            self.streaks.remove(call);
+            self.raised.remove(call);
+        }
+        let Err(failed) = &mut attempted.result else {
+            return None;
+        };
+        let overran = failed.overran.as_deref().copied()?;
+        let streak = self
+            .streaks
+            .entry(overran.call)
+            .or_insert_with(|| OverrunStreak {
+                count: 0,
+                began: at.to_owned(),
+                elapsed: Duration::ZERO,
+            });
+        streak.count = streak.count.saturating_add(1);
+        streak.elapsed = streak.elapsed.saturating_add(overran.within);
+        let stopped = streak.count >= OVERRUNS_TO_STOP;
+        let next = overran
+            .base
+            .saturating_mul(Stretched::after(streak.count).times());
+        if stopped {
+            failed.reason = format!(
+                "{}; {} overran its deadline {} consecutive times, {} seconds in all since {}, \
+                 so it is not attempted again until the run's graph changes, and then within \
+                 {} seconds — give the copy more room with `--writeback-item-budget <seconds>` \
+                 on `onepipeline start` or `onepipeline adopt`",
+                failed.reason,
+                overran.call,
+                streak.count,
+                streak.elapsed.as_secs(),
+                streak.began,
+                next.as_secs()
+            );
+            failed.classified = Some(Classified {
+                class: FailureClass::Refused,
+                kind: DEADLINE_OVERRUN.to_owned(),
+            });
+            failed.wait = None;
+        }
+        Some(Overrun {
+            call: overran.call,
+            streak: streak.clone(),
+            next,
+        })
+    }
+
+    /// Whether the planner is to hear of this stop: not where it already heard of `call`
+    /// stopping and the call has not answered since.
+    fn raise(&mut self, call: Deadlined) -> bool {
+        self.raised.insert(call)
+    }
+}
+
+/// The run of consecutive failed attempts in progress, of any kind: how many, and when the
+/// first started.
+struct FailingStreak {
+    count: NonZeroU32,
+    began: String,
+}
+
 /// Where the worker's attempts stand, which decides what the next outcome prints.
 ///
 /// One value, because these are mutually exclusive: a projection is landing, or it is part-way
@@ -2070,6 +2328,8 @@ fn worker(
     pending: Arc<(Mutex<Pending>, Condvar)>,
 ) {
     let mut standing = Standing::Landing;
+    let mut overruns = Overruns::default();
+    let mut failing: Option<FailingStreak> = None;
     let mut retained = None;
     // What this run has already put on the board, which every attempt carries the difference
     // from — read once, off the file the launch seeded or the driver before this one left.
@@ -2180,19 +2440,37 @@ fn worker(
         let started = crate::timescale::deadline_now();
         // Each operation this attempt asks for is counted against it, by the stamp its
         // projection record carries.
-        let attempted = crate::storeops::about(
+        let stretch = overruns.stretch();
+        let mut attempted = crate::storeops::about(
             crate::storeops::Scope::WriteBack { projection_at: &at },
             || {
-                project(
+                project_within(
                     &store,
                     &mut retained,
                     per_item,
                     &snapshot,
                     baseline,
                     Scope::Driven,
+                    &stretch,
                 )
             },
         );
+        // Before the line is written, so the overrun that stops the timer is recorded as the
+        // refusal it is.
+        let overrun = overruns.observe(&at, &mut attempted);
+        let ended = failing.take();
+        if attempted.result.is_err() {
+            failing = Some(match &ended {
+                Some(streak) => FailingStreak {
+                    count: streak.count.saturating_add(1),
+                    began: streak.began.clone(),
+                },
+                None => FailingStreak {
+                    count: NonZeroU32::MIN,
+                    began: at.clone(),
+                },
+            });
+        }
         append_record(
             &run_dir,
             &ProjectionRecord::of(
@@ -2215,12 +2493,22 @@ fn worker(
                 ready.notify_all();
             }
         }
+        if let Some(streak) = &failing {
+            say_streak(&snapshot.project, streak, overrun.as_ref());
+        }
         match attempt {
             Ok(_) => {
-                if standing != Standing::Landing {
+                if let Some(ended) = ended {
                     eprintln!(
-                        "onetaskgraph write-back recovered for '{}'",
-                        snapshot.project
+                        "onetaskgraph write-back recovered for '{}' after {} failed {} since {}",
+                        snapshot.project,
+                        ended.count,
+                        if ended.count == NonZeroU32::MIN {
+                            "attempt"
+                        } else {
+                            "attempts"
+                        },
+                        ended.began
                     );
                 }
                 standing = Standing::Landing;
@@ -2238,25 +2526,34 @@ fn worker(
                 // Reported on every refused attempt, which is at most once per graph the run
                 // publishes: nothing here asks again on a timer, so there is no streak of
                 // retries for a line per attempt to bury. The line says so, because whether
-                // to expect another attempt is an operator's next question.
-                eprintln!(
-                    "onetaskgraph write-back failed for '{}': {}; the store refused it, so it \
-                     is not attempted again on a timer — the projection will be attempted again \
-                     when the run's graph next changes",
-                    snapshot.project,
-                    failed.said()
-                );
+                // to expect another attempt is an operator's next question. An overrun that
+                // stopped the timer has already said so, in its own line.
+                let stopped = overrun.as_ref().filter(|overrun| overrun.stopped());
+                if stopped.is_none() {
+                    eprintln!(
+                        "onetaskgraph write-back failed for '{}': {}; the store refused it, so \
+                         it is not attempted again on a timer — the projection will be \
+                         attempted again when the run's graph next changes",
+                        snapshot.project,
+                        failed.said()
+                    );
+                }
+                // A stop is raised with the planner once for the projection it stopped, not
+                // again for each later graph that changes nothing the stopped call carries.
+                let raise = stopped.is_none_or(|stopped| overruns.raise(stopped.call));
                 standing = Standing::Refused;
                 let (lock, _) = &*pending;
                 if let Ok(mut state) = lock.lock() {
                     state.waiting_on_store = false;
                     state.standing_refusal = Some(failed.said());
-                    state.unprojected.push(Unprojected {
-                        project: snapshot.project.clone(),
-                        items,
-                        reason: failed.reason,
-                        classified: failed.classified,
-                    });
+                    if raise {
+                        state.unprojected.push(Unprojected {
+                            project: snapshot.project.clone(),
+                            items,
+                            reason: failed.reason,
+                            classified: failed.classified,
+                        });
+                    }
                     // The same graph published while it was being refused is the same refusal.
                     if state.latest.as_ref() == Some(&snapshot) {
                         state.latest = None;
@@ -2356,6 +2653,55 @@ fn worker(
             }
             ready.notify_all();
         }
+    }
+}
+
+/// Say how long the failing streak `streak` has run, on the driver's stderr: every overrun of
+/// one call, with the deadline its next attempt gets, and every other failure whose count is a
+/// power of two — so a streak of any length is stated, in a number of lines that grows only with
+/// its logarithm.
+fn say_streak(project: &QualifiedId, streak: &FailingStreak, overrun: Option<&Overrun>) {
+    match overrun {
+        Some(
+            stopping @ Overrun {
+                call,
+                streak: overruns,
+                next,
+            },
+        ) => {
+            let count = overruns.count;
+            let times = if count == 1 { "time" } else { "times" };
+            if stopping.stopped() {
+                eprintln!(
+                    "onetaskgraph write-back for '{project}': {call} overran its deadline {count} \
+                     consecutive {times} since {}, {} seconds in all; it is not retried until \
+                     the run's graph changes, and then gets {} seconds",
+                    overruns.began,
+                    overruns.elapsed.as_secs(),
+                    next.as_secs()
+                );
+            } else {
+                eprintln!(
+                    "onetaskgraph write-back for '{project}': {call} overran its deadline {count} \
+                     consecutive {times} since {}; the next attempt gives it {} seconds",
+                    overruns.began,
+                    next.as_secs()
+                );
+            }
+        }
+        None if streak.count.is_power_of_two() => {
+            let count = streak.count;
+            eprintln!(
+                "onetaskgraph write-back for '{project}': {count} consecutive {} since {}",
+                if count == NonZeroU32::MIN {
+                    "attempt has failed"
+                } else {
+                    "attempts have failed"
+                },
+                streak.began
+            );
+        }
+        None => {}
     }
 }
 
@@ -2796,6 +3142,9 @@ struct Attempted {
     calls: BTreeMap<StoreCall, u64>,
     /// How many items each field was written on by the attempt's targeted updates.
     written: BTreeMap<UpdatedField, u64>,
+    /// The calls that answered inside their deadline — landed or failed for another reason —
+    /// which ends an overrun streak of each.
+    returned: BTreeSet<Deadlined>,
     result: Result<Landed, Failed>,
 }
 
@@ -2816,13 +3165,27 @@ struct Attempt {
     /// task, or that it has not been asked: asked once per store, since only its configuration
     /// decides it.
     review_column: std::cell::Cell<ReviewColumn>,
+    /// How many times over each call's deadline this attempt allows it: the doubling the
+    /// worker's [`Overruns`] gives a call that overran before. Set for every attempt, since
+    /// the store outlives the attempt that opened it.
+    stretch: std::cell::RefCell<Stretch>,
 }
 
 impl Attempt {
+    /// [`Attempt::open_stretched`], with no call's deadline stretched.
+    #[cfg(test)]
+    fn open(store: &Store, snapshot: &Snapshot) -> Result<Self, Failed> {
+        Self::open_stretched(store, snapshot, &Stretch::default())
+    }
+
     /// The store the launch directory configures, plus the shadow source this snapshot is
     /// written into — declared as a layer above every other, which is what the store's
-    /// `--set` was.
-    fn open(store: &Store, snapshot: &Snapshot) -> Result<Self, Failed> {
+    /// `--set` was — opened within `store-open`'s deadline as `stretch` allows it.
+    fn open_stretched(
+        store: &Store,
+        snapshot: &Snapshot,
+        stretch: &Stretch,
+    ) -> Result<Self, Failed> {
         let setting = |key: &str, value: Value| -> Result<Setting, Failed> {
             Ok(Setting {
                 key: SettingPath::parse(key).map_err(|error| {
@@ -2862,7 +3225,13 @@ impl Attempt {
         // reads it as a folder that is not there.
         std::fs::create_dir_all(&snapshot.dir)
             .map_err(|error| format!("cannot create the shadow store: {error}"))?;
-        let built = opened_within(store, flags.clone(), Deadline::Floor)?.map_err(|error| {
+        let built = opened_within(
+            store,
+            flags.clone(),
+            Deadline::Floor,
+            stretch.factor(Deadlined::Open),
+        )?
+        .map_err(|error| {
             Failed::classed(
                 format!("the store's configuration cannot be read: {error}"),
                 Classified::of_config(&error),
@@ -2892,6 +3261,7 @@ impl Attempt {
             written: std::cell::RefCell::default(),
             term_scope: snapshot.term_scope.clone(),
             review_column: std::cell::Cell::new(ReviewColumn::Unasked),
+            stretch: std::cell::RefCell::new(stretch.clone()),
         })
     }
 
@@ -2919,7 +3289,8 @@ impl Attempt {
         Ok(column)
     }
 
-    /// Drive one store call to its end, or cancel it at its deadline.
+    /// Drive one store call to its end, or cancel it at its deadline — stretched by the
+    /// overruns of that call before this attempt.
     ///
     /// Cancellation drops the future where it waits and marks the store for rebuilding
     /// before the next attempt. The cancelled engine is dropped before this attempt is recorded.
@@ -2931,15 +3302,16 @@ impl Attempt {
     ) -> Result<T, Failed> {
         *self.calls.borrow_mut().entry(call).or_default() += 1;
         crate::storeops::record(call.operation());
+        let factor = self.stretch.borrow().factor(Deadlined::Store(call));
         self.runtime
             .block_on(crate::timescale::within(
                 "deadline:store-call",
-                deadline.within(),
+                deadline.stretched(factor),
                 future,
             ))
             .map_err(|_| {
                 self.cancelled.set(true);
-                Failed::from(deadline.refusal(call.as_str()))
+                Failed::overran(Deadlined::Store(call), deadline, factor)
             })
     }
 
@@ -2974,6 +3346,7 @@ fn opened_within(
     store: &Store,
     flags: Layer,
     deadline: Deadline,
+    factor: Stretched,
 ) -> Result<Result<crate::taskgraph::Built, ConfigError>, Failed> {
     let (built, arrived) = std::sync::mpsc::channel();
     let store = store.clone();
@@ -2984,10 +3357,13 @@ fn opened_within(
             let _ = built.send(store.engine(&flags));
         })
         .map_err(|error| format!("the store cannot be opened: {error}"))?;
-    opened_by(&arrived, deadline)
+    opened_by(&arrived, deadline, factor)
 }
 
 /// Re-read configuration within the same bound as opening the store, without rebuilding sources.
+///
+/// Never stretched: a store is retained only after an opening that answered inside its
+/// deadline, which ended any `store-open` streak, so this check is always the first of one.
 fn validated_within(
     store: &Store,
     flags: &Layer,
@@ -3003,23 +3379,26 @@ fn validated_within(
         // llmlint: ignore[changed_behavior_has_e2e] forcing this OS thread-creation failure requires exhausting the host's threads, which also prevents launching the driver and its real plugins. The error reaches the same `prepared` failure arm as unreadable configuration; the Linear configuration-repair journey proves that arm discards the retained store and rebuilds it.
         .map_err(|error| format!("the store configuration cannot be checked: {error}"))?;
     // llmlint: ignore[changed_behavior_has_e2e] the FIFO configuration journey proves this wait's deadline and rebuild end to end. Disconnection requires a panic in the linked configuration loader, which has no input-triggered panic seam; `a_store_build_that_ends_without_an_answer_is_not_a_timeout` drives this exact channel wait with a real panicking thread, proving immediate failure rather than timeout. The configuration-repair journey proves the shared failure arm discards the store.
-    opened_by(&arrived, Deadline::Floor)
+    opened_by(&arrived, Deadline::Floor, Stretched::Once)
 }
 
 /// What the thread building an attempt's store sent, or why nothing arrived: the deadline
 /// passed, or the thread ended without an answer, which only a panic in the build does and
 /// which is not the store being slow.
-fn opened_by<T>(arrived: &std::sync::mpsc::Receiver<T>, deadline: Deadline) -> Result<T, Failed> {
-    crate::timescale::recv_within("deadline:store-open", arrived, deadline.within()).map_err(
-        |error| match error {
+fn opened_by<T>(
+    arrived: &std::sync::mpsc::Receiver<T>,
+    deadline: Deadline,
+    factor: Stretched,
+) -> Result<T, Failed> {
+    crate::timescale::recv_within("deadline:store-open", arrived, deadline.stretched(factor))
+        .map_err(|error| match error {
             std::sync::mpsc::RecvTimeoutError::Timeout => {
-                Failed::from(deadline.refusal(STORE_OPEN))
+                Failed::overran(Deadlined::Open, deadline, factor)
             }
             std::sync::mpsc::RecvTimeoutError::Disconnected => Failed::from(format!(
                 "{STORE_OPEN} ended without an answer: building the store stopped short"
             )),
-        },
-    )
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3045,6 +3424,28 @@ fn project(
     snapshot: &Snapshot,
     baseline: &mut Baseline,
     scope: Scope,
+) -> Attempted {
+    project_within(
+        store,
+        retained,
+        per_item,
+        snapshot,
+        baseline,
+        scope,
+        &Stretch::default(),
+    )
+}
+
+/// [`project`], with each store call's deadline stretched as `stretch` says: the driven
+/// worker's, whose [`Overruns`] doubles the deadline of a call that keeps overrunning.
+fn project_within(
+    store: &Store,
+    retained: &mut Option<Attempt>,
+    per_item: NonZeroU64,
+    snapshot: &Snapshot,
+    baseline: &mut Baseline,
+    scope: Scope,
+    stretch: &Stretch,
 ) -> Attempted {
     let mut items = Vec::new();
     // A review stop's word turns on whether the board has a review column, which only the
@@ -3073,6 +3474,7 @@ fn project(
             items,
             calls: BTreeMap::new(),
             written: BTreeMap::new(),
+            returned: BTreeSet::new(),
             result: Ok(Landed {
                 actions: None,
                 spent: None,
@@ -3112,10 +3514,16 @@ fn project(
                 *retained = None;
             }
             if retained.is_none() {
-                *retained = Some(Attempt::open(store, snapshot)?);
+                *retained = Some(Attempt::open_stretched(store, snapshot, stretch)?);
             }
             Ok(())
         });
+    // Opening the store — or checking the one kept still reads as it did — answered inside
+    // its deadline unless it is what overran.
+    let mut returned: BTreeSet<Deadlined> = BTreeSet::new();
+    if !matches!(&prepared, Err(failed) if failed.overran.is_some()) {
+        returned.insert(Deadlined::Open);
+    }
     let (result, calls, written) = match prepared {
         Err(failed) => {
             *retained = None;
@@ -3123,6 +3531,7 @@ fn project(
         }
         Ok(()) => {
             let attempt = retained.as_ref().expect("the store was prepared");
+            *attempt.stretch.borrow_mut() = stretch.clone();
             // The first projection a store makes of a review stop asks it for the column, and
             // where the answer is not what was assumed, renders again under it: the board's
             // one write for the settlement is then the word it takes, never a refused one.
@@ -3209,10 +3618,23 @@ fn project(
             (result, calls, written)
         }
     };
+    // Every call this attempt made answered inside its deadline, but the one that overran.
+    let overran = result
+        .as_ref()
+        .err()
+        .and_then(|failed| failed.overran.as_deref())
+        .map(|overran| overran.call);
+    returned.extend(
+        calls
+            .keys()
+            .map(|call| Deadlined::Store(*call))
+            .filter(|call| Some(*call) != overran),
+    );
     Attempted {
         items,
         calls,
         written,
+        returned,
         result,
     }
 }
@@ -4065,12 +4487,13 @@ fn plan_sources(snapshot: &Snapshot) -> BTreeSet<SourceName> {
 fn member_sources(store: &Store, project: &QualifiedId) -> Vec<SourceName> {
     let home = project.global();
     let read = || -> Result<Vec<SourceName>, Failed> {
-        let built = opened_within(store, Layer::default(), Deadline::Floor)?.map_err(|error| {
-            Failed::classed(
-                format!("the store's configuration cannot be read: {error}"),
-                Classified::of_config(&error),
-            )
-        })?;
+        let built = opened_within(store, Layer::default(), Deadline::Floor, Stretched::Once)?
+            .map_err(|error| {
+                Failed::classed(
+                    format!("the store's configuration cannot be read: {error}"),
+                    Classified::of_config(&error),
+                )
+            })?;
         let runtime = crate::taskgraph::runtime()
             .map_err(|error| format!("the store cannot be called: {error}"))?;
         crate::storeops::record(crate::storeops::Operation::Project);
@@ -7383,7 +7806,8 @@ mod tests {
         .join()
         .expect_err("the build panicked");
         let started = std::time::Instant::now();
-        let failed = super::opened_by(&arrived, Deadline::Floor).expect_err("nothing arrived");
+        let failed = super::opened_by(&arrived, Deadline::Floor, super::Stretched::Once)
+            .expect_err("nothing arrived");
         assert!(
             started.elapsed() < super::COMMAND_FLOOR,
             "the floor was waited out"
@@ -7398,7 +7822,10 @@ mod tests {
 
         let (built, arrived) = std::sync::mpsc::channel();
         built.send(7).expect("the receiver is held");
-        assert_eq!(super::opened_by(&arrived, Deadline::Floor).ok(), Some(7));
+        assert_eq!(
+            super::opened_by(&arrived, Deadline::Floor, super::Stretched::Once).ok(),
+            Some(7)
+        );
     }
 
     #[test]
@@ -10548,5 +10975,69 @@ mod tests {
             !snapshot.dir.exists(),
             "the store was opened over a path it was never handed"
         );
+    }
+    /// Entry 178 of `docs/contract-divergences.md` states the overrun rule's figures, threshold,
+    /// kind, record version and calls in prose; each is read back against the code that applies
+    /// it, so the entry cannot drift from it.
+    #[test]
+    fn divergence_178_states_the_overrun_rule_the_code_applies() {
+        use super::{Deadlined, StoreCall, Stretched, DEADLINE_OVERRUN, OVERRUNS_TO_STOP};
+        use crate::cli::{WRITEBACK_COMMAND_FLOOR_SECONDS, WRITEBACK_PROJECTIONS_SCHEMA_VERSION};
+        let record = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/contract-divergences.md"),
+        )
+        .expect("the divergence record ships");
+        let entry = record
+            .split("\n## ")
+            .find(|entry| entry.starts_with("178."))
+            .expect("the record still carries entry 178");
+        let entry = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        let one_item =
+            WRITEBACK_COMMAND_FLOOR_SECONDS + DEFAULT_WRITEBACK_ITEM_BUDGET_SECONDS.get();
+        let [once, twice, fourfold, eightfold] = [
+            Stretched::Once,
+            Stretched::Twice,
+            Stretched::Fourfold,
+            Stretched::Eightfold,
+        ]
+        .map(|stretched| one_item * u64::from(stretched.times()));
+        let stated = [
+            format!("A one-item copy gets {once}, {twice}, {fourfold}, then {eightfold} seconds"),
+            format!(
+                "times {}, {}, then {}, which is the cap",
+                Stretched::Twice.times(),
+                Stretched::Fourfold.times(),
+                Stretched::Eightfold.times()
+            ),
+            format!("kind `{DEADLINE_OVERRUN}`"),
+            format!("schema version {WRITEBACK_PROJECTIONS_SCHEMA_VERSION}"),
+        ];
+        for stated in &stated {
+            assert!(
+                entry.contains(stated.as_str()),
+                "entry 178 does not say: {stated}"
+            );
+        }
+        assert_eq!(Stretched::after(OVERRUNS_TO_STOP - 1), Stretched::Eightfold);
+        let ordinal = ["first", "second", "third", "fourth", "fifth"]
+            [usize::try_from(OVERRUNS_TO_STOP).expect("a small count") - 1];
+        assert!(
+            entry.contains(&format!("stops on its {ordinal} overrun")),
+            "entry 178 does not name the {ordinal} overrun as the stop"
+        );
+        for call in [
+            Deadlined::Store(StoreCall::ProjectCopy),
+            Deadlined::Store(StoreCall::TaskUpdate),
+            Deadlined::Store(StoreCall::ProjectMetadataSet),
+            Deadlined::Store(StoreCall::TaskShow),
+            Deadlined::Store(StoreCall::ProjectShow),
+            Deadlined::Open,
+        ] {
+            assert!(
+                entry.contains(&format!("`{call}`")),
+                "entry 178 does not name {call}"
+            );
+        }
     }
 }

@@ -13370,15 +13370,16 @@ fn unprojected_surface(failure: &crate::writeback::Unprojected) -> Surface {
         .as_ref()
         .map(|classified| format!("{}\n", bounded(&classified.said())))
         .unwrap_or_default();
-    let refused = if failure
-        .classified
-        .as_ref()
-        .is_some_and(|classified| classified.class == crate::writeback::FailureClass::Refused)
-    {
-        " The store refused it, so it is not attempted again on a timer: the projection \
-         will be attempted again when the run's graph next changes."
-    } else {
-        ""
+    let refused = match &failure.classified {
+        Some(classified) if classified.kind == crate::writeback::DEADLINE_OVERRUN => {
+            " It overran its deadline too many times in a row, so it is not attempted again on \
+             a timer: the projection will be attempted again when the run's graph next changes."
+        }
+        Some(classified) if classified.class == crate::writeback::FailureClass::Refused => {
+            " The store refused it, so it is not attempted again on a timer: the projection \
+             will be attempted again when the run's graph next changes."
+        }
+        Some(_) | None => "",
     };
     Surface {
         id: 0,
