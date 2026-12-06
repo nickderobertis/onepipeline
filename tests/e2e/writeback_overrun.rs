@@ -2,10 +2,7 @@
 //! compiled binary and the real store it links, through the scripted source that holds one call
 //! of each attempt until the journey lets it go.
 //!
-//! Before this, a call that could never finish inside its deadline was cancelled and asked again
-//! under the same deadline on the retry schedule, for ever: one run made 306 identical copies in
-//! twelve hours, each repeating the store's whole fixed cost, and its log said so once. What these
-//! journeys hold is the rule that replaced it (`src/writeback.rs`'s `Overruns`): each consecutive
+//! What these journeys hold is the rule `src/writeback.rs`'s `Overruns` states: each consecutive
 //! overrun of one call doubles that call's next deadline — 2, 4, then 8 times what it would get —
 //! the fourth is recorded as a `refused` line of kind `deadline-overrun` and raised once with the
 //! planner, and nothing asks again until the run's graph changes, when the call gets the capped
@@ -541,6 +538,8 @@ fn a_copy_that_never_lands_is_stopped_raised_once_and_tried_once_more_when_the_g
         "project-copy",
         &format!("{elapsed} seconds in all"),
         "--writeback-item-budget",
+        "It overran its deadline too many times in a row, so it is not attempted again on a \
+         timer: the projection will be attempted again when the run's graph next changes.",
     ] {
         assert!(
             surface.contains(named),

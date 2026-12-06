@@ -2207,8 +2207,13 @@ struct Overrun {
     streak: OverrunStreak,
     /// The deadline the next attempt's call gets.
     next: Duration,
-    /// Whether this one stops the timer.
-    stopped: bool,
+}
+
+impl Overrun {
+    /// Whether this one stops the timer: the [`OVERRUNS_TO_STOP`]th in a row, or any after it.
+    fn stopped(&self) -> bool {
+        self.streak.count >= OVERRUNS_TO_STOP
+    }
 }
 
 /// The overrun streak of every store call a driven worker makes, which turns a call that never
@@ -2287,7 +2292,6 @@ impl Overruns {
             call: overran.call,
             streak: streak.clone(),
             next,
-            stopped,
         })
     }
 
@@ -2527,7 +2531,7 @@ fn worker(
                 // retries for a line per attempt to bury. The line says so, because whether
                 // to expect another attempt is an operator's next question. An overrun that
                 // stopped the timer has already said so, in its own line.
-                let stopped = overrun.as_ref().filter(|overrun| overrun.stopped);
+                let stopped = overrun.as_ref().filter(|overrun| overrun.stopped());
                 if stopped.is_none() {
                     eprintln!(
                         "onetaskgraph write-back failed for '{}': {}; the store refused it, so \
@@ -2661,15 +2665,16 @@ fn worker(
 /// its logarithm.
 fn say_streak(project: &QualifiedId, streak: &FailingStreak, overrun: Option<&Overrun>) {
     match overrun {
-        Some(Overrun {
-            call,
-            streak: overruns,
-            next,
-            stopped,
-        }) => {
+        Some(
+            stopping @ Overrun {
+                call,
+                streak: overruns,
+                next,
+            },
+        ) => {
             let count = overruns.count;
             let times = if count == 1 { "time" } else { "times" };
-            if *stopped {
+            if stopping.stopped() {
                 eprintln!(
                     "onetaskgraph write-back for '{project}': {call} overran its deadline {count} \
                      consecutive {times} since {}, {} seconds in all; it is not retried until \
@@ -3359,10 +3364,12 @@ fn opened_within(
 }
 
 /// Re-read configuration within the same bound as opening the store, without rebuilding sources.
+///
+/// Never stretched: a store is retained only after an opening that answered inside its
+/// deadline, which ended any `store-open` streak, so this check is always the first of one.
 fn validated_within(
     store: &Store,
     flags: &Layer,
-    factor: Stretched,
 ) -> Result<Result<onetaskgraph_core::Config, ConfigError>, Failed> {
     let (sent, arrived) = std::sync::mpsc::channel();
     let store = store.clone();
@@ -3375,7 +3382,7 @@ fn validated_within(
         // llmlint: ignore[changed_behavior_has_e2e] forcing this OS thread-creation failure requires exhausting the host's threads, which also prevents launching the driver and its real plugins. The error reaches the same `prepared` failure arm as unreadable configuration; the Linear configuration-repair journey proves that arm discards the retained store and rebuilds it.
         .map_err(|error| format!("the store configuration cannot be checked: {error}"))?;
     // llmlint: ignore[changed_behavior_has_e2e] the FIFO configuration journey proves this wait's deadline and rebuild end to end. Disconnection requires a panic in the linked configuration loader, which has no input-triggered panic seam; `a_store_build_that_ends_without_an_answer_is_not_a_timeout` drives this exact channel wait with a real panicking thread, proving immediate failure rather than timeout. The configuration-repair journey proves the shared failure arm discards the store.
-    opened_by(&arrived, Deadline::Floor, factor)
+    opened_by(&arrived, Deadline::Floor, Stretched::Once)
 }
 
 /// What the thread building an attempt's store sent, or why nothing arrived: the deadline
@@ -3489,7 +3496,7 @@ fn project_within(
             .collect::<BTreeSet<_>>(),
     );
     let checked = if let Some(attempt) = retained.as_ref() {
-        validated_within(store, &attempt.flags, stretch.factor(Deadlined::Open)).map(|loaded| {
+        validated_within(store, &attempt.flags).map(|loaded| {
             loaded
                 .map(|config| config == attempt.config && attempt.term_scope == snapshot.term_scope)
         })
