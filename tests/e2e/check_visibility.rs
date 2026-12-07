@@ -898,14 +898,21 @@ fn a_check_the_timeout_stops_following_is_named_and_its_later_failure_is_not() {
     });
     let watched = world.run(&["watch", run, "--timeout", "60", "--tick-interval", "0"]);
     watched.out_has("checks-unfollowed");
-    let reads = follow_reads(&world).len();
     // Past the moment the double turns the check red.
     std::thread::sleep(std::time::Duration::from_secs(7));
-    assert_eq!(
-        follow_reads(&world).len(),
-        reads,
-        "the change was read again"
-    );
+    // Not a line count across the unfollow: a read already in flight then still lands
+    // after it on a loaded runner. Only a driver that kept following reads at or after
+    // the red, which the double scripts 6000 ms past the first read, on its own clock.
+    let reads = follow_reads(&world);
+    let stamp = |read: &Value| read["at_ms"].as_u64().expect("a follow stamp");
+    let red_at = reads
+        .iter()
+        .map(stamp)
+        .min()
+        .expect("the change was followed")
+        + 6000;
+    let again: Vec<&Value> = reads.iter().filter(|read| stamp(read) >= red_at).collect();
+    assert!(again.is_empty(), "the change was read again: {again:?}");
 
     let records = world.events_of(run, "checks-unfollowed");
     assert_eq!(records.len(), 1);
