@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.127.5](https://github.com/nickderobertis/onepipeline/compare/v0.127.4...v0.127.5) - 2026-12-07
+
+### Fixed
+
+- *(deps)* link the onetaskgraph whose public copy reads only the private records it names ([#1996](https://github.com/nickderobertis/onepipeline/pull/1996))
+
 ## [0.127.4](https://github.com/nickderobertis/onepipeline/compare/v0.127.3...v0.127.4) - 2026-12-06
 
 ### Fixed
