@@ -1457,6 +1457,7 @@ impl Reader {
                     priorities: Vec::new(),
                     metadata: Vec::new(),
                     origin: None,
+                    projected: Vec::new(),
                     project: selector.clone(),
                     commented_since: None,
                     // Asked only of a home that names members: the store learns them by reading the
@@ -3246,6 +3247,7 @@ mod tests {
             Qualified {
                 id: id.parse::<GlobalId>().expect("an id"),
                 item: task,
+                projected: None,
             }
         };
         assert_eq!(

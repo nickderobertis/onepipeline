@@ -1632,17 +1632,25 @@ onevcs-testing = "0.22.3"
 # `items: any`, each entry a judge-verified string or an object naming its verifier, and
 # onetaskgraph refuses an entry its schema does not admit before anything renders. It is
 # breaking for `ItemType::Any`, which C6a reads (`src/templates.rs`).
+# **0.18.1 asks each private source only about the addresses a public copy's text names**
+# (`otg-private-screen`, onetaskgraph #4149), where earlier releases re-read every private source
+# whole to strip private links from each public copy, the write-back's creations included. A
+# write-back copy no longer pays that fixed whole-corpus read before its first write. It is
+# breaking through 0.18.0's projected-field narrowing: `TaskRequest::projected` and
+# `Qualified::projected`, which `src/taskgraph.rs` and the e2e harness leave empty, and
+# `EngineError::ProjectedSeveral` and `ScreenReadsRemote`, which `src/writeback.rs` names in the
+# store's own words though no write-back lists by a projected field or screens.
 # `privateterms`, which builds the publication-boundary matcher each `onepipeline start` runs, is
 # no requirement here: it arrives through this crate's and `onevcs`'s own caret requirements, so a
 # release of it is taken by moving `Cargo.lock` alone.
-onetaskgraph-core = "=0.17.4"
-onetaskgraph-plugin-api = "=0.17.4"
-onetaskgraph-local-md = "=0.17.4"
+onetaskgraph-core = "=0.18.1"
+onetaskgraph-plugin-api = "=0.18.1"
+onetaskgraph-local-md = "=0.18.1"
 # Test-support only: the Linear plugin the store links through its `linear` feature, named
 # directly so `tests/e2e/linear_loopback.rs` drives its public `TaskSource` and reads the
 # GraphQL documents it sends (`onetaskgraph_linear::graphql`) — the one statement of what
 # the loopback Linear answers. Exact and at the family's one release, like the three above.
-onetaskgraph-linear = "=0.17.4"
+onetaskgraph-linear = "=0.18.1"
 # Test-support only: the budget checker's own library, at exactly the release `justfile`'s
 # `onebudgetspec-version` installs. Pinned here so `just engines-current` reads its pin.
 onebudgetspec-core = "=0.2.0"
