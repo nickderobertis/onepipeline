@@ -1468,6 +1468,17 @@ pub struct Node {
     /// Ordered graph overrides applied to every agent dispatch of this node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<String>,
+    /// The repository skills, by name, every worker this node dispatches must use.
+    ///
+    /// Allowed on an agent node — direct, lifecycle, and one with
+    /// [`steps`](Self::steps), where every agent step's worker gets this list — and
+    /// refused on a `kind: human` and a `kind: command` node. A name the Agent
+    /// Skills rule refuses (`oneharness_core::skills::validate_name`) and a name
+    /// stated twice refuse the plan, naming the node. The order is delivery order
+    /// and nothing else. Each skill is located in the node's repository where the
+    /// plan is read, and again in its worktree before the worker starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     /// The node is expected to leave the repository unchanged, so an empty diff
     /// is a completed node rather than a failed one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

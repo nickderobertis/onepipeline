@@ -94,6 +94,43 @@ pub const CODEX_SERVER_OVERLOADED: &str =
 // quietly answers the wrong question.
 pub const EVALUATOR_OPENING: &str = "You are a strict, careful evaluator";
 
+/// How onejudge opens the prompt it hands its supervisor side.
+///
+/// Matched on the opening rather than on the whole prompt, which carries the
+/// task, the persona and the transcript so far. It is the *supervisor* prompt
+/// specifically: onejudge builds this one for the decision that continues or ends
+/// the conversation, and its answer is the discriminated JSON below rather than
+/// the `value`/`reason` pair a boolean verdict takes.
+///
+/// Here rather than in one double because two answer it: `fake-oneharness`, and
+/// `fake-claude` where a journey leaves the real `oneharness` between them.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] onejudge composes this
+// prompt in a private function and declares no constant for it, so there is nothing to
+// share. Its gate is `fake-oneharness`'s own refusal: the real onejudge builds the
+// prompt and that process reads it, so an opening it stops writing is a loud refusal in
+// `tests/e2e/turns.rs` rather than a double that quietly answers the wrong question.
+pub const SUPERVISOR_OPENING: &str = "You are the simulated USER and completion supervisor";
+
+/// What the supervisor answers: this turn's work is done.
+///
+/// onejudge's own discriminated shape — a `completion: true` carries a non-empty
+/// `reason` and no `message`, and anything else it refuses as a protocol failure.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the same prompt contract as
+// `SUPERVISOR_OPENING` above and gated the same way: onejudge's own `parse_supervisor`
+// reads this document, so a shape it stops accepting is a member that dies in
+// `tests/e2e/turns.rs` naming the protocol failure.
+pub const SUPERVISED_COMPLETE: &str =
+    "{\"completion\":true,\"reason\":\"the turn did what the task asked\"}";
+
+/// What the evaluator answers: the criterion is satisfied.
+///
+/// onejudge's own verdict shape — a `value` of the type the query asked for, and
+/// the reason beside it. The doubles are only ever asked the boolean form, because
+/// a member's `done_when` is the one criterion `oneagentgraph` scores.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the same prompt contract as
+// `SUPERVISOR_OPENING` above, gated the same way.
+pub const CRITERION_MET: &str = "{\"value\":true,\"reason\":\"the turn did what the task asked\"}";
+
 /// Create `path` holding `body`, runnable — and spawnable the moment this
 /// returns, whatever else the calling process is spawning.
 ///

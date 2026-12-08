@@ -430,7 +430,7 @@
     }
   },
   "graphs/node-scope.yaml": {
-    "version": 1,
+    "version": 13,
     "name": "node-scope",
     "env": {},
     "members": {

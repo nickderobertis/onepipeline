@@ -1076,7 +1076,7 @@ fn attempt_once(
                     graph: &graph,
                     task: &task,
                     persona: step.persona.as_deref(),
-                    controls: *controls,
+                    controls: controls.clone(),
                 };
                 match assemble(
                     executor,
@@ -1111,7 +1111,7 @@ fn attempt_once(
                 declared_steps.then_some(step.id.as_str()),
                 step.persona.as_deref(),
             ),
-            controls: *controls,
+            controls: controls.clone(),
             workspace: workspace.clone(),
             cancel: cancel.clone(),
             attempt,
@@ -1544,7 +1544,13 @@ fn restack_open(
             graph: &graph,
             task: &task,
             persona: step.persona.as_deref(),
-            controls: *controls,
+            // llmlint: ignore[changed_behavior_has_e2e] the restack hands the one
+            // `conclude_merges` the same `Merging` a first dispatch does, and what that
+            // function launches its worker with is driven over a conflicting stack base in
+            // `tests/e2e/node_skills.rs`. Reaching it from here as well takes a reworked
+            // parent whose restack conflicts — `tests/e2e/rework.rs`'s whole world — to
+            // prove again the one line that copies these controls.
+            controls: controls.clone(),
         };
         // llmlint: ignore[changed_behavior_has_e2e] the stack base advanced here is the very
         // `assemble` a first placement runs, and every ending of it — advanced, conflicted and
@@ -1617,7 +1623,7 @@ fn restack_open(
             declared_steps.then_some(step.id.as_str()),
             step.persona.as_deref(),
         ),
-        controls: *controls,
+        controls: controls.clone(),
         workspace: WorkspaceSpec::Path(session.worktree.clone()),
         cancel: cancel.clone(),
         attempt,
@@ -1823,7 +1829,7 @@ fn assemble(
             graph: merging.graph.clone(),
             task: task.clone(),
             labels: engine::dispatch_labels(&paths.run, &node.id, None, merging.persona),
-            controls: merging.controls,
+            controls: merging.controls.clone(),
             workspace: WorkspaceSpec::Path(opened.worktree.clone()),
             cancel: cancel.clone(),
             attempt,
@@ -4716,7 +4722,7 @@ fn dispatchable_steps(node: &Node) -> std::result::Result<Vec<(Step, NodeControl
     ordered_steps(node)?
         .into_iter()
         .map(|step| {
-            NodeControls::of_step(&step)
+            NodeControls::of_step_in(node, &step)
                 .map(|controls| (step.clone(), controls))
                 .map_err(|why| format!("node '{}': step '{}': {why}", node.id, step.id))
         })

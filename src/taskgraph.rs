@@ -1023,7 +1023,7 @@ impl Reader {
                 // By the key and whatever it carries: a schema-2 document has no
                 // `publish` to state, so even the default spelled out is a field that
                 // version never had.
-                for field in ["sets", "publish"] {
+                for field in ["sets", "skills", "publish"] {
                     if node.get(field).is_some() {
                         return Err(refused(
                             &whole,
@@ -1071,6 +1071,7 @@ impl Reader {
             return Err(refusal.into());
         }
         crate::destination::check(&plan)?;
+        crate::skills::check(&plan, None, &crate::skills::launch_dir(None))?;
         crate::boundary::check(&plan, crate::boundary::Stage::Load, oracle)?;
         // Keyed by node id, which the walk above has already established is
         // unique within the project: a plan that got this far has one task per

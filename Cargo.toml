@@ -955,7 +955,15 @@ rust-version = "1.97"
 # turns, so a cancelled two-party dispatch's supervisor never sends a stopped
 # worker back (onejudge#249). Its `onejudge`, `oneharness-core` and bus
 # requirements are 0.15.0's. `tests/e2e/cancellation.rs` holds it.
-oneagentgraph = "0.16.0"
+#
+# **0.18.0 carries a two-party member's `required_skills`** (graph schema 13),
+# set with `--set members.<name>.required_skills=<JSON array>`: the repository
+# skills that member's worker must use, which the graph hands onejudge. A plan
+# node's `skills` reach its worker as that override — `src/controls.rs` — which is
+# why `graphs/node-scope.yaml` declares schema 13. It requires `onejudge ^0.27.0`
+# and `oneharness-core ^0.37.0`, so the three move as one.
+# `tests/e2e/node_skills.rs` holds it.
+oneagentgraph = "0.18.0"
 # 0.60.0 carries full-file exports, accepted opaque content and Git LFS objects;
 # it also carries term replacements and screened sanitizer locators.
 # 0.62 records each `post-checkout` run as `worktree-provisioned` or
@@ -1234,7 +1242,12 @@ onemessagebus = "0.11.2"
 # which requires it. The engine sets no threshold of its own — a dispatched
 # worker's conversation is never paused — so every `Settings` it builds takes
 # the field's default.
-onejudge = "0.25.0"
+#
+# **0.27.0 carries `required_skills`**: a conversation's named skills are located
+# in its worktree, delivered into every worker turn by oneharness, and named to
+# the judge side, protocol v9. Taken with `oneagentgraph` 0.18.0, which requires
+# it. The engine names none itself: a node's list arrives through the graph.
+onejudge = "0.27.0"
 # **Test-support only**, and named for one reason: `crates/testfakes`'s
 # `oneharness` double writes the report onejudge reads back, and that report is
 # oneharness's own typed contract. Written by hand it would be fifty fields of
@@ -1374,7 +1387,15 @@ onejudge = "0.25.0"
 # `crates/testfakes`'s `oneharness` 0.33.0 each require `^0.36.0`, so they move
 # together and the core resolves once. `oneagentgraph` 0.15.0 and `onejudge`
 # 0.25.0, linked now, keep that requirement, so this pin does not move with them.
-oneharness-core = "0.36.0"
+#
+# **0.37.0 carries `skills`**: `skills::validate_name` and `skills::locate` are the
+# one statement of what a skill name is and where a repository keeps one, and
+# `src/skills.rs` holds a plan node's `skills` to both. Its report schema 0.17 adds
+# each result's `skills`, which `crates/testfakes`'s `oneharness` double states
+# empty. A **requirement**: `^0.36.0` admits no 0.37.x pre-1.0. `oneagentgraph`
+# 0.18.0, `onejudge` 0.27.0 and `crates/testfakes`'s `oneharness` 0.34.0 each
+# require `^0.37.0`, so they move together and the core resolves once.
+oneharness-core = "0.37.0"
 # The sibling's own test-support crate, from the **same** revision as the library
 # it implements — here by resolving both from the registry at the releases cut
 # from one commit, each release of this crate requiring the exact `onevcs` it was

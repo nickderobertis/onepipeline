@@ -57,10 +57,19 @@ pub(crate) const ZERO_TURNS: &str =
 /// through: the plan's `Option<u32>` can say zero and this cannot, so no code
 /// downstream of the conversion has to ask whether the budget it holds is one a
 /// dispatch could run under.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct NodeControls {
     /// The dispatch's turn budget, applied as the worker member's `max_turns`.
     pub max_turns: Option<NonZeroU32>,
+    /// The repository skills the dispatch's worker must use, in delivery order,
+    /// applied as the worker member's `required_skills`. Empty applies nothing.
+    // llmlint: ignore[invalid_states_unrepresentable] the contract's executor seam
+    // spells this field `skills: Vec<String>`, as it spells `Node::skills`, and the
+    // sibling member it is applied to is a `Vec<String>` too: a name newtype here would
+    // be a public type the contract does not state, unwrapped at the one `--set` it is
+    // rendered into. Every name is held to `oneharness_core::skills::validate_name`
+    // where the plan is read, and `oneagentgraph` validates the applied list again.
+    pub skills: Vec<String>,
 }
 
 /// One control a node declared.
@@ -72,6 +81,8 @@ pub struct NodeControls {
 enum Control {
     /// The turn budget, which the worker member's own `max_turns` applies.
     MaxTurns(NonZeroU32),
+    /// The required skills, which the worker member's own `required_skills` applies.
+    Skills(Vec<String>),
     /// A control this build accepts and has no override for.
     ///
     /// None exists today, which is why it is `cfg(test)`: production cannot name
@@ -87,6 +98,7 @@ impl Control {
     fn name(&self) -> &'static str {
         match self {
             Self::MaxTurns(_) => "max_turns",
+            Self::Skills(_) => "skills",
             #[cfg(test)]
             Self::Unappliable(name) => name,
         }
@@ -99,6 +111,12 @@ impl Control {
             // the two-party conversation a node's dispatch is, so the plan's
             // budget is that field and needs no merge layer here.
             Self::MaxTurns(budget) => Some(format!("members.{WORKER_MEMBER}.max_turns={budget}")),
+            // The whole list as one JSON array, which is how `oneagentgraph`'s
+            // `--set` reads a list: it replaces the member's, never appends to it.
+            Self::Skills(skills) => Some(format!(
+                "members.{WORKER_MEMBER}.required_skills={}",
+                serde_json::Value::from(skills.as_slice())
+            )),
             #[cfg(test)]
             Self::Unappliable(_) => None,
         }
@@ -115,10 +133,14 @@ impl NodeControls {
     pub fn of_node(node: &Node) -> std::result::Result<Self, String> {
         Ok(Self {
             max_turns: turn_budget(node.max_turns)?,
+            skills: node.skills.clone(),
         })
     }
 
     /// What one step of a lifecycle node declares, checked.
+    ///
+    /// A step states no skills of its own, so this carries none: the dispatch of
+    /// a step takes its node's list, which is what the engine composes.
     ///
     /// # Errors
     ///
@@ -127,6 +149,16 @@ impl NodeControls {
     pub fn of_step(step: &Step) -> std::result::Result<Self, String> {
         Ok(Self {
             max_turns: turn_budget(step.max_turns)?,
+            skills: Vec::new(),
+        })
+    }
+
+    /// The controls one step of `node` is dispatched under: the step's own, and
+    /// the skills its node names for every worker it dispatches.
+    pub(crate) fn of_step_in(node: &Node, step: &Step) -> std::result::Result<Self, String> {
+        Ok(Self {
+            skills: node.skills.clone(),
+            ..Self::of_step(step)?
         })
     }
 
@@ -150,10 +182,13 @@ impl NodeControls {
         // `NodeControls` does not compile until it is given a line below. One
         // this crate cannot apply is written `set: None` — accepted by the
         // schema, refused at validation, never silently dropped.
-        let Self { max_turns } = self;
+        let Self { max_turns, skills } = self;
         let mut declared = Vec::new();
         if let Some(budget) = max_turns {
             declared.push(Control::MaxTurns(*budget));
+        }
+        if !skills.is_empty() {
+            declared.push(Control::Skills(skills.clone()));
         }
         declared
     }
@@ -226,6 +261,37 @@ mod tests {
         assert_eq!(
             controls.overrides().expect("a budget is appliable"),
             vec!["members.worker.max_turns=45".to_string()]
+        );
+    }
+
+    /// A node's skills render as one override carrying the whole list in the
+    /// order written, and reach a step's dispatch though the step states none.
+    #[test]
+    fn a_nodes_skills_render_as_the_workers_required_skills_for_it_and_its_steps() {
+        let named = Node {
+            skills: vec!["run-e2e".into(), "migrate".into()],
+            ..node(None)
+        };
+        let set = r#"members.worker.required_skills=["run-e2e","migrate"]"#.to_string();
+        assert_eq!(
+            NodeControls::of_node(&named)
+                .expect("skills convert")
+                .overrides()
+                .expect("skills are appliable"),
+            vec![set.clone()]
+        );
+        assert_eq!(
+            NodeControls::of_step_in(&named, &step(Some(45)))
+                .expect("a step converts")
+                .overrides()
+                .expect("both are appliable"),
+            vec!["members.worker.max_turns=45".to_string(), set]
+        );
+        assert_eq!(
+            NodeControls::of_step(&step(None))
+                .expect("a step converts")
+                .skills,
+            Vec::<String>::new()
         );
     }
 

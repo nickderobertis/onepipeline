@@ -291,6 +291,29 @@ impl Executor for LocalExecutor {
                 (session.worktree.clone(), Some(session))
             }
         };
+        // The dispatch check: every skill the worker must use is in the worktree
+        // it is about to start in, or no worker starts. Asked here because this
+        // is the first moment that worktree exists — a node stacked on a
+        // dependency of its own repository is cut from that dependency's work,
+        // which is what may have added the skill.
+        if let Err(missing) = crate::skills::located_in(&dir, &req.controls.skills) {
+            // The session this dispatch opened is handed back by nothing once it
+            // is refused, so it is closed here rather than left holding a slot.
+            if let Some(session) = &session {
+                // llmlint: ignore[changed_behavior_has_e2e] a session this call opened a
+                // moment ago fails to close only where the host's state changed between
+                // the two library calls, which no journey can arrange; the close itself is
+                // driven in `tests/e2e/node_skills.rs`, and this says so rather than
+                // reporting the node as a different failure.
+                if let Err(unclosed) = crate::vcs::session_close(&session.token) {
+                    eprintln!(
+                        "onepipeline: the session opened for a dispatch refused over a \
+                         missing skill could not be closed: {unclosed}"
+                    );
+                }
+            }
+            return Err(missing);
+        }
         // A session that opened with its base's merge left unfinished is the
         // worker's to conclude, and the task is where it is told so: the
         // conflict as observed state, and the criterion its judge holds the
@@ -816,7 +839,7 @@ fn node_sets(
             Vec::new(),
         )
     };
-    crate::graph::dispatch_sets(&run_sets, labels.persona.as_deref(), *controls, &own_sets)
+    crate::graph::dispatch_sets(&run_sets, labels.persona.as_deref(), controls, &own_sets)
 }
 
 /// The launch record of the run this dispatch belongs to, when it belongs to one.
@@ -1446,6 +1469,7 @@ mod tests {
             },
             &NodeControls {
                 max_turns: std::num::NonZeroU32::new(45),
+                ..NodeControls::default()
             },
         )
         .expect("both are appliable");

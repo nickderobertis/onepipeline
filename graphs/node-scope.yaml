@@ -3,7 +3,9 @@
 #
 # The three `*_config` paths are the operator's own onejudge and oneharness
 # configs — this graph names them, it does not ship them.
-version: 1
+# Schema 13 is the first whose two-party member may carry `required_skills`,
+# which is where a plan node's `skills` land.
+version: 13
 name: node-scope
 members:
   worker:
