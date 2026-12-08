@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.128.0](https://github.com/nickderobertis/onepipeline/compare/v0.127.5...v0.128.0) - 2026-12-08
+
+### Added
+
+- *(plan)* [**breaking**] let a plan node name the repository skills its worker must use, refusing a missing one before dispatch ([#2004](https://github.com/nickderobertis/onepipeline/pull/2004))
+
 ## [0.127.5](https://github.com/nickderobertis/onepipeline/compare/v0.127.4...v0.127.5) - 2026-12-07
 
 ### Fixed
