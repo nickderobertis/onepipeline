@@ -1,0 +1,22 @@
+{
+  "observer": {
+    "0": {
+      "requests": 100,
+      "subprocess_wall_seconds": 3.450778603903018,
+      "median_wall_seconds": 0.034199552494101226,
+      "inner_wall_seconds": 0.1690667707589455,
+      "startup_config_exit_seconds": 3.2817118331440724
+    },
+    "1": {
+      "requests": 100,
+      "subprocess_wall_seconds": 3.5907676568022,
+      "median_wall_seconds": 0.035761006496613845,
+      "inner_wall_seconds": 0.1754012440214865,
+      "startup_config_exit_seconds": 3.4153664127807133
+    }
+  },
+  "analysis_seconds": 0.0006589159893337637,
+  "serialization_append_close_replay_seconds": 0.0020029300067108124,
+  "replay_records": 200,
+  "replay_bytes": 38547
+}
