@@ -1405,7 +1405,8 @@ omitted when absent, so every record written before it reads unchanged and an it
 it serializes byte for byte as before. A question carries an `approval` only with an
 `approval_action` whose `choice` is one of its `choices`; a task's `approval_action` has no
 `choice`; and an `approval_action` requires the `approval` it acts on. A raise naming
-either from outside the engine is refused, as a raise naming `approval` already is. No item
+one from outside the engine is refused, since it names the `approval` such a raise may
+not. No item
 is raised, the step waits, and the planner is told once through the `human-item-unraised`
 surface, when a quoted output was not published, when `board_copy` or `key` is blank once
 substituted, or when the host configures no adapter of that name. An item with no

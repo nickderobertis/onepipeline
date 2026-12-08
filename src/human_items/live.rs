@@ -570,7 +570,7 @@ impl HumanItems {
                     "dedup keys beginning {reserved:?} are the engine's own; raise under another key"
                 )));
             }
-            if input.approval.is_some() || input.approval_action.is_some() {
+            if input.approval.is_some() {
                 return Err(conflict(
                     "an approval reference is accepted only from a configured phase: raise it \
                      with --phase, whose hook names the approval adapter",

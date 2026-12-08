@@ -395,6 +395,29 @@ fn a_persons_own_answer_through_the_library_approves_through_the_adapter() {
     );
 
     let store = HumanItems::open(&world.runs, &repo).expect("the store opens");
+    // A binding is the engine's to raise from a plan: a caller's raise naming one is refused,
+    // so no caller points an item of its own at a host's adapter.
+    let mut foreign = signed["item"].clone();
+    for stored in [
+        "id",
+        "state",
+        "resolution",
+        "tracker",
+        "created_at",
+        "updated_at",
+    ] {
+        foreign.as_object_mut().unwrap().remove(stored);
+    }
+    foreign["dedup_key"] = json!("a-callers-own");
+    let refused = store
+        .apply(HumanItemAction::Raise(
+            serde_json::from_value(foreign).expect("an input carrying a binding"),
+        ))
+        .expect_err("a caller's raise naming an approval is refused");
+    assert!(
+        format!("{refused:?}").contains("accepted only from a configured phase"),
+        "{refused:?}"
+    );
     let receipt = store
         .apply(HumanItemAction::Answer {
             id: question.clone(),

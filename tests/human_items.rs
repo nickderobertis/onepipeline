@@ -1093,6 +1093,27 @@ fn raising_plan_and_nonblocking_items_persists_their_impact_and_presentation() {
     assert!(world
         .ok(&["show", &plan_id])
         .contains("blocks all of plan-1"));
+
+    // An item bound to an approval adapter keeps its binding as data through the bundle.
+    let action = json!({"adapter": "authority"});
+    let bound_input = json!({
+        "schema_version": 1, "dedup_key": "new-bound", "kind": "task",
+        "title": "Sign the release notes", "body": "Read them and sign them.",
+        "priority": "high", "owner": {"session": "manager-1", "run": null, "plan": null},
+        "block": {"scope": "nothing"},
+        "approval": {"board_copy": "board:doc", "key": "v1"},
+        "approval_action": action
+    });
+    std::fs::write(&path, serde_json::to_vec(&bound_input).unwrap()).unwrap();
+    let bound = world.json(
+        &["raise", "--input", path.to_str().unwrap()],
+        "HumanItemReceipt",
+    );
+    assert_eq!(bound["item"]["item"]["approval_action"], action);
+    let bound_id = bound["item"]["item"]["id"].as_str().unwrap();
+    let shown = world.json(&["show", bound_id, "--json"], "HumanItemDetail");
+    assert_eq!(shown["item"]["approval_action"], action);
+    assert!(serde_json::from_value::<HumanItemSample>(world.state()).is_ok());
 }
 
 #[test]
