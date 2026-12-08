@@ -2,6 +2,7 @@
 """Run the throwaway real-boundary spike and retain its numerical evidence."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +14,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scale", choices=["small", "large", "all"], default="all")
     parser.add_argument("--reuse-fixtures", action="store_true")
+    parser.add_argument("--large-sweeps", choices=[2, 6], type=int, default=6)
+    parser.add_argument("--deadline-unix", type=float)
     args = parser.parse_args()
+    if args.deadline_unix is not None:
+        assert math.isfinite(args.deadline_unix) and args.deadline_unix > 0
     scratch = Path(os.environ["ONEPIPELINE_NODE_SCRATCH_DIR"])
     assert scratch.is_absolute() and scratch.is_dir(), "dispatch scratch must exist"
     root = Path(__file__).resolve().parents[2]
@@ -26,11 +31,24 @@ def main():
             if fixture.exists():
                 shutil.rmtree(fixture)
     began = time.monotonic()
-    results = []
+    build = subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "onepipeline", "--config", "profile.release.package.onepipeline.debug-assertions=true"], cwd=root, check=False)
+    if build.returncode:
+        raise RuntimeError("release engine build failed")
+    engine = root / "target" / "release" / "onepipeline"
+    result_path = scratch / "github-spend-results.json"
+    selected = {(23*scale, drivers) for scale, drivers in cohorts}
+    results = ([row for row in json.loads(result_path.read_text())
+                if (row["repositories"], row["drivers"]) not in selected]
+               if args.scale != "all" and result_path.exists() else [])
+    outer_deadline = args.deadline_unix or (time.time() + 5400)
     for scale, drivers in cohorts:
         for candidate in [0, 1]:
             env = dict(os.environ, SPEND_SCALE=str(scale), SPEND_DRIVERS=str(drivers),
-                       SPEND_CANDIDATE=str(candidate))
+                       SPEND_CANDIDATE=str(candidate), SPEND_ENGINE_BIN=str(engine),
+                       SPEND_SWEEPS=str(args.large_sweeps if scale == 10 else 6))
+            if scale == 10:
+                remaining_cases = 2 - candidate
+                env["SPEND_DEADLINE_UNIX"] = str(time.time() + max(0, outer_deadline-time.time())/remaining_cases)
             log = scratch / f"spend-{scale}-{drivers}-{candidate}.log"
             print(f"running scale={scale} drivers={drivers} candidate={candidate}; log={log}", flush=True)
             with log.open("w") as output:
@@ -51,7 +69,7 @@ def main():
             measured["analysis_seconds"] = time.monotonic() - analysis_began
             results.append(measured)
             print(json.dumps({"repositories": measured["repositories"], "drivers": drivers,
-                              "candidate": candidate, "discovery": measured["discovery"]["calls"]["total"],
+                              "complete": measured.get("complete", True), "candidate": candidate, "discovery": measured["discovery"]["calls"]["total"],
                               "sweeps": [v["calls"]["total"] for v in measured["sweeps"]],
                               "seconds": measured["total_seconds"], "observer": measured["observer"]}), flush=True)
             (scratch / "github-spend-results.json").write_text(json.dumps(results, indent=2) + "\n")

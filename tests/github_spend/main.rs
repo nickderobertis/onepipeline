@@ -68,22 +68,113 @@ fn tally(calls: &[Value]) -> Value {
     json!({"total": calls.len(), "by_repository_kind": counts})
 }
 
-fn wait_sweep(world: &World, names: &[String], number: u64) {
-    let deadline = Instant::now() + Duration::from_secs(1800);
-    loop {
-        let done = names.iter().all(|name| {
-            let stats = world.run_file(name, "loop-stats.json");
-            let count = std::fs::read(stats)
-                .ok()
-                .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-                .and_then(|v| v["maintenance_sweeps"].as_u64())
-                .unwrap_or(0);
-            count >= number && !world.run_file(name, "maintenance.json").exists()
-        });
-        if done {
-            break;
+fn pipeline(world: &World, args: &[&str]) {
+    let engine = std::env::var_os("SPEND_ENGINE_BIN")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(harness::binary);
+    assert!(engine.is_absolute() && engine.is_file());
+    let output = world.cmd_on(&engine, args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "pipeline {:?}: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn wait_sweep(world: &World, names: &[String], number: u64) -> Result<(), String> {
+    let deadline = match std::env::var("SPEND_DEADLINE_UNIX") {
+        Ok(raw) => {
+            let value: f64 = raw.parse().expect("finite deadline seconds");
+            assert!(value.is_finite() && value > 0.0);
+            Some(value)
         }
-        assert!(Instant::now() < deadline, "sweep {number} did not finish");
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => panic!("unusable measurement deadline: {error}"),
+    };
+    let repositories: Value =
+        serde_json::from_slice(&std::fs::read(world.fakes.join("observer.json")).unwrap()).unwrap();
+    let fetch_heads: Vec<_> = repositories["repositories"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|path| Path::new(path.as_str().unwrap()).join(".git/FETCH_HEAD"))
+        .collect();
+    let pids: Vec<u64> = names
+        .iter()
+        .map(|name| {
+            world.run_json(name, "launch.json")["pid"]
+                .as_u64()
+                .filter(|pid| *pid > 0)
+                .unwrap()
+        })
+        .collect();
+    let mut pulse = Instant::now();
+    let mut progressed = Instant::now();
+    let mut previous = (0, 0, Vec::<u64>::new());
+    loop {
+        let counts: Vec<u64> = names
+            .iter()
+            .map(|name| {
+                std::fs::read(world.run_file(name, "loop-stats.json"))
+                    .ok()
+                    .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
+                    .and_then(|v| v["maintenance_sweeps"].as_u64())
+                    .unwrap_or(0)
+            })
+            .collect();
+        if names.iter().zip(&counts).all(|(name, count)| {
+            *count >= number && !world.run_file(name, "maintenance.json").exists()
+        }) {
+            return Ok(());
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        if deadline.is_some_and(|deadline| now >= deadline) {
+            return Err("outer measurement time budget exhausted".into());
+        }
+        if pulse.elapsed() >= Duration::from_secs(5) {
+            for (name, pid) in names.iter().zip(&pids) {
+                let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .ok()
+                    .and_then(|raw| {
+                        raw.rsplit_once(") ")
+                            .and_then(|(_, tail)| tail.chars().next())
+                    });
+                if matches!(state, None | Some('Z') | Some('X'))
+                    || world.run_file(name, "result.json").exists()
+                {
+                    return Err(format!("driver {name} ended before sweep {number}"));
+                }
+            }
+            let modified = fetch_heads
+                .iter()
+                .filter_map(|path| {
+                    std::fs::metadata(path)
+                        .ok()?
+                        .modified()
+                        .ok()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                })
+                .map(|v| v.as_nanos())
+                .max()
+                .unwrap_or(0);
+            let bytes = std::fs::metadata(world.fakes.join("invocations.jsonl"))
+                .map(|v| v.len())
+                .unwrap_or(0);
+            let current = (bytes, modified, counts);
+            if current != previous {
+                progressed = Instant::now();
+                previous = current;
+            }
+            if progressed.elapsed() >= Duration::from_secs(180) {
+                return Err("no ledger, fetch or sweep progress for 180 seconds".into());
+            }
+            pulse = Instant::now();
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -293,6 +384,10 @@ fn recovery(world: &World) -> Value {
 
 #[test]
 fn measure() {
+    assert!(
+        cfg!(target_os = "linux"),
+        "the spike uses Linux process liveness"
+    );
     let scratch =
         std::env::var("ONEPIPELINE_NODE_SCRATCH_DIR").expect("dispatch scratch directory");
     assert!(
@@ -309,7 +404,29 @@ fn measure() {
         .parse()
         .unwrap();
     assert!([1, 4, 40].contains(&drivers));
+    let intervals: u64 = std::env::var("SPEND_SWEEPS")
+        .unwrap_or_else(|_| "6".into())
+        .parse()
+        .unwrap();
+    assert!([2, 6].contains(&intervals));
+    assert!(
+        scale == 10 || intervals == 6,
+        "small workload always measures six intervals"
+    );
     let began = Instant::now();
+    let engine = std::env::var_os("SPEND_ENGINE_BIN")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(harness::binary);
+    assert!(engine.is_absolute() && engine.is_file());
+    let version = std::process::Command::new(&engine)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap().trim(),
+        concat!("onepipeline ", env!("CARGO_PKG_VERSION"))
+    );
     let mut world = World::at(&Path::new(&scratch).join(format!("spend-{scale}")), "spend")
         .at_shipped_time()
         .on_journey_clock()
@@ -672,51 +789,63 @@ fn measure() {
             vec![json!({"id":"park","kind":"command","command":["sleep","86400"]})],
         );
         let path = world.plan(name, &plan);
-        world
-            .run(&[
+        pipeline(
+            &world,
+            &[
                 "start",
                 &path,
                 "--detach",
                 "--maintenance-config",
                 schedule.to_str().unwrap(),
-            ])
-            .exited(0);
+            ],
+        );
     }
-    wait_sweep(&world, &names, 1);
+    let discovery_finished = wait_sweep(&world, &names, 1);
+    let discovery_calls = calls(&world);
     // llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] This report is
     // consumed immediately by run.py in the same explicit measurement invocation, whose
     // required-key reads fail on drift. It is one-off numerical evidence, not a public
     // versioned format or durable application contract needing a permanent gate.
-    let mut output = json!({"fixture_registry_git_blob":registry_blob.trim(),"candidate":candidate,"repositories":23*scale,"sessions":110*scale,"drivers":drivers,"cohort":cohort,"fixture_seconds":fixture_seconds,"discovery":{"seconds":discovery_start.elapsed().as_secs_f64(),"calls":tally(&calls(&world)[before..])},"sweeps":[]});
-    let mut cursor = calls(&world).len();
-    for sweep in 1..=6 {
+    let mut output = json!({"requested_intervals":intervals,"engine_binary":engine,"fixture_registry_git_blob":registry_blob.trim(),"candidate":candidate,"repositories":23*scale,"sessions":110*scale,"drivers":drivers,"cohort":cohort,"fixture_seconds":fixture_seconds,"complete":discovery_finished.is_ok(),"discovery":{"complete":discovery_finished.is_ok(),"interruption":discovery_finished.as_ref().err(),"seconds":discovery_start.elapsed().as_secs_f64(),"calls":tally(&discovery_calls[before..])},"sweeps":[]});
+    let mut cursor = discovery_calls.len();
+    for sweep in 1..=if discovery_finished.is_ok() {
+        intervals
+    } else {
+        0
+    } {
         let start = Instant::now();
         world.clock().advance(Duration::from_secs(601));
-        wait_sweep(&world, &names, sweep + 1);
+        let finished = wait_sweep(&world, &names, sweep + 1);
         let now = calls(&world);
-        output["sweeps"].as_array_mut().unwrap().push(json!({"sweep":sweep,"seconds":start.elapsed().as_secs_f64(),"calls":tally(&now[cursor..])}));
+        output["sweeps"].as_array_mut().unwrap().push(json!({"complete":finished.is_ok(),"interruption":finished.as_ref().err(),"sweep":sweep,"seconds":start.elapsed().as_secs_f64(),"calls":tally(&now[cursor..])}));
         cursor = now.len();
+        if finished.is_err() {
+            output["complete"] = json!(false);
+            break;
+        }
     }
     output["retirement_records"] = json!(names
         .iter()
         .flat_map(|name| world.events_of(name, "branches-retired"))
         .collect::<Vec<_>>());
-    if candidate == "1" && scale == 1 && drivers == 1 {
+    let post_window_start = Instant::now();
+    if candidate == "1" && scale == 1 && drivers == 1 && output["complete"] == true {
         let death_started = Instant::now();
         let before = calls(&world).len();
         let pid = harness::end_driver(&world, &names[0]);
         std::fs::remove_file(world.run_file(&names[0], "loop-stats.json")).unwrap();
-        world.run(&["adopt", &names[0], "--detach"]).exited(0);
+        pipeline(&world, &["adopt", &names[0], "--detach"]);
         world.until("replacement driver", |world| {
             world.run_json(&names[0], "launch.json")["pid"] != json!(pid)
         });
-        wait_sweep(&world, &names, 1);
+        wait_sweep(&world, &names, 1).expect("adopted driver sweeps");
         output["driver_death"] = json!({"old_pid":pid,"new_pid":world.run_json(&names[0],"launch.json")["pid"],"calls":calls(&world).len()-before,"seconds":death_started.elapsed().as_secs_f64()});
     }
     for name in &names {
-        world.run(&["stop", name]).exited(0);
+        pipeline(&world, &["stop", name]);
     }
-    if candidate == "1" && scale == 1 && drivers == 1 {
+    output["post_window"] = json!({"seconds":post_window_start.elapsed().as_secs_f64(),"calls":tally(&calls(&world)[cursor..])});
+    if candidate == "1" && scale == 1 && drivers == 1 && output["complete"] == true {
         output["recovery"] = recovery(&world);
     }
     output["observer_telemetry"] = json!(std::fs::read_to_string(
@@ -726,6 +855,21 @@ fn measure() {
     .lines()
     .map(|line| serde_json::from_str::<Value>(line).unwrap())
     .collect::<Vec<_>>());
+    output["ledger_total"] = json!(calls(&world).len() - before);
+    let accounted = output["discovery"]["calls"]["total"].as_u64().unwrap()
+        + output["sweeps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|sweep| sweep["calls"]["total"].as_u64().unwrap())
+            .sum::<u64>()
+        + output["post_window"]["calls"]["total"].as_u64().unwrap()
+        + output["recovery"]["calls"]["total"].as_u64().unwrap_or(0);
+    assert_eq!(
+        accounted,
+        output["ledger_total"].as_u64().unwrap(),
+        "every GitHub attempt must belong to a measured phase"
+    );
     output["total_seconds"] = json!(began.elapsed().as_secs_f64());
     let result =
         Path::new(&scratch).join(format!("measurement-{scale}-{drivers}-{candidate}.json"));
@@ -735,8 +879,13 @@ fn measure() {
         "SPEND_RESULT {}",
         json!({"path":result,"discovery":output["discovery"]["calls"]["total"],"sweeps":output["sweeps"].as_array().unwrap().iter().map(|s|s["calls"]["total"].clone()).collect::<Vec<_>>(),"total_seconds":output["total_seconds"]})
     );
-    assert!(
-        output["discovery"]["calls"]["total"].as_u64().unwrap() > 0,
-        "fixture must reach GitHub"
-    );
+    if scale == 1 {
+        assert_eq!(output["complete"], true, "small measurement must finish");
+    }
+    if discovery_finished.is_ok() || scale == 1 {
+        assert!(
+            output["discovery"]["calls"]["total"].as_u64().unwrap() > 0,
+            "fixture must reach GitHub"
+        );
+    }
 }
