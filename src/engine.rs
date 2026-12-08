@@ -8173,6 +8173,7 @@ fn validate_command(
             launch_node_sets: launch.node_sets.clone(),
             launch_dir: launch.dir.clone(),
         }),
+        approved: crate::human_items::runtime::approved_steps(paths, launch, &state.graph),
         ..state.frontier()
     };
     let mut candidate = state.graph.clone();

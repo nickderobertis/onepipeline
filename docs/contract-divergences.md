@@ -14794,3 +14794,65 @@ executor seam.
 
 **Ruling:** the task of node `engine-node-skills` directs it; it awaits the planner who owns the
 contract.
+
+## 180. A plan's human step approves through a configured adapter — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, adding one metadata field, one item
+field and one rule of `attest`.** The task that directs it fixes the shapes — a plan's
+`approval: {adapter, board_copy, key, choice?}` and an item's `approval_action: {adapter,
+choice?}` — and that the adapter protocol does not change. `docs/contract.md` carries it as
+the **Plan-owned approvals** amendment before **Runs**, after every line another document
+cites by number. What this build decided beyond that text:
+
+- **Two public types.** `HumanItemMetadataApproval` is the plan's field and
+  `HumanItemApprovalAction` the item's. `HumanItemMetadata`, `HumanItem` and `HumanItemInput`
+  each gain a public field, which breaks a struct literal and no JSON.
+- **An adapter the host does not configure is refused when the item is raised, not when the
+  plan is loaded.** Adapters are host configuration, and `plan check` may run where the
+  launching host's configuration is not. The loader refuses what the plan alone decides — a
+  blank name — and the raise, which holds the launch's configuration, refuses an unknown one
+  through the `human-item-unraised` surface. That surface's message no longer offers `attest`
+  as the way past an approval-bearing step, since `attest` is refused for it.
+- **The bound choice approves with or without text beside it.** The task names the choice as
+  what approves and free text as a request for revision; an answer carrying both picked the
+  choice.
+- **A question with an `approval` and no `approval_action`** is refused as `a question carries
+  an approval only with the approval_action naming its choice`, where it was `approval is only
+  valid on tasks`.
+- **Reopen**, on manager ruling `a0`: the item of an approval-bearing step reopens only while
+  its step is unattested, read from the run's own record through the store's index of each
+  run's nodes. A request for revision reopens with no script; a recorded approval through its
+  `undo`. `HumanItemView.reopen` validates against either answer about the step, as it does
+  against either answer about an `undo`. A reopen and a driver applying an `attest` already
+  queued for the same step are not serialized against each other: the reopen is judged under
+  the item journal's lock and the `attest` under the run's, so an `attest` whose approval was
+  read a moment before the `undo` ran is still applied. Closing that takes the run's lock
+  inside an item action, which no item action holds today.
+- **The replacement's key and the item that stands for a step.** The replacement is raised
+  under the obsolete item's dedup key followed by `:` and the reported key, as a phase's
+  replacement already is. An approval-bearing item stands for the step its work block names
+  when its key is the step's own or extends it that way, and the step is judged by the one
+  such item no other extends — the latest raised, should two stand. A node whose id is
+  another node's id followed by `:` and a reported key would collide with that node's own
+  item; the raise is then refused and the obsolete item stays open.
+- **`attest` is judged where every edit is.** The frontier an edit is compiled against carries
+  the approval-bearing nodes whose standing item records the approval, filled in by the three
+  callers that hold the launch record; any other caller leaves it empty, which refuses.
+  `settle`, an operator's correction of a node from stated evidence, is not held to it.
+- **The sample store carries the fields as data.** `human-items --sample` raises and lists an
+  item with an `approval_action` and runs no adapter for one, as it runs none for any item
+  outside its fixture authority.
+- **One lint is suppressed at its site.** `HumanItemInput` grew past
+  `clippy::large_enum_variant`'s threshold inside `HumanItemAction::Raise`; the contract
+  publishes that variant by value, so the enum says so rather than boxing it.
+- `tests/e2e/human_item_approval.rs` drives a command-to-human plan through the binary and
+  through `HumanItems::apply`: the adapter asked before the answer and the attestation, by a
+  manager for a user and by a person directly; a refusing and a garbled adapter; the
+  revision request, its reopen and a batch; the replacement across an adopted driver; the
+  direct `attest` and `reply` refused until the adapter recorded; the `undo` that succeeds and
+  the one that refuses; an approval interrupted after the authority recorded it; and the
+  loader's and the raise's refusals. `tests/contract.rs` drives the amendment's fenced block
+  through the public types and the published schema.
+
+**Ruling:** manager ruling `a0` fixes the reopen and replacement rules; the rest awaits the
+planner who owns the contract.

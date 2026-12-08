@@ -1093,6 +1093,8 @@ impl RunState {
         Frontier {
             recorded: self.statuses_recorded(),
             attestations: self.attestations.clone(),
+            // The run's human items, which only a caller holding the launch record reads.
+            approved: BTreeSet::new(),
             parks: self.parks.clone(),
             in_flight: BTreeMap::new(),
             // The launch's, and only a caller holding the launch record has it.

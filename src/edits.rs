@@ -554,6 +554,12 @@ pub struct Frontier {
     pub recorded: BTreeMap<String, NodeStatus>,
     /// The human actions already attested.
     pub attestations: BTreeSet<String>,
+    /// The human nodes naming an approval adapter whose item records that approval.
+    ///
+    /// Only a caller that can read the run's human items fills it in, and an
+    /// `attest` of such a node absent from it is refused: left empty, every one
+    /// of them is refused, never assumed approved.
+    pub approved: BTreeSet<String>,
     /// What each parked node's park recorded about itself, by node.
     ///
     /// Carried because a `requeue` is judged against the **park** rather than
@@ -1789,7 +1795,7 @@ fn compile_into(
             };
             compile_settle(graph, frontier, id, *outcome, evidence, &stated)
         }
-        Command::Attest { reference } => compile_attest(frontier, reference),
+        Command::Attest { reference } => compile_attest(graph, frontier, reference),
         Command::Complete { reason } => Ok(vec![Operation::CompletionRequested {
             reason: reason.clone(),
         }]),
@@ -2776,7 +2782,7 @@ fn compile_finding(
 
 /// Compile an `attest`, whose accepted settlements are open divergence 36's —
 /// argued and sourced there, not here.
-fn compile_attest(frontier: &Frontier, reference: &str) -> Result<Vec<Operation>> {
+fn compile_attest(graph: &Graph, frontier: &Frontier, reference: &str) -> Result<Vec<Operation>> {
     // Before the settlement check, because an attestation folds the node to
     // `done`: asked the other way round, a second one is answered with the
     // reference this op does not take rather than with what it needs to hear.
@@ -2792,6 +2798,19 @@ fn compile_attest(frontier: &Frontier, reference: &str) -> Result<Vec<Operation>
         return Err(refuse(format!(
             "attest: '{reference}' is not a ready, waiting human action, nor a node \
              that settled failed; attest accepts one of those two references"
+        )));
+    }
+    // A node that names an approval adapter is approved by that authority alone, so
+    // nothing attests it until its item records the approval the adapter gave.
+    let adapter = graph
+        .get(reference)
+        .and_then(|node| node.human_item.as_ref()?.approval.as_ref())
+        .map(|approval| approval.adapter.as_str());
+    if let Some(adapter) = adapter.filter(|_| !frontier.approved.contains(reference)) {
+        return Err(refuse(format!(
+            "attest: '{reference}' is approved through its human item, by approval adapter \
+             '{adapter}', which has recorded no approval of it; resolve that item as its \
+             approval and the step is attested for you"
         )));
     }
     Ok(vec![Operation::HumanAttested {

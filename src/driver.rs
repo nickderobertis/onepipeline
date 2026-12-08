@@ -5093,6 +5093,11 @@ pub(crate) fn submit_offered(
             launch_node_sets: view.launch.node_sets.clone(),
             launch_dir: view.launch.dir.clone(),
         }),
+        approved: crate::human_items::runtime::approved_steps(
+            paths,
+            &view.launch,
+            &view.state.graph,
+        ),
         ..view.state.frontier()
     };
     // Advanced as it goes, and on a **copy**, because two of the facts an edit is
@@ -5200,6 +5205,7 @@ pub(crate) fn submit_offered(
                         launch_node_sets: readjusted.launch.node_sets.clone(),
                         launch_dir: readjusted.launch.dir.clone(),
                     }),
+                    approved: frontier.approved.clone(),
                     ..readjusted.state.frontier()
                 };
                 (&readjusted, frontier)

@@ -499,7 +499,10 @@ fn sample_boundaries_validate_fixtures_and_cover_source_and_authority_recovery()
         ("node-count", "blocked total differs from affected nodes"),
         ("reordered-preview", "preview differs"),
         ("completed-question", "state, kind and resolution conflict"),
-        ("question-approval", "approval is only valid on tasks"),
+        (
+            "question-approval",
+            "a question carries an approval only with the approval_action naming its choice",
+        ),
         ("missing-resolution", "state, kind and resolution conflict"),
         ("blank-answer", "state, kind and resolution conflict"),
         ("answered-reason", "state, kind and resolution conflict"),

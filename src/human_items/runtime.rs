@@ -29,7 +29,8 @@ pub(crate) const UNRAISED_KIND: &str = "human-item-unraised";
 
 /// Why a human node's item was not raised.
 enum Unraised {
-    /// It quotes an output its step did not publish: the planner's to act on.
+    /// It quotes an output its step did not publish, or names an approval the host
+    /// cannot run: the planner's to act on.
     Unpublished(String),
     /// The item store refused it: tried again on a later pass.
     Store(String),
@@ -87,6 +88,22 @@ fn quote_published(
     for choice in &mut metadata.choices {
         choice.description = substitute(&choice.description)?;
     }
+    if let Some(approval) = &mut metadata.approval {
+        for (field, value) in [
+            ("board_copy", &mut approval.board_copy),
+            ("key", &mut approval.key),
+        ] {
+            let substituted = substitute(value)?;
+            // An adapter handed a blank reference has nothing to revalidate, so the
+            // output that left it blank is named rather than passed on.
+            if substituted.trim().is_empty() {
+                return Err(format!(
+                    "its approval's `{field}` is blank once `{value}` is substituted"
+                ));
+            }
+            *value = substituted;
+        }
+    }
     Ok(())
 }
 
@@ -97,13 +114,86 @@ pub(crate) fn node_key(run: &str, node: &str) -> String {
 
 /// The run and node a human node's item stands for: an item under the engine's
 /// `run:` key whose work block names that same run and node, the run a valid id.
-/// Anything else — a key no engine minted — stands for no step.
+/// An approval-bearing item's replacement stands for the step its obsolete one did,
+/// under that key followed by `:` and the version it replaced it at. Anything else —
+/// a key no engine minted — stands for no step.
 pub(crate) fn node_of(item: &HumanItem) -> Option<(&str, &str)> {
-    let (run, node) = item.dedup_key.strip_prefix("run:")?.split_once('#')?;
-    let bound =
-        matches!(&item.block, HumanItemBlock::Work { run: r, node: n } if r == run && n == node);
-    (bound && crate::ledger::is_valid_run_id(run) && item.owner.run.as_deref() == Some(run))
-        .then_some((run, node))
+    let HumanItemBlock::Work { run, node } = &item.block else {
+        return None;
+    };
+    let rest = item
+        .dedup_key
+        .strip_prefix("run:")?
+        .strip_prefix(run.as_str())?
+        .strip_prefix('#')?
+        .strip_prefix(node.as_str())?;
+    let keyed = rest.is_empty() || (rest.starts_with(':') && item.approval_action.is_some());
+    (keyed && crate::ledger::is_valid_run_id(run) && item.owner.run.as_deref() == Some(run))
+        .then_some((run.as_str(), node.as_str()))
+}
+
+/// The item standing for a run's `node` now: its one item, or — once a changed
+/// reference replaced an approval-bearing one — the replacement no later one
+/// supersedes. An obsolete item's dismissal is its replacement's doing, never a
+/// person's decision about the step, so it is not what the step is judged by.
+pub(crate) fn standing<'a>(
+    items: &'a BTreeMap<String, HumanItem>,
+    run: &str,
+    node: &str,
+) -> Option<&'a HumanItem> {
+    let first = items.get(&item_id_for(&node_key(run, node)))?;
+    if first.approval_action.is_none() {
+        return Some(first);
+    }
+    let of_step: Vec<&HumanItem> = items
+        .values()
+        .filter(|item| node_of(item) == Some((run, node)))
+        .collect();
+    let superseded = |item: &HumanItem| {
+        of_step.iter().any(|other| {
+            other
+                .dedup_key
+                .strip_prefix(item.dedup_key.as_str())
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
+    };
+    of_step
+        .iter()
+        .copied()
+        .filter(|item| !superseded(item))
+        .max_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)))
+}
+
+/// The run's human nodes whose plan names an approval adapter and whose standing
+/// item records that approval: the only ones of them an `attest` may settle. A run
+/// whose configuration enables no human items, or whose store cannot be read, has
+/// none — an approval nothing recorded is never assumed.
+pub(crate) fn approved_steps(
+    paths: &RunPaths,
+    launch: &LaunchRecord,
+    graph: &crate::graph::Graph,
+) -> BTreeSet<String> {
+    let mut bound = graph
+        .iter()
+        .filter(|node| {
+            node.human_item
+                .as_ref()
+                .is_some_and(|item| item.approval.is_some())
+        })
+        .peekable();
+    if bound.peek().is_none() {
+        return BTreeSet::new();
+    }
+    let Some(items) = store_for(paths, launch).and_then(|store| store.items().ok()) else {
+        return BTreeSet::new();
+    };
+    bound
+        .filter(|node| {
+            standing(&items, &paths.run, &node.id)
+                .is_some_and(|item| item.approval_action.is_some() && item.approved())
+        })
+        .map(|node| node.id.clone())
+        .collect()
 }
 
 /// The store and session of the run this process drives, for the dispatch
@@ -411,7 +501,7 @@ impl Gate {
                 }
                 Some(_) => {
                     // llmlint: ignore[changed_behavior_has_e2e] the same `release` a person's resolution makes, whose refusal is said and left to the owning run's driver — the fallback `a_resolution_its_resolver_could_not_release_is_released_by_the_driver` drives; this branch's success through another run's commands is `a_drivers_sweep_releases_its_own_human_step_and_another_runs`.
-                    if let Err(why) = release(self.store.root(), item) {
+                    if let Err(why) = release(&self.store, item) {
                         eprintln!("onepipeline: {why}");
                     }
                 }
@@ -447,6 +537,29 @@ impl Gate {
             )
         });
         quote_published(paths, &mut metadata).map_err(Unraised::Unpublished)?;
+        let (approval, approval_action) = match metadata.approval {
+            Some(approval) => {
+                let adapters = &self.store.config().human_items.approval_adapters;
+                if !adapters.contains_key(&approval.adapter) {
+                    return Err(Unraised::Unpublished(format!(
+                        "its approval names adapter '{}', which this host does not configure \
+                         under human_items.approval_adapters",
+                        approval.adapter
+                    )));
+                }
+                (
+                    Some(super::HumanItemApproval {
+                        board_copy: approval.board_copy,
+                        key: approval.key,
+                    }),
+                    Some(super::HumanItemApprovalAction {
+                        adapter: approval.adapter,
+                        choice: approval.choice,
+                    }),
+                )
+            }
+            None => (None, None),
+        };
         let expiry = self.expiry_of(&node.id, metadata.expiry)?;
         // Explicit metadata states a nonblank body; a legacy node's is its action
         // prose, which plan loading refuses to be absent.
@@ -469,7 +582,8 @@ impl Gate {
                     run: self.run.clone(),
                     node: node.id.clone(),
                 },
-                approval: None,
+                approval,
+                approval_action,
                 expiry,
             })
             .map(|_| ())
@@ -523,10 +637,20 @@ impl Gate {
         if self.unraised.get(&node.id) == Some(&why) {
             return;
         }
+        // An approval-bearing step is settled by its item alone, so attesting it is
+        // not offered as the way past an item that could not be raised.
+        let approves = node
+            .human_item
+            .as_ref()
+            .is_some_and(|item| item.approval.is_some());
         let message = format!(
-            "the human item for '{}' was not raised: {why}. Its step waits until it is \
-             attested or dropped.",
-            node.id
+            "the human item for '{}' was not raised: {why}. Its step waits until {}.",
+            node.id,
+            if approves {
+                "a driver adopts the run with that corrected, or it is dropped"
+            } else {
+                "it is attested or dropped"
+            }
         );
         let told = crate::journal::read(&paths.journal()).iter().any(|event| {
             event.kind.as_str() == "planner-surface-queued"
@@ -584,7 +708,7 @@ impl Gate {
         expired_here: &BTreeSet<String>,
     ) {
         for node in state.graph.iter().filter(|n| n.kind == NodeKind::Human) {
-            let Some(item) = items.get(&item_id_for(&node_key(&self.run, &node.id))) else {
+            let Some(item) = standing(items, &self.run, &node.id) else {
                 continue;
             };
             let waiting = statuses.get(&node.id) == Some(&NodeStatus::Waiting);
@@ -630,7 +754,7 @@ impl Gate {
             if statuses.get(&node.id) != Some(&NodeStatus::Waiting) {
                 continue;
             }
-            let Some(item) = items.get(&item_id_for(&node_key(&self.run, &node.id))) else {
+            let Some(item) = standing(&items, &self.run, &node.id) else {
                 continue;
             };
             self.queue(channel, item);
@@ -728,8 +852,9 @@ fn ended(store: &HumanItems, run: &str) {
 pub(crate) fn attested_item(paths: &RunPaths, node: &str) -> Option<crate::payload::AttestedItem> {
     let launch = crate::ledger::read_json::<LaunchRecord>(&paths.launch()).ok()?;
     let store = store_for(paths, &launch)?;
-    let id = item_id_for(&node_key(&paths.run, node));
-    let item = store.items().ok()?.remove(&id)?;
+    let items = store.items().ok()?;
+    let item = standing(&items, &paths.run, node)?.clone();
+    let id = item.id.clone();
     let action = match item.state {
         HumanItemState::Answered => crate::payload::AttestedAction::Answered,
         HumanItemState::Completed => crate::payload::AttestedAction::Completed,
@@ -757,11 +882,9 @@ pub(crate) fn open_items(paths: &RunPaths, nodes: &[String]) -> Option<Vec<(Stri
     nodes
         .iter()
         .map(|node| {
-            let id = item_id_for(&node_key(&paths.run, node));
-            items
-                .get(&id)
+            standing(&items, &paths.run, node)
                 .filter(|item| item.state == HumanItemState::Open)
-                .map(|_| (node.clone(), id))
+                .map(|item| (node.clone(), item.id.clone()))
         })
         .collect()
 }
@@ -822,14 +945,29 @@ fn held(
 
 /// Apply a resolved human node item to its node through the run's own
 /// commands, as the person who resolved it would.
-pub(crate) fn release(root: &std::path::Path, item: &HumanItem) -> Result<(), String> {
-    let Some((run, _)) = node_of(item) else {
+pub(crate) fn release(store: &HumanItems, item: &HumanItem) -> Result<(), String> {
+    let Some((run, node)) = node_of(item) else {
         return Ok(());
     };
     if item.state == HumanItemState::Open {
         return Ok(());
     }
-    release_at(&RunPaths::under(root, run), item)
+    // An approval-bearing item a replacement superseded no longer stands for the
+    // step, so resolving it — a leftover a person dismisses — releases nothing.
+    if item.approval_action.is_some() {
+        let items = store.items().map_err(|why| {
+            format!(
+                "the human item {} was resolved, and whether it still stands for run \
+                 '{run}''s step '{node}' could not be read: {why}; the run's driver \
+                 releases it when it next runs",
+                item.id
+            )
+        })?;
+        if standing(&items, run, node).is_none_or(|current| current.id != item.id) {
+            return Ok(());
+        }
+    }
+    release_at(&RunPaths::under(store.root(), run), item)
 }
 
 /// The run command that releases a resolved item's step, if it releases one: an
@@ -840,7 +978,9 @@ fn release_command(item: &HumanItem) -> Option<crate::channel::Command> {
     let (_, node) = node_of(item)?;
     let resolution = item.resolution.as_ref();
     match item.state {
-        HumanItemState::Answered | HumanItemState::Completed => {
+        // An answer that is not the approval its item is bound to — another choice,
+        // or a person's own words — asks for a revision and releases nothing.
+        HumanItemState::Answered | HumanItemState::Completed if item.approved() => {
             Some(crate::channel::Command::Attest {
                 reference: node.to_owned(),
             })
@@ -883,4 +1023,136 @@ fn release_at(paths: &RunPaths, item: &HumanItem) -> Result<(), String> {
             super::live::state_word(item.state)
         )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An item of run `nightly`'s step `approve` under `key`, raised at `created`.
+    fn item(key: &str, state: &str, created: &str, bound: bool) -> HumanItem {
+        let mut value = serde_json::json!({
+            "schema_version": 1, "id": item_id_for(key), "dedup_key": key, "kind": "task",
+            "title": "Sign it", "body": "Read it and sign it.", "priority": "high",
+            "owner": {"session": "s", "run": "nightly", "plan": "plans:p"},
+            "block": {"scope": "work", "run": "nightly", "node": "approve"},
+            "approval": null, "state": state, "resolution": null, "tracker": null,
+            "created_at": created, "updated_at": created
+        });
+        if bound {
+            value["approval"] = serde_json::json!({"board_copy": "board:doc", "key": "v"});
+            value["approval_action"] = serde_json::json!({"adapter": "authority"});
+        }
+        if state == "dismissed" {
+            value["resolution"] = serde_json::json!({"actor": "user:ada",
+                "on_behalf_of": null, "text": null, "reason": "Re-read the current document"});
+        }
+        serde_json::from_value(value).expect("an item")
+    }
+
+    fn store(items: Vec<HumanItem>) -> BTreeMap<String, HumanItem> {
+        items.into_iter().map(|i| (i.id.clone(), i)).collect()
+    }
+
+    #[test]
+    fn a_key_extending_a_steps_own_stands_for_it_only_on_an_approval_bearing_item() {
+        let own = item(
+            "run:nightly#approve",
+            "open",
+            "2026-01-01T00:00:00.000Z",
+            false,
+        );
+        assert_eq!(node_of(&own), Some(("nightly", "approve")));
+        let replacement = item(
+            "run:nightly#approve:v2",
+            "open",
+            "2026-01-01T00:00:01.000Z",
+            true,
+        );
+        assert_eq!(node_of(&replacement), Some(("nightly", "approve")));
+        // The same key on an item bound to no adapter is no replacement of anything.
+        let unbound = item(
+            "run:nightly#approve:v2",
+            "open",
+            "2026-01-01T00:00:01.000Z",
+            false,
+        );
+        assert_eq!(node_of(&unbound), None);
+        // A key that merely begins like the step's names another step.
+        let other = item(
+            "run:nightly#approve-twice",
+            "open",
+            "2026-01-01T00:00:01.000Z",
+            true,
+        );
+        assert_eq!(node_of(&other), None);
+        let mut foreign = own.clone();
+        foreign.owner.run = Some("another".into());
+        assert_eq!(node_of(&foreign), None);
+    }
+
+    #[test]
+    fn a_step_is_judged_by_the_item_no_replacement_supersedes() {
+        let first = "run:nightly#approve";
+        let standing_key = |items: Vec<HumanItem>| {
+            standing(&store(items), "nightly", "approve").map(|item| item.dedup_key.clone())
+        };
+        assert_eq!(standing_key(Vec::new()), None);
+        // A step bound to no adapter has its one item, whatever else names its block.
+        assert_eq!(
+            standing_key(vec![item(
+                first,
+                "dismissed",
+                "2026-01-01T00:00:00.000Z",
+                false
+            )])
+            .as_deref(),
+            Some(first)
+        );
+        // The replacement, whether its obsolete item was dismissed or — a process that
+        // stopped between the two records — is still open beside it.
+        for obsolete in ["dismissed", "open"] {
+            assert_eq!(
+                standing_key(vec![
+                    item(first, obsolete, "2026-01-01T00:00:00.000Z", true),
+                    item(
+                        "run:nightly#approve:v2",
+                        "dismissed",
+                        "2026-01-01T00:00:01.000Z",
+                        true
+                    ),
+                    item(
+                        "run:nightly#approve:v2:v3",
+                        "open",
+                        "2026-01-01T00:00:02.000Z",
+                        true
+                    ),
+                ])
+                .as_deref(),
+                Some("run:nightly#approve:v2:v3"),
+                "{obsolete}"
+            );
+        }
+        // Two replacements of one item — the reference moved twice across that stop — and
+        // the later raised is the one the step waits on.
+        assert_eq!(
+            standing_key(vec![
+                item(first, "open", "2026-01-01T00:00:00.000Z", true),
+                item(
+                    "run:nightly#approve:v3",
+                    "open",
+                    "2026-01-01T00:00:02.000Z",
+                    true
+                ),
+                item(
+                    "run:nightly#approve:v2",
+                    "open",
+                    "2026-01-01T00:00:01.000Z",
+                    true
+                ),
+            ])
+            .as_deref(),
+            Some("run:nightly#approve:v3")
+        );
+    }
 }

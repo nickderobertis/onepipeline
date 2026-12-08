@@ -1380,6 +1380,151 @@ standard error as the reason; the item stays completed and no event is written. 
 script must be idempotent, since a crash after it succeeds leaves the item completed
 and a retry runs it again.
 
+**Plan-owned approvals.** *Recorded as an amendment on the ruling of the planner who owns
+this contract, with the approved text above unedited; manager ruling `a0` fixes its reopen
+and replacement rules, and entry 180 of `docs/contract-divergences.md` records what this
+build decided beyond that text.* A plan's `onepipeline.human_item` takes optional
+`approval`, `{adapter, board_copy, key, choice?}`, all strings, default absent and omitted
+when absent. `adapter` names an entry of the host's `human_items.approval_adapters` and is
+never a command: the command a resolution runs always comes from host configuration.
+`board_copy` and `key` are an opaque reference, each nonblank, and each may quote a step's
+published output as `${steps.<node>.<output>}` under the rules *Step outputs and the items
+that quote them* states; `adapter` and `choice` are read as written. A `question` states
+`choice`, the id of one of its own `choices`; a `task` states none, and its completion is
+its approval. The plan loader refuses, naming the node and the field `human_item`, a blank
+`adapter`, `board_copy` or `key`, a question with no `choice` or one it does not offer, a
+task with a `choice`, a quoted step that is not one of the node's `deps`, and any other
+field. `HumanItemMetadata` gains the public field `approval:
+Option<HumanItemMetadataApproval>`, so a consumer building it with a struct literal adds
+`approval: None`.
+
+The engine raises the node's item with the reference substituted, as `approval:
+{board_copy, key}`, and with the binding beside it as `approval_action: {adapter,
+choice?}` — `HumanItemApprovalAction`, optional on `HumanItem` and `HumanItemInput`,
+omitted when absent, so every record written before it reads unchanged and an item without
+it serializes byte for byte as before. A question carries an `approval` only with an
+`approval_action` whose `choice` is one of its `choices`; a task's `approval_action` has no
+`choice`; and an `approval_action` requires the `approval` it acts on. A raise naming
+either from outside the engine is refused, as a raise naming `approval` already is. No item
+is raised, the step waits, and the planner is told once through the `human-item-unraised`
+surface, when a quoted output was not published, when `board_copy` or `key` is blank once
+substituted, or when the host configures no adapter of that name. An item with no
+`approval_action` keeps the adapter its phase's hook names.
+
+Only the approval asks the adapter: completing the task, or answering the question with
+the bound `choice`, with or without text beside it. The adapter runs before anything
+records the answer or completion and before the step is attested, on the standard input
+and output **Approval** states, unchanged: the stored key back means it recorded the
+approval, and the resolution is recorded and the step attested; another key means the
+reference moved on and nothing was approved; a nonzero exit or any other answer leaves the
+item open. An entry of an `answer-batch` that approves asks the adapter as a single answer
+does, and one the adapter refuses is refused alone. Any other answer to such a question —
+another choice, or free text alone — is a request for revision: it is recorded as
+answered, asks no adapter, and does not attest the step.
+
+*A changed key replaces the item and keeps the step waiting.* The resolution is refused
+with “Re-read the current document”, the obsolete item is dismissed with that reason, and
+one replacement is raised under the obsolete item's dedup key followed by `:` and the
+reported key, carrying the reported `{board_copy, key}` and the obsolete item's kind,
+title, body, choices, priority, owner, block, `approval_action` and expiry. The
+replacement stands for the step from then on, across a driver's restart: the obsolete
+item's dismissal neither attests nor drops the step, and the replacement holds what the
+obsolete item held.
+
+*A direct `attest` cannot stand in for the adapter.* An `attest` of a node whose
+`human_item` states an `approval` — from `onepipeline attest`, a `reply`, or the engine's
+own release — is refused unless the item standing for the node records that approval: a
+completed task, or a question answered with its bound `choice`. It is refused when nothing
+was asked of the adapter, when the adapter refused, after a request for revision, and in a
+run whose configuration enables no human items.
+
+*Reopen.* The item of such a node whose step has not been attested reopens, where the
+rule above refuses every answered question and every human node's item: a request for
+revision reopens with no script run, since the adapter recorded nothing; a recorded
+approval reopens only once its adapter's `undo` answered that it undid the stored version,
+and an `undo` that refuses, or an adapter declaring none, leaves the item resolved and its
+step attestable. A reopened item keeps its `approval` and `approval_action`, and its step
+is again refused an `attest`. Once the step is attested, reopen is refused as before: the
+engine takes no attestation back.
+
+Records keep their versions, as they did for `choices` and `expiry`: `HumanItem` and
+`HumanItemInput` stay at schema version 1 and the plan schema at 3, an item, journal,
+index or plan written before this reads unchanged, and an older engine reading a record
+with `approval_action`, or a plan with `approval`, refuses it rather than reading past it.
+
+The fenced block shows a question's and a task's metadata, the item the question's node
+raises, the replacement a changed key raises for it, and the adapter's standard input and
+output.
+
+```human-items-plan-approval-json
+{
+  "question": {
+    "kind": "question",
+    "priority": "high",
+    "title": "Approve the document?",
+    "body": "Read ${steps.copy.board} and decide.",
+    "choices": [
+      {"id": "approve", "title": "Approve", "description": "It is right as written."},
+      {"id": "revise", "title": "Revise", "description": "It needs another pass."}
+    ],
+    "approval": {"adapter": "authority", "board_copy": "${steps.copy.board}", "key": "${steps.copy.version}", "choice": "approve"}
+  },
+  "task": {
+    "kind": "task",
+    "priority": "high",
+    "title": "Sign the document",
+    "body": "Read it and sign it.",
+    "approval": {"adapter": "authority", "board_copy": "board:doc", "key": "v1"}
+  },
+  "item": {
+    "schema_version": 1,
+    "id": "hi-approve",
+    "dedup_key": "run:nightly-7#approve",
+    "kind": "question",
+    "title": "Approve the document?",
+    "body": "Read board:doc and decide.",
+    "choices": [
+      {"id": "approve", "title": "Approve", "description": "It is right as written."},
+      {"id": "revise", "title": "Revise", "description": "It needs another pass."}
+    ],
+    "priority": "high",
+    "owner": {"session": "manager-1", "run": "nightly-7", "plan": "plans:nightly"},
+    "block": {"scope": "work", "run": "nightly-7", "node": "approve"},
+    "approval": {"board_copy": "board:doc", "key": "v1"},
+    "approval_action": {"adapter": "authority", "choice": "approve"},
+    "state": "open",
+    "resolution": null,
+    "tracker": null,
+    "created_at": "2026-11-20T09:00:00.000Z",
+    "updated_at": "2026-11-20T09:00:00.000Z"
+  },
+  "replacement": {
+    "schema_version": 1,
+    "id": "hi-approve-v2",
+    "dedup_key": "run:nightly-7#approve:v2",
+    "kind": "question",
+    "title": "Approve the document?",
+    "body": "Read board:doc and decide.",
+    "choices": [
+      {"id": "approve", "title": "Approve", "description": "It is right as written."},
+      {"id": "revise", "title": "Revise", "description": "It needs another pass."}
+    ],
+    "priority": "high",
+    "owner": {"session": "manager-1", "run": "nightly-7", "plan": "plans:nightly"},
+    "block": {"scope": "work", "run": "nightly-7", "node": "approve"},
+    "approval": {"board_copy": "board:doc", "key": "v2"},
+    "approval_action": {"adapter": "authority", "choice": "approve"},
+    "state": "open",
+    "resolution": null,
+    "tracker": null,
+    "created_at": "2026-11-20T09:05:00.000Z",
+    "updated_at": "2026-11-20T09:05:00.000Z"
+  },
+  "adapter_input": {"board_copy": "board:doc", "key": "v1", "actor": "session:desk", "on_behalf_of": "user:ada"},
+  "adapter_output": {"board_copy": "board:doc", "key": "v1"}
+}
+```
+
 **Runs.** Every `kind: human` node that becomes eligible gets exactly one item,
 dedup key `run:<run>#<node>`, blocking `work {run,node}`, owned by the launch's
 session, run and plan (the launched project). Only open blocks hold dispatch, and
