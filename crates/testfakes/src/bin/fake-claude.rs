@@ -525,6 +525,16 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
             scratch.clone(),
         ],
     );
+    // The system text beside the prompt it arrived with, where the turn was given
+    // one: a two-party member's agent side carries onejudge's instructions there,
+    // and oneharness delivers a run's required skills through the same channel.
+    // Its own record rather than a fifth field of the turn above, which every
+    // journey reading a turn is written against.
+    match system_text(args) {
+        Ok(Some(system)) => fake::record(dir, "claude-system", &[prompt.clone(), system]),
+        Ok(None) => {}
+        Err(why) => return fake::refuse(&why),
+    }
     // What this turn's own environment holds, where a journey asks
     // (`turn.report-env`): the harness process is where an `env_from` target
     // lands, so what the dispatch-env hook supplied is read off the turn that
@@ -798,6 +808,22 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
     }
     result(outcome, &prompt, args, dir);
     outcome.exit_code()
+}
+/// The system text a turn was handed, inline or — as oneharness sends one large
+/// enough to threaten the argv ceiling — as the file its flag names.
+///
+/// A file that cannot be read is refused: the real `claude` does not start a turn
+/// on a system file it cannot open.
+fn system_text(args: &[String]) -> Result<Option<String>, String> {
+    if let Some(inline) = fake::flag(args, "--append-system-prompt") {
+        return Ok(Some(inline));
+    }
+    let Some(file) = fake::flag(args, "--append-system-prompt-file") else {
+        return Ok(None);
+    };
+    std::fs::read_to_string(&file)
+        .map(Some)
+        .map_err(|error| format!("claude cannot read --append-system-prompt-file {file}: {error}"))
 }
 
 /// Read the scratch directory this turn was given, prove a value present is

@@ -874,6 +874,18 @@ pub fn compile(
                     )));
                 }
             }
+            // And whether the repository the edited node works in carries every skill
+            // it names, by the rule a plan is loaded under.
+            if let (Some(changed), Some(context)) =
+                (skills_stated_by(command), &frontier.graph_validation)
+            {
+                crate::skills::check(
+                    &plan,
+                    Some(changed),
+                    &crate::skills::launch_dir(Some(&context.launch_dir)),
+                )
+                .map_err(|refusal| Error::Refused(refusal.message))?;
+            }
             // And whether every merge-path-verified criterion the edit states names a check
             // its node's repository's merge path runs, as the linked onevcs answers it —
             // asked only where the edit states one, so no other edit reaches a host.
@@ -962,11 +974,30 @@ fn adoption_changed_by(command: &Command) -> Option<&str> {
     }
 }
 
+/// The node whose skills one command states or moves to another repository: the
+/// node an `add` or a `retry` writes, and the node a `requeue` amends.
+fn skills_stated_by(command: &Command) -> Option<&str> {
+    match command {
+        Command::Add { node } | Command::Retry { node, .. } => Some(node.id.as_str()),
+        Command::Requeue {
+            id,
+            amend: Some(amend),
+        } if ["skills", "repo", "deps"]
+            .iter()
+            .any(|key| amend.contains_key(*key)) =>
+        {
+            Some(id.as_str())
+        }
+        _ => None,
+    }
+}
+
 fn graph_setting_requires_validation(command: &Command) -> bool {
     match command {
         Command::SetNodeSets { .. } | Command::SetRunNodeSets { .. } => true,
         Command::Add { node } | Command::Retry { node, .. } => {
             !node.sets.is_empty()
+                || !node.skills.is_empty()
                 || node.agent_graph.is_some()
                 || node
                     .steps
@@ -975,7 +1006,7 @@ fn graph_setting_requires_validation(command: &Command) -> bool {
         }
         Command::Requeue {
             amend: Some(amend), ..
-        } => ["sets", "agent_graph", "steps"]
+        } => ["sets", "skills", "agent_graph", "steps"]
             .iter()
             .any(|key| amend.contains_key(*key)),
         _ => false,

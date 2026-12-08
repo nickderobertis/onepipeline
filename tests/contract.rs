@@ -282,6 +282,7 @@ fn the_dispatch_request_carries_every_field_the_contract_declares() {
         },
         controls: NodeControls {
             max_turns: NonZeroU32::new(24),
+            skills: vec!["run-e2e".into()],
         },
         workspace: WorkspaceSpec::VcsSession(SessionRequest {
             repo: "nickderobertis/some-service".into(),
@@ -1814,6 +1815,7 @@ fn every_reserved_metadata_key_the_contract_names_is_a_field_of_this_schema() {
         deps: vec!["other".into()],
         max_turns: Some(1),
         sets: vec!["members.worker.agent.model=example".into()],
+        skills: vec!["run-e2e".into()],
         expects_no_diff: true,
         context: Some("note".into()),
         parked: true,
@@ -2053,6 +2055,7 @@ fn a_dispatch_built_outside_a_run_still_carries_its_controls_into_the_launch() {
 
     let Err(refused) = LocalExecutor.dispatch(request(NodeControls {
         max_turns: NonZeroU32::new(45),
+        ..NodeControls::default()
     })) else {
         panic!("a single-sided member has no `max_turns`, so the launch cannot start");
     };
@@ -2119,11 +2122,39 @@ fn a_declared_turn_budget_reaches_the_effective_configuration_of_the_worker() {
     );
     assert_eq!(
         turns_of(&effective(NodeControls {
-            max_turns: NonZeroU32::new(45)
+            max_turns: NonZeroU32::new(45),
+            ..NodeControls::default()
         })),
         Some(45),
         "the node's turn budget did not reach the member that runs its work"
     );
+
+    // And the node's skills, by the same route: one override carrying the whole
+    // list, which the shipped graph has to declare a schema that admits.
+    assert!(
+        CONTRACT.contains("`skills` is the worker member's own `required_skills`"),
+        "the contract no longer says where a node's skills land"
+    );
+    let skills_of = |graph: &GraphConfig| match graph.members.get("worker") {
+        Some(Member::Onejudge(worker)) => worker.required_skills.clone(),
+        other => panic!("the node-scope worker is a two-party member: {other:?}"),
+    };
+    assert_eq!(
+        skills_of(&effective(NodeControls::default())),
+        Vec::<String>::new(),
+        "the shipped graph must require no skill, or this proves nothing"
+    );
+    let skilled = effective(NodeControls {
+        skills: vec!["run-e2e".into(), "migrate".into()],
+        ..NodeControls::default()
+    });
+    assert_eq!(
+        skills_of(&skilled),
+        ["run-e2e", "migrate"],
+        "the node's skills did not reach the member that runs its work, in its order"
+    );
+    oneagentgraph::config::validate(&skilled)
+        .expect("the shipped graph declares a schema whose worker may require skills");
 }
 
 #[test]

@@ -134,6 +134,7 @@ mod reply;
 mod review;
 mod ruling;
 mod shutdown;
+mod skills;
 mod spans;
 mod stack;
 mod stopguard;

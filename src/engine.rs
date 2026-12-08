@@ -10938,7 +10938,7 @@ fn execute_direct(
         graph: graph.clone(),
         task: crate::composition::direct(node, references, boundary),
         labels: dispatch_labels(run, &node.id, None, node.persona.as_deref()),
-        controls,
+        controls: controls.clone(),
         workspace: WorkspaceSpec::Path(project_dir()),
         cancel: cancel.clone(),
         attempt,
@@ -11128,6 +11128,21 @@ pub(crate) fn attempt(
                         conflict: None,
                     })), // llmlint: ignore-end[changed_behavior_has_e2e]
                 };
+            }
+            // A skill the node requires is not in the worktree its worker would
+            // start in. Another attempt opens the same worktree and finds the same
+            // thing, so the node settles on the refusal with no turn spent.
+            Err(error) if crate::skills::dispatch_refused(&error) => {
+                return Attempted::Drained(Box::new(Drained {
+                    settlement: Settlement {
+                        detail: Some(error.to_string()),
+                        ..failed(id, INVALID_NODE)
+                    },
+                    reached: Reached::NotStarted,
+                    session: None,
+                    branch: None,
+                    conflict: None,
+                }));
             }
             Err(error) => {
                 conflicted = crate::vcs::session_open_conflicted(&error);

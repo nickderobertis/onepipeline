@@ -599,6 +599,7 @@ fn check_declared_version(plan: &Plan) -> std::result::Result<(), Refusal> {
             ("pool", node.pool.is_some()),
             ("overflow", node.overflow.is_some()),
             ("sets", !node.sets.is_empty()),
+            ("skills", !node.skills.is_empty()),
         ] {
             if named_it && plan.schema_version < crate::plan::PLAN_SCHEMA_VERSION {
                 return Err(
@@ -631,7 +632,7 @@ pub fn validate_edited(plan: &Plan) -> Result<()> {
 pub(crate) fn dispatch_sets(
     run_sets: &[String],
     persona: Option<&str>,
-    controls: NodeControls,
+    controls: &NodeControls,
     node_sets: &[String],
 ) -> Result<Vec<String>> {
     let mut sets = run_sets.to_vec();
@@ -705,7 +706,7 @@ pub(crate) fn validate_dispatch_sets(
     // wrong with that is oneagentgraph's to say, in its own words, when it runs.
     if matches!(node.kind, NodeKind::Human | NodeKind::Command)
         || node.expects_no_diff
-        || (run_sets.is_empty() && node.sets.is_empty())
+        || (run_sets.is_empty() && node.sets.is_empty() && node.skills.is_empty())
     {
         return Ok(());
     }
@@ -718,7 +719,7 @@ pub(crate) fn validate_dispatch_sets(
                     .or(node.agent_graph.as_ref())
                     .map_or(default_graph, |r| r.0.as_str()),
                 step.persona.as_deref(),
-                NodeControls::of_step(step).map_err(Error::Invalid)?,
+                NodeControls::of_step_in(node, step).map_err(Error::Invalid)?,
             ),
             None => (
                 None,
@@ -729,7 +730,7 @@ pub(crate) fn validate_dispatch_sets(
                 NodeControls::of_node(node).map_err(Error::Invalid)?,
             ),
         };
-        let sets = dispatch_sets(run_sets, persona, controls, &node.sets)?;
+        let sets = dispatch_sets(run_sets, persona, &controls, &node.sets)?;
         let context = match step_name {
             Some(step) => format!("node '{}' step '{step}'", node.id),
             None => format!("node '{}'", node.id),
@@ -1165,6 +1166,7 @@ pub(crate) fn check_node(node: &Node) -> std::result::Result<(), Refusal> {
     {
         return Err(named("`sets` needs an agent dispatch; this node has none").field("sets"));
     }
+    crate::skills::check_node(node)?;
     check_guard(node)?;
     if node.persona.as_deref() == Some(crate::lifecycle::PR_AUTHOR_PERSONA) {
         return Err(named(RESERVED_PERSONA).field("persona"));

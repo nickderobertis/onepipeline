@@ -14727,3 +14727,62 @@ constants below.
 
 **Ruling:** the task of the node delivering onepipeline#1992 directs it, under the manager's
 ruling `a0`; it awaits the planner who owns the contract.
+
+## 179. A plan node names the repository skills its worker must use — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, adding one node field, one per-node
+control and two checks.** The task of node `engine-node-skills` directs it, relaying the user's
+request that a plan's author attach skills to a node so that its worker is made to use them and
+its judge is told so. `docs/contract.md` carries it as the **Node skills** amendment closing the
+per-node controls paragraph — on that paragraph's own line, so no later line of the contract
+moves — adds `skills` to the list of schema-3 node fields, and names it in `NodeControls` on the
+executor seam.
+
+- **The field.** `Node.skills: Vec<String>`, read from task metadata `onepipeline.skills`, empty by
+  default and omitted when empty, so a plan naming none loads, dispatches and writes back as it
+  did. A step has none. `graph::check_node` refuses it on a `kind: human` and a `kind: command`
+  node, refuses a name `oneharness_core::skills::validate_name` refuses, and refuses a name stated
+  twice; a schema-1 or schema-2 plan naming it is refused by the field's name. An
+  `expects_no_diff` node may carry it: such a node is held to the load check and dispatches
+  nothing, so its list is delivered to nobody. The write-back classifies it as it classifies
+  `persona`: a field a plan authors, written under no reserved write-back key.
+- **The control.** `NodeControls` gains `skills: Vec<String>`, so it is no longer `Copy`.
+  `NodeControls::of_node` carries the node's list; `NodeControls::of_step` is unchanged and carries
+  none, and the engine composes each step's dispatch with its node's list. It renders as the one
+  override `members.worker.required_skills=<JSON array>`, after `max_turns` and before the node's
+  own `sets`. A node naming skills is held to its effective graph where a node naming `sets` is —
+  `start`, `plan check` and every edit — so a graph whose worker cannot take the override is
+  refused there.
+- **The shipped graph declares schema 13.** `oneagentgraph` admits `required_skills` on a two-party
+  member from graph schema 13, and `graphs/node-scope.yaml` declared schema 1, under which every
+  node naming a skill would have been refused. It now declares 13. Nothing else in that file
+  changed, and it states no field whose meaning a later schema moved. **A host that names its own
+  node-scope graph has to declare schema 13 there before a plan of its names a skill**; until it
+  does, such a plan is refused at load in `oneagentgraph`'s own words, naming that version.
+- **The load check** is `skills::check`, called beside `destination::check` where a plan is read
+  and from `edits::compile` for the node an `add` or a `retry` states or a `requeue` amends in its
+  `skills`, `repo` or `deps`. `destination::check` itself runs only where a plan is read, so the
+  edit path calls this check on its own. "The same repository" is two nodes naming one `repo`
+  spelling, or two direct nodes: two spellings of one repository are read as two, which checks a
+  stacked node at load as well as at dispatch and can refuse a plan whose dependency was going to
+  add the skill. A dependency is followed to any depth.
+- **The dispatch check** is `skills::located_in`, called by `LocalExecutor` once the dispatch's
+  worktree exists. Its refusal reaches `engine::attempt` as a typed error, which settles the node
+  `invalid-node` without another attempt; a session that dispatch opened is closed. The dispatch
+  that concludes a stack base's merge is a dispatch of the node's worker and is held to it too.
+- **The pins.** `oneagentgraph` 0.18.0, `onejudge` 0.27.0 and `oneharness-core` 0.37.0 are linked,
+  and `crates/testfakes` builds the released `oneharness` 0.34.0. Delivery into each worker turn,
+  what the judge is told, and the completion criterion are those crates' and are not restated
+  here.
+- `tests/e2e/node_skills.rs` drives each of these through the binary: the load refusal and its
+  acceptance under `.agents/skills` and `.claude/skills`; the refusals of the field on a human and
+  a command node and of an invalid, a repeated and a pre-schema-3 name; the two stderr reports; a
+  stacked node settling `invalid-node` with no worker launched; the round trip through a local
+  Markdown source; a live `add` refused and then taken; and a direct node and a two-step lifecycle
+  node dispatched through the linked `oneagentgraph` and `onejudge` and the released `oneharness`
+  CLI, with only the paid harness doubled, reading both skills off every request that double
+  recorded. `tests/contract.rs` applies the control to the shipped graph through `oneagentgraph`'s
+  own applier and validator.
+
+**Ruling:** the task of node `engine-node-skills` directs it; it awaits the planner who owns the
+contract.

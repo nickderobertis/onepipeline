@@ -255,7 +255,8 @@ pub(crate) fn task(args: &crate::cli::PlanTaskArgs) -> Result<i32> {
 
 /// Validate node overrides against the same effective graphs a launch uses.
 fn check_node_sets(plan: &crate::plan::Plan) -> std::result::Result<(), Refusal> {
-    if !plan.tasks.iter().any(|node| !node.sets.is_empty()) {
+    let overridden = |node: &crate::plan::Node| !node.sets.is_empty() || !node.skills.is_empty();
+    if !plan.tasks.iter().any(overridden) {
         return Ok(());
     }
     let base = std::env::current_dir()
@@ -266,9 +267,14 @@ fn check_node_sets(plan: &crate::plan::Plan) -> std::result::Result<(), Refusal>
     crate::driver::resolve_plan_graphs(&mut resolved, &base)
         .map_err(|why| Refusal::plain(why.to_string()))?;
     for node in &resolved.tasks {
-        if !node.sets.is_empty() {
+        if overridden(node) {
+            let field = if node.sets.is_empty() {
+                "skills"
+            } else {
+                "sets"
+            };
             crate::graph::validate_dispatch_sets(node, &default, &[])
-                .map_err(|why| Refusal::node(&node.id, why.to_string()).field("sets"))?;
+                .map_err(|why| Refusal::node(&node.id, why.to_string()).field(field))?;
         }
     }
     Ok(())
