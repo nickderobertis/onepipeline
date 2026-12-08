@@ -87,8 +87,8 @@ pub const HOST_CONDITION_PREFIX: &str = "host:";
 /// The environment variable naming a file a read appends its telemetry line to.
 pub const TELEMETRY_ENV: &str = "ONEPIPELINE_HUMAN_ITEMS_TELEMETRY";
 
-/// What a completion of a task carrying an approval reference consults: `None`
-/// to complete, a replacement when the document moved on, or a refusal.
+/// What resolving an item as its approval consults: `None` to record it, a
+/// replacement when the reference moved on, or a refusal.
 pub(crate) type Approve<'a> =
     dyn FnMut(&HumanItem, &Actor) -> Result<Option<HumanItemInput>, HumanItemRefusal> + 'a;
 
@@ -592,7 +592,7 @@ impl HumanItems {
         // The resolution is durable; the human step it stands for is released
         // through its run's own commands. One that cannot be released now is
         // released by the run's driver, so this is said and the receipt stands.
-        if let Err(why) = super::runtime::release(&self.root, &receipt.item.item) {
+        if let Err(why) = super::runtime::release(self, &receipt.item.item) {
             eprintln!("onepipeline: {why}");
         }
         Ok(receipt)
@@ -614,14 +614,17 @@ impl HumanItems {
         if let Some(why) = super::batch_refusal(&answers, &actor.actor) {
             return Err(conflict(why));
         }
+        let config = self.config.clone();
         let mut writer = Writer::open(self)?;
-        let answered = writer.answer_batch(answers, &actor);
+        let answered = writer.answer_batch(answers, &actor, &mut |item, actor| {
+            super::approval::complete(&config, item, actor)
+        });
         writer.finish();
         let receipt = answered?;
         // As a single answer's: durable already, and what cannot be released now is
         // released by the run's driver.
         for answer in &receipt.answered {
-            if let Err(why) = super::runtime::release(&self.root, &answer.item.item) {
+            if let Err(why) = super::runtime::release(self, &answer.item.item) {
                 eprintln!("onepipeline: {why}");
             }
         }
@@ -1556,8 +1559,25 @@ fn impact(groups: &[(String, Vec<HumanItemNode>)]) -> HumanItemBlocked {
     }
 }
 
-fn reopen_of(config: &super::config::EffectiveConfig, item: &HumanItem) -> super::HumanItemReopen {
-    super::reopen_availability(item, super::approval::undoable(config, item))
+/// Whether the human step `item` stands for has yet to be attested, as its run's
+/// own record says. An item standing for no step, or for one of a run that cannot
+/// be read, has none waiting.
+fn step_waits(snapshot: &Snapshot, item: &HumanItem) -> bool {
+    super::runtime::node_of(item)
+        .and_then(|(run, node)| snapshot.runs.get(run)?.nodes.iter().find(|n| n.id == node))
+        .is_some_and(|step| step.undispatched)
+}
+
+fn reopen_of(
+    config: &super::config::EffectiveConfig,
+    snapshot: &Snapshot,
+    item: &HumanItem,
+) -> super::HumanItemReopen {
+    super::reopen_availability(
+        item,
+        super::approval::undoable(config, item),
+        step_waits(snapshot, item),
+    )
 }
 
 pub(crate) fn view(
@@ -1568,7 +1588,7 @@ pub(crate) fn view(
     HumanItemView {
         item: item.clone(),
         blocked: impact(&blocked_nodes(snapshot, item)),
-        reopen: reopen_of(config, item),
+        reopen: reopen_of(config, snapshot, item),
         checks: snapshot.checks.get(&item.id).cloned().unwrap_or_default(),
     }
 }
@@ -1583,7 +1603,7 @@ pub(crate) fn detail(
         item: item.clone(),
         blocked: impact(&groups),
         nodes: groups.into_iter().flat_map(|(_, nodes)| nodes).collect(),
-        reopen: reopen_of(config, item),
+        reopen: reopen_of(config, snapshot, item),
         history: snapshot
             .histories
             .get(&item.id)
@@ -1969,6 +1989,7 @@ impl<'a> Writer<'a> {
             },
             block: HumanItemBlock::Host,
             approval: None,
+            approval_action: None,
             expiry: Vec::new(),
         })
     }
@@ -2026,6 +2047,7 @@ impl<'a> Writer<'a> {
                 && existing.choices == input.choices
                 && existing.priority == input.priority
                 && existing.approval == input.approval
+                && existing.approval_action == input.approval_action
                 && existing.expiry == input.expiry;
             if unchanged || existing.state != HumanItemState::Open {
                 let event = self.snapshot.events.get(&id).cloned().unwrap_or_default();
@@ -2039,6 +2061,7 @@ impl<'a> Writer<'a> {
             updated.choices = input.choices;
             updated.priority = input.priority;
             updated.approval = input.approval;
+            updated.approval_action = input.approval_action;
             updated.expiry = input.expiry;
             updated.updated_at = now;
             let event = self.append(&updated, HumanItemEventAction::Raised)?;
@@ -2056,6 +2079,7 @@ impl<'a> Writer<'a> {
             owner: input.owner,
             block: input.block,
             approval: input.approval,
+            approval_action: input.approval_action,
             state: HumanItemState::Open,
             resolution: None,
             tracker: None,
@@ -2143,11 +2167,16 @@ impl<'a> Writer<'a> {
     fn reopen(&mut self, id: &str, actor: Actor) -> Result<HumanItemReceipt, HumanItemRefusal> {
         let mut item = self.acted_on(id, &actor)?;
         let config = &self.store.config;
-        if let Some(reason) = super::reopen_refusal(&item, super::approval::undoable(config, &item))
-        {
+        if let Some(reason) = super::reopen_refusal(
+            &item,
+            super::approval::undoable(config, &item),
+            step_waits(&self.snapshot, &item),
+        ) {
             return Err(conflict(reason));
         }
-        if item.state == HumanItemState::Completed && item.approval.is_some() {
+        // Only what the authority recorded is taken back: a task's completion, or a
+        // question's answer with the choice it is bound to.
+        if item.approval.is_some() && item.approved() {
             super::approval::undo(config, &item, &actor)?;
         }
         item.state = HumanItemState::Open;
@@ -2235,6 +2264,9 @@ impl<'a> Writer<'a> {
                 return match self.judge_answer(&id, choice.as_deref(), text.as_deref(), &actor)? {
                     Answerable::Repeat(receipt) => Ok(*receipt),
                     Answerable::Open(item) => {
+                        if item.approves(choice.as_deref()) {
+                            self.approve(&item, &actor, complete)?;
+                        }
                         let answered = answered(&item, &actor, choice, text);
                         let event = self.append(&answered, HumanItemEventAction::Answered)?;
                         self.record_user_words(&item, &answered);
@@ -2299,29 +2331,42 @@ impl<'a> Writer<'a> {
             }
             return Err(already(&item));
         }
-        if state == HumanItemState::Completed && item.approval.is_some() {
-            if let Some(replacement) = complete(&item, &actor)? {
-                // The replacement first: a process stopped between the two records
-                // leaves the obsolete task open beside it, and completing that task
-                // again finds the same changed version, re-raises the replacement as
-                // the one item its key names, and dismisses the obsolete one.
-                self.raise(replacement)?;
-                self.resolve(
-                    &item,
-                    HumanItemState::Dismissed,
-                    HumanItemEventAction::Dismissed,
-                    &actor,
-                    None,
-                    Some(super::approval::REREAD.to_owned()),
-                )?;
-                return Err(conflict(super::approval::REREAD));
-            }
+        if state == HumanItemState::Completed && item.approves(None) {
+            self.approve(&item, &actor, complete)?;
         }
         let action = match state {
             HumanItemState::Completed => HumanItemEventAction::Completed,
             _ => HumanItemEventAction::Dismissed,
         };
         self.resolve(&item, state, action, &actor, None, reason)
+    }
+
+    /// Ask the authority to record `item`'s approval, before anything says it was
+    /// given. A changed reference replaces the item and refuses: the replacement keeps
+    /// its owner, block, choices and adapter, and nothing is recorded as approved.
+    fn approve(
+        &mut self,
+        item: &HumanItem,
+        actor: &Actor,
+        complete: &mut Approve<'_>,
+    ) -> Result<(), HumanItemRefusal> {
+        let Some(replacement) = complete(item, actor)? else {
+            return Ok(());
+        };
+        // The replacement first: a process stopped between the two records leaves
+        // the obsolete item open beside it, and resolving that item again finds the
+        // same changed version, re-raises the replacement as the one item its key
+        // names, and dismisses the obsolete one.
+        self.raise(replacement)?;
+        self.resolve(
+            item,
+            HumanItemState::Dismissed,
+            HumanItemEventAction::Dismissed,
+            actor,
+            None,
+            Some(super::approval::REREAD.to_owned()),
+        )?;
+        Err(conflict(super::approval::REREAD))
     }
 
     /// Append a user's answer — `answered`, recorded on the open item `open` — to the
@@ -2383,6 +2428,7 @@ impl<'a> Writer<'a> {
         &mut self,
         answers: Vec<HumanItemBatchAnswer>,
         actor: &Actor,
+        complete: &mut Approve<'_>,
     ) -> Result<HumanItemBatchReceipt, HumanItemRefusal> {
         let mut accepted = Vec::new();
         let mut opened = Vec::new();
@@ -2394,6 +2440,14 @@ impl<'a> Writer<'a> {
                 entry.text.as_deref(),
                 actor,
             );
+            // An entry that approves asks its authority as a single answer does, and
+            // one the authority refuses is refused alone.
+            let judged = judged.and_then(|judged| match &judged {
+                Answerable::Open(item) if item.approves(entry.choice.as_deref()) => {
+                    self.approve(item, actor, complete).map(|()| judged)
+                }
+                _ => Ok(judged),
+            });
             slots.push(match judged {
                 Ok(Answerable::Open(item)) => {
                     accepted.push(answered(&item, actor, entry.choice, entry.text));

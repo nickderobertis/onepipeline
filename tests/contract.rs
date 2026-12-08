@@ -1803,6 +1803,7 @@ fn every_reserved_metadata_key_the_contract_names_is_a_field_of_this_schema() {
             body: "Confirm.".into(),
             choices: Vec::new(),
             expiry: Vec::new(),
+            approval: None,
         }),
         id: "n".into(),
         kind: NodeKind::Human,
@@ -12853,6 +12854,186 @@ fn records_written_before_choices_and_batches_round_trip_byte_identically() {
             "the fixture predates {field}"
         );
     }
+}
+
+/// The plan-owned approval amendment is the public types' own: the metadata it shows
+/// decodes and satisfies the schema, the item and its replacement decode,
+/// round-trip and satisfy the schema, the replacement keeps what the amendment says it
+/// keeps, every combination it refuses is refused by the decoder and the schema alike, a
+/// record written before the binding reads and writes unchanged, and the adapter's
+/// standard input and output are the fields **Approval** states.
+#[test]
+fn the_documented_plan_approval_contract_is_the_public_types_and_schema() {
+    use onepipeline::human_items::*;
+    let schema = schemas();
+    let valid = |name: &str, value: &Value| {
+        jsonschema::validator_for(&schema[name])
+            .unwrap()
+            .is_valid(value)
+    };
+    let block: Value = serde_json::from_str(&fenced_blocks("human-items-plan-approval-json")[0])
+        .expect("the block");
+
+    // Each metadata is what a plan node carries: it decodes, writes back as written and
+    // satisfies the schema. What the loader refuses of one, naming its node, is
+    // `tests/e2e/human_item_approval.rs`'s to drive through `plan check` and `start`.
+    for shown in ["question", "task"] {
+        let metadata = &block[shown];
+        let parsed: HumanItemMetadata = serde_json::from_value(metadata.clone())
+            .unwrap_or_else(|error| panic!("{shown}: {error}"));
+        assert_eq!(&serde_json::to_value(&parsed).unwrap(), metadata, "{shown}");
+        assert!(valid("HumanItemMetadata", metadata), "{shown}");
+    }
+    let question = &block["question"]["approval"];
+    assert_eq!(
+        block["question"]["choices"][0]["id"], question["choice"],
+        "the bound choice is one the question offers"
+    );
+    assert!(block["task"]["approval"].get("choice").is_none());
+    for blank in ["adapter", "board_copy", "key"] {
+        let mut metadata = block["question"].clone();
+        metadata["approval"][blank] = json!(" ");
+        assert!(!valid("HumanItemMetadata", &metadata), "a blank {blank}");
+    }
+    // A command is never a plan's to name: the shape admits no other field.
+    let mut commanded = block["question"].clone();
+    commanded["approval"]["command"] = json!(["sh", "-c", "true"]);
+    assert!(serde_json::from_value::<HumanItemMetadata>(commanded.clone()).is_err());
+    assert!(!valid("HumanItemMetadata", &commanded));
+
+    // The raised item and its replacement are items, and the replacement keeps what the
+    // amendment says it keeps under the key it says it takes.
+    for shown in ["item", "replacement"] {
+        let item = &block[shown];
+        let parsed: HumanItem =
+            serde_json::from_value(item.clone()).unwrap_or_else(|error| panic!("{shown}: {error}"));
+        assert_eq!(&serde_json::to_value(&parsed).unwrap(), item, "{shown}");
+        assert!(valid("HumanItem", item), "{shown}");
+    }
+    let (item, replacement) = (&block["item"], &block["replacement"]);
+    for kept in [
+        "kind",
+        "title",
+        "body",
+        "choices",
+        "priority",
+        "owner",
+        "block",
+        "approval_action",
+    ] {
+        assert_eq!(item[kept], replacement[kept], "{kept}");
+    }
+    assert_eq!(
+        replacement["dedup_key"],
+        format!(
+            "{}:{}",
+            item["dedup_key"].as_str().unwrap(),
+            replacement["approval"]["key"].as_str().unwrap()
+        )
+    );
+    assert_eq!(item["approval_action"]["choice"], question["choice"]);
+    assert_eq!(item["approval_action"]["adapter"], question["adapter"]);
+    assert!(human_items_section(CONTRACT).contains(REREAD));
+
+    // Every combination the amendment refuses, the decoder and the schema refuse alike.
+    let broken = |edit: &dyn Fn(&mut Value)| {
+        let mut value = item.clone();
+        edit(&mut value);
+        value
+    };
+    for (what, value) in [
+        (
+            "a question's approval with no binding",
+            broken(&|v| {
+                v.as_object_mut().unwrap().remove("approval_action");
+            }),
+        ),
+        (
+            "a binding with no approval",
+            broken(&|v| v["approval"] = Value::Null),
+        ),
+        (
+            "a question's binding naming no choice",
+            broken(&|v| {
+                v["approval_action"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("choice");
+            }),
+        ),
+        (
+            "a binding naming a command",
+            broken(&|v| v["approval_action"]["command"] = json!(["true"])),
+        ),
+        (
+            "a task's binding naming a choice",
+            broken(&|v| {
+                v["kind"] = json!("task");
+                v["choices"] = json!([]);
+            }),
+        ),
+    ] {
+        assert!(
+            serde_json::from_value::<HumanItem>(value.clone()).is_err(),
+            "{what}"
+        );
+        assert!(!valid("HumanItem", &value), "{what}");
+    }
+    // Refused by the types alone, which know the item's own choices and what blank means.
+    for (what, value) in [
+        (
+            "a choice the item does not offer",
+            broken(&|v| v["approval_action"]["choice"] = json!("accept")),
+        ),
+        (
+            "a blank adapter",
+            broken(&|v| v["approval_action"]["adapter"] = json!(" ")),
+        ),
+    ] {
+        assert!(
+            serde_json::from_value::<HumanItem>(value).is_err(),
+            "{what}"
+        );
+    }
+    // A task's binding names its adapter alone.
+    let mut signed = item.clone();
+    signed["kind"] = json!("task");
+    signed.as_object_mut().unwrap().remove("choices");
+    signed["approval_action"] = json!({"adapter": "authority"});
+    let parsed: HumanItem = serde_json::from_value(signed.clone()).expect("a task's binding");
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), signed);
+    assert!(valid("HumanItem", &signed));
+
+    // A record written before the binding existed — a phase's task holding its reference
+    // alone — reads as it did and is written back without the field.
+    let mut before = signed.clone();
+    before.as_object_mut().unwrap().remove("approval_action");
+    before["dedup_key"] = json!("phase:reviewed:doc");
+    before["block"] = json!({"scope": "nothing"});
+    let parsed: HumanItem = serde_json::from_value(before.clone()).expect("an older record");
+    assert_eq!(parsed.approval_action, None);
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), before);
+    assert!(valid("HumanItem", &before));
+    let plain: HumanItemMetadata = serde_json::from_value(
+        json!({"kind": "task", "priority": "low", "title": "T", "body": "B"}),
+    )
+    .expect("metadata with no approval");
+    assert_eq!(plain.approval, None);
+    assert!(serde_json::to_value(&plain)
+        .unwrap()
+        .get("approval")
+        .is_none());
+
+    // The adapter's protocol is the four fields in and the two out, and nothing more.
+    let keys =
+        |value: &Value| -> Vec<String> { value.as_object().unwrap().keys().cloned().collect() };
+    assert_eq!(
+        keys(&block["adapter_input"]),
+        ["board_copy", "key", "actor", "on_behalf_of"]
+    );
+    assert_eq!(keys(&block["adapter_output"]), ["board_copy", "key"]);
+    assert_eq!(block["adapter_input"]["key"], item["approval"]["key"]);
+    assert_eq!(block["adapter_output"], item["approval"]);
 }
 
 /// A document's `## Human items` section.

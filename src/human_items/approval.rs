@@ -1,11 +1,13 @@
-//! The trusted approval authority a design-review task completes through.
+//! The trusted approval authority an approval-bearing item resolves through.
 //!
-//! The adapter is a command the host configured, chosen by the phase the task
-//! was raised from — never by anything the item or the person completing it
-//! supplies. It is handed the task's stored `{board_copy,key}` and who is
-//! acting, revalidates the version itself, and answers the version it holds:
-//! the stored one when it recorded the approval, another when the document
-//! changed and it recorded nothing. Any other answer leaves the task open.
+//! The adapter is a command the host configured. A phase's task is given its
+//! phase's adapter; a plan-owned item names one of the host's adapters, and the
+//! name is all it holds — the command is always read from configuration, never
+//! from the item or the person resolving it. The adapter is handed the item's
+//! stored `{board_copy,key}` and who is acting, revalidates the version itself,
+//! and answers the version it holds: the stored one when it recorded the
+//! approval, another when the reference moved on and it recorded nothing. Any
+//! other answer leaves the item open.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -54,12 +56,19 @@ fn refused(reason: impl Into<String>) -> HumanItemRefusal {
     }
 }
 
-/// The adapter the phase `item` was raised from names, if it names a configured one.
+/// The configured adapter `item` approves through: the one its binding names, or,
+/// for an item bound to none, the one the phase it was raised from names.
 fn adapter_of<'a>(config: &'a EffectiveConfig, item: &HumanItem) -> Option<&'a ApprovalAdapter> {
-    phase_of(&item.dedup_key)
-        .and_then(|phase| config.hook(phase))
-        .and_then(|hook| hook.approval.as_ref())
-        .and_then(|approval| config.human_items.approval_adapters.get(&approval.adapter))
+    let name = match &item.approval_action {
+        Some(action) => &action.adapter,
+        None => {
+            &phase_of(&item.dedup_key)
+                .and_then(|phase| config.hook(phase))
+                .and_then(|hook| hook.approval.as_ref())?
+                .adapter
+        }
+    };
+    config.human_items.approval_adapters.get(name)
 }
 
 fn invoke(argv: (&String, &[String]), request: &[u8]) -> std::io::Result<std::process::Output> {
@@ -141,7 +150,7 @@ pub(crate) fn undo(
     }
 }
 
-/// Run the configured authority for a task carrying an approval reference.
+/// Run the configured authority for an item carrying an approval reference.
 ///
 /// Answers `Ok(None)` when it recorded the approval of the stored version, and
 /// `Ok(Some(replacement))` when the document moved on: the replacement is the
@@ -155,11 +164,18 @@ pub(crate) fn complete(
         return Ok(None);
     };
     let adapter = adapter_of(config, item).ok_or_else(|| {
-        refused(format!(
-            "{} carries a document version, and no configured phase names an approval \
-             adapter for it; nothing was approved",
-            item.id
-        ))
+        refused(match &item.approval_action {
+            Some(action) => format!(
+                "{} approves through adapter {}, which is not configured under \
+                 human_items.approval_adapters; nothing was approved",
+                item.id, action.adapter
+            ),
+            None => format!(
+                "{} carries a document version, and no configured phase names an approval \
+                 adapter for it; nothing was approved",
+                item.id
+            ),
+        })
     })?;
     let Some((program, arguments)) = adapter.command.split_first() else {
         return Err(refused(
@@ -199,7 +215,7 @@ pub(crate) fn complete(
         kind: item.kind,
         title: item.title.clone(),
         body: item.body.clone(),
-        choices: Vec::new(),
+        choices: item.choices.clone(),
         priority: item.priority,
         owner: item.owner.clone(),
         block: item.block.clone(),
@@ -207,6 +223,7 @@ pub(crate) fn complete(
             board_copy: answer.board_copy,
             key: answer.key,
         }),
+        approval_action: item.approval_action.clone(),
         // The replacement is the same review of a newer version: it stops mattering
         // when the one it replaces would have.
         expiry: item.expiry.clone(),

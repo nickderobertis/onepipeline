@@ -385,6 +385,7 @@ pub fn expand(
                 owner: context.owner.clone(),
                 block: HumanItemBlock::Nothing,
                 approval: None,
+                approval_action: None,
                 expiry: Vec::new(),
             });
         }
@@ -400,6 +401,8 @@ pub fn expand(
         owner: context.owner.clone(),
         block,
         approval,
+        // A phase's adapter is its hook's, looked up when the task completes.
+        approval_action: None,
         // An `after_seconds` is resolved by the store, when the phase raises.
         expiry: hook.expiry.clone(),
     };

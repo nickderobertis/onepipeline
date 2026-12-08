@@ -1055,6 +1055,46 @@ high level, task titles say what to do. A plan states every human node's item â€
 kind, priority, title and body â€” in `onepipeline.human_item`, priority always
 explicit.
 
+A human node can require that its decision reach an authority the host configured
+before the step counts as approved. The host names each authority as an adapter, a
+command of its own:
+
+```yaml
+human_items:
+  enabled: true
+  approval_adapters:
+    authority:
+      command: ["/usr/local/bin/record-approval"]
+      undo: ["/usr/local/bin/withdraw-approval"]   # optional
+```
+
+and the node's `onepipeline.human_item` names the adapter and the reference it
+approves, which may quote what an earlier command step published:
+
+```yaml
+"onepipeline.human_item":
+  kind: question
+  priority: high
+  title: Approve the document?
+  body: Read ${steps.copy.board} and decide.
+  choices:
+    - {id: approve, title: Approve, description: It is right as written.}
+    - {id: revise, title: Revise, description: It needs another pass.}
+  approval:
+    adapter: authority
+    board_copy: ${steps.copy.board}
+    key: ${steps.copy.version}
+    choice: approve   # a task states none: completing it approves
+```
+
+Picking that choice runs the adapter with `{board_copy, key, actor, on_behalf_of}`
+on standard input, and only its answer of the same `{board_copy, key}` records the
+answer and attests the step. A different key means the reference moved on: the item
+is replaced by one for the current version and the step keeps waiting. Any other
+choice, or free text alone, is a request for revision: it is recorded, runs no
+adapter, attests nothing, and can be reopened once the revision is ready.
+`onepipeline attest` cannot settle such a step in the adapter's place.
+
 ## Where a dispatch runs
 
 The [executor seam](docs/contract.md) decides. v1 ships the local executor only;

@@ -174,6 +174,7 @@ mod hook_migration;
 // crate's, which is this target's. Their waits are the behaviour under test (a hold that does
 // not release, a probe's interval) and are seconds each. The expiry journeys are the same
 // loop's sweep, and their waits are a condition's own moment or a check's interval.
+mod human_item_approval;
 mod human_items;
 mod human_items_expiry;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]

@@ -165,6 +165,17 @@
               }
             ]
           },
+          "approval_action": {
+            "description": "The adapter a plan-owned item approves through, kept across a restart, a\nreplacement and a reopen. Omitted when absent, as every record before it is.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HumanItemApprovalAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "description": "State.",
             "$ref": "#/$defs/HumanItemState"
@@ -279,9 +290,63 @@
                     "dismissed",
                     "expired"
                   ]
-                },
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "approval_action"
+              ]
+            },
+            "then": {
+              "properties": {
                 "approval": {
-                  "type": "null"
+                  "type": "object"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "question"
+                }
+              }
+            },
+            "then": {
+              "if": {
+                "required": [
+                  "approval_action"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "approval_action": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "approval": {
+                    "type": "null"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "approval_action": {
+                  "not": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
                 }
               }
             }
@@ -663,6 +728,29 @@
         "required": [
           "board_copy",
           "key"
+        ]
+      },
+      "HumanItemApprovalAction": {
+        "description": "The configured approval adapter a plan-owned item approves through, captured when\nraised: the adapter's name, and on a question the one choice that approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, never a command.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves: stated on a question, omitted on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter"
         ]
       },
       "HumanItemState": {
@@ -1348,6 +1436,17 @@
           }
         ]
       },
+      "approval_action": {
+        "description": "The adapter a plan-owned item approves through, kept across a restart, a\nreplacement and a reopen. Omitted when absent, as every record before it is.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/HumanItemApprovalAction"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "state": {
         "description": "State.",
         "$ref": "#/$defs/HumanItemState"
@@ -1462,9 +1561,63 @@
                 "dismissed",
                 "expired"
               ]
-            },
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "required": [
+            "approval_action"
+          ]
+        },
+        "then": {
+          "properties": {
             "approval": {
-              "type": "null"
+              "type": "object"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "question"
+            }
+          }
+        },
+        "then": {
+          "if": {
+            "required": [
+              "approval_action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "approval_action": {
+                "required": [
+                  "choice"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "approval": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "approval_action": {
+              "not": {
+                "required": [
+                  "choice"
+                ]
+              }
             }
           }
         }
@@ -1848,6 +2001,29 @@
           "key"
         ]
       },
+      "HumanItemApprovalAction": {
+        "description": "The configured approval adapter a plan-owned item approves through, captured when\nraised: the adapter's name, and on a question the one choice that approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, never a command.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves: stated on a question, omitted on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter"
+        ]
+      },
       "HumanItemState": {
         "description": "The human item state.",
         "oneOf": [
@@ -2191,6 +2367,17 @@
           }
         ]
       },
+      "approval_action": {
+        "description": "The adapter a plan-owned item approves through. Omitted when absent.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/HumanItemApprovalAction"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "expiry": {
         "description": "When the item stops mattering: 1 to 8 conditions, any one holding expiring it.\nDefault empty, omitted when empty.",
         "type": "array",
@@ -2215,6 +2402,20 @@
     "allOf": [
       {
         "if": {
+          "required": [
+            "approval_action"
+          ]
+        },
+        "then": {
+          "properties": {
+            "approval": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      {
+        "if": {
           "properties": {
             "kind": {
               "const": "question"
@@ -2222,9 +2423,36 @@
           }
         },
         "then": {
+          "if": {
+            "required": [
+              "approval_action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "approval_action": {
+                "required": [
+                  "choice"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "approval": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        "else": {
           "properties": {
-            "approval": {
-              "type": "null"
+            "approval_action": {
+              "not": {
+                "required": [
+                  "choice"
+                ]
+              }
             }
           }
         }
@@ -2415,6 +2643,29 @@
         "required": [
           "board_copy",
           "key"
+        ]
+      },
+      "HumanItemApprovalAction": {
+        "description": "The configured approval adapter a plan-owned item approves through, captured when\nraised: the adapter's name, and on a question the one choice that approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, never a command.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves: stated on a question, omitted on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter"
         ]
       },
       "HumanItemExpiryCondition": {
@@ -2639,6 +2890,17 @@
               }
             ]
           },
+          "approval_action": {
+            "description": "The adapter a plan-owned item approves through. Omitted when absent.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HumanItemApprovalAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "expiry": {
             "description": "When the item stops mattering: 1 to 8 conditions, any one holding expiring it.\nDefault empty, omitted when empty.",
             "type": "array",
@@ -2668,6 +2930,20 @@
         "allOf": [
           {
             "if": {
+              "required": [
+                "approval_action"
+              ]
+            },
+            "then": {
+              "properties": {
+                "approval": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          {
+            "if": {
               "properties": {
                 "kind": {
                   "const": "question"
@@ -2675,9 +2951,36 @@
               }
             },
             "then": {
+              "if": {
+                "required": [
+                  "approval_action"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "approval_action": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "approval": {
+                    "type": "null"
+                  }
+                }
+              }
+            },
+            "else": {
               "properties": {
-                "approval": {
-                  "type": "null"
+                "approval_action": {
+                  "not": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
                 }
               }
             }
@@ -3121,6 +3424,29 @@
           "key"
         ]
       },
+      "HumanItemApprovalAction": {
+        "description": "The configured approval adapter a plan-owned item approves through, captured when\nraised: the adapter's name, and on a question the one choice that approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, never a command.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves: stated on a question, omitted on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter"
+        ]
+      },
       "HumanItemExpiryCondition": {
         "description": "One declared condition under which an open item stops mattering, tagged by `when`.",
         "oneOf": [
@@ -3545,6 +3871,17 @@
               }
             ]
           },
+          "approval_action": {
+            "description": "The adapter a plan-owned item approves through, kept across a restart, a\nreplacement and a reopen. Omitted when absent, as every record before it is.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HumanItemApprovalAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "description": "State.",
             "$ref": "#/$defs/HumanItemState"
@@ -3659,9 +3996,63 @@
                     "dismissed",
                     "expired"
                   ]
-                },
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "approval_action"
+              ]
+            },
+            "then": {
+              "properties": {
                 "approval": {
-                  "type": "null"
+                  "type": "object"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "question"
+                }
+              }
+            },
+            "then": {
+              "if": {
+                "required": [
+                  "approval_action"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "approval_action": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "approval": {
+                    "type": "null"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "approval_action": {
+                  "not": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
                 }
               }
             }
@@ -4043,6 +4434,29 @@
         "required": [
           "board_copy",
           "key"
+        ]
+      },
+      "HumanItemApprovalAction": {
+        "description": "The configured approval adapter a plan-owned item approves through, captured when\nraised: the adapter's name, and on a question the one choice that approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, never a command.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves: stated on a question, omitted on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter"
         ]
       },
       "HumanItemState": {
@@ -4621,6 +5035,17 @@
               }
             ]
           },
+          "approval_action": {
+            "description": "The adapter a plan-owned item approves through, kept across a restart, a\nreplacement and a reopen. Omitted when absent, as every record before it is.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HumanItemApprovalAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "description": "State.",
             "$ref": "#/$defs/HumanItemState"
@@ -4735,9 +5160,63 @@
                     "dismissed",
                     "expired"
                   ]
-                },
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "approval_action"
+              ]
+            },
+            "then": {
+              "properties": {
                 "approval": {
-                  "type": "null"
+                  "type": "object"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "question"
+                }
+              }
+            },
+            "then": {
+              "if": {
+                "required": [
+                  "approval_action"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "approval_action": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "approval": {
+                    "type": "null"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "approval_action": {
+                  "not": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
                 }
               }
             }
@@ -5119,6 +5598,29 @@
         "required": [
           "board_copy",
           "key"
+        ]
+      },
+      "HumanItemApprovalAction": {
+        "description": "The configured approval adapter a plan-owned item approves through, captured when\nraised: the adapter's name, and on a question the one choice that approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, never a command.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves: stated on a question, omitted on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter"
         ]
       },
       "HumanItemState": {
@@ -5787,6 +6289,17 @@
               }
             ]
           },
+          "approval_action": {
+            "description": "The adapter a plan-owned item approves through, kept across a restart, a\nreplacement and a reopen. Omitted when absent, as every record before it is.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HumanItemApprovalAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "description": "State.",
             "$ref": "#/$defs/HumanItemState"
@@ -5901,9 +6414,63 @@
                     "dismissed",
                     "expired"
                   ]
-                },
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "approval_action"
+              ]
+            },
+            "then": {
+              "properties": {
                 "approval": {
-                  "type": "null"
+                  "type": "object"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "question"
+                }
+              }
+            },
+            "then": {
+              "if": {
+                "required": [
+                  "approval_action"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "approval_action": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "approval": {
+                    "type": "null"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "approval_action": {
+                  "not": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
                 }
               }
             }
@@ -6285,6 +6852,29 @@
         "required": [
           "board_copy",
           "key"
+        ]
+      },
+      "HumanItemApprovalAction": {
+        "description": "The configured approval adapter a plan-owned item approves through, captured when\nraised: the adapter's name, and on a question the one choice that approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, never a command.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves: stated on a question, omitted on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter"
         ]
       },
       "HumanItemState": {
@@ -6899,6 +7489,17 @@
               }
             ]
           },
+          "approval_action": {
+            "description": "The adapter a plan-owned item approves through, kept across a restart, a\nreplacement and a reopen. Omitted when absent, as every record before it is.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HumanItemApprovalAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "description": "State.",
             "$ref": "#/$defs/HumanItemState"
@@ -7013,9 +7614,63 @@
                     "dismissed",
                     "expired"
                   ]
-                },
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "approval_action"
+              ]
+            },
+            "then": {
+              "properties": {
                 "approval": {
-                  "type": "null"
+                  "type": "object"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "question"
+                }
+              }
+            },
+            "then": {
+              "if": {
+                "required": [
+                  "approval_action"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "approval_action": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "approval": {
+                    "type": "null"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "approval_action": {
+                  "not": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
                 }
               }
             }
@@ -7397,6 +8052,29 @@
         "required": [
           "board_copy",
           "key"
+        ]
+      },
+      "HumanItemApprovalAction": {
+        "description": "The configured approval adapter a plan-owned item approves through, captured when\nraised: the adapter's name, and on a question the one choice that approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, never a command.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves: stated on a question, omitted on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter"
         ]
       },
       "HumanItemState": {
@@ -7959,6 +8637,17 @@
           "$ref": "#/$defs/HumanItemExpiryCondition"
         },
         "maxItems": 8
+      },
+      "approval": {
+        "description": "The configured adapter the raised item approves through and the reference it\napproves. Default absent, omitted when absent.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/HumanItemMetadataApproval"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "additionalProperties": false,
@@ -8159,6 +8848,43 @@
             ],
             "additionalProperties": false
           }
+        ]
+      },
+      "HumanItemMetadataApproval": {
+        "description": "A plan human node's approval: the configured adapter its item approves through\nand the opaque reference it approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, read as written.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "board_copy": {
+            "description": "The reference's board copy; may quote `${steps.<node>.<output>}`.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "key": {
+            "description": "The reference's key; may quote `${steps.<node>.<output>}`.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves, read as written: required on a question,\nrefused on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter",
+          "board_copy",
+          "key"
         ]
       }
     }
@@ -8637,6 +9363,17 @@
               }
             ]
           },
+          "approval_action": {
+            "description": "The adapter a plan-owned item approves through, kept across a restart, a\nreplacement and a reopen. Omitted when absent, as every record before it is.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HumanItemApprovalAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "description": "State.",
             "$ref": "#/$defs/HumanItemState"
@@ -8751,9 +9488,63 @@
                     "dismissed",
                     "expired"
                   ]
-                },
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "approval_action"
+              ]
+            },
+            "then": {
+              "properties": {
                 "approval": {
-                  "type": "null"
+                  "type": "object"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "question"
+                }
+              }
+            },
+            "then": {
+              "if": {
+                "required": [
+                  "approval_action"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "approval_action": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "approval": {
+                    "type": "null"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "approval_action": {
+                  "not": {
+                    "required": [
+                      "choice"
+                    ]
+                  }
                 }
               }
             }
@@ -9105,6 +9896,29 @@
         "required": [
           "board_copy",
           "key"
+        ]
+      },
+      "HumanItemApprovalAction": {
+        "description": "The configured approval adapter a plan-owned item approves through, captured when\nraised: the adapter's name, and on a question the one choice that approves.",
+        "type": "object",
+        "properties": {
+          "adapter": {
+            "description": "A key of the host's `human_items.approval_adapters`, never a command.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "choice": {
+            "description": "The id of the choice that approves: stated on a question, omitted on a task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "adapter"
         ]
       },
       "HumanItemState": {

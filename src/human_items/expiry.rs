@@ -973,7 +973,7 @@ impl HumanItems {
     pub(super) fn release_expired(&self, expired: &[HumanItem]) {
         for item in expired {
             // llmlint: ignore[changed_behavior_has_e2e] the same `runtime::release` a person's resolution makes, whose refusal — a run store that will not take the command — and the driver's later release `a_resolution_its_resolver_could_not_release_is_released_by_the_driver` drives; an expired step's release command is the dismissal's, which the human-step expiry journeys drive.
-            if let Err(why) = super::runtime::release(self.root(), item) {
+            if let Err(why) = super::runtime::release(self, item) {
                 eprintln!("onepipeline: {why}");
             }
         }

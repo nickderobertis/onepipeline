@@ -195,6 +195,43 @@ pub struct HumanItemApproval {
     pub key: String,
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] The contract publishes the binding as the flat `approval_action:{adapter,choice?}` beside `approval`, both JSON strings; HumanItem's and HumanItemInput's validate refuse a blank adapter, a choice naming none of the item's own, a question's binding without one and a task's with one, so no record holding a malformed binding is decoded or raised.
+/// The configured approval adapter a plan-owned item approves through, captured when
+/// raised: the adapter's name, and on a question the one choice that approves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HumanItemApprovalAction {
+    /// A key of the host's `human_items.approval_adapters`, never a command.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub adapter: String,
+    /// The id of the choice that approves: stated on a question, omitted on a task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+// llmlint: ignore-block[invalid_states_unrepresentable] The contract publishes a plan's approval as the flat `{adapter,board_copy,key,choice?}` of JSON strings; `HumanItemMetadata::check` is the loader boundary that refuses a blank adapter, reference or choice and a choice the node does not offer, naming the node, and the raise refuses a reference an output left blank.
+/// A plan human node's approval: the configured adapter its item approves through
+/// and the opaque reference it approves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HumanItemMetadataApproval {
+    /// A key of the host's `human_items.approval_adapters`, read as written.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub adapter: String,
+    /// The reference's board copy; may quote `${steps.<node>.<output>}`.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub board_copy: String,
+    /// The reference's key; may quote `${steps.<node>.<output>}`.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub key: String,
+    /// The id of the choice that approves, read as written: required on a question,
+    /// refused on a task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
 /// An associated tracker task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -803,6 +840,9 @@ pub struct HumanItemInput, HumanItemInputWire {
 #[serde(deserialize_with = "required_option")]
     #[schemars(required, schema_with = "nullable::<HumanItemApproval>")]
     pub approval: Option<HumanItemApproval>,
+    /// The adapter a plan-owned item approves through. Omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_action: Option<HumanItemApprovalAction>,
     /// When the item stops mattering: 1 to 8 conditions, any one holding expiring it.
     /// Default empty, omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -852,6 +892,10 @@ pub struct HumanItemMetadata {
     )]
     #[schemars(length(max = 8))]
     pub expiry: Vec<HumanItemExpiryCondition>,
+    /// The configured adapter the raised item approves through and the reference it
+    /// approves. Default absent, omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<HumanItemMetadataApproval>,
 }
 
 // llmlint: ignore-end[invalid_states_unrepresentable]
@@ -882,6 +926,11 @@ impl HumanItemMetadata {
     pub(crate) fn check(&self, deps: &[String]) -> Result<(), String> {
         validate_choices(self.kind, &self.choices)?;
         validate_expiry(&self.expiry, false).map_err(|why| format!("`expiry`: {why}"))?;
+        if let Some(approval) = &self.approval {
+            approval
+                .check(self.kind, &self.choices)
+                .map_err(|why| format!("`approval`: {why}"))?;
+        }
         for text in self.quoting() {
             for quoted in quote::quoted(text)? {
                 if !deps.iter().any(|dep| *dep == quoted.step) {
@@ -895,14 +944,91 @@ impl HumanItemMetadata {
         Ok(())
     }
 
-    /// Every text a placeholder may sit in: the title, the body, and each choice's
-    /// description.
+    /// Every text a placeholder may sit in: the title, the body, each choice's
+    /// description, and an approval's board copy and key.
     fn quoting(&self) -> impl Iterator<Item = &str> {
-        [self.title.as_str(), self.body.as_str()].into_iter().chain(
-            self.choices
+        [self.title.as_str(), self.body.as_str()]
+            .into_iter()
+            .chain(
+                self.choices
+                    .iter()
+                    .map(|choice| choice.description.as_str()),
+            )
+            .chain(
+                self.approval
+                    .iter()
+                    .flat_map(|approval| [approval.board_copy.as_str(), approval.key.as_str()]),
+            )
+    }
+}
+
+impl HumanItemMetadataApproval {
+    fn check(&self, kind: HumanItemKind, choices: &[HumanItemChoice]) -> Result<(), String> {
+        for (field, value) in [
+            ("adapter", &self.adapter),
+            ("board_copy", &self.board_copy),
+            ("key", &self.key),
+        ] {
+            if value.trim().is_empty() {
+                return Err(format!("`{field}` must not be blank"));
+            }
+        }
+        match (kind, self.choice.as_deref()) {
+            (HumanItemKind::Task, None) => Ok(()),
+            (HumanItemKind::Task, Some(_)) => {
+                Err("a task approves by its completion, so it names no `choice`".into())
+            }
+            (HumanItemKind::Question, None) => {
+                Err("a question names the `choice` that approves".into())
+            }
+            (HumanItemKind::Question, Some(choice)) => choices
                 .iter()
-                .map(|choice| choice.description.as_str()),
-        )
+                .any(|offered| offered.id == choice)
+                .then_some(())
+                .ok_or_else(|| format!("`choice` {choice} is not one of this node's choices")),
+        }
+    }
+}
+
+/// Why `approval` and `action` cannot stand together on an item of `kind` offering
+/// `choices`, if they cannot: the one rule a raise input and a stored item share.
+fn validate_approval(
+    kind: HumanItemKind,
+    choices: &[HumanItemChoice],
+    approval: Option<&HumanItemApproval>,
+    action: Option<&HumanItemApprovalAction>,
+) -> Result<(), String> {
+    let Some(action) = action else {
+        return if kind == HumanItemKind::Question && approval.is_some() {
+            Err(
+                "a question carries an approval only with the approval_action naming its choice"
+                    .into(),
+            )
+        } else {
+            Ok(())
+        };
+    };
+    if approval.is_none() {
+        return Err("approval_action requires the approval it acts on".into());
+    }
+    if action.adapter.trim().is_empty() {
+        return Err("approval_action.adapter must not be blank".into());
+    }
+    match (kind, action.choice.as_deref()) {
+        (HumanItemKind::Task, None) => Ok(()),
+        (HumanItemKind::Task, Some(_)) => {
+            Err("a task's approval_action names no choice: its completion approves".into())
+        }
+        (HumanItemKind::Question, None) => {
+            Err("a question's approval_action names the choice that approves".into())
+        }
+        (HumanItemKind::Question, Some(choice)) => choices
+            .iter()
+            .any(|offered| offered.id == choice)
+            .then_some(())
+            .ok_or_else(|| {
+                format!("approval_action.choice {choice} is not one of this item's choices")
+            }),
     }
 }
 
@@ -945,6 +1071,10 @@ pub struct HumanItem, HumanItemWire {
 #[serde(deserialize_with = "required_option")]
     #[schemars(required, schema_with = "nullable::<HumanItemApproval>")]
     pub approval: Option<HumanItemApproval>,
+    /// The adapter a plan-owned item approves through, kept across a restart, a
+    /// replacement and a reopen. Omitted when absent, as every record before it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_action: Option<HumanItemApprovalAction>,
     /// State.
     pub state: HumanItemState,
     /// Resolution.
@@ -994,6 +1124,10 @@ pub struct HumanItemBatchAnswer {
 /// The authoritative human-item action vocabulary. Tasks use Complete, including design reviews.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the contract publishes `Raise(HumanItemInput)` by value, and boxing it would change how every consumer builds a raise"
+)]
 pub enum HumanItemAction {
     /// Raise an item with a required deduplication key.
     Raise(HumanItemInput),
@@ -1756,6 +1890,7 @@ impl HumanItemSample {
                 owner: input.owner,
                 block: input.block,
                 approval: input.approval,
+                approval_action: input.approval_action,
                 state: HumanItemState::Open,
                 resolution: None,
                 tracker: None,
@@ -1763,7 +1898,7 @@ impl HumanItemSample {
                 created_at: "sample".into(),
                 updated_at: "sample".into(),
             };
-            let reopen = reopen_availability(&item, true);
+            let reopen = reopen_availability(&item, true, false);
             let history = vec![sample_entry(
                 HumanItemEventAction::Raised,
                 format!("session:{}", item.owner.session),
@@ -1951,7 +2086,8 @@ impl HumanItemSample {
                         plans: vec![],
                     };
                     self.items[index].nodes.clear();
-                    self.items[index].reopen = reopen_availability(&self.items[index].item, true);
+                    self.items[index].reopen =
+                        reopen_availability(&self.items[index].item, true, false);
                     self.items.push(replacement);
                     return Err(conflict("Re-read the current document"));
                 }
@@ -1989,7 +2125,7 @@ impl HumanItemSample {
             plans: vec![],
         };
         detail.nodes.clear();
-        detail.reopen = reopen_availability(&detail.item, true);
+        detail.reopen = reopen_availability(&detail.item, true, false);
         Ok(receipt(detail, operation))
     }
 
@@ -2041,7 +2177,7 @@ impl HumanItemSample {
             .position(|d| d.item.id == id)
             .ok_or_else(|| conflict("no such human item"))?;
         let item = self.items[index].item.clone();
-        if let Some(reason) = reopen_refusal(&item, true) {
+        if let Some(reason) = reopen_refusal(&item, true, false) {
             return Err(conflict(reason));
         }
         if item.state == HumanItemState::Completed {
@@ -2083,7 +2219,7 @@ impl HumanItemSample {
             by.on_behalf_of,
             by.provenance,
         ));
-        detail.reopen = reopen_availability(&detail.item, true);
+        detail.reopen = reopen_availability(&detail.item, true, false);
         Ok(receipt(detail, "reopened"))
     }
 
@@ -2203,9 +2339,19 @@ pub(crate) fn batch_refusal(answers: &[HumanItemBatchAnswer], actor: &str) -> Op
 /// Why `item` cannot be reopened, if it cannot: the one answer the CLI, the browser and
 /// the action itself give. `undoable` is whether a completed approval's adapter declares
 /// an undo, which only a configuration can say.
-pub(crate) fn reopen_refusal(item: &HumanItem, undoable: bool) -> Option<String> {
+pub(crate) fn reopen_refusal(item: &HumanItem, undoable: bool, step_waits: bool) -> Option<String> {
     let reason = match item.state {
         HumanItemState::Open => "the item is open, so there is nothing to reopen",
+        // A plan-owned approval whose step nothing has attested yet: the resolution
+        // can still be taken back, through the adapter's undo where it recorded one.
+        HumanItemState::Answered | HumanItemState::Completed
+            if step_waits && item.approval_action.is_some() =>
+        {
+            if !item.approved() || undoable {
+                return None;
+            }
+            "its approval adapter declares no undo, so the recorded approval cannot be taken back"
+        }
         HumanItemState::Answered => "an answered question cannot be reopened",
         _ if runtime::node_of(item).is_some() => {
             "this item stands for a human step: completing it attested the step and dismissing \
@@ -2229,8 +2375,12 @@ pub(crate) fn reopen_refusal(item: &HumanItem, undoable: bool) -> Option<String>
 }
 
 /// [`reopen_refusal`] as the record a view carries.
-pub(crate) fn reopen_availability(item: &HumanItem, undoable: bool) -> HumanItemReopen {
-    let reason = reopen_refusal(item, undoable);
+pub(crate) fn reopen_availability(
+    item: &HumanItem,
+    undoable: bool,
+    step_waits: bool,
+) -> HumanItemReopen {
+    let reason = reopen_refusal(item, undoable, step_waits);
     HumanItemReopen {
         available: reason.is_none(),
         reason,
@@ -2846,9 +2996,12 @@ impl HumanItemInput {
         if self.schema_version != 1 {
             return Err("expected schema_version 1".into());
         }
-        if self.kind == HumanItemKind::Question && self.approval.is_some() {
-            return Err("approval is only valid on tasks".into());
-        }
+        validate_approval(
+            self.kind,
+            &self.choices,
+            self.approval.as_ref(),
+            self.approval_action.as_ref(),
+        )?;
         if self.priority == Priority::None
             || self.title.trim().is_empty()
             || self.body.trim().is_empty()
@@ -2967,10 +3120,39 @@ impl HumanItem {
         if !valid {
             return Err("state, kind and resolution conflict".into());
         }
-        if self.kind == HumanItemKind::Question && self.approval.is_some() {
-            return Err("approval is only valid on tasks".into());
+        validate_approval(
+            self.kind,
+            &self.choices,
+            self.approval.as_ref(),
+            self.approval_action.as_ref(),
+        )
+    }
+
+    /// Whether the item's resolution is the approval its adapter recorded: a completed
+    /// task, or a question answered with the choice its binding names. An item bound
+    /// to no adapter is approved by any answer or completion.
+    pub(crate) fn approved(&self) -> bool {
+        match (self.state, &self.approval_action) {
+            (HumanItemState::Completed, _) | (HumanItemState::Answered, None) => true,
+            (HumanItemState::Answered, Some(action)) => {
+                action.choice.is_some()
+                    && self.resolution.as_ref().and_then(|r| r.choice.as_ref())
+                        == action.choice.as_ref()
+            }
+            _ => false,
         }
-        Ok(())
+    }
+
+    /// Whether resolving the item with `choice` asks its adapter to approve: every
+    /// completion of a task carrying a reference, and the bound choice of a question.
+    pub(crate) fn approves(&self, choice: Option<&str>) -> bool {
+        match (&self.approval_action, self.kind) {
+            (Some(action), HumanItemKind::Question) => {
+                action.choice.is_some() && action.choice.as_deref() == choice
+            }
+            (_, HumanItemKind::Task) => self.approval.is_some(),
+            (None, HumanItemKind::Question) => false,
+        }
     }
 }
 
@@ -2996,7 +3178,9 @@ pub(crate) fn optional_priority_schema(_: &mut schemars::SchemaGenerator) -> sch
 fn item_constraints() -> serde_json::Value {
     serde_json::json!([
         {"if":{"properties":{"state":{"const":"open"}}},"then":{"properties":{"resolution":{"type":"null"}}},"else":{"properties":{"resolution":{"type":"object"}}}},
-        {"if":{"properties":{"kind":{"const":"task"}}},"then":{"properties":{"state":{"enum":["open","completed","dismissed","expired"]}}},"else":{"properties":{"state":{"enum":["open","answered","dismissed","expired"]},"approval":{"type":"null"}}}},
+        {"if":{"properties":{"kind":{"const":"task"}}},"then":{"properties":{"state":{"enum":["open","completed","dismissed","expired"]}}},"else":{"properties":{"state":{"enum":["open","answered","dismissed","expired"]}}}},
+        {"if":{"required":["approval_action"]},"then":{"properties":{"approval":{"type":"object"}}}},
+        {"if":{"properties":{"kind":{"const":"question"}}},"then":{"if":{"required":["approval_action"]},"then":{"properties":{"approval_action":{"required":["choice"]}}},"else":{"properties":{"approval":{"type":"null"}}}},"else":{"properties":{"approval_action":{"not":{"required":["choice"]}}}}},
         {"if":{"properties":{"state":{"const":"expired"}}},"then":{"properties":{"resolution":{"properties":{"actor":{"const":"engine"},"on_behalf_of":{"type":"null"},"text":{"type":"null"},"choice":{"type":"null"},"provenance":{"const":"manager"},"reason":{"type":"string","minLength":1,"pattern":"\\S"}},"required":["condition"]}}},"else":{"properties":{"resolution":{"anyOf":[{"type":"null"},{"not":{"required":["condition"]}}]}}}},
         {"if":{"properties":{"state":{"const":"answered"}}},"then":{"properties":{"resolution":{"properties":{"text":{"type":["string","null"],"minLength":1,"pattern":"\\S"},"reason":{"type":"null"}},"anyOf":[{"properties":{"text":{"type":"string"}},"required":["text"]},{"properties":{"choice":{"type":"string"}},"required":["choice"]}]}}}},
         {"if":{"properties":{"state":{"const":"dismissed"}}},"then":{"properties":{"resolution":{"properties":{"text":{"type":"null"},"choice":{"type":"null"}}}}}},
@@ -3032,7 +3216,8 @@ fn reopen_constraints() -> serde_json::Value {
 
 fn input_constraints() -> serde_json::Value {
     serde_json::json!([
-        {"if":{"properties":{"kind":{"const":"question"}}},"then":{"properties":{"approval":{"type":"null"}}}},
+        {"if":{"required":["approval_action"]},"then":{"properties":{"approval":{"type":"object"}}}},
+        {"if":{"properties":{"kind":{"const":"question"}}},"then":{"if":{"required":["approval_action"]},"then":{"properties":{"approval_action":{"required":["choice"]}}},"else":{"properties":{"approval":{"type":"null"}}}},"else":{"properties":{"approval_action":{"not":{"required":["choice"]}}}}},
         {"if":{"properties":{"kind":{"const":"task"}}},"then":{"properties":{"choices":{"maxItems":0}}}}
     ])
 }
@@ -3094,10 +3279,14 @@ fn validate_impact(item: &HumanItem, blocked: &HumanItemBlocked) -> Result<(), S
     }
     Ok(())
 }
-/// A view's reopen is what its item derives under one of the two answers a configuration
-/// can give about an undo, which is the one thing the record cannot see.
+/// A view's reopen is what its item derives under one of the answers the record
+/// cannot see: whether a configuration declares an undo, and whether the step the
+/// item stands for has been attested.
 fn validate_reopen(item: &HumanItem, reopen: &HumanItemReopen) -> Result<(), String> {
-    if *reopen != reopen_availability(item, true) && *reopen != reopen_availability(item, false) {
+    let derivable = [(true, false), (false, false), (true, true), (false, true)]
+        .into_iter()
+        .any(|(undoable, step_waits)| *reopen == reopen_availability(item, undoable, step_waits));
+    if !derivable {
         return Err("reopen differs from what the item's state derives".into());
     }
     Ok(())
@@ -3156,7 +3345,7 @@ impl HumanItemSample {
         for detail in &self.items {
             detail.item.validate()?;
             detail.validate()?;
-            if detail.reopen != reopen_availability(&detail.item, true) {
+            if detail.reopen != reopen_availability(&detail.item, true, false) {
                 return Err("reopen differs from what the item's state derives".into());
             }
             if !ids.insert(&detail.item.id) {
@@ -3197,6 +3386,7 @@ pub fn derive_legacy(
         body: action_body.into(),
         choices: Vec::new(),
         expiry: Vec::new(),
+        approval: None,
     }
 }
 
