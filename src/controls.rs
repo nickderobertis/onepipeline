@@ -63,6 +63,12 @@ pub struct NodeControls {
     pub max_turns: Option<NonZeroU32>,
     /// The repository skills the dispatch's worker must use, in delivery order,
     /// applied as the worker member's `required_skills`. Empty applies nothing.
+    // llmlint: ignore[invalid_states_unrepresentable] the contract's executor seam
+    // spells this field `skills: Vec<String>`, as it spells `Node::skills`, and the
+    // sibling member it is applied to is a `Vec<String>` too: a name newtype here would
+    // be a public type the contract does not state, unwrapped at the one `--set` it is
+    // rendered into. Every name is held to `oneharness_core::skills::validate_name`
+    // where the plan is read, and `oneagentgraph` validates the applied list again.
     pub skills: Vec<String>,
 }
 

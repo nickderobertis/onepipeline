@@ -359,12 +359,14 @@ enum Takes {
     AValue,
     /// The prompt, when it came on the argv rather than on stdin.
     ThePromptIfItIsHere,
+    /// One value or more, each its own argument, up to the next flag.
+    ItsValues,
 }
 
 /// The flags the headless surface above is made of, and what follows each.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the same gate as
 // `MODES` below, and for the same reason.
-const FLAGS: [(&str, Takes); 11] = [
+const FLAGS: [(&str, Takes); 12] = [
     ("-p", Takes::ThePromptIfItIsHere),
     ("--input-format", Takes::AValue),
     ("--permission-mode", Takes::AValue),
@@ -391,6 +393,10 @@ const FLAGS: [(&str, Takes); 11] = [
     // without one every turn answers under the one fixed session id.
     ("--resume", Takes::AValue),
     ("--fork-session", Takes::Nothing),
+    // A read-only run, which is what a harness-backed judge side is: oneharness
+    // narrows Claude Code's built-in set to the read-only tools, as one list of
+    // names. This double calls no tool, so the names are taken and not read.
+    ("--tools", Takes::ItsValues),
 ];
 
 /// Refuses an argv the real `claude` would not take.
@@ -423,6 +429,18 @@ fn declared(args: &[String]) -> Result<(), String> {
                 ))
             }
             Takes::AValue => at += 1,
+            Takes::ItsValues => {
+                let named = args[at..]
+                    .iter()
+                    .take_while(|next| !next.starts_with('-'))
+                    .count();
+                if named == 0 {
+                    return Err(format!(
+                        "claude's {arg} takes a value, and nothing followed it"
+                    ));
+                }
+                at += named;
+            }
             Takes::ThePromptIfItIsHere => {
                 if args.get(at).is_some_and(|next| !next.starts_with('-')) {
                     at += 1;
@@ -804,20 +822,22 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
         hold_at("said");
     }
     if let Some(Some(conversation)) = CONVERSATION.get() {
-        conversation.file_turn(&prompt, outcome.text());
+        conversation.file_turn(&prompt, outcome.text(&prompt));
     }
     result(outcome, &prompt, args, dir);
     outcome.exit_code()
 }
-/// The system text a turn was handed, inline or — as oneharness sends one large
-/// enough to threaten the argv ceiling — as the file its flag names.
+/// The system text a turn was handed as the file its flag names, which is how
+/// `oneharness run` delivers one: onejudge's instructions for a two-party
+/// member's agent side, and after them the run's required skills.
 ///
 /// A file that cannot be read is refused: the real `claude` does not start a turn
 /// on a system file it cannot open.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the same provider CLI as
+// `FLAGS` above, gated by `tests/e2e/node_skills.rs`: its delivery journeys run the
+// released `oneharness` against this binary and refuse a worker that recorded no system
+// text, so a transport oneharness stops using turns those journeys red.
 fn system_text(args: &[String]) -> Result<Option<String>, String> {
-    if let Some(inline) = fake::flag(args, "--append-system-prompt") {
-        return Ok(Some(inline));
-    }
     let Some(file) = fake::flag(args, "--append-system-prompt-file") else {
         return Ok(None);
     };
@@ -1096,9 +1116,18 @@ impl Outcome {
         }
     }
 
-    /// The visible answer, which is also the last assistant message's text.
-    fn text(self) -> &'static str {
+    /// The visible answer to `prompt`, which is the terminal document's text.
+    ///
+    /// A worker's turn says what it did. A judge side's turn — where a journey
+    /// leaves the real `oneharness` between onejudge and this harness — is asked
+    /// for a decision, and answers the one `fake-oneharness` answers: the work is
+    /// complete, and the criterion holds.
+    fn text(self, prompt: &str) -> &'static str {
         match self {
+            Self::Answered if prompt.contains(fake::SUPERVISOR_OPENING) => {
+                fake::SUPERVISED_COMPLETE
+            }
+            Self::Answered if prompt.contains(fake::EVALUATOR_OPENING) => fake::CRITERION_MET,
             Self::Answered => ANSWER,
             Self::TurnFailed => "The turn did the work and did not get there.",
         }
@@ -1135,7 +1164,7 @@ fn result(outcome: Outcome, prompt: &str, args: &[String], dir: &std::path::Path
         "type": "result",
         "subtype": outcome.subtype(),
         "is_error": outcome == Outcome::TurnFailed,
-        "result": outcome.text(),
+        "result": outcome.text(prompt),
         "session_id": session_id(),
         "num_turns": 1,
         "total_cost_usd": 0,

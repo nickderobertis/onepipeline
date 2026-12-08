@@ -4,15 +4,24 @@
 //!
 //! The load journeys drive the compiled binary against a real `onetaskgraph`
 //! store and a real `onevcs` registry, and the lookup that decides each refusal
-//! is `oneharness_core::skills`'s own. The two delivery journeys go one layer
-//! further: the linked `oneagentgraph` and `onejudge` and the **released**
-//! `oneharness` CLI run the node's worker, and only the paid harness is doubled,
-//! by `fake-claude` — so what a worker was really handed is read off the request
-//! that double recorded.
+//! is `oneharness_core::skills`'s own. The journeys in [`dispatched`] go one
+//! layer further: the linked `oneagentgraph` and `onejudge` and the **released**
+//! `oneharness` CLI run each node's worker and its judge, and only the paid
+//! harness is doubled, by `fake-claude` — so what a worker and its judge were
+//! really handed is read off the requests that double recorded.
+
+// llmlint: ignore-file[e2e_not_mocked] the paid model turn is the one thing every
+// journey here stands in for, and nothing offline can run it. The journeys about what
+// a worker is handed double it at the innermost seam alone — `fake-claude`, below the
+// real `oneagentgraph`, `onejudge` and `oneharness`. The round-trip and live-edit
+// journeys are about the store and the edit validator, which no dispatch decides, and
+// the stack-base one is about the argv a second dispatch is launched with, so they
+// launch through `World::run`, whose `oneagentgraph` stand-in is this suite's
+// standing one, answers out of that crate's own parser, and records that argv.
 
 use serde_json::{json, Value};
 
-use crate::harness::{agent, human, lifecycle, plan_of, Repository, World, REFUSED};
+use crate::harness::{agent, human, lifecycle, plan_of, World, REFUSED};
 
 const HAS_REFUSALS: i32 = 1;
 
@@ -42,7 +51,6 @@ fn plant(root: &std::path::Path, skills_dir: &str, name: &str) -> std::path::Pat
     file
 }
 
-/// Remove a planted skill, directory and all.
 fn uproot(file: &std::path::Path) {
     std::fs::remove_dir_all(file.parent().expect("a skill has a directory"))
         .expect("the skill is removed");
@@ -232,100 +240,36 @@ fn a_node_the_load_check_cannot_settle_is_reported_rather_than_passed_quietly() 
         .err_has("skills (run-e2e) not checked");
 }
 
-/// A node stacked on a dependency of its own repository is checked in the
-/// worktree its worker would start in: a skill still missing there settles the
-/// node `invalid-node`, naming the skill and the paths searched, with no worker
-/// launched for it and no second attempt.
+/// A node naming skills is held to the graph its worker runs under, as one naming
+/// `sets` is: a graph whose worker cannot take `required_skills` refuses the plan
+/// where it is read, rather than failing the launch of a dispatch already paid for.
 #[test]
-fn a_stacked_nodes_missing_skill_settles_it_invalid_before_any_worker_turn() {
-    let world = World::new("skills-dispatch");
-    world.repository("local-direct", &[]);
-    world.script("first.work", "what the first node shipped\n");
-    let run = "stacked";
-    let project = world.plan(
-        run,
-        &plan_of(
-            run,
-            vec![
-                lifecycle("first", &[]),
-                skilled("second", &["first"], &["run-e2e"]),
-            ],
-        ),
-    );
-    world.run(&["start", &project, "--attach"]).settled();
-    world.until("the run to settle", |world| {
-        world.run_file(run, "result.json").is_file()
-    });
+fn a_node_graph_whose_worker_cannot_require_skills_refuses_the_plan() {
+    let world = World::new("skills-graph");
+    // The suite's plain node-scope graph: a single-sided worker, which has no
+    // `required_skills`.
+    world.write_graphs();
+    plant(&world.project, ".agents/skills", "run-e2e");
+    let mut node = agent("build", &[]);
+    node["skills"] = json!(["run-e2e"]);
+    let project = world.plan("ungraphed", &plan_of("ungraphed", vec![node]));
 
-    let nodes = world.run_json(run, "result.json")["nodes"].clone();
-    let of = |id: &str| {
-        nodes
-            .as_array()
-            .expect("the result lists its nodes")
-            .iter()
-            .find(|node| node["id"] == id)
-            .unwrap_or_else(|| panic!("no node '{id}' in {nodes}"))
-            .clone()
-    };
-    assert_eq!(of("first")["status"], "done", "{nodes}\n{}", world.dump());
-    let second = of("second");
-    assert_eq!(second["status"], "failed", "{second}");
-    assert_eq!(second["outcome"], "invalid-node", "{second}");
-
-    let settled = world
-        .events_of(run, "node-settled")
-        .into_iter()
-        .find(|event| event["labels"]["node"] == "second")
-        .expect("the stacked node settled");
-    let detail = settled["payload"]["detail"]
-        .as_str()
-        .expect("the settlement says why");
+    let checked = world.run_on_agentgraph(&["plan", "check", &project, "--json"]);
+    let refusal = the_refusal(&checked);
+    assert_eq!(refusal["node"], json!("build"), "{refusal}");
+    assert_eq!(refusal["field"], json!("skills"), "{refusal}");
     assert!(
-        detail.contains("skill `run-e2e` was not found")
-            && detail.contains(
-                &skill_file(std::path::Path::new(""), ".agents/skills", "run-e2e")
-                    .display()
-                    .to_string()
-            )
-            && detail.contains(
-                &skill_file(std::path::Path::new(""), ".claude/skills", "run-e2e")
-                    .display()
-                    .to_string()
-            ),
-        "the settlement does not name the skill and the paths searched: {detail}"
+        refusal["reason"]
+            .as_str()
+            .expect("a reason")
+            .contains("members.worker.required_skills"),
+        "the refusal does not name the override the graph cannot take: {refusal}"
     );
-
-    let launched_for = |node: &str| {
-        let label = format!("onepipeline.node={node}");
-        world
-            .invocations()
-            .into_iter()
-            .filter(|call| {
-                call["args"]
-                    .as_array()
-                    .is_some_and(|args| args.iter().any(|arg| *arg == *label))
-            })
-            .count()
-    };
-    assert!(
-        launched_for("first") > 0,
-        "the dependency's worker was never launched, so this proves nothing: {:?}",
-        world.invocations()
-    );
-    assert_eq!(
-        launched_for("second"),
-        0,
-        "a worker was launched for a node whose required skill is missing"
-    );
-    let redispatched: Vec<Value> = world
-        .events_of(run, "node-redispatched")
-        .into_iter()
-        .filter(|event| event["labels"]["node"] == "second")
-        .collect();
-    assert!(
-        redispatched.is_empty(),
-        "a node refused for a missing skill was asked again: {redispatched:?}"
-    );
+    world
+        .run_on_agentgraph(&["start", &project, "--detach"])
+        .exited(REFUSED)
+        .err_has("node 'build'")
+        .err_has("members.worker.required_skills");
 }
 
 /// `onepipeline.skills` is what the node's task holds before a run and after its
@@ -358,55 +302,154 @@ fn a_nodes_skills_round_trip_through_load_and_write_back_on_a_local_markdown_sou
     );
 }
 
-/// A live `add` naming a skill the launch directory lacks is refused the way a
-/// load refuses it, and the same edit is taken once the skill is there.
+/// Every live edit that states a node's skills — an `add`, a `retry`'s
+/// replacement, and a `requeue`'s amendment — is refused the way a load refuses
+/// it where the launch directory lacks the skill, and taken once it is there.
 #[test]
-fn a_live_add_naming_a_missing_skill_is_refused_the_way_a_load_is() {
+fn a_live_edit_naming_a_missing_skill_is_refused_the_way_a_load_is() {
     let world = World::new("skills-edit");
     world.script("held.wait", "hold");
+    world.script("flaky.fail", "1");
     let run = "edited";
-    let project = world.plan(run, &plan_of(run, vec![agent("held", &[])]));
+    let mut parked = agent("parked", &[]);
+    parked["parked"] = json!(true);
+    let project = world.plan(
+        run,
+        &plan_of(run, vec![agent("held", &[]), agent("flaky", &[]), parked]),
+    );
     world.run(&["start", &project, "--detach"]).exited(0);
-    world.until("the held node to be in flight", |world| {
-        !world.events_of(run, "node-dispatched").is_empty()
+    world.until("the node to retry to fail", |world| {
+        world.events_of(run, "node-settled").iter().any(|event| {
+            event["labels"]["node"] == "flaky" && event["payload"]["status"] == "failed"
+        })
     });
 
-    let mut added = agent("extra", &[]);
-    added["skills"] = json!(["run-e2e"]);
-    let envelope = json!({"version": 2, "commands": [{"op": "add", "node": added}]}).to_string();
-    world
-        .run_with_stdin(&["reply", run], &envelope)
-        .exited(REFUSED)
-        .err_has("node 'extra'")
-        .err_has("skill `run-e2e` was not found")
-        .err_has(
-            &skill_file(&world.project, ".agents/skills", "run-e2e")
-                .display()
-                .to_string(),
-        );
+    let naming = |id: &str| {
+        let mut node = agent(id, &[]);
+        node["skills"] = json!(["run-e2e"]);
+        node
+    };
+    let edits = [
+        ("extra", json!({"op": "add", "node": naming("extra")})),
+        (
+            "retried",
+            json!({"op": "retry", "id": "flaky", "node": naming("retried")}),
+        ),
+        (
+            "parked",
+            json!({"op": "requeue", "id": "parked", "amend": {"skills": ["run-e2e"]}}),
+        ),
+    ];
+    let reply = |command: &Value| {
+        world.run_with_stdin(
+            &["reply", run],
+            &json!({"version": 2, "commands": [command]}).to_string(),
+        )
+    };
+    let searched = skill_file(&world.project, ".agents/skills", "run-e2e")
+        .display()
+        .to_string();
+    for (node, command) in &edits {
+        reply(command)
+            .exited(REFUSED)
+            .err_has(&format!("node '{node}'"))
+            .err_has("skill `run-e2e` was not found")
+            .err_has(&searched);
+    }
     assert!(
         world.events_of(run, "edit-committed").is_empty(),
         "an edit naming a missing skill was committed"
     );
 
     plant(&world.project, ".claude/skills", "run-e2e");
-    world.run_with_stdin(&["reply", run], &envelope).exited(0);
-    world.until("the add to commit", |world| {
-        !world.events_of(run, "edit-committed").is_empty()
-    });
+    for (at, (_, command)) in edits.iter().enumerate() {
+        reply(command).exited(0);
+        world.until("the repaired edit to commit", |world| {
+            world.events_of(run, "edit-committed").len() > at
+        });
+    }
 }
 
-/// The delivery journeys: the real stack with only the paid harness doubled.
-#[cfg(unix)]
-mod delivered {
+/// A node whose stack base conflicts is dispatched twice — once into the stack
+/// base's session to conclude the merge, once for its own work — and the worker of
+/// **each** is required to use the node's skills: the merge dispatch is built
+/// apart from the step's own, out of the same controls.
+#[test]
+fn the_dispatch_that_concludes_a_nodes_stack_base_merge_carries_its_skills() {
+    use crate::stacked_drafts::{service, settle, settled, team_world};
+    let world = team_world("skills-merge");
+    let repo = service(&world);
+    plant(&repo.checkout, ".agents/skills", "run-e2e");
+    for args in [
+        &["add", "."][..],
+        &["commit", "-m", "chore: add the repository's skill"],
+        &["push", "origin", "HEAD:main"],
+    ] {
+        crate::harness::git(&world, &repo.checkout, args);
+    }
+    world.script("a.work", "a wrote this\n");
+    world.script("c.work", "c wrote this\n");
+    world.script("a.work-file", "shared");
+    world.script("c.work-file", "shared");
+    world.script("e.work", "e's change\n");
+    world.script("e.resolves-merge", "a and c, reconciled\n");
+    world.script("e.merges-only", "");
+    let run = "merged";
+    settle(
+        &world,
+        run,
+        vec![
+            lifecycle("a", &[]),
+            lifecycle("c", &[]),
+            skilled("e", &["a", "c"], &["run-e2e"]),
+        ],
+        &[],
+    );
+    let e = settled(&world, run, "e");
+    assert_eq!(e["status"], "done", "{e}\n{}", world.dump());
+
+    let required = r#"members.worker.required_skills=["run-e2e"]"#;
+    let worked: Vec<Vec<String>> = world
+        .invocations()
+        .into_iter()
+        .filter(|call| call["tool"] == "oneagentgraph")
+        .map(|call| {
+            call["args"]
+                .as_array()
+                .expect("the graph runner records its argv")
+                .iter()
+                .filter_map(|arg| arg.as_str().map(str::to_owned))
+                .collect::<Vec<String>>()
+        })
+        .filter(|args| {
+            ["onepipeline.node=e", "onepipeline.persona=engineer"]
+                .iter()
+                .all(|label| args.iter().any(|arg| arg == label))
+        })
+        .collect();
+    assert_eq!(
+        worked.len(),
+        2,
+        "the node's worker was not dispatched for the merge and then its work: {worked:#?}"
+    );
+    for args in &worked {
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--set" && pair[1] == required),
+            "a dispatch of the node's worker does not require its skill: {args:#?}"
+        );
+    }
+}
+
+/// The journeys a worker really runs in: the real stack, with only the paid
+/// harness doubled.
+mod dispatched {
     use super::*;
 
-    /// Write the node-scope graph a skilled node is dispatched under: a two-party
-    /// worker at the schema whose member may carry `required_skills`, whose agent
-    /// side is the world's harness config and whose judge side is onejudge's
-    /// command protocol. The judge files every request it is sent and answers each
-    /// that the work is complete, so a conversation ends after the worker's turn.
-    fn write_skilled_node_graph(world: &World) -> std::path::PathBuf {
+    /// Write the node-scope graph a skilled node is dispatched under — a two-party
+    /// worker at the schema whose member may carry `required_skills`, both of whose
+    /// sides run the world's harness config — and the persona its nodes name.
+    fn write_skilled_node_graph(world: &World) {
         world.write_graphs();
         std::fs::write(
             world.graphs().join("engineer.yaml"),
@@ -419,34 +462,17 @@ mod delivered {
              done_when: the original task is complete\n  max_turns: 3\n",
         )
         .expect("the onejudge base config is written");
-        let asked = world.root.join("judge-requests.jsonl");
-        let judge = world.root.join("judge.sh");
-        std::fs::write(
-            &judge,
-            format!(
-                "IFS= read -r request\nprintf '%s\\n' \"$request\" >> '{}'\n\
-                 case \"$request\" in\n  \
-                 *'\"op\":\"supervisor\"'*) printf '%s\\n' '{{\"completion\":true,\"reason\":\"done\"}}' ;;\n  \
-                 *'\"op\":\"judge\"'*) printf '%s\\n' '{{\"value\":true,\"reason\":\"done\"}}' ;;\n  \
-                 *'\"op\":\"assess\"'*) printf '%s\\n' '{{\"text\":\"complete\"}}' ;;\n  \
-                 *) exit 1 ;;\nesac\n",
-                asked.display()
-            ),
-        )
-        .expect("the judge command is written");
         std::fs::write(
             world.graphs().join("node-scope.yaml"),
             format!(
                 "version: {}\nname: node-scope\nmembers:\n  worker:\n    kind: onejudge\n    \
                  base_config: ./onejudge.base.yaml\n    agent:\n      \
                  oneharness_config: ./oneharness.toml\n    judge:\n      \
-                 command: [sh, '{}']\n    mode: bypass\n",
+                 oneharness_config: ./oneharness.toml\n    mode: bypass\n",
                 oneagentgraph::config::FIRST_REQUIRED_SKILLS_VERSION,
-                judge.display()
             ),
         )
         .expect("the node-scope graph is written");
-        asked
     }
 
     /// Launch `project` attached through the linked `oneagentgraph`, with the
@@ -486,20 +512,34 @@ mod delivered {
             .collect()
     }
 
-    /// The system text of every request the doubled harness recorded whose prompt
-    /// carries `task` — each worker turn of the dispatch that task was composed for.
+    /// Whether a prompt the doubled harness was handed is a judge side's: the
+    /// supervisor's decision or the evaluator's verdict, by onejudge's own opening.
+    fn is_a_judges(prompt: &str) -> bool {
+        prompt.contains(onepipeline_testfakes::SUPERVISOR_OPENING)
+            || prompt.contains(onepipeline_testfakes::EVALUATOR_OPENING)
+    }
+
+    /// One recorded string of an invocation the doubled harness recorded.
+    fn recorded(call: &Value, at: usize) -> String {
+        call["args"][at]
+            .as_str()
+            .unwrap_or_else(|| panic!("the doubled harness recorded no string {at}: {call}"))
+            .to_owned()
+    }
+
+    /// The system text of every worker request the doubled harness recorded whose
+    /// prompt carries `task` — each worker turn of the dispatch that task was
+    /// composed for.
     fn handed(world: &World, task: &str) -> Vec<String> {
         world
             .invocations()
             .into_iter()
             .filter(|call| call["tool"] == "claude-system")
-            .filter(|call| call["args"][0].as_str().is_some_and(|p| p.contains(task)))
-            .map(|call| {
-                call["args"][1]
-                    .as_str()
-                    .expect("a recorded system text")
-                    .to_owned()
+            .filter(|call| {
+                let prompt = recorded(call, 0);
+                prompt.contains(task) && !is_a_judges(&prompt)
             })
+            .map(|call| recorded(&call, 1))
             .collect()
     }
 
@@ -531,38 +571,49 @@ mod delivered {
         }
     }
 
-    /// What the judge side was told about the skills, on every request it was sent.
-    fn judge_was_pointed_at_both(asked: &std::path::Path) {
-        let requests: Vec<Value> = std::fs::read_to_string(asked)
-            .expect("the judge was asked")
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("a judge request is JSON"))
+    /// Every judge-side prompt about `task` lists both skills under onejudge's own
+    /// heading, so the judge rules knowing the worker was required to use them.
+    fn the_judge_was_told_of_both(world: &World, task: &str) {
+        let asked: Vec<String> = world.turns().into_iter().map(|turn| turn.prompt).collect();
+        let prompts: Vec<&String> = asked
+            .iter()
+            .filter(|prompt| prompt.contains(task) && is_a_judges(prompt))
             .collect();
-        assert!(!requests.is_empty(), "the judge was never asked");
-        for request in &requests {
-            let named: Vec<&str> = [
-                &request["required_skills"],
-                &request["evidence"]["required_skills"],
-            ]
-            .into_iter()
-            .filter_map(|skills| skills["skills"].as_array())
-            .flatten()
-            .filter_map(|skill| skill["name"].as_str())
-            .collect();
-            assert_eq!(
-                named, SKILLS,
-                "a judge request does not name both: {request}"
-            );
+        assert!(
+            !prompts.is_empty(),
+            "the judge side was never asked about {task:?}: {asked:#?}\n{}",
+            world.dump()
+        );
+        for prompt in &prompts {
+            let section = prompt
+                .split_once(onejudge::REQUIRED_SKILLS_PROMPT_MARKER)
+                .unwrap_or_else(|| panic!("a judge prompt lists no required skills: {prompt}"))
+                .1;
+            for name in SKILLS {
+                assert!(
+                    section.contains(name),
+                    "a judge prompt does not name `{name}` among the required skills: {prompt}"
+                );
+            }
         }
     }
 
+    fn done(world: &World, run: &str) {
+        assert_eq!(
+            world.run_json(run, "result.json")["nodes"][0]["status"],
+            "done",
+            "{}",
+            world.dump()
+        );
+    }
+
     /// A direct node's two skills, planted in the launch checkout, are the
-    /// `required_skills` its worker is launched with and are in every request
-    /// the doubled harness recorded for that worker.
+    /// `required_skills` its worker is launched with, are in every request the
+    /// doubled harness recorded for that worker, and are named to its judge.
     #[test]
     fn a_direct_nodes_skills_reach_its_worker_through_the_real_stack() {
         let world = World::new("skills-direct");
-        let asked = write_skilled_node_graph(&world);
+        write_skilled_node_graph(&world);
         // One under each root, and a `.git` beside them: the launch directory is
         // a checkout, which is where the lookup stops climbing.
         std::fs::create_dir_all(world.project.join(".git")).expect("the checkout's git directory");
@@ -576,21 +627,15 @@ mod delivered {
         let project = world.plan(run, &plan_of(run, vec![node]));
         dispatch(&world, &project).settled();
 
-        let launched = required_of(&world, run, "build");
         assert_eq!(
-            launched,
+            required_of(&world, run, "build"),
             vec![(Value::Null, json!(SKILLS))],
             "the worker was not launched with the node's skills: {}",
             world.dump()
         );
         carries_both(&handed(&world, "Do build."), "the direct node's worker");
-        judge_was_pointed_at_both(&asked);
-        assert_eq!(
-            world.run_json(run, "result.json")["nodes"][0]["status"],
-            "done",
-            "{}",
-            world.dump()
-        );
+        the_judge_was_told_of_both(&world, "Do build.");
+        done(&world, run);
     }
 
     /// A lifecycle node's two skills, planted in its repository, reach the worker
@@ -599,8 +644,8 @@ mod delivered {
     #[test]
     fn a_lifecycle_nodes_skills_reach_the_worker_of_every_agent_step() {
         let world = World::new("skills-steps");
-        let asked = write_skilled_node_graph(&world);
-        let service: Repository = world.repository("local-direct", &[]);
+        write_skilled_node_graph(&world);
+        let service = world.repository("local-direct", &[]);
         plant(&service.checkout, ".agents/skills", SKILLS[0]);
         plant(&service.checkout, ".claude/skills", SKILLS[1]);
         for args in [
@@ -629,9 +674,8 @@ mod delivered {
         let project = world.plan(run, &plan_of(run, vec![node]));
         dispatch(&world, &project).settled();
 
-        let launched = required_of(&world, run, "service");
         assert_eq!(
-            launched,
+            required_of(&world, run, "service"),
             vec![
                 (json!("implement"), json!(SKILLS)),
                 (json!("verify"), json!(SKILLS)),
@@ -640,17 +684,103 @@ mod delivered {
             world.dump()
         );
         for step in ["implement", "verify"] {
-            carries_both(
-                &handed(&world, &format!("{step} the change")),
-                &format!("step '{step}'"),
-            );
+            let task = format!("{step} the change");
+            carries_both(&handed(&world, &task), &format!("step '{step}'"));
+            the_judge_was_told_of_both(&world, &task);
         }
-        judge_was_pointed_at_both(&asked);
-        assert_eq!(
-            world.run_json(run, "result.json")["nodes"][0]["status"],
-            "done",
-            "{}",
+        done(&world, run);
+    }
+
+    /// A node stacked on a dependency of its own repository is checked in the
+    /// worktree its worker would start in: a skill still missing there settles the
+    /// node `invalid-node`, naming the skill and the paths searched, with no worker
+    /// turn, no second attempt, and no session left open.
+    #[test]
+    fn a_stacked_nodes_missing_skill_settles_it_invalid_before_any_worker_turn() {
+        let world = World::new("skills-dispatch");
+        write_skilled_node_graph(&world);
+        world.repository("local-direct", &[]);
+        world.script("harness.work", "what the first node shipped");
+        let run = "stacked";
+        let mut first = lifecycle("first", &[]);
+        first["persona"] = json!("./engineer.yaml");
+        let mut second = skilled("second", &["first"], &["run-e2e"]);
+        second["persona"] = json!("./engineer.yaml");
+        let project = world.plan(run, &plan_of(run, vec![first, second]));
+        dispatch(&world, &project).settled();
+
+        let nodes = world.run_json(run, "result.json")["nodes"].clone();
+        let of = |id: &str| {
+            nodes
+                .as_array()
+                .expect("the result lists its nodes")
+                .iter()
+                .find(|node| node["id"] == id)
+                .unwrap_or_else(|| panic!("no node '{id}' in {nodes}"))
+                .clone()
+        };
+        assert_eq!(of("first")["status"], "done", "{nodes}\n{}", world.dump());
+        let second = of("second");
+        assert_eq!(second["status"], "failed", "{second}");
+        assert_eq!(second["outcome"], "invalid-node", "{second}");
+
+        let settled = world
+            .events_of(run, "node-settled")
+            .into_iter()
+            .find(|event| event["labels"]["node"] == "second")
+            .expect("the stacked node settled");
+        let detail = settled["payload"]["detail"]
+            .as_str()
+            .expect("the settlement says why");
+        let searched = [".agents/skills", ".claude/skills"].map(|root| {
+            skill_file(std::path::Path::new(""), root, "run-e2e")
+                .display()
+                .to_string()
+        });
+        assert!(
+            detail.contains("skill `run-e2e` was not found")
+                && searched.iter().all(|path| detail.contains(path)),
+            "the settlement does not name the skill and the paths searched: {detail}"
+        );
+
+        let turns_about = |what: &str| {
+            world
+                .turns()
+                .into_iter()
+                .filter(|turn| turn.prompt.contains(what))
+                .count()
+        };
+        assert!(
+            turns_about("Ship first.") > 0,
+            "the dependency's worker never took a turn, so this proves nothing: {}",
             world.dump()
+        );
+        assert_eq!(
+            turns_about("Ship second."),
+            0,
+            "a turn was taken for a node whose required skill is missing"
+        );
+        let redispatched: Vec<Value> = world
+            .events_of(run, "node-redispatched")
+            .into_iter()
+            .filter(|event| event["labels"]["node"] == "second")
+            .collect();
+        assert!(
+            redispatched.is_empty(),
+            "a node refused for a missing skill was asked again: {redispatched:?}"
+        );
+        // The refusal names the worktree it searched, which the session opened for
+        // that dispatch held: closing the session is what releases it, and nothing
+        // else hands a session back once its node settles without a worker.
+        let worktree = detail
+            .split_whitespace()
+            .find_map(|word| word.strip_suffix(searched[0].as_str()))
+            .map(std::path::PathBuf::from)
+            .expect("the refusal names the worktree it searched");
+        assert!(
+            worktree.ends_with("worktree") && !worktree.exists(),
+            "the session opened for the refused dispatch still holds {}",
+            worktree.display()
         );
     }
 }

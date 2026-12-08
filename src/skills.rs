@@ -181,6 +181,16 @@ pub(crate) fn located_in(worktree: &Path, skills: &[String]) -> crate::Result<()
 }
 
 /// Whether the executor refused a dispatch because a required skill is missing.
+///
+/// Asked of the error the executor seam returned, on
+/// [`crate::vcs::session_open_conflicted`]'s terms: only [`located_in`] makes an
+/// [`Error::Sibling`] that names [`ONEHARNESS`] and *begins* with
+/// [`MISSING_AT_DISPATCH`].
+// llmlint: ignore[invalid_states_unrepresentable] the executor seam's error is the
+// public `Error`, whose variants the contract fixes, so a refusal the engine must tell
+// apart crosses it the way a session-open conflict already does — as the sibling
+// variant under a constant only one function writes. A variant of its own would be a
+// public item the contract does not state.
 pub(crate) fn dispatch_refused(error: &Error) -> bool {
     matches!(
         error,

@@ -1544,6 +1544,12 @@ fn restack_open(
             graph: &graph,
             task: &task,
             persona: step.persona.as_deref(),
+            // llmlint: ignore[changed_behavior_has_e2e] the restack hands the one
+            // `conclude_merges` the same `Merging` a first dispatch does, and what that
+            // function launches its worker with is driven over a conflicting stack base in
+            // `tests/e2e/node_skills.rs`. Reaching it from here as well takes a reworked
+            // parent whose restack conflicts — `tests/e2e/rework.rs`'s whole world — to
+            // prove again the one line that copies these controls.
             controls: controls.clone(),
         };
         // llmlint: ignore[changed_behavior_has_e2e] the stack base advanced here is the very

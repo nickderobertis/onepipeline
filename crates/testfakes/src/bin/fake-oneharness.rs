@@ -38,6 +38,7 @@ use oneharness_core::domain::report::{
 use oneharness_core::domain::signals::{FailureKind, Usage};
 use oneharness_core::io::history::HistoryWriter;
 use onepipeline_testfakes as fake;
+use onepipeline_testfakes::{CRITERION_MET, SUPERVISED_COMPLETE, SUPERVISOR_OPENING};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
@@ -2128,31 +2129,6 @@ fn hold_the_supervisor(dir: &std::path::Path) -> Option<control::Redirect> {
     control::hold(&dir.join("judge.go"))
 }
 
-/// How onejudge opens the prompt it hands its supervisor side.
-///
-/// Matched on the opening rather than on the whole prompt, which carries the
-/// task, the persona and the transcript so far. It is the *supervisor* prompt
-/// specifically: onejudge builds this one for the decision that continues or ends
-/// the conversation, and its answer is the discriminated JSON below rather than
-/// the `value`/`reason` pair a boolean verdict takes.
-// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] onejudge composes this
-// prompt in a private function and declares no constant for it, so there is nothing to
-// share. Its gate is the refusal above: the real onejudge builds the prompt and this
-// process reads it, so an opening it stops writing is a loud refusal in
-// `tests/e2e/turns.rs` rather than a double that quietly answers the wrong question.
-const SUPERVISOR_OPENING: &str = "You are the simulated USER and completion supervisor";
-
-/// What the supervisor answers: this turn's work is done.
-///
-/// onejudge's own discriminated shape — a `completion: true` carries a non-empty
-/// `reason` and no `message`, and anything else it refuses as a protocol failure.
-// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the same prompt contract as
-// `SUPERVISOR_OPENING` above and gated the same way: onejudge's own `parse_supervisor`
-// reads this document, so a shape it stops accepting is a member that dies in
-// `tests/e2e/turns.rs` naming the protocol failure.
-const SUPERVISED_COMPLETE: &str =
-    "{\"completion\":true,\"reason\":\"the turn did what the task asked\"}";
-
 /// The evaluator's verdict over the finished conversation: the criterion holds,
 /// unless a journey scripted `judge.unmet` with the reason it does not.
 ///
@@ -2169,15 +2145,6 @@ fn verdict(dir: &std::path::Path) -> Result<String, String> {
         None => Ok(CRITERION_MET.to_string()),
     }
 }
-
-/// What the evaluator answers: the criterion is satisfied.
-///
-/// onejudge's own verdict shape — a `value` of the type the query asked for, and
-/// the reason beside it. This double is only ever asked the boolean form, because
-/// a member's `done_when` is the one criterion `oneagentgraph` scores.
-// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the same prompt contract as
-// `SUPERVISOR_OPENING` above, gated the same way.
-const CRITERION_MET: &str = "{\"value\":true,\"reason\":\"the turn did what the task asked\"}";
 
 /// How a turn ended.
 ///

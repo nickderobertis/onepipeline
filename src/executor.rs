@@ -300,6 +300,11 @@ impl Executor for LocalExecutor {
             // The session this dispatch opened is handed back by nothing once it
             // is refused, so it is closed here rather than left holding a slot.
             if let Some(session) = &session {
+                // llmlint: ignore[changed_behavior_has_e2e] a session this call opened a
+                // moment ago fails to close only where the host's state changed between
+                // the two library calls, which no journey can arrange; the close itself is
+                // driven in `tests/e2e/node_skills.rs`, and this says so rather than
+                // reporting the node as a different failure.
                 if let Err(unclosed) = crate::vcs::session_close(&session.token) {
                     eprintln!(
                         "onepipeline: the session opened for a dispatch refused over a \
