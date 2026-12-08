@@ -196,6 +196,59 @@ pub(crate) fn approved_steps(
         .collect()
 }
 
+/// The item store held still while an attestation of an approval-bearing step is
+/// committed: the journal's append lock, the one a `reopen` judges the step, undoes
+/// its approval and records itself under. Nothing opens a writer on the store while
+/// this stands, so it is dropped the moment the attestation is journalled.
+pub(crate) struct ApprovalHold(
+    #[allow(dead_code, reason = "held for its lock")] Option<std::fs::File>,
+);
+
+/// Take the item store's lock and name each of `attested` whose plan names an
+/// approval adapter and whose standing item no longer records that approval, with
+/// the adapter: the attestations that may not be committed.
+///
+/// What an `attest` was first judged against is the store as it stood then, and a
+/// reopen may have undone the approval since. Asked again under the lock that
+/// reopen holds, and held until the attestation is journalled, the two are in one
+/// order: a reopen that won leaves the attest refused here, and one that lost finds
+/// the step attested and is refused itself. An attestation naming no approval-bearing
+/// step takes no lock, and a store that cannot be read or locked approves nothing.
+pub(crate) fn hold_approvals<'a>(
+    paths: &RunPaths,
+    graph: &crate::graph::Graph,
+    attested: impl Iterator<Item = &'a str>,
+) -> crate::error::Result<(ApprovalHold, Vec<(String, String)>)> {
+    let bound: Vec<(String, String)> = attested
+        .filter_map(|node| {
+            let approval = graph.get(node)?.human_item.as_ref()?.approval.as_ref()?;
+            Some((node.to_string(), approval.adapter.clone()))
+        })
+        .collect();
+    if bound.is_empty() {
+        return Ok((ApprovalHold(None), bound));
+    }
+    // Where a journey reopens the item between the first judgement and this one.
+    crate::review::failpoint("attest-approval-rechecked")?;
+    let held = crate::ledger::read_json::<LaunchRecord>(&paths.launch())
+        .ok()
+        .and_then(|launch| store_for(paths, &launch))
+        .and_then(|store| {
+            let lock = crate::ledger::open_healed_for_append(&store.journal()).ok()?;
+            Some((lock, store.items().ok()?))
+        });
+    let unapproved = bound
+        .into_iter()
+        .filter(|(node, _)| {
+            !held.as_ref().is_some_and(|(_, items)| {
+                standing(items, &paths.run, node)
+                    .is_some_and(|item| item.approval_action.is_some() && item.approved())
+            })
+        })
+        .collect();
+    Ok((ApprovalHold(held.map(|(lock, _)| lock)), unapproved))
+}
+
 /// The store and session of the run this process drives, for the dispatch
 /// threads that report a host condition and know no launch.
 static DRIVING: std::sync::Mutex<Option<(HumanItems, String)>> = std::sync::Mutex::new(None);

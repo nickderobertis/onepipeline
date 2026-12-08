@@ -1446,7 +1446,11 @@ approval reopens only once its adapter's `undo` answered that it undid the store
 and an `undo` that refuses, or an adapter declaring none, leaves the item resolved and its
 step attestable. A reopened item keeps its `approval` and `approval_action`, and its step
 is again refused an `attest`. Once the step is attested, reopen is refused as before: the
-engine takes no attestation back.
+engine takes no attestation back. A reopen and an `attest` of the same step are decided in
+one order: the `attest` is judged again where it is recorded, under the lock the reopen
+judges the step and runs its `undo` under, so an `attest` accepted while the approval stood
+and overtaken by that reopen is refused and journalled `edit-rejected`, and one recorded
+first refuses the reopen.
 
 Records keep their versions, as they did for `choices` and `expiry`: `HumanItem` and
 `HumanItemInput` stay at schema version 1 and the plan schema at 3, an item, journal,

@@ -4914,19 +4914,43 @@ fn answer_recovered(
                     Answered::Unapplied
                 }
                 (Some(operations), _) => {
-                    commit_command(
+                    // What the driver that died wrote down was approved when it wrote
+                    // it, under a lock its death let go: asked again, as it is before
+                    // any attestation is journalled.
+                    let (hold, unapproved) = crate::human_items::runtime::hold_approvals(
                         paths,
-                        journal,
-                        state,
-                        envelope.author.clone(),
-                        envelope.provenance,
-                        command,
-                        operations,
-                        &BTreeMap::new(),
-                        envelope.id,
+                        &state.graph,
+                        attested(operations),
                     )?;
-                    changed = true;
-                    Answered::Committed(turn_of(operations))
+                    // llmlint: ignore[changed_behavior_has_e2e] reached only where a driver died between two adjacent records of one envelope and a reopen undid the approval before its successor read the write-ahead, an instant no journey can time from outside the binary; the judgement is `hold_approvals`' own, which the two reopen-overtakes-attest journeys drive through both live commit paths.
+                    if let Some((node, adapter)) = unapproved.first() {
+                        drop(hold);
+                        let error = edits::unapproved(node, adapter);
+                        record_rejection(
+                            paths,
+                            journal,
+                            envelope.author.clone(),
+                            command,
+                            &error,
+                            Some((envelope.id, index)),
+                        )?;
+                        Answered::Refused(RecordedRefusal::of(&error))
+                    } else {
+                        commit_command(
+                            paths,
+                            journal,
+                            state,
+                            envelope.author.clone(),
+                            envelope.provenance,
+                            command,
+                            operations,
+                            &BTreeMap::new(),
+                            envelope.id,
+                        )?;
+                        drop(hold);
+                        changed = true;
+                        Answered::Committed(turn_of(operations))
+                    }
                 }
                 (None, Command::Note { id, .. }) => {
                     let error = unanswered_note(id);
@@ -5788,9 +5812,32 @@ fn record_delivered(
     } = answer;
     let author = envelope.author.clone();
     let commands = &envelope.commands;
+    // An attestation of an approval-bearing step was judged against its item as it
+    // stood when the envelope was validated. It is judged again here, under the item
+    // store's lock and held until it is journalled, so a reopen that undid the
+    // approval in between refuses it rather than being followed by it.
+    let (hold, unapproved) = crate::human_items::runtime::hold_approvals(
+        paths,
+        &state.graph,
+        delivered
+            .iter()
+            .flatten()
+            .flat_map(|delivery| attested(delivery.committed())),
+    )?;
+    let delivered: Vec<std::result::Result<Delivery, Error>> = delivered
+        .into_iter()
+        .map(|ruling| {
+            let delivery = ruling?;
+            let refused = attested(delivery.committed())
+                .find_map(|node| unapproved.iter().find(|(held, _)| held == node))
+                .map(|(node, adapter)| edits::unapproved(node, adapter));
+            refused.map_or(Ok(delivery), Err)
+        })
+        .collect();
     let delivered = match all_or_each_ruling(delivered) {
         Ok(delivered) => delivered,
         Err(evaluated) => {
+            drop(hold);
             return refused_keeping_withdrawals(
                 paths, journal, state, channel, in_flight, &envelope, &evaluated,
             );
@@ -5852,6 +5899,8 @@ fn record_delivered(
             witnessed,
         )?;
     }
+    // Journalled, so a reopen now finds the step attested.
+    drop(hold);
     let turns: Vec<Option<crate::note::NoteTurn>> = committing
         .operations
         .iter()
@@ -5864,6 +5913,14 @@ fn record_delivered(
         applied_envelope(envelope.id, commands, &turns),
     )?;
     Ok(!commands.is_empty())
+}
+
+/// The nodes `operations` attest.
+pub(crate) fn attested(operations: &[edits::Operation]) -> impl Iterator<Item = &str> {
+    operations.iter().filter_map(|operation| match operation {
+        edits::Operation::HumanAttested { node } => Some(node.as_str()),
+        _ => None,
+    })
 }
 
 /// The directory, under the run's own, each envelope of several commands is

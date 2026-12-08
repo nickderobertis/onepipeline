@@ -2807,15 +2807,21 @@ fn compile_attest(graph: &Graph, frontier: &Frontier, reference: &str) -> Result
         .and_then(|node| node.human_item.as_ref()?.approval.as_ref())
         .map(|approval| approval.adapter.as_str());
     if let Some(adapter) = adapter.filter(|_| !frontier.approved.contains(reference)) {
-        return Err(refuse(format!(
-            "attest: '{reference}' is approved through its human item, by approval adapter \
-             '{adapter}', which has recorded no approval of it; resolve that item as its \
-             approval and the step is attested for you"
-        )));
+        return Err(unapproved(reference, adapter));
     }
     Ok(vec![Operation::HumanAttested {
         node: reference.to_string(),
     }])
+}
+
+/// The refusal of an `attest` naming a step its approval adapter has recorded no
+/// approval of: when the command is judged, and again where it is committed.
+pub(crate) fn unapproved(reference: &str, adapter: &str) -> Error {
+    refuse(format!(
+        "attest: '{reference}' is approved through its human item, by approval adapter \
+         '{adapter}', which has recorded no approval of it; resolve that item as its \
+         approval and the step is attested for you"
+    ))
 }
 
 /// Validate one note, and record nothing.

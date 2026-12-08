@@ -14823,11 +14823,14 @@ cites by number. What this build decided beyond that text:
   its step is unattested, read from the run's own record through the store's index of each
   run's nodes. A request for revision reopens with no script; a recorded approval through its
   `undo`. `HumanItemView.reopen` validates against either answer about the step, as it does
-  against either answer about an `undo`. A reopen and a driver applying an `attest` already
-  queued for the same step are not serialized against each other: the reopen is judged under
-  the item journal's lock and the `attest` under the run's, so an `attest` whose approval was
-  read a moment before the `undo` ran is still applied. Closing that takes the run's lock
-  inside an item action, which no item action holds today.
+  against either answer about an `undo`. A reopen and an `attest` of the same step are
+  serialized on the item journal's lock, which the reopen judges the step, runs its `undo` and
+  records itself under: every writer that journals an attestation of an approval-bearing step
+  — a driver applying a queued one, the process that applies one where nothing drives, and a
+  driver finishing an envelope another wrote down — reads the approval again under that lock
+  and holds it until the attestation is journalled, refusing as the first judgement does. The
+  lock is taken after the run's and never the other way round, since no item action holds the
+  item lock while it reaches a run, and it is let go before anything writes to the item store.
 - **The replacement's key and the item that stands for a step.** The replacement is raised
   under the obsolete item's dedup key followed by `:` and the reported key, as a phase's
   replacement already is. An approval-bearing item stands for the step its work block names
@@ -14851,7 +14854,8 @@ cites by number. What this build decided beyond that text:
   revision request, its reopen and a batch; the replacement across an adopted driver; the
   direct `attest` and `reply` refused until the adapter recorded, and refused where the run
   reads no human items or cannot read them; the `undo` that succeeds and
-  the one that refuses; an approval interrupted after the authority recorded it; and the
+  the one that refuses; a reopen that overtakes an `attest` already judged, with nothing
+  driving and under a live driver; an approval interrupted after the authority recorded it; and the
   loader's and the raise's refusals. `tests/contract.rs` drives the amendment's fenced block
   through the public types and the published schema.
 

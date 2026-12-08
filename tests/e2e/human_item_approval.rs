@@ -946,6 +946,197 @@ fn reopening_an_unattested_approval_runs_its_undo_and_a_refused_undo_keeps_it() 
     assert_eq!(show(&world, &repo, &taken_back)["item"]["state"], "open");
 }
 
+/// The seam an attestation of an approval-bearing step pauses at, after the command was
+/// judged against its item and before it is judged again where it is committed.
+#[cfg(unix)]
+const RECHECK: &str = "attest-approval-rechecked";
+
+/// A world whose every process pauses at [`RECHECK`] while the returned directory holds a
+/// file of that name, until one named `<seam>.release` stands beside it.
+#[cfg(unix)]
+fn pausing(name: &str) -> (World, PathBuf) {
+    let world = World::new(name);
+    let seam = world.root.join("failpoints");
+    std::fs::create_dir_all(&seam).unwrap();
+    let world = world.with_env("ONEPIPELINE_REVIEW_FAILPOINT", &seam.to_string_lossy());
+    (world, seam)
+}
+
+/// Start `command` with `stdin`, and return it once it stands paused at [`RECHECK`].
+#[cfg(unix)]
+fn paused_at_the_recheck(
+    world: &World,
+    seam: &Path,
+    mut command: onepipeline_testfakes::profile::process::Command,
+    stdin: &str,
+) -> onepipeline_testfakes::profile::process::Child {
+    use onepipeline_testfakes::profile::process::Stdio;
+    use std::io::Write;
+    std::fs::write(seam.join(RECHECK), "").unwrap();
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    world.until("the attestation to be judged a second time", |_| {
+        seam.join(format!("{RECHECK}.reached")).is_file()
+    });
+    child
+}
+
+/// Let what stands paused at [`RECHECK`] go on, and pause nothing after it.
+#[cfg(unix)]
+fn resume(seam: &Path) {
+    std::fs::remove_file(seam.join(RECHECK)).unwrap();
+    std::fs::write(seam.join(format!("{RECHECK}.release")), "").unwrap();
+}
+
+/// An `attest` judged while the approval stood, then overtaken by a reopen whose undo took
+/// that approval back, is refused where it would have been committed: the reopen and the
+/// attestation are decided in one order, so the step is still waiting and nothing after it
+/// starts. With nothing driving the run, the `reply` carrying the attest applies it itself.
+#[cfg(unix)]
+#[test]
+fn a_reopen_that_overtakes_an_attest_already_judged_leaves_the_step_waiting() {
+    let (world, seam) = pausing("item-approval-overtaken");
+    let run = "approvalovertaken";
+    let repo = checkout(&world, run);
+    launch(
+        &world,
+        &repo,
+        run,
+        vec![
+            copy(&world),
+            question("taken-back", "authority"),
+            task("kept", "authority"),
+            agent("after-taken-back", &["taken-back"]),
+            agent("after-kept", &["kept"]),
+        ],
+    );
+    let taken_back = id_of(&open_item(&world, &repo, run, "taken-back"));
+    let kept = id_of(&open_item(&world, &repo, run, "kept"));
+    approved_and_unattested(
+        &world,
+        &repo,
+        run,
+        &[
+            &["human-items", "answer", &taken_back, "--choice", "approve"],
+            &["human-items", "complete", &kept],
+        ],
+    );
+
+    // The attest passes its first judgement — the approval stands recorded — and pauses.
+    let envelope = json!({"version": 4, "commands": [{"op": "attest", "ref": "taken-back"}]});
+    let mut reply = world.cmd(&["reply", run]);
+    reply.current_dir(&repo);
+    let pending = paused_at_the_recheck(&world, &seam, reply, &envelope.to_string());
+    assert!(attested(&world, run, "taken-back").is_empty());
+
+    // The step is unattested, so the reopen is allowed: its undo takes the approval back.
+    let reopened = as_manager(&world, &repo, &["human-items", "reopen", &taken_back]);
+    reopened.exited(0);
+    assert_eq!(reopened.json()["item"]["item"]["state"], "open");
+    assert!(lines(&authority(&world, "approved")).is_empty());
+
+    resume(&seam);
+    let answered = pending.wait_with_output().unwrap();
+    assert_eq!(
+        answered.status.code(),
+        Some(2),
+        "{}\n{}",
+        String::from_utf8_lossy(&answered.stderr),
+        world.dump()
+    );
+    assert!(
+        String::from_utf8_lossy(&answered.stderr).contains("has recorded no approval of it"),
+        "{}",
+        String::from_utf8_lossy(&answered.stderr)
+    );
+    assert!(attested(&world, run, "taken-back").is_empty());
+    assert!(world
+        .events_of(run, "edit-rejected")
+        .iter()
+        .any(|event| event["payload"]["command"]["ref"] == "taken-back"
+            && event["payload"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("has recorded no approval of it"))));
+
+    // The next driver attests the approval that stands, and leaves the reopened one waiting.
+    world.run_from(&repo, &["adopt", run, "--detach"]).exited(0);
+    world.until("the driver to attest the approval that stands", |world| {
+        settled(world, run, "after-kept").as_deref() == Some("done")
+    });
+    assert!(attested(&world, run, "taken-back").is_empty());
+    assert!(settled(&world, run, "taken-back").as_deref() != Some("done"));
+    assert!(!dispatched(&world, run, "after-taken-back"));
+    assert_eq!(show(&world, &repo, &taken_back)["item"]["state"], "open");
+}
+
+/// The same race against a live driver, which is what applies the attest an approval queues:
+/// the driver judges the queued attest, a reopen takes the approval back before the driver
+/// commits it, and the driver refuses it. The step waits, what follows it has not started,
+/// and approving the reopened item again is what attests it.
+#[cfg(unix)]
+#[test]
+fn a_driver_refuses_a_queued_attest_whose_approval_a_reopen_took_back() {
+    let (world, seam) = pausing("item-approval-queued");
+    let run = "approvalqueued";
+    let repo = checkout(&world, run);
+    launch(
+        &world,
+        &repo,
+        run,
+        vec![
+            copy(&world),
+            question("approve", "authority"),
+            agent("ship", &["approve"]),
+        ],
+    );
+    let id = id_of(&open_item(&world, &repo, run, "approve"));
+
+    let args = ["human-items", "answer", &id, "--choice", "approve"];
+    let mut answer = world.cmd(&args);
+    answer
+        .current_dir(&repo)
+        .env("ONEPIPELINE_LAUNCHER_SESSION", "desk")
+        .env("USER", "ada");
+    let pending = paused_at_the_recheck(&world, &seam, answer, "");
+    assert_eq!(lines(&authority(&world, "approved")), ["board:doc v1"]);
+    assert_eq!(show(&world, &repo, &id)["item"]["state"], "answered");
+
+    let reopened = as_manager(&world, &repo, &["human-items", "reopen", &id]);
+    reopened.exited(0);
+    assert_eq!(reopened.json()["item"]["item"]["state"], "open");
+    assert!(lines(&authority(&world, "approved")).is_empty());
+
+    resume(&seam);
+    let answered = pending.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&answered.stderr).contains("has recorded no approval of it"),
+        "{:?}\n{}",
+        answered,
+        world.dump()
+    );
+    assert!(attested(&world, run, "approve").is_empty());
+    assert!(settled(&world, run, "approve").as_deref() != Some("done"));
+    assert!(!dispatched(&world, run, "ship"));
+    assert_eq!(show(&world, &repo, &id)["item"]["state"], "open");
+
+    as_manager(&world, &repo, &args).exited(0);
+    world.until(
+        "the approval given again to release what follows",
+        |world| settled(world, run, "ship").as_deref() == Some("done"),
+    );
+    assert_eq!(attested(&world, run, "approve").len(), 1);
+}
+
 /// The process recording an approval dies after the authority recorded it and before the
 /// item did: the item is still open and its step still cannot be attested directly. Asking
 /// again reaches an authority that already holds the approval, which answers as it did, and

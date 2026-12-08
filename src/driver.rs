@@ -5323,6 +5323,47 @@ pub(crate) fn submit_offered(
                 };
                 pending.push(operations);
             }
+            // An attestation of an approval-bearing step, judged again under the item
+            // store's lock and held until it is journalled: its item was read before
+            // this, and a reopen that undid the approval since refuses it here rather
+            // than being followed by it.
+            let (hold, unapproved) = match crate::human_items::runtime::hold_approvals(
+                paths,
+                &graph,
+                pending
+                    .iter()
+                    .flat_map(|operations| engine::attested(operations)),
+            ) {
+                Ok(held) => held,
+                Err(error) => {
+                    lock.release();
+                    return Err(error);
+                }
+            };
+            if let Some((command, (node, adapter))) = envelope
+                .commands
+                .iter()
+                .zip(&pending)
+                .find_map(|(command, operations)| {
+                    let refused = engine::attested(operations)
+                        .find_map(|node| unapproved.iter().find(|(held, _)| held == node))?;
+                    Some((command, refused))
+                })
+            {
+                drop(hold);
+                let error = edits::unapproved(node, adapter);
+                engine::record_rejection(
+                    paths,
+                    &mut journal,
+                    envelope.author.clone(),
+                    command,
+                    &error,
+                    // Never queued, so no envelope id names it.
+                    None,
+                )?;
+                lock.release();
+                return Err(error);
+            }
             // Recorded in the run's command record before anything of it is
             // journalled, under the next id the queue numbers envelopes by: the
             // run's record then names it as it names every envelope, a note of it
@@ -5401,6 +5442,9 @@ pub(crate) fn submit_offered(
                     }
                 }
             }
+            // Journalled, so a reopen now finds the step attested — and released before
+            // anything below writes to the item store itself.
+            drop(hold);
             // A `settle` stating a landing is a landing with nothing driving the
             // run to see it, so what it superseded is told to `onevcs` here.
             crate::supersession::record_landed(paths, &mut journal)?;
