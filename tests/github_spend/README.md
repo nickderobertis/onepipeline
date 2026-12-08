@@ -41,3 +41,13 @@ The wait checks driver liveness and ledger/fetch/sweep progress. `--reuse-fixtur
 omit it after changing the fixture generator. The target's empty opt-in Cargo
 feature keeps this measurement out of ordinary test runs. This is neither
 production code nor a new durable acceptance suite.
+
+For the separate one-off process/telemetry calibration, after generating the small
+fixture in a fresh dispatch scratch directory:
+
+```sh
+python tests/github_spend/overhead.py
+```
+
+It measures 100 real refused observer calls in each mode, then replays their
+telemetry appends. It writes `observer-overhead.json` beside the cohort results.
