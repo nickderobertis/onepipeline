@@ -14760,9 +14760,10 @@ executor seam.
   node-scope graph has to declare schema 13 there before a plan of its names a skill**; until it
   does, such a plan is refused at load in `oneagentgraph`'s own words, naming that version.
 - **The load check** is `skills::check`, called beside `destination::check` where a plan is read
-  and from `edits::compile` for the node an `add` or a `retry` states or a `requeue` amends in its
-  `skills`, `repo` or `deps`. `destination::check` itself runs only where a plan is read, so the
-  edit path calls this check on its own. "The same repository" is two nodes naming one `repo`
+  and from `edits::compile` for the node an `add` or a `retry` states, a `reparent` rewires — which
+  may take away the dependency its check was deferred to — or a `requeue` amends in its `skills`
+  or `repo`. `destination::check` itself runs only where a plan is read, so the edit path calls
+  this check on its own. "The same repository" is two nodes naming one `repo`
   spelling, or two direct nodes: two spellings of one repository are read as two, which checks a
   stacked node at load as well as at dispatch and can refuse a plan whose dependency was going to
   add the skill. A dependency is followed to any depth.
@@ -14777,12 +14778,19 @@ executor seam.
 - `tests/e2e/node_skills.rs` drives each of these through the binary: the load refusal and its
   acceptance under `.agents/skills` and `.claude/skills`; the refusals of the field on a human and
   a command node and of an invalid, a repeated and a pre-schema-3 name; the two stderr reports; a
-  stacked node settling `invalid-node` with no worker launched; the round trip through a local
-  Markdown source; a live `add` refused and then taken; and a direct node and a two-step lifecycle
-  node dispatched through the linked `oneagentgraph` and `onejudge` and the released `oneharness`
-  CLI, with only the paid harness doubled, reading both skills off every request that double
-  recorded. `tests/contract.rs` applies the control to the shipped graph through `oneagentgraph`'s
-  own applier and validator.
+  node graph whose worker cannot take `required_skills` refusing the plan at `plan check` and
+  `start`, and refusing an `add`, a `retry` and a `requeue` that bring skills; the round trip
+  through a local Markdown source; an `add`, a `retry` and a `requeue` naming a missing skill
+  refused and then taken; a `reparent` and a `requeue` of `repo` that move where a node's skills
+  are looked for; and the dispatch that concludes a conflicting stack base's merge carrying the
+  list. Three journeys run through the linked `oneagentgraph` and `onejudge` and the released
+  `oneharness` CLI on both the worker's and the judge's side, with only the paid harness doubled:
+  a direct node and a two-step lifecycle node, reading both skills off every worker request that
+  double recorded and off every prompt the judge side was sent, and a stacked node settling
+  `invalid-node` with no turn taken and its session closed. `tests/contract.rs` applies the
+  control to the shipped graph through `oneagentgraph`'s own applier and validator. The restack's
+  own copy of the controls has no journey: it hands them to the function the stack-base journey
+  drives.
 
 **Ruling:** the task of node `engine-node-skills` directs it; it awaits the planner who owns the
 contract.

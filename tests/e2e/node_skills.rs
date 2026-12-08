@@ -302,34 +302,84 @@ fn a_nodes_skills_round_trip_through_load_and_write_back_on_a_local_markdown_sou
     );
 }
 
-/// Every live edit that states a node's skills — an `add`, a `retry`'s
-/// replacement, and a `requeue`'s amendment — is refused the way a load refuses
-/// it where the launch directory lacks the skill, and taken once it is there.
-#[test]
-fn a_live_edit_naming_a_missing_skill_is_refused_the_way_a_load_is() {
-    let world = World::new("skills-edit");
+/// [`a_run_holding`] two more parked nodes: `waiting` behind `held`, naming a
+/// skill nothing holds — which a load defers, both being direct — and `moved`,
+/// naming `deploy`, which the launch directory holds and the registered
+/// repository does not.
+fn a_run_to_edit(world: &World, run: &str) {
+    world.repository("local-direct", &[]);
+    plant(&world.project, ".agents/skills", "deploy");
+    let mut waiting = agent("waiting", &["held"]);
+    waiting["skills"] = json!(["migrate"]);
+    let mut moved = lifecycle("moved", &[]);
+    moved
+        .as_object_mut()
+        .expect("a node is an object")
+        .remove("repo");
+    moved["skills"] = json!(["deploy"]);
+    a_run_holding(world, run, vec![waiting, moved], None);
+}
+
+/// A run with `held` in flight, `flaky` failed, and `parked` and every node of
+/// `also` parked, under node graph `graph` where a journey names one.
+fn a_run_holding(world: &World, run: &str, also: Vec<Value>, graph: Option<&std::path::Path>) {
     world.script("held.wait", "hold");
     world.script("flaky.fail", "1");
-    let run = "edited";
-    let mut parked = agent("parked", &[]);
-    parked["parked"] = json!(true);
-    let project = world.plan(
-        run,
-        &plan_of(run, vec![agent("held", &[]), agent("flaky", &[]), parked]),
-    );
-    world.run(&["start", &project, "--detach"]).exited(0);
+    let parked = |mut node: Value| {
+        node["parked"] = json!(true);
+        node
+    };
+    let mut nodes = vec![
+        agent("held", &[]),
+        agent("flaky", &[]),
+        parked(agent("parked", &[])),
+    ];
+    nodes.extend(also.into_iter().map(parked));
+    let project = world.plan(run, &plan_of(run, nodes));
+    let args = ["start", project.as_str(), "--detach"];
+    world.run_on(under(world, &args, graph), "start").exited(0);
     world.until("the node to retry to fail", |world| {
         world.events_of(run, "node-settled").iter().any(|event| {
             event["labels"]["node"] == "flaky" && event["payload"]["status"] == "failed"
         })
     });
+}
 
+/// The binary on `args`, under node graph `graph` where a journey names one.
+fn under(
+    world: &World,
+    args: &[&str],
+    graph: Option<&std::path::Path>,
+) -> onepipeline_testfakes::profile::process::Command {
+    let mut command = world.cmd(args);
+    if let Some(graph) = graph {
+        command.env("ONEPIPELINE_NODE_GRAPH", graph);
+    }
+    command
+}
+
+/// Send one edit to `run`, under node graph `graph` where a journey names one.
+fn edit(
+    world: &World,
+    run: &str,
+    command: &Value,
+    graph: Option<&std::path::Path>,
+) -> crate::harness::Run {
+    world.run_with_stdin_on(
+        under(world, &["reply", run], graph),
+        &json!({"version": 2, "commands": [command]}).to_string(),
+    )
+}
+
+/// The three edits that state a node's skills, each naming `run-e2e`: an `add`, a
+/// `retry`'s replacement, and a `requeue`'s amendment, beside the node each names.
+fn edits_naming_a_skill() -> [(&'static str, Value); 3] {
     let naming = |id: &str| {
         let mut node = agent(id, &[]);
         node["skills"] = json!(["run-e2e"]);
         node
     };
-    let edits = [
+    [
         ("extra", json!({"op": "add", "node": naming("extra")})),
         (
             "retried",
@@ -339,18 +389,23 @@ fn a_live_edit_naming_a_missing_skill_is_refused_the_way_a_load_is() {
             "parked",
             json!({"op": "requeue", "id": "parked", "amend": {"skills": ["run-e2e"]}}),
         ),
-    ];
-    let reply = |command: &Value| {
-        world.run_with_stdin(
-            &["reply", run],
-            &json!({"version": 2, "commands": [command]}).to_string(),
-        )
-    };
+    ]
+}
+
+/// Every live edit that states a node's skills — an `add`, a `retry`'s
+/// replacement, and a `requeue`'s amendment — is refused the way a load refuses
+/// it where the launch directory lacks the skill, and taken once it is there.
+#[test]
+fn a_live_edit_naming_a_missing_skill_is_refused_the_way_a_load_is() {
+    let world = World::new("skills-edit");
+    let run = "edited";
+    a_run_holding(&world, run, Vec::new(), None);
+    let edits = edits_naming_a_skill();
     let searched = skill_file(&world.project, ".agents/skills", "run-e2e")
         .display()
         .to_string();
     for (node, command) in &edits {
-        reply(command)
+        edit(&world, run, command, None)
             .exited(REFUSED)
             .err_has(&format!("node '{node}'"))
             .err_has("skill `run-e2e` was not found")
@@ -363,11 +418,78 @@ fn a_live_edit_naming_a_missing_skill_is_refused_the_way_a_load_is() {
 
     plant(&world.project, ".claude/skills", "run-e2e");
     for (at, (_, command)) in edits.iter().enumerate() {
-        reply(command).exited(0);
+        edit(&world, run, command, None).exited(0);
         world.until("the repaired edit to commit", |world| {
             world.events_of(run, "edit-committed").len() > at
         });
     }
+}
+
+/// An edit that leaves a node's skills alone and changes **where** they are looked
+/// for is checked like one that states them: a `reparent` taking away the
+/// dependency a load deferred to, and a `requeue` moving the node to a repository
+/// that lacks its skill.
+#[test]
+fn an_amendment_that_moves_where_a_nodes_skills_are_looked_for_is_checked_again() {
+    let world = World::new("skills-amend");
+    let run = "amended";
+    a_run_to_edit(&world, run);
+    let service = world.root.join("service");
+
+    let undeferred = json!({"op": "reparent", "id": "waiting", "deps": []});
+    let relocated = json!({"op": "requeue", "id": "moved", "amend": {"repo": "service"}});
+    edit(&world, run, &undeferred, None)
+        .exited(REFUSED)
+        .err_has("node 'waiting'")
+        .err_has("in the launch directory")
+        .err_has("skill `migrate` was not found");
+    edit(&world, run, &relocated, None)
+        .exited(REFUSED)
+        .err_has("node 'moved'")
+        .err_has("in repository service")
+        .err_has("skill `deploy` was not found")
+        .err_has(
+            &skill_file(&service, ".agents/skills", "deploy")
+                .display()
+                .to_string(),
+        );
+    assert!(
+        world.events_of(run, "edit-committed").is_empty(),
+        "an amendment that left a skill unfound was committed"
+    );
+
+    plant(&world.project, ".agents/skills", "migrate");
+    plant(&service, ".claude/skills", "deploy");
+    for (at, command) in [undeferred, relocated].iter().enumerate() {
+        edit(&world, run, command, None).exited(0);
+        world.until("the repaired amendment to commit", |world| {
+            world.events_of(run, "edit-committed").len() > at
+        });
+    }
+}
+
+/// A live edit that brings skills to a node is held to the graph its worker runs
+/// under, as a load is: where that graph's worker cannot take `required_skills`,
+/// the edit is refused rather than committed for a dispatch that could not launch.
+#[test]
+fn a_live_edit_naming_skills_is_held_to_the_graph_its_worker_runs_under() {
+    let world = World::new("skills-edit-graph");
+    // The suite's plain node-scope graph: a single-sided worker.
+    world.write_graphs();
+    let graph = world.graphs().join("node-scope.yaml");
+    plant(&world.project, ".agents/skills", "run-e2e");
+    let run = "ungraphed-edit";
+    a_run_holding(&world, run, Vec::new(), Some(&graph));
+    for (node, command) in &edits_naming_a_skill() {
+        edit(&world, run, command, Some(&graph))
+            .exited(REFUSED)
+            .err_has(&format!("node '{node}'"))
+            .err_has("members.worker.required_skills");
+    }
+    assert!(
+        world.events_of(run, "edit-committed").is_empty(),
+        "an edit the node graph cannot apply was committed"
+    );
 }
 
 /// A node whose stack base conflicts is dispatched twice — once into the stack

@@ -974,15 +974,18 @@ fn adoption_changed_by(command: &Command) -> Option<&str> {
     }
 }
 
-/// The node whose skills one command states or moves to another repository: the
-/// node an `add` or a `retry` writes, and the node a `requeue` amends.
+/// The node whose skills one command states, or moves where they are looked for:
+/// the node an `add` or a `retry` writes, the node a `reparent` rewires — which
+/// may take away the dependency its check was deferred to — and the node a
+/// `requeue` amends where the amendment states its skills or its repository.
 fn skills_stated_by(command: &Command) -> Option<&str> {
     match command {
         Command::Add { node } | Command::Retry { node, .. } => Some(node.id.as_str()),
+        Command::Reparent { id, .. } => Some(id.as_str()),
         Command::Requeue {
             id,
             amend: Some(amend),
-        } if ["skills", "repo", "deps"]
+        } if ["skills", "repo"]
             .iter()
             .any(|key| amend.contains_key(*key)) =>
         {
@@ -992,6 +995,11 @@ fn skills_stated_by(command: &Command) -> Option<&str> {
     }
 }
 
+// llmlint: ignore[changed_behavior_has_e2e] this only decides whether a caller holding
+// **no** graph context is refused, and the driver and the engine always hold one, so no
+// invocation reaches it: what a user's edit meets is the graph's own answer, driven for
+// `add`, `retry` and `requeue` in `tests/e2e/node_skills.rs`. The refusal itself is held
+// by `an_edit_stating_skills_is_refused_without_the_runs_graph_context` below.
 fn graph_setting_requires_validation(command: &Command) -> bool {
     match command {
         Command::SetNodeSets { .. } | Command::SetRunNodeSets { .. } => true,
@@ -3850,6 +3858,35 @@ mod tests {
         assert!(
             matches!(&operations[1], Operation::EdgeAdded { from, to, .. } if from == "a" && to == "b")
         );
+    }
+
+    /// An edit bringing skills to a node is one the graph must be asked about, so
+    /// a caller holding no graph context is refused rather than taken unasked.
+    #[test]
+    fn an_edit_stating_skills_is_refused_without_the_runs_graph_context() {
+        let mut skilled = agent("b", &[]);
+        skilled.skills = vec!["run-e2e".into()];
+        let mut amend = Map::new();
+        amend.insert("skills".into(), serde_json::json!(["run-e2e"]));
+        for command in [
+            Command::Add {
+                node: skilled.clone(),
+            },
+            Command::Requeue {
+                id: "a".into(),
+                amend: Some(amend),
+            },
+        ] {
+            let mut graph = graph_of(vec![agent("a", &[])]);
+            let refused = compile(&mut graph, &Frontier::default(), &command)
+                .expect_err("skills with no graph context are refused")
+                .to_string();
+            assert!(
+                refused.contains("graph validation context"),
+                "{command:?}: {refused}"
+            );
+            assert!(!graph.contains("b"), "the refused add was applied");
+        }
     }
 
     #[test]
