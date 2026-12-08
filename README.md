@@ -1094,7 +1094,6 @@ is replaced by one for the current version and the step keeps waiting. Any other
 choice, or free text alone, is a request for revision: it is recorded, runs no
 adapter, attests nothing, and can be reopened once the revision is ready.
 `onepipeline attest` cannot settle such a step in the adapter's place.
-[`docs/contract.md`](docs/contract.md) states the rest.
 
 ## Where a dispatch runs
 
