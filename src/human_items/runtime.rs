@@ -955,6 +955,7 @@ pub(crate) fn release(store: &HumanItems, item: &HumanItem) -> Result<(), String
     // An approval-bearing item a replacement superseded no longer stands for the
     // step, so resolving it — a leftover a person dismisses — releases nothing.
     if item.approval_action.is_some() {
+        // llmlint: ignore-block[changed_behavior_has_e2e] both branches need a state no journey can stage from outside: the read failing means the item store turning unreadable between the resolution it just recorded and this read inside one process, and a superseded item still open means a process stopped between a replacement's record and its obsolete item's dismissal, which takes a failpoint the engine does not carry. The read's refusal is the message `a_resolution_its_resolver_could_not_release_is_released_by_the_driver` drives for the run store, and which item stands for a step — a leftover included — is `a_step_is_judged_by_the_item_no_replacement_supersedes`.
         let items = store.items().map_err(|why| {
             format!(
                 "the human item {} was resolved, and whether it still stands for run \
@@ -965,7 +966,7 @@ pub(crate) fn release(store: &HumanItems, item: &HumanItem) -> Result<(), String
         })?;
         if standing(&items, run, node).is_none_or(|current| current.id != item.id) {
             return Ok(());
-        }
+        } // llmlint: ignore-end[changed_behavior_has_e2e]
     }
     release_at(&RunPaths::under(store.root(), run), item)
 }

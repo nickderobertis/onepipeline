@@ -39,7 +39,8 @@ fn lines(path: &Path) -> Vec<String> {
 }
 
 /// A checkout configuring two adapters over one authority — `authority`, whose approval can
-/// be undone, and `one-way`, whose cannot — for the run named `run`.
+/// be undone, and `one-way`, whose cannot — for the run named `run`, and `closed`, an
+/// adapter that approves nothing.
 ///
 /// The authority holds the version it would approve in `authority/current`. Asked to approve
 /// that version it records `<board_copy> <key>` once in `authority/approved`, however often
@@ -91,6 +92,11 @@ fn checkout(world: &World, run: &str) -> PathBuf {
              printf '{{\"board_copy\":\"%s\",\"key\":\"%s\"}}' \"$board\" \"$key\""
         ),
     );
+    let closed = posix_script(
+        &world.root,
+        "closed",
+        "cat > /dev/null\necho 'this authority approves nothing' >&2\nexit 3",
+    );
     let quoted = |path: &Path| serde_json::to_string(&path.to_string_lossy()).unwrap();
     let repo = world.root.join("checkout");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
@@ -99,9 +105,11 @@ fn checkout(world: &World, run: &str) -> PathBuf {
         repo.join(".onepipeline/config.yaml"),
         format!(
             "human_items:\n  enabled: true\n  approval_adapters:\n    authority:\n      \
-             command: [{approve}]\n      undo: [{undo}]\n    one-way:\n      command: [{approve}]\n",
+             command: [{approve}]\n      undo: [{undo}]\n    one-way:\n      command: [{approve}]\n    \
+             closed:\n      command: [{closed}]\n",
             approve = quoted(&approve),
             undo = quoted(&undo),
+            closed = quoted(&closed),
         ),
     )
     .unwrap();
@@ -435,7 +443,7 @@ fn a_persons_own_answer_through_the_library_approves_through_the_adapter() {
 /// Another choice, or a person's own words, is a request for revision: it is recorded, the
 /// adapter is never asked, and the step neither attests nor can be attested directly. Such
 /// an answer reopens with no undo, and the named choice then approves — through a batch as
-/// through a single answer, where an entry the adapter refuses is refused alone.
+/// through a single answer, where the one entry its adapter refuses is refused alone.
 #[test]
 fn only_the_named_choice_approves_and_a_revision_request_reopens_to_be_approved() {
     let world = World::new("item-approval-revision");
@@ -449,12 +457,15 @@ fn only_the_named_choice_approves_and_a_revision_request_reopens_to_be_approved(
             copy(&world),
             question("chosen", "authority"),
             question("worded", "authority"),
+            question("shut", "closed"),
             agent("after-chosen", &["chosen"]),
             agent("after-worded", &["worded"]),
+            agent("after-shut", &["shut"]),
         ],
     );
     let chosen = id_of(&open_item(&world, &repo, run, "chosen"));
     let worded = id_of(&open_item(&world, &repo, run, "worded"));
+    let shut = id_of(&open_item(&world, &repo, run, "shut"));
 
     let revised = as_manager(
         &world,
@@ -503,46 +514,18 @@ fn only_the_named_choice_approves_and_a_revision_request_reopens_to_be_approved(
     }
     assert!(lines(&authority(&world, "undone")).is_empty());
 
-    // One batch: the authority refuses the first entry it is asked about and approves the
-    // second, so one is refused alone and the other recorded.
-    std::fs::write(authority(&world, "refuse"), "").unwrap();
+    // One batch of three approvals: the adapter of the first refuses it, so that entry is
+    // refused alone and stays open, and the two the authority approves are recorded.
     let batch = world.root.join("batch.json");
     std::fs::write(
         &batch,
-        json!({"answers": [{"id": chosen, "choice": "approve"}]}).to_string(),
-    )
-    .unwrap();
-    let refused = as_manager(
-        &world,
-        &repo,
-        &[
-            "human-items",
-            "answer-batch",
-            "--input",
-            batch.to_str().unwrap(),
-        ],
-    );
-    assert_eq!(refused.json()["answered"], json!([]), "{}", refused.stdout);
-    assert_eq!(refused.json()["refused"][0]["id"], chosen.as_str());
-    assert!(
-        refused.json()["refused"][0]["refusal"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("the authority is closed"),
-        "{}",
-        refused.stdout
-    );
-    assert_eq!(show(&world, &repo, &chosen)["item"]["state"], "open");
-    std::fs::remove_file(authority(&world, "refuse")).unwrap();
-
-    std::fs::write(
-        &batch,
-        json!({"answers": [{"id": chosen, "choice": "approve"},
+        json!({"answers": [{"id": shut, "choice": "approve"},
+                           {"id": chosen, "choice": "approve"},
                            {"id": worded, "choice": "approve", "text": "Now it is right."}]})
         .to_string(),
     )
     .unwrap();
-    let approved = as_manager(
+    let answered = as_manager(
         &world,
         &repo,
         &[
@@ -552,12 +535,25 @@ fn only_the_named_choice_approves_and_a_revision_request_reopens_to_be_approved(
             batch.to_str().unwrap(),
         ],
     );
-    approved.exited(0);
-    assert_eq!(
-        approved.json()["answered"].as_array().map(Vec::len),
-        Some(2)
+    let receipt = answered.json();
+    let recorded: Vec<&str> = receipt["answered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["item"]["item"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(recorded, [chosen.as_str(), worded.as_str()], "{receipt}");
+    assert_eq!(receipt["refused"].as_array().map(Vec::len), Some(1));
+    assert_eq!(receipt["refused"][0]["id"], shut.as_str());
+    assert!(
+        receipt["refused"][0]["refusal"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("this authority approves nothing"),
+        "{receipt}"
     );
-    assert_eq!(lines(&authority(&world, "requests")).len(), 3);
+    assert_eq!(show(&world, &repo, &shut)["item"]["state"], "open");
+    assert_eq!(lines(&authority(&world, "requests")).len(), 2);
     world.until(
         "both approved steps to release what follows them",
         |world| {
@@ -570,6 +566,8 @@ fn only_the_named_choice_approves_and_a_revision_request_reopens_to_be_approved(
         attested(&world, run, "worded")[0]["item"]["resolution"]["text"],
         "Now it is right."
     );
+    assert!(attested(&world, run, "shut").is_empty());
+    assert!(!dispatched(&world, run, "after-shut"));
 }
 
 /// A reference the authority has moved past replaces the item instead of approving it: the
@@ -689,7 +687,8 @@ fn approved_and_unattested(world: &World, repo: &Path, run: &str, resolve: &[&[&
 /// A direct `attest`, and a `reply` carrying one, cannot settle an approval-bearing step
 /// its adapter has recorded nothing for — neither while nothing has been asked nor after the
 /// adapter refused — and what depends on it never starts. Once the adapter has recorded the
-/// approval and the item says so, the same `attest` settles the step.
+/// approval and the item says so, the same `attest` settles the step, unless the item store
+/// cannot be read to say so.
 #[cfg(unix)]
 #[test]
 fn a_direct_attest_settles_an_approval_bearing_step_only_once_its_adapter_recorded_it() {
@@ -737,6 +736,17 @@ fn a_direct_attest_settles_an_approval_bearing_step_only_once_its_adapter_record
     );
     assert_eq!(lines(&authority(&world, "approved")), ["board:doc v1"]);
     assert!(attested(&world, run, "approve").is_empty());
+    // An item store that cannot be read says nothing about the approval, so nothing is
+    // assumed of it.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let store = world.runs.join("human-items");
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unread = world.run_from(&repo, &["attest", run, "approve"]);
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+        unread.exited(2).err_has("has recorded no approval of it");
+        assert!(attested(&world, run, "approve").is_empty());
+    }
     world.run_from(&repo, &["attest", run, "approve"]).exited(0);
     assert_eq!(attested(&world, run, "approve").len(), 1);
     world.run_from(&repo, &["adopt", run, "--detach"]).exited(0);
@@ -874,6 +884,34 @@ fn an_approval_interrupted_after_the_authority_recorded_it_is_completed_by_askin
     world.until_continued(run);
     assert_eq!(settled(&world, run, "ship").as_deref(), Some("done"));
     assert_eq!(attested(&world, run, "approve").len(), 1);
+}
+
+/// A run whose configuration enables no human items raises no item for an approval-bearing
+/// step, so nothing can record its approval: a direct `attest` is refused there too, and
+/// what depends on the step never starts.
+#[test]
+fn a_run_that_reads_no_human_items_never_attests_an_approval_bearing_step() {
+    let world = World::new("item-approval-disabled");
+    let run = "approvaldisabled";
+    let project = world.plan(
+        run,
+        &plan_of(
+            run,
+            vec![
+                copy(&world),
+                question("approve", "authority"),
+                agent("ship", &["approve"]),
+            ],
+        ),
+    );
+    world.run(&["start", &project, "--attach"]).exited(0);
+    world
+        .run(&["attest", run, "approve"])
+        .exited(2)
+        .err_has("'approve' is approved through its human item")
+        .err_has("has recorded no approval of it");
+    assert!(attested(&world, run, "approve").is_empty());
+    assert!(!dispatched(&world, run, "ship"));
 }
 
 /// A plan's approval is held to its rules at load, naming the node: a blank adapter or

@@ -14849,7 +14849,8 @@ cites by number. What this build decided beyond that text:
   through `HumanItems::apply`: the adapter asked before the answer and the attestation, by a
   manager for a user and by a person directly; a refusing and a garbled adapter; the
   revision request, its reopen and a batch; the replacement across an adopted driver; the
-  direct `attest` and `reply` refused until the adapter recorded; the `undo` that succeeds and
+  direct `attest` and `reply` refused until the adapter recorded, and refused where the run
+  reads no human items or cannot read them; the `undo` that succeeds and
   the one that refuses; an approval interrupted after the authority recorded it; and the
   loader's and the raise's refusals. `tests/contract.rs` drives the amendment's fenced block
   through the public types and the published schema.
