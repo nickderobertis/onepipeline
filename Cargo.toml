@@ -2036,3 +2036,11 @@ schemars = { opt-level = 2 }
 [[test]]
 name = "codex_server"
 path = "tests/codex_server/main.rs"
+
+[[test]]
+name = "github_spend"
+path = "tests/github_spend/main.rs"
+required-features = ["github-spend-spike"]
+
+[features]
+github-spend-spike = []
