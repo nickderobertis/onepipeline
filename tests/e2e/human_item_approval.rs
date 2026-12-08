@@ -274,9 +274,9 @@ fn attest_is_refused(world: &World, repo: &Path, run: &str, node: &str) {
 /// The item of an approval-bearing question carries the reference its command step
 /// published and the adapter its plan names. Picking the named choice through `human-items
 /// answer`, as a manager acting for a user, asks the adapter — with the stored reference and
-/// both names — before anything records the answer or attests the step; a refusing adapter
-/// leaves the item open and the step waiting; and once the step is attested its item no
-/// longer reopens.
+/// both names — before anything records the answer or attests the step; an adapter the
+/// answering host does not configure, and one that refuses, leave the item open and the step
+/// waiting; and once the step is attested its item no longer reopens.
 #[test]
 fn the_named_choice_asks_the_adapter_before_the_answer_and_the_attestation_are_recorded() {
     let world = World::new("item-approval-answer");
@@ -304,6 +304,19 @@ fn the_named_choice_asks_the_adapter_before_the_answer_and_the_attestation_are_r
     );
     assert_eq!(raised["item"]["body"], "Read board:doc and decide.");
     let id = id_of(&raised);
+
+    // Answered where the host's configuration no longer names the adapter — here, outside
+    // the checkout that configures it — nothing is approved and the item stays open.
+    let host = world.root.join("xdg/onepipeline");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::write(host.join("config.yaml"), "human_items:\n  enabled: true\n").unwrap();
+    world
+        .run(&["human-items", "answer", &id, "--choice", "approve"])
+        .exited(2)
+        .err_has("approves through adapter authority, which is not configured")
+        .err_has("nothing was approved");
+    assert_eq!(show(&world, &repo, &id)["item"]["state"], "open");
+    assert!(lines(&authority(&world, "requests")).is_empty());
 
     std::fs::write(authority(&world, "refuse"), "").unwrap();
     as_manager(
@@ -593,7 +606,8 @@ fn only_the_named_choice_approves_and_a_revision_request_reopens_to_be_approved(
     assert!(!dispatched(&world, run, "after-shut"));
 }
 
-/// A reference the authority has moved past replaces the item instead of approving it: the
+/// A reference the authority has moved past replaces the item instead of approving it —
+/// here as one entry of a batch, whose other entry is recorded all the same: the
 /// obsolete item is dismissed, its replacement carries the version the authority holds with
 /// the same owner, hold, choices and adapter, and the step is neither attested nor dropped.
 /// A driver that adopts the run afterwards still holds the step on the replacement, and
@@ -611,24 +625,47 @@ fn a_changed_reference_replaces_the_item_and_the_replacement_approves_after_a_re
             copy(&world),
             question("approve", "authority"),
             agent("ship", &["approve"]),
+            {
+                let mut plain = human("plain", &[]);
+                plain["human_item"] = json!({"kind": "question", "priority": "low",
+                    "title": "Which way?", "body": "Say which."});
+                plain
+            },
+            agent("after-plain", &["plain"]),
         ],
     );
     let obsolete = open_item(&world, &repo, run, "approve");
+    let plain = id_of(&open_item(&world, &repo, run, "plain"));
     std::fs::write(authority(&world, "current"), "v2").unwrap();
 
-    as_manager(
+    // Through a batch: the stale approval is replaced and refused alone, and the entry
+    // beside it is recorded.
+    let batch = world.root.join("batch.json");
+    std::fs::write(
+        &batch,
+        json!({"answers": [{"id": id_of(&obsolete), "choice": "approve"},
+                           {"id": plain, "text": "That way."}]})
+        .to_string(),
+    )
+    .unwrap();
+    let answered = as_manager(
         &world,
         &repo,
         &[
             "human-items",
-            "answer",
-            &id_of(&obsolete),
-            "--choice",
-            "approve",
+            "answer-batch",
+            "--input",
+            batch.to_str().unwrap(),
         ],
-    )
-    .exited(2)
-    .err_has(REREAD);
+    );
+    let receipt = answered.json();
+    assert_eq!(receipt["answered"][0]["item"]["item"]["id"], plain.as_str());
+    assert_eq!(
+        receipt["refused"],
+        json!([{"id": id_of(&obsolete),
+                "refusal": {"kind": "conflict", "reason": REREAD}}]),
+        "{receipt}"
+    );
     assert!(lines(&authority(&world, "approved")).is_empty());
     let dismissed = show(&world, &repo, &id_of(&obsolete));
     assert_eq!(dismissed["item"]["state"], "dismissed");
@@ -686,6 +723,53 @@ fn a_changed_reference_replaces_the_item_and_the_replacement_approves_after_a_re
     let record = attested(&world, run, "approve");
     assert_eq!(record.len(), 1, "{record:?}");
     assert_eq!(record[0]["item"]["id"], id_of(&replacement).as_str());
+}
+
+/// A replacement the store cannot raise — its key is already another step's item's — refuses
+/// the approval and changes nothing: the item stays open, nothing is dismissed, and the step
+/// keeps waiting on it.
+#[test]
+fn a_replacement_the_store_refuses_leaves_the_item_open_and_the_step_waiting() {
+    let world = World::new("item-approval-collision");
+    let run = "approvalcollision";
+    let repo = checkout(&world, run);
+    launch(
+        &world,
+        &repo,
+        run,
+        vec![
+            copy(&world),
+            question("approve", "authority"),
+            // The step whose item already holds the key a replacement at `v2` would take.
+            question("approve:v2", "authority"),
+            agent("ship", &["approve"]),
+        ],
+    );
+    let item = open_item(&world, &repo, run, "approve");
+    std::fs::write(authority(&world, "current"), "v2").unwrap();
+    as_manager(
+        &world,
+        &repo,
+        &[
+            "human-items",
+            "answer",
+            &id_of(&item),
+            "--choice",
+            "approve",
+        ],
+    )
+    .exited(2)
+    .err_has("already names item")
+    .err_has("with another kind, owner or block");
+    let after = open_item(&world, &repo, run, "approve");
+    assert_eq!(id_of(&after), id_of(&item));
+    assert_eq!(
+        after["item"]["approval"],
+        json!({"board_copy": "board:doc", "key": "v1"})
+    );
+    assert!(lines(&authority(&world, "approved")).is_empty());
+    attest_is_refused(&world, &repo, run, "approve");
+    assert!(!dispatched(&world, run, "ship"));
 }
 
 /// End the run's driver and record each item's approval while the run's store refuses the
