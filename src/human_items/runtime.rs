@@ -768,6 +768,10 @@ impl Gate {
             match item.state {
                 // The step is done without its item — attested another way — so the
                 // item stands for nothing: whichever driver sees that resolves it.
+                // A reopened approval whose step its earlier approval attested stands for
+                // that step still: it waits to be approved again or dismissed by a person.
+                HumanItemState::Open
+                    if item.approval_action.is_some() && state.attestations.contains(&node.id) => {}
                 HumanItemState::Open if statuses.get(&node.id) == Some(&NodeStatus::Done) => {
                     let _ = self
                         .store
@@ -1021,7 +1025,18 @@ pub(crate) fn release(store: &HumanItems, item: &HumanItem) -> Result<(), String
             return Ok(());
         } // llmlint: ignore-end[changed_behavior_has_e2e]
     }
-    release_at(&RunPaths::under(store.root(), run), item)
+    let paths = RunPaths::under(store.root(), run);
+    // A reopened approval resolved again on a step its first approval attested: the
+    // attestation stands, so approving it again attests nothing more and dismissing it
+    // drops nothing.
+    if item.approval_action.is_some()
+        && crate::checkpoint::current(&paths)
+            .attestations
+            .contains(node)
+    {
+        return Ok(());
+    }
+    release_at(&paths, item)
 }
 
 /// The run command that releases a resolved item's step, if it releases one: an

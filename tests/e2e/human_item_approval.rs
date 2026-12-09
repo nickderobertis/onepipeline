@@ -276,7 +276,7 @@ fn attest_is_refused(world: &World, repo: &Path, run: &str, node: &str) {
 /// answer`, as a manager acting for a user, asks the adapter — with the stored reference and
 /// both names — before anything records the answer or attests the step; an adapter the
 /// answering host does not configure, and one that refuses, leave the item open and the step
-/// waiting; and once the step is attested its item no longer reopens.
+/// waiting.
 #[test]
 fn the_named_choice_asks_the_adapter_before_the_answer_and_the_attestation_are_recorded() {
     let world = World::new("item-approval-answer");
@@ -371,13 +371,6 @@ fn the_named_choice_asks_the_adapter_before_the_answer_and_the_attestation_are_r
     assert_eq!(record[0]["item"]["action"], "answered");
     assert_eq!(record[0]["item"]["resolution"]["choice"], "approve");
     assert_eq!(record[0]["item"]["resolution"]["on_behalf_of"], "user:ada");
-
-    let after = show(&world, &repo, &id);
-    assert_eq!(after["reopen"]["available"], false, "{after}");
-    as_manager(&world, &repo, &["human-items", "reopen", &id])
-        .exited(2)
-        .err_has("an answered question cannot be reopened");
-    assert!(lines(&authority(&world, "undone")).is_empty());
 }
 
 /// The library call an embedding page makes for a person's own answer takes the same road:
@@ -1374,4 +1367,526 @@ fn an_approval_with_no_reference_or_no_configured_adapter_raises_nothing_and_say
     assert_eq!(lines(&authority(&world, "approved")), ["board:fixed v1"]);
     world.until_continued(run);
     assert_eq!(settled(&world, run, "ship").as_deref(), Some("done"));
+}
+
+/// A question after `copy` whose plan names no approval: any answer attests its step.
+fn plain_question(id: &str) -> Value {
+    let mut node = question(id, "authority");
+    node["human_item"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approval");
+    node
+}
+
+/// A task after `copy` whose plan names no approval: completing it attests its step.
+fn plain_task(id: &str) -> Value {
+    let mut node = task(id, "authority");
+    node["human_item"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approval");
+    node
+}
+
+/// What the store journalled of item `id` as `kind`.
+fn item_events(world: &World, id: &str, kind: &str) -> Vec<Value> {
+    lines(&world.runs.join("human-items/events.ndjson"))
+        .iter()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["kind"] == kind && event["payload"]["item_id"] == id)
+        .collect()
+}
+
+/// The reopen availability every view and receipt carries when reopen would succeed.
+fn reopenable() -> Value {
+    json!({"available": true, "reason": null})
+}
+
+/// The authority's record of the approval each journey's `copy` step publishes.
+const RECORDED: &str = "board:doc v1";
+
+/// The undo's standard input for the stored version, as the manager session `desk` acting
+/// for `ada` sends it.
+fn undo_input() -> Value {
+    json!({"board_copy": "board:doc", "key": "v1", "actor": "session:desk",
+           "on_behalf_of": "user:ada"})
+}
+
+/// Reopen `id` as the manager, and show that it ran the adapter's undo exactly once with the
+/// stored input, returned the item to open with its resolution cleared and journalled one
+/// `human-item-reopened`, and left `node`'s attestation as it stood.
+fn reopens_keeping_the_attestation(world: &World, repo: &Path, run: &str, id: &str, node: &str) {
+    let undone = lines(&authority(world, "undone")).len();
+    let reopened_before = item_events(world, id, "human-item-reopened").len();
+    let settlements = |world: &World| {
+        world
+            .events_of(run, "node-settled")
+            .into_iter()
+            .filter(|event| event["labels"]["node"] == node)
+            .count()
+    };
+    let settled_before = settlements(world);
+    let reopened = as_manager(world, repo, &["human-items", "reopen", id]);
+    reopened.exited(0);
+    let receipt = reopened.json();
+    assert_eq!(receipt["item"]["item"]["state"], "open", "{receipt}");
+    assert_eq!(receipt["item"]["item"]["resolution"], Value::Null);
+    assert_eq!(
+        receipt["item"]["reopen"]["reason"],
+        "the item is open, so there is nothing to reopen"
+    );
+    let calls = lines(&authority(world, "undone"));
+    assert_eq!(calls.len(), undone + 1, "{calls:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(calls.last().unwrap()).unwrap(),
+        undo_input()
+    );
+    assert_eq!(
+        item_events(world, id, "human-item-reopened").len(),
+        reopened_before + 1
+    );
+    assert_eq!(attested(world, run, node).len(), 1, "{}", world.dump());
+    assert_eq!(settlements(world), settled_before);
+}
+
+/// An approval answered through `human-items answer --choice approve` and a task completed
+/// through `human-items complete`, both attested in a run that is still running: each
+/// receipt and each later view offers reopen, and reopen withdraws the approval through the
+/// adapter's undo — once, with the stored input — and returns the item to open, while the
+/// step stays attested and no attestation is taken back or added. A refused undo keeps the
+/// task completed and says why. A live driver passing over the reopened items leaves them
+/// open; approving each again asks the adapter again and records it, and the run's journal
+/// still holds exactly one `human-attested` per step. Dismissing a reopened approval instead
+/// sends the run nothing either: its attested step stays as it was. An answered question
+/// whose plan names no approval is still refused.
+#[test]
+fn an_attested_approval_reopens_through_its_undo_and_approving_it_again_attests_nothing_more() {
+    let world = World::new("item-approval-attested-reopen");
+    let run = "approvalattestedreopen";
+    let repo = checkout(&world, run);
+    launch(
+        &world,
+        &repo,
+        run,
+        vec![
+            copy(&world),
+            question("approve", "authority"),
+            task("sign", "authority"),
+            task("withdrawn", "authority"),
+            plain_question("plain"),
+            plain_task("hold"),
+            agent("ship", &["approve", "sign", "withdrawn", "plain", "hold"]),
+        ],
+    );
+    let question = id_of(&open_item(&world, &repo, run, "approve"));
+    let signed = id_of(&open_item(&world, &repo, run, "sign"));
+    let withdrawn = id_of(&open_item(&world, &repo, run, "withdrawn"));
+    let plain = id_of(&open_item(&world, &repo, run, "plain"));
+    let hold = id_of(&open_item(&world, &repo, run, "hold"));
+
+    let answered = as_manager(
+        &world,
+        &repo,
+        &["human-items", "answer", &question, "--choice", "approve"],
+    );
+    answered.exited(0);
+    assert_eq!(answered.json()["item"]["reopen"], reopenable());
+    let completed = as_manager(&world, &repo, &["human-items", "complete", &signed]);
+    completed.exited(0);
+    assert_eq!(completed.json()["item"]["reopen"], reopenable());
+    as_manager(&world, &repo, &["human-items", "complete", &withdrawn]).exited(0);
+    world.until("the approvals to attest their steps", |world| {
+        ["approve", "sign", "withdrawn"]
+            .iter()
+            .all(|node| attested(world, run, node).len() == 1)
+    });
+    for id in [&question, &signed] {
+        assert_eq!(show(&world, &repo, id)["reopen"], reopenable());
+    }
+    assert_eq!(lines(&authority(&world, "approved")), [RECORDED]);
+
+    // The undo refuses: the task stays completed, its approval stands, and the reason is the
+    // authority's own.
+    std::fs::write(authority(&world, "undo-refuse"), "").unwrap();
+    as_manager(&world, &repo, &["human-items", "reopen", &signed])
+        .exited(2)
+        .err_has("the authority keeps it");
+    std::fs::remove_file(authority(&world, "undo-refuse")).unwrap();
+    assert_eq!(show(&world, &repo, &signed)["item"]["state"], "completed");
+    assert!(item_events(&world, &signed, "human-item-reopened").is_empty());
+    assert_eq!(lines(&authority(&world, "approved")), [RECORDED]);
+
+    reopens_keeping_the_attestation(&world, &repo, run, &question, "approve");
+    reopens_keeping_the_attestation(&world, &repo, run, &signed, "sign");
+    reopens_keeping_the_attestation(&world, &repo, run, &withdrawn, "withdrawn");
+    assert!(lines(&authority(&world, "approved")).is_empty());
+
+    // Dismissed rather than approved again: the step its first approval attested is not
+    // dropped, and nothing is sent to the run to refuse.
+    let edits = |world: &World| {
+        [
+            "node-settled",
+            "command-accepted",
+            "edit-committed",
+            "edit-rejected",
+        ]
+        .map(|kind| world.events_of(run, kind).len())
+    };
+    let before = edits(&world);
+    let dismissed = as_manager(&world, &repo, &["human-items", "dismiss", &withdrawn]);
+    dismissed.exited(0);
+    assert_eq!(dismissed.json()["item"]["item"]["state"], "dismissed");
+    assert_eq!(dismissed.stderr, "", "{}", world.dump());
+    assert_eq!(edits(&world), before, "{}", world.dump());
+    assert_eq!(attested(&world, run, "withdrawn").len(), 1);
+
+    // Answering the plain question queues its attestation, which the live driver applies on
+    // a pass that also reconciles the reopened items: they stay open.
+    let plain_answer = as_manager(
+        &world,
+        &repo,
+        &["human-items", "answer", &plain, "--choice", "approve"],
+    );
+    plain_answer.exited(0);
+    assert_eq!(
+        plain_answer.json()["item"]["reopen"],
+        json!({"available": false, "reason": "an answered question cannot be reopened"})
+    );
+    world.until("the plain question's step to attest", |world| {
+        attested(world, run, "plain").len() == 1
+    });
+    assert_eq!(show(&world, &repo, &plain)["reopen"]["available"], false);
+    as_manager(&world, &repo, &["human-items", "reopen", &plain])
+        .exited(2)
+        .err_has("an answered question cannot be reopened");
+    for id in [&question, &signed] {
+        assert_eq!(show(&world, &repo, id)["item"]["state"], "open");
+    }
+
+    // Approved again: the adapter records again, each item is resolved, and nothing more is
+    // attested.
+    let requests = lines(&authority(&world, "requests")).len();
+    let again = as_manager(
+        &world,
+        &repo,
+        &["human-items", "answer", &question, "--choice", "approve"],
+    );
+    again.exited(0);
+    assert_eq!(again.json()["item"]["item"]["state"], "answered");
+    assert_eq!(again.json()["item"]["reopen"], reopenable());
+    // Nothing is sent to the run to attest again, so nothing is refused there.
+    assert_eq!(again.stderr, "", "{}", world.dump());
+    let again = as_manager(&world, &repo, &["human-items", "complete", &signed]);
+    again.exited(0);
+    assert_eq!(again.json()["item"]["item"]["state"], "completed");
+    assert_eq!(again.stderr, "", "{}", world.dump());
+    assert_eq!(lines(&authority(&world, "requests")).len(), requests + 2);
+    assert_eq!(lines(&authority(&world, "approved")), [RECORDED]);
+
+    as_manager(&world, &repo, &["human-items", "complete", &hold]).exited(0);
+    world.until_continued(run);
+    // What follows every attested step ran, the withdrawn one's included.
+    assert_eq!(settled(&world, run, "ship").as_deref(), Some("done"));
+    for node in ["approve", "sign", "withdrawn"] {
+        assert_eq!(attested(&world, run, node).len(), 1, "{node}");
+    }
+    assert_eq!(
+        show(&world, &repo, &withdrawn)["item"]["state"],
+        "dismissed"
+    );
+}
+
+/// The library call an embedding page makes, with a person's own provenance: an approval
+/// answered and a task completed through `HumanItems::apply` each say reopen is available,
+/// reopen through the same call runs the undo once and keeps the step attested, and
+/// approving again records through the adapter. A changed reference on that second approval
+/// refuses it, records nothing, dismisses the item and raises its replacement, still with
+/// one attestation for the step.
+#[test]
+fn the_library_call_reopens_an_attested_approval_and_a_changed_reference_replaces_it() {
+    use onepipeline::human_items::HumanItemState;
+    let world = World::new("item-approval-library-reopen");
+    let run = "approvallibraryreopen";
+    let repo = checkout(&world, run);
+    launch(
+        &world,
+        &repo,
+        run,
+        vec![
+            copy(&world),
+            question("approve", "authority"),
+            task("sign", "authority"),
+            plain_task("hold"),
+            agent("ship", &["approve", "sign", "hold"]),
+        ],
+    );
+    let question = id_of(&open_item(&world, &repo, run, "approve"));
+    let signed = id_of(&open_item(&world, &repo, run, "sign"));
+    let store = HumanItems::open(&world.runs, &repo).expect("the store opens");
+    let person = || ("ui:operator".to_owned(), None, Provenance::User);
+    let answer = |id: &str| {
+        let (actor, on_behalf_of, provenance) = person();
+        store.apply(HumanItemAction::Answer {
+            id: id.to_owned(),
+            choice: Some("approve".into()),
+            text: None,
+            actor,
+            on_behalf_of,
+            provenance,
+        })
+    };
+    let complete = |id: &str| {
+        let (actor, on_behalf_of, provenance) = person();
+        store.apply(HumanItemAction::Complete {
+            id: id.to_owned(),
+            actor,
+            on_behalf_of,
+            provenance,
+        })
+    };
+    let reopen = |id: &str| {
+        let (actor, on_behalf_of, provenance) = person();
+        store.apply(HumanItemAction::Reopen {
+            id: id.to_owned(),
+            actor,
+            on_behalf_of,
+            provenance,
+        })
+    };
+
+    let answered = answer(&question).expect("the approval is recorded");
+    assert!(answered.item.reopen.available, "{:?}", answered.item.reopen);
+    let completed = complete(&signed).expect("the completion is recorded");
+    assert!(
+        completed.item.reopen.available,
+        "{:?}",
+        completed.item.reopen
+    );
+    world.until("both approvals to attest their steps", |world| {
+        attested(world, run, "approve").len() == 1 && attested(world, run, "sign").len() == 1
+    });
+
+    let person_undo = json!({"board_copy": "board:doc", "key": "v1", "actor": "ui:operator",
+                             "on_behalf_of": null});
+    for (id, node, undos) in [(&question, "approve", 1), (&signed, "sign", 2)] {
+        assert_eq!(show(&world, &repo, id)["reopen"], reopenable());
+        let reopened = reopen(id).expect("an attested approval reopens");
+        assert_eq!(reopened.item.item.state, HumanItemState::Open);
+        assert!(reopened.item.item.resolution.is_none());
+        let calls = lines(&authority(&world, "undone"));
+        assert_eq!(calls.len(), undos, "{calls:?}");
+        assert_eq!(
+            serde_json::from_str::<Value>(calls.last().unwrap()).unwrap(),
+            person_undo
+        );
+        assert_eq!(item_events(&world, id, "human-item-reopened").len(), 1);
+        assert_eq!(attested(&world, run, node).len(), 1);
+    }
+
+    let again = answer(&question).expect("the approval is recorded again");
+    assert_eq!(again.item.item.state, HumanItemState::Answered);
+    assert_eq!(lines(&authority(&world, "approved")), [RECORDED]);
+
+    // The reference moved on before the task is approved again.
+    std::fs::write(authority(&world, "current"), "v2").unwrap();
+    let refused = complete(&signed).expect_err("a changed reference refuses the approval");
+    assert!(format!("{refused:?}").contains(REREAD), "{refused:?}");
+    assert_eq!(lines(&authority(&world, "approved")), [RECORDED]);
+    let views = items_of(&world, &repo, run, "sign");
+    assert_eq!(views.len(), 2, "{views:?}");
+    assert_eq!(views[0]["item"]["state"], "dismissed");
+    assert_eq!(views[1]["item"]["state"], "open");
+    assert_eq!(
+        views[1]["item"]["approval"],
+        json!({"board_copy": "board:doc", "key": "v2"})
+    );
+    let replacement = id_of(&views[1]);
+    complete(&replacement).expect("the replacement approves the version it names");
+    assert_eq!(
+        lines(&authority(&world, "approved")),
+        [RECORDED, "board:doc v2"]
+    );
+    assert_eq!(attested(&world, run, "sign").len(), 1);
+
+    complete(&id_of(&open_item(&world, &repo, run, "hold"))).expect("the hold completes");
+    world.until_continued(run);
+    assert_eq!(settled(&world, run, "ship").as_deref(), Some("done"));
+    assert_eq!(attested(&world, run, "approve").len(), 1);
+    assert_eq!(attested(&world, run, "sign").len(), 1);
+}
+
+/// A run that settles leaves its approvals as they were: an answered approval is not
+/// dismissed by the run's end, and an approval reopened while the run was live stays open
+/// through it. After the end, reopen runs the undo and approving again records through the
+/// adapter, through the CLI as through the library, with no attestation added.
+#[test]
+fn approvals_reopen_and_approve_again_after_their_run_has_ended() {
+    let world = World::new("item-approval-ended");
+    let run = "approvalended";
+    let repo = checkout(&world, run);
+    launch(
+        &world,
+        &repo,
+        run,
+        vec![
+            copy(&world),
+            question("approve", "authority"),
+            task("sign", "authority"),
+            agent("ship", &["approve", "sign"]),
+        ],
+    );
+    let question = id_of(&open_item(&world, &repo, run, "approve"));
+    let signed = id_of(&open_item(&world, &repo, run, "sign"));
+    as_manager(&world, &repo, &["human-items", "complete", &signed]).exited(0);
+    world.until("the task's approval to attest its step", |world| {
+        attested(world, run, "sign").len() == 1
+    });
+    reopens_keeping_the_attestation(&world, &repo, run, &signed, "sign");
+
+    as_manager(
+        &world,
+        &repo,
+        &["human-items", "answer", &question, "--choice", "approve"],
+    )
+    .exited(0);
+    world.until_continued(run);
+    assert_eq!(settled(&world, run, "ship").as_deref(), Some("done"));
+
+    assert_eq!(show(&world, &repo, &question)["item"]["state"], "answered");
+    assert_eq!(show(&world, &repo, &question)["reopen"], reopenable());
+    assert_eq!(show(&world, &repo, &signed)["item"]["state"], "open");
+    assert!(item_events(&world, &signed, "human-item-auto-resolved").is_empty());
+
+    reopens_keeping_the_attestation(&world, &repo, run, &question, "approve");
+    let requests = lines(&authority(&world, "requests")).len();
+    as_manager(
+        &world,
+        &repo,
+        &["human-items", "answer", &question, "--choice", "approve"],
+    )
+    .exited(0)
+    .err_lacks("attest");
+    let store = HumanItems::open(&world.runs, &repo).expect("the store opens");
+    store
+        .apply(HumanItemAction::Complete {
+            id: signed.clone(),
+            actor: "ui:operator".into(),
+            on_behalf_of: None,
+            provenance: Provenance::User,
+        })
+        .expect("the reopened task is approved again after the run ended");
+    assert_eq!(lines(&authority(&world, "requests")).len(), requests + 2);
+    assert_eq!(lines(&authority(&world, "approved")), [RECORDED]);
+    assert_eq!(show(&world, &repo, &question)["item"]["state"], "answered");
+    assert_eq!(show(&world, &repo, &signed)["item"]["state"], "completed");
+    assert_eq!(attested(&world, run, "approve").len(), 1);
+    assert_eq!(attested(&world, run, "sign").len(), 1);
+}
+
+/// Whether reopen is offered agrees with whether it succeeds: `id`'s view, and `receipt`
+/// where an action answered one, say `expected`, and reopen then succeeds exactly when they
+/// say it may, refusing with the reason they gave. Answers the reopen's receipt when it
+/// succeeded.
+fn reopen_agrees(
+    world: &World,
+    repo: &Path,
+    id: &str,
+    receipt: Option<&Value>,
+    expected: bool,
+) -> Option<Value> {
+    let view = show(world, repo, id)["reopen"].clone();
+    assert_eq!(view["available"], expected, "{id}: {view}");
+    if let Some(receipt) = receipt {
+        assert_eq!(receipt["item"]["reopen"], view, "{id}: {receipt}");
+    }
+    let reopened = as_manager(world, repo, &["human-items", "reopen", id]);
+    if expected {
+        reopened.exited(0);
+        Some(reopened.json())
+    } else {
+        reopened
+            .exited(2)
+            .err_has(view["reason"].as_str().expect("a refusal's reason"));
+        None
+    }
+}
+
+/// Every state the engine raises a run's item into, with and without an approval, its step
+/// attested or not, while the run is live and after it ended: the view's and the receipt's
+/// `reopen.available` is whether `reopen` succeeds.
+#[test]
+fn reopen_is_offered_exactly_where_it_succeeds() {
+    let world = World::new("item-approval-reopen-matrix");
+    let run = "approvalmatrix";
+    let repo = checkout(&world, run);
+    let mut nodes = vec![copy(&world), question("waiting", "authority")];
+    for phase in ["live", "ended"] {
+        nodes.push(question(&format!("q-{phase}"), "authority"));
+        nodes.push(task(&format!("t-{phase}"), "authority"));
+        nodes.push(question(&format!("rev-{phase}"), "authority"));
+        nodes.push(plain_question(&format!("pq-{phase}")));
+        nodes.push(plain_task(&format!("pt-{phase}")));
+        nodes.push(task(&format!("ow-{phase}"), "one-way"));
+    }
+    launch(&world, &repo, run, nodes);
+    let id = |node: &str| id_of(&open_item(&world, &repo, run, node));
+    let waiting = id("waiting");
+    let mut receipts = std::collections::BTreeMap::new();
+    for phase in ["live", "ended"] {
+        let resolve: [(String, Vec<&str>); 6] = [
+            (format!("q-{phase}"), vec!["answer", "--choice", "approve"]),
+            (format!("t-{phase}"), vec!["complete"]),
+            (format!("rev-{phase}"), vec!["answer", "--choice", "revise"]),
+            (format!("pq-{phase}"), vec!["answer", "--text", "yes"]),
+            (format!("pt-{phase}"), vec!["complete"]),
+            (format!("ow-{phase}"), vec!["complete"]),
+        ];
+        for (node, verb) in resolve {
+            let item = id(&node);
+            let mut args = vec!["human-items", verb[0], item.as_str()];
+            args.extend(&verb[1..]);
+            let resolved = as_manager(&world, &repo, &args);
+            resolved.exited(0);
+            receipts.insert(node, (item, resolved.json()));
+        }
+    }
+    let attesting = ["q", "t", "pq", "pt", "ow"];
+    world.until("every approval and plain answer to attest", |world| {
+        ["live", "ended"].iter().all(|phase| {
+            attesting
+                .iter()
+                .all(|kind| attested(world, run, &format!("{kind}-{phase}")).len() == 1)
+        })
+    });
+    assert!(attested(&world, run, "rev-live").is_empty());
+
+    assert!(reopen_agrees(&world, &repo, &waiting, None, false).is_none());
+    let expected = [
+        ("q", true),
+        ("t", true),
+        ("rev", true),
+        ("pq", false),
+        ("pt", false),
+        ("ow", false),
+    ];
+    for (kind, available) in expected {
+        let (item, receipt) = &receipts[&format!("{kind}-live")];
+        let reopened = reopen_agrees(&world, &repo, item, Some(receipt), available);
+        if let Some(reopened) = reopened {
+            assert!(reopen_agrees(&world, &repo, item, Some(&reopened), false).is_none());
+        }
+    }
+
+    world.run_from(&repo, &["stop", run]).exited(0);
+    // The end dismissed the item still open on an unattested step.
+    assert_eq!(show(&world, &repo, &waiting)["item"]["state"], "dismissed");
+    assert!(reopen_agrees(&world, &repo, &waiting, None, false).is_none());
+    for (kind, available) in expected {
+        let (item, receipt) = &receipts[&format!("{kind}-ended")];
+        let reopened = reopen_agrees(&world, &repo, item, Some(receipt), available);
+        if let Some(reopened) = reopened {
+            assert!(reopen_agrees(&world, &repo, item, Some(&reopened), false).is_none());
+        }
+    }
 }
