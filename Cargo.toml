@@ -1661,17 +1661,24 @@ onevcs-testing = "0.22.3"
 # `Qualified::projected`, which `src/taskgraph.rs` and the e2e harness leave empty, and
 # `EngineError::ProjectedSeveral` and `ScreenReadsRemote`, which `src/writeback.rs` names in the
 # store's own words though no write-back lists by a projected field or screens.
+# **0.18.3 opens a fresh connection after an idle pause and reports every request's outcome**
+# (`otg-fresh-connection-after-idle`, onetaskgraph #4169). Its GitHub Projects source no longer
+# sends on a connection idle past its bound, so `plan review` and the write-back worker, which
+# both keep one engine and a parked runtime across a pause, no longer fail their next request
+# with a closed connection. It also hands an installed request gate a report of each request it
+# sends, which `src/storerequests.rs` keeps for the run's journal where the request went
+# unanswered. Additive: `RequestGate::request_reported` is defaulted.
 # `privateterms`, which builds the publication-boundary matcher each `onepipeline start` runs, is
 # no requirement here: it arrives through this crate's and `onevcs`'s own caret requirements, so a
 # release of it is taken by moving `Cargo.lock` alone.
-onetaskgraph-core = "=0.18.1"
-onetaskgraph-plugin-api = "=0.18.1"
-onetaskgraph-local-md = "=0.18.1"
+onetaskgraph-core = "=0.18.3"
+onetaskgraph-plugin-api = "=0.18.3"
+onetaskgraph-local-md = "=0.18.3"
 # Test-support only: the Linear plugin the store links through its `linear` feature, named
 # directly so `tests/e2e/linear_loopback.rs` drives its public `TaskSource` and reads the
 # GraphQL documents it sends (`onetaskgraph_linear::graphql`) — the one statement of what
 # the loopback Linear answers. Exact and at the family's one release, like the three above.
-onetaskgraph-linear = "=0.18.1"
+onetaskgraph-linear = "=0.18.3"
 # Test-support only: the budget checker's own library, at exactly the release `justfile`'s
 # `onebudgetspec-version` installs. Pinned here so `just engines-current` reads its pin.
 onebudgetspec-core = "=0.2.0"

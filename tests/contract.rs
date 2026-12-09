@@ -1038,7 +1038,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("176.")["bundle_versions"]["events"],
+        divergence_block("181.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -7135,7 +7135,7 @@ fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
     // undocumented wire; a kind the contract lists and the enum does not carry is
     // a promise nothing keeps. `PIPELINE_KINDS` is what `Journal::emit` accepts,
     // so this is the emitted set and not a second copy of it.
-    assert_eq!(PIPELINE_KINDS.len(), 75, "the closed set changed size");
+    assert_eq!(PIPELINE_KINDS.len(), 76, "the closed set changed size");
     // The paragraph's closed list is the enum's, kind for kind and in its order — entry
     // 159 brought it up to date, and this keeps it there.
     let paragraph = CONTRACT
@@ -7157,6 +7157,71 @@ fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
     assert_eq!(
         listed, emitted,
         "docs/contract.md's list of this library's own kinds is not `PIPELINE_KINDS`"
+    );
+
+    // The newest kind is carried everywhere the vocabulary is held: the list above, the
+    // payload document, the committed bundle and the recorded envelope per kind. Its
+    // document is generated from the store's own report, so its members are that report's.
+    let newest = PipelineKind::StoreRequestUnanswered;
+    assert_eq!(newest.as_str(), "store-request-unanswered");
+    assert_eq!(listed.last().map(String::as_str), Some(newest.as_str()));
+    let id = onepipeline::payload::schema_of(newest);
+    let document = onepipeline::payload::registry()
+        .schema(&id)
+        .cloned()
+        .unwrap_or_else(|| panic!("the registry holds no document for {id}"));
+    let members: Vec<&str> = document["$defs"]["RequestReport"]["properties"]
+        .as_object()
+        .expect("the document names its members")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        members,
+        [
+            "source",
+            "sent_at",
+            "operation",
+            "kind",
+            "attempt",
+            "request_bytes",
+            "response_bytes",
+            "idle_ms",
+            "elapsed_ms",
+            "outcome",
+            "http_status",
+            "error"
+        ]
+    );
+    let bundle: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join(onepipeline::vocabulary::EVENTS_BUNDLE_PATH))
+            .expect("the events bundle is committed"),
+    )
+    .expect("the events bundle is JSON");
+    assert!(
+        bundle["schemas"]
+            .as_array()
+            .expect("the bundle lists its schemas")
+            .iter()
+            .any(|schema| schema["id"] == id.to_string()),
+        "the committed events bundle carries no {id}"
+    );
+    let recorded = std::fs::read_to_string(repo_root().join("tests/recorded/pipeline-kinds.jsonl"))
+        .expect("the recorded envelopes are committed");
+    let outcomes: Vec<Value> = recorded
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a recorded envelope is JSON"))
+        .filter(|envelope| envelope["kind"] == newest.as_str())
+        .map(|envelope| envelope["payload"]["outcome"].clone())
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            json!("refused"),
+            json!("transport-error"),
+            json!("rate-limited")
+        ],
+        "the recorded envelopes of {newest}"
     );
 
     // The wire spelling is the enum's, not a string beside it.

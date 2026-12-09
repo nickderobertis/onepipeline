@@ -787,6 +787,73 @@ fn a_closure_being_retried_holds_back_no_dependent_of_the_landed_node() {
     finished(&world, run);
 }
 
+fn unanswered_of(world: &World, run: &str) -> Vec<Value> {
+    world
+        .events_of(run, "store-request-unanswered")
+        .into_iter()
+        .map(|event| event["payload"].clone())
+        .collect()
+}
+
+/// A board that answers the closure's Status write once with an HTTP 502 and then takes its
+/// retry: read after the run has settled and its driver has exited, the journal holds exactly
+/// one `store-request-unanswered` — `refused`, with the status the board sent — for the one
+/// request the board did not answer; the run's one `landing-closures` record says the closure
+/// was made and holds the members it always held and nothing of the request; and the board
+/// took the card's write once.
+#[test]
+fn a_closure_request_answered_with_a_failure_is_journalled_beside_an_unchanged_closure_record() {
+    let (world, served, launch) = landing_closing_seven("closures-request-refused");
+    served.fault("fail-once");
+    let run = "requestrefused";
+    let project = world.plan(run, &plan_of(run, vec![lifecycle("service", &[])]));
+    start_from(&world, &launch, &project);
+    world.until(
+        "the retried closure to be recorded and the run to settle",
+        |world| !closures_of(world, run).is_empty() && world.run_file(run, "result.json").is_file(),
+    );
+    world.until_driver_exited(run);
+
+    let refused = served.unanswered();
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    let reports = unanswered_of(&world, run);
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    assert_eq!(reports[0]["outcome"], "refused", "{reports:#?}");
+    assert_eq!(
+        reports[0]["http_status"], refused[0]["status"],
+        "{reports:#?}"
+    );
+    assert_eq!(reports[0]["http_status"], 502, "{reports:#?}");
+
+    let records = closures_of(&world, run);
+    assert_eq!(records.len(), 1, "{records:#?}");
+    let record = records[0]["payload"].as_object().expect("a payload");
+    assert_eq!(record["outcome"], "projected", "{record:#?}");
+    assert_eq!(
+        record.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "node",
+            "commit",
+            "closes",
+            "outcome",
+            "items",
+            "unsupported",
+            "class",
+            "reason"
+        ],
+        "{record:#?}"
+    );
+    let moved: Vec<Value> = writes_of(&served)
+        .into_iter()
+        .filter(|write| write["issue"] == 7 && write["field"] == "Status")
+        .collect();
+    assert_eq!(moved.len(), 1, "{moved:#?}");
+    assert_eq!(
+        card(&served, "1", "7"),
+        (json!("Done"), issue("CLOSED", Some("COMPLETED")))
+    );
+}
+
 /// One of the engine's own landing verbs, over a branch of the world's `local-direct`
 /// repository whose commit closes issue 7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2523,6 +2590,57 @@ fn a_home_write_that_fails_for_now_is_asked_again_by_the_same_driver() {
         "{status:#?} {closed:#?}"
     );
     assert_eq!(world.events_of(BOARD_RUN, "driver-adopted").len(), 0);
+}
+
+/// A board that answers everything a run's write-back sends, and answers the home's Status write
+/// once with an HTTP 502 before taking its retry — the last store call a settled run makes: read
+/// after the driver has exited, the journal holds exactly one `store-request-unanswered`, for
+/// that request, `refused` with the status the board sent and placed before `driver-exited`; the
+/// one `home-status` record says the home was written, with the members it always held; and
+/// the board took the home's Status write once.
+#[test]
+fn a_home_request_answered_with_a_failure_is_journalled_before_the_driver_records_its_exit() {
+    let (world, served, launch) = home_world(
+        "home-request-refused",
+        &json!({"tasks": {"only": []}, "status": "In Progress"}),
+    );
+    served.home_fault("fail-once");
+    from_launch(&world, &launch, &["start", BOARD_HOME, "--detach"]).exited(0);
+    world.until("the run to settle and record its home", |world| {
+        !homes_of(world, BOARD_RUN).is_empty()
+            && !world.events_of(BOARD_RUN, "driver-exited").is_empty()
+    });
+    world.until_driver_exited(BOARD_RUN);
+
+    let refused = served.unanswered();
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert_eq!(
+        refused[0]["variables"]["input"]["itemId"], "ITEM-plan",
+        "{refused:#?}"
+    );
+    let reports = unanswered_of(&world, BOARD_RUN);
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    assert_eq!(reports[0]["outcome"], "refused", "{reports:#?}");
+    assert_eq!(
+        reports[0]["http_status"], refused[0]["status"],
+        "{reports:#?}"
+    );
+    assert_eq!(reports[0]["http_status"], 502, "{reports:#?}");
+    assert!(
+        position(&world, BOARD_RUN, "store-request-unanswered", None)
+            < position(&world, BOARD_RUN, "driver-exited", None),
+        "the request was journalled after the driver recorded its exit"
+    );
+
+    // Exactly the record, member for member, that a home written with no failed request has.
+    home_written(&world);
+    assert_eq!(home_card(&served), home_done());
+    let (status, closed) = home_writes(&served);
+    assert_eq!(
+        (status.len() - refused.len(), closed.len()),
+        (1, 1),
+        "{status:#?} {closed:#?}"
+    );
 }
 
 /// The `local-md` home a journey's run is launched from, by its file.

@@ -16,8 +16,13 @@ source names its board in its endpoint, `/board/<number>/graphql`, so every requ
 under the board that sent it. POST `/fault` with `{"status": FAULT}`, or a list of them for
 successive writes, answers the next Status write of a numbered card that way: `refuse`d for
 good, `fail-once` with an HTTP 502, `transient` — failed once with an HTTP 502 and the retry
-then held until POST `/release` — or `hold` until `/release` and then dropped unapplied, the
-request a stopped driver sent and never saw answered. POST `/reads` with `{"reads": ["pass" |
+then held until POST `/release` — `hold` until `/release` and then dropped unapplied, the
+request a stopped driver sent and never saw answered, `close`d with nothing sent back, or
+`rate-limit`ed once with an HTTP 429 whose `Retry-After` is one second. POST `/task-fault` with
+`{"writes": [FAULT, ...]}` answers the next writes of a named task's issue or card that way, one
+each, in order: `fail-once`, `close` or `rate-limit`. Every GraphQL request answered with a
+non-success status, or closed unanswered, is kept under `unanswered` with the status it was
+sent (`null` for a closed one). POST `/reads` with `{"reads": ["pass" |
 "refuse", ...]}` answers the next reads of issues by reference that way, one each, in order.
 
 `GITHUB_LOOPBACK_PLAN` names a JSON file reshaping the named board's plan, for the journeys about
@@ -166,7 +171,14 @@ state["fault"] = None
 state["holding"] = False
 state["queued"] = []
 state["reads"] = []
-FAULTS = ["refuse", "fail-once", "transient", "hold"]
+state["task_faults"] = []
+state["unanswered"] = []
+FAULTS = ["refuse", "fail-once", "transient", "hold", "close", "rate-limit"]
+# The ones a write meets without a `/release`: what a named task's write can be told to meet.
+UNHELD_FAULTS = ["fail-once", "close", "rate-limit"]
+# What a handler answers in place of a body to send nothing and close the connection.
+CLOSED = None
+RATE_LIMITED = ({"errors": [{"message": "the loopback is rate limiting this request"}]}, 429)
 
 
 def next_fault():
@@ -291,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, answer, status=200):
         encoded = json.dumps(answer).encode()
         self.send_response(status)
+        if status == 429:
+            self.send_header("Retry-After", "1")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
@@ -314,6 +328,12 @@ class Handler(BaseHTTPRequestHandler):
         if fault == "fail-once":
             next_fault()
             return {"errors": [{"message": "the loopback is failing for now"}]}, 502
+        if fault == "close":
+            next_fault()
+            return CLOSED, None
+        if fault == "rate-limit":
+            next_fault()
+            return RATE_LIMITED
         if fault == "transient":
             state["fault"] = "hold-then-apply"
             return {"errors": [{"message": "the loopback is failing for now"}]}, 502
@@ -355,6 +375,14 @@ class Handler(BaseHTTPRequestHandler):
                 with lock:
                     state["fault"], state["queued"] = faults[0], faults[1:]
                 answer = {"data": {}}
+            elif self.path == "/task-fault":
+                faults = request.get("writes") if set(request) == {"writes"} else None
+                if (not isinstance(faults, list) or not faults
+                        or any(fault not in UNHELD_FAULTS for fault in faults)):
+                    raise ValueError("a task fault names the faults of a task's writes, in order")
+                with lock:
+                    state["task_faults"] = faults
+                answer = {"data": {}}
             elif self.path == "/home-fault":
                 fault = request.get("fault") if set(request) == {"fault"} else None
                 if fault not in ["refuse", "fail", "fail-once", "pass"]:
@@ -375,6 +403,13 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/graphql" or re.fullmatch(r"/board/\d+/graphql", self.path):
                 with lock:
                     answer, status = self.graphql(request)
+                    if status != 200:
+                        state["unanswered"].append({"path": self.path, "status": status,
+                                                    "query": request["query"],
+                                                    "variables": request["variables"]})
+                if answer is CLOSED:
+                    # Nothing is sent: the server closes the socket once this returns.
+                    return
                 self.reply(answer, status)
                 return
             else:
@@ -401,7 +436,25 @@ class Handler(BaseHTTPRequestHandler):
         answer = self.home_fault(query, variables)
         if answer is not None:
             return answer
+        answer = self.task_fault(query, variables)
+        if answer is not None:
+            return answer
         return self.named(query, variables), 200
+
+    def task_fault(self, query, variables):
+        """What a write of a named task's issue or card meets while `/task-fault` has one queued."""
+        supplied = variables.get("input") if isinstance(variables.get("input"), dict) else {}
+        written = (supplied.get("id") if "updateIssue(" in query else
+                   str(supplied.get("itemId", "")).removeprefix("ITEM-")
+                   if "ProjectV2ItemFieldValue(" in query else None)
+        if not state["task_faults"] or written not in TASKS:
+            return None
+        fault = state["task_faults"].pop(0)
+        if fault == "close":
+            return CLOSED, None
+        if fault == "rate-limit":
+            return RATE_LIMITED
+        return {"errors": [{"message": "the loopback is failing this task's write for now"}]}, 502
 
     def home_fault(self, query, variables):
         """What a Status write of the home meets while `/home-fault` says other than `pass`."""

@@ -14861,3 +14861,39 @@ cites by number. What this build decided beyond that text:
 
 **Ruling:** manager ruling `a0` fixes the reopen and replacement rules; the rest awaits the
 planner who owns the contract.
+
+## 181. A plan-store request a backend did not answer is a journal record — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *A plan-store
+request a backend did not answer is on the run's journal*, which the task of node
+`op-link-idle-safe-plan-store` states as its contract.
+
+- **The event vocabulary** gains `store-request-unanswered`, last in the closed list. Its
+  payload is `agent.pipeline.store-request-unanswered@2` in the registry, and is
+  `onetaskgraph_plugin_api::RequestReport` itself, serialized as the store serializes it, so
+  the document is generated from the linked type and no field is restated here. The published
+  bundle moves to `2.12.0`: a stream an earlier build wrote still validates, and a reader that
+  predates the kind skips it.
+- **The linked store is onetaskgraph 0.18.3**, the first release whose GitHub Projects source
+  reports each request to an installed gate. `Store::engine`, the one place an engine is
+  built, installs a gate that admits every request at once.
+- **The document admits `answered`** among `outcome`'s words, because it is the store's own
+  type; no record is written with it.
+- **A report is held in the process until the loop takes it**, at most ten thousand, the
+  oldest dropped first. A driver killed between a failed request and its next pass loses that
+  report, as it loses everything a crash does.
+- **A source that does not report writes no record.** At this release a Linear source, a
+  folder of Markdown and a stdio plugin report nothing, so their unanswered requests are told
+  as before.
+- `tests/e2e/store_requests.rs` and `tests/e2e/closures.rs` drive each outcome through the
+  loopback GitHub board. The loop's own store calls reach the same sink through the same
+  construction point and have no journey of their own.
+
+**Ruling:** the task of node `op-link-idle-safe-plan-store` directs it; it awaits the planner
+who owns the contract.
+
+```json
+{
+  "bundle_versions": {"events": "2.12.0"}
+}
+```

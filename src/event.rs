@@ -489,6 +489,14 @@ pub enum PipelineKind {
     /// run-end hook of the run runs the latest one's `to`; `launch.json` is left
     /// as it was launched.
     HookMigrated,
+    /// One HTTP request the plan store sent for a store call this run's driver made, which
+    /// its backend did not answer: the store's own report of it, as
+    /// `onetaskgraph_plugin_api::RequestReport` states it — `source`, `sent_at`, `operation`,
+    /// `kind`, `attempt`, `request_bytes`, `response_bytes`, `idle_ms`, `elapsed_ms`,
+    /// `outcome` (`rate-limited`, `refused` or `transport-error`; never `answered`),
+    /// `http_status` and `error`. A `rate-limited` one is stamped `significance: progress`.
+    /// It carries no state change.
+    StoreRequestUnanswered,
 }
 
 impl PipelineKind {
@@ -570,6 +578,7 @@ impl PipelineKind {
             Self::GuardEvaluated => "guard-evaluated",
             Self::ConversationFresh => "conversation-fresh",
             Self::HookMigrated => "hook-migrated",
+            Self::StoreRequestUnanswered => "store-request-unanswered",
         }
     }
 
@@ -685,6 +694,7 @@ pub const PIPELINE_KINDS: &[PipelineKind] = &[
     PipelineKind::GuardEvaluated,
     PipelineKind::ConversationFresh,
     PipelineKind::HookMigrated,
+    PipelineKind::StoreRequestUnanswered,
 ];
 
 /// The id of a stored artifact.

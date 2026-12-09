@@ -301,7 +301,11 @@ impl Store {
             config::load(&self.dir, &self.environment, flags)
         })?;
         Ok(Built {
-            engine: crate::spans::within("onetaskgraph:build", || Engine::build(&config, &secrets)),
+            // The one construction point, so every store call of this process reports to the
+            // same sink; the gate admits every request at once and sends nothing of its own.
+            engine: crate::spans::within("onetaskgraph:build", || {
+                Engine::build(&config, &secrets).with_request_gate(crate::storerequests::gate())
+            }),
             page: config.page_size(),
             config,
         })
