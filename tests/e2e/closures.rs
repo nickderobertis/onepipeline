@@ -787,7 +787,6 @@ fn a_closure_being_retried_holds_back_no_dependent_of_the_landed_node() {
     finished(&world, run);
 }
 
-/// The payload of every `store-request-unanswered` record of `run`.
 fn unanswered_of(world: &World, run: &str) -> Vec<Value> {
     world
         .events_of(run, "store-request-unanswered")

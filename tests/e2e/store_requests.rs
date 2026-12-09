@@ -31,7 +31,6 @@ const RUN: &str = "github-edits";
 /// The board home, by its qualified id.
 const HOME: &str = "board:plan";
 
-/// The kind under test.
 const KIND: &str = "store-request-unanswered";
 
 /// The task whose write-back each journey faults, named so that neither its title nor its body
@@ -85,7 +84,6 @@ fn from_launch(world: &World, launch: &Path, args: &[&str]) -> crate::harness::R
     world.run_on(command, &args.join(" "))
 }
 
-/// The board's card for `task`.
 fn card(served: &GitHubEndpoint, task: &str) -> Value {
     served.state()["issues"][task]["status"].clone()
 }
@@ -137,7 +135,6 @@ fn journalled(world: &World) -> Vec<Value> {
         .collect()
 }
 
-/// The one journalled payload whose `outcome` is `outcome`.
 fn the_one(payloads: &[Value], outcome: &str) -> Value {
     let matching: Vec<&Value> = payloads
         .iter()

@@ -1532,8 +1532,8 @@ impl GitHubEndpoint {
     pub(super) fn unanswered(&self) -> Vec<Value> {
         self.state()["unanswered"]
             .as_array()
-            .cloned()
-            .unwrap_or_default()
+            .expect("the board's state lists its unanswered requests")
+            .clone()
     }
 
     /// Answer the next reads of numbered issues by reference with `reads`, one each, in order:
