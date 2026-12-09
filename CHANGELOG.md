@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.129.1](https://github.com/nickderobertis/onepipeline/compare/v0.129.0...v0.129.1) - 2026-12-09
+
+### Added
+
+- *(store)* journal each plan-store request a board did not answer, on the idle-safe onetaskgraph ([#2011](https://github.com/nickderobertis/onepipeline/pull/2011))
+
 ## [0.129.0](https://github.com/nickderobertis/onepipeline/compare/v0.128.0...v0.129.0) - 2026-12-08
 
 ### Added
