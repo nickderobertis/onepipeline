@@ -1521,6 +1521,21 @@ impl GitHubEndpoint {
         self.post("/fault", &json!({"status": faults}));
     }
 
+    /// Answer the next writes of a named task's issue or card with `faults`, one each, in order:
+    /// `fail-once`, `close` or `rate-limit`.
+    pub(super) fn task_faults(&self, faults: &[&str]) {
+        self.post("/task-fault", &json!({"writes": faults}));
+    }
+
+    /// Every GraphQL request the board answered with a non-success status or closed
+    /// unanswered, each with the `status` it was sent — `null` for a closed one.
+    pub(super) fn unanswered(&self) -> Vec<Value> {
+        self.state()["unanswered"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Answer the next reads of numbered issues by reference with `reads`, one each, in order:
     /// `pass`, or `refuse`.
     pub(super) fn reads(&self, reads: &[&str]) {

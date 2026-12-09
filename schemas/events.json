@@ -1,5 +1,5 @@
 {
-  "version": "2.11.0",
+  "version": "2.12.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -6675,6 +6675,132 @@
               }
             ],
             "description": "Whose words a ruling is. Serialized as the lowercase word; absent, `manager`."
+          }
+        }
+      }
+    },
+    {
+      "id": "agent.pipeline.store-request-unanswered@2",
+      "schema": {
+        "$ref": "#/$defs/RequestReport",
+        "description": "`store-request-unanswered`: one plan-store request a backend did not answer, as the store\nreported it. The store's own type, so the payload's members are the report's and cannot\npart from them.",
+        "title": "StoreRequestUnanswered",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+          "RequestReport": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string",
+                "description": "The name the configuration gives the source that sent it."
+              },
+              "sent_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the request was sent."
+              },
+              "operation": {
+                "type": "string",
+                "description": "The source's own name for what it sent: a GraphQL document's inventory name, a REST\nendpoint's template name, an attachment request's stage. Never a URL holding an id."
+              },
+              "kind": {
+                "type": "string",
+                "description": "What kind of request it was; the GitHub Projects source says `query`, `mutation`,\n`rest` or `asset`."
+              },
+              "attempt": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0,
+                "description": "1 for a first send, 2 for its first retry, and so on."
+              },
+              "request_bytes": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0,
+                "description": "The size of the request body sent, in bytes."
+              },
+              "response_bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0,
+                "description": "The size of the response body read, in bytes; `None` when none was read."
+              },
+              "idle_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0,
+                "description": "Milliseconds since this source's previous response finished; `None` for its first\nrequest."
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0,
+                "description": "Milliseconds from the send to the response read, or to the failure."
+              },
+              "outcome": {
+                "$ref": "#/$defs/RequestOutcome",
+                "description": "How it ended."
+              },
+              "http_status": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535,
+                "description": "The status of the response whose headers arrived; `None` only when none arrived, so a\ntransport error after the headers keeps it."
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The transport error's text; `None` unless [`outcome`](Self::outcome) is\n[`RequestOutcome::TransportError`]."
+              }
+            },
+            "required": [
+              "source",
+              "sent_at",
+              "operation",
+              "kind",
+              "attempt",
+              "request_bytes",
+              "elapsed_ms",
+              "outcome"
+            ],
+            "description": "One HTTP request a source sent, and what became of it, as the program that embeds the store\nis told through [`RequestGate::request_reported`].\n\n**What it never holds:** the credential, the request's variables or body, or any of the\nresponse's body — sizes and names only, so a report can be kept wherever the embedder keeps\nits records. [`error`](Self::error) is the transport error's own text with anything\ncredential-bearing removed.\n\n`#[non_exhaustive]`, like [`RequestOutcome`]: a later field or outcome is an addition. A\ncaller reads a report and never constructs one; a source builds one with [`Self::sent`] and\nfills in how it ended."
+          },
+          "RequestOutcome": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "answered",
+                "description": "The backend answered with what was asked for."
+              },
+              {
+                "type": "string",
+                "const": "rate-limited",
+                "description": "A rate limiter refused it, so it never ran."
+              },
+              {
+                "type": "string",
+                "const": "refused",
+                "description": "The backend answered and did not do what was asked, for a reason that is not a rate\nlimit: a non-success status, or an answer that is itself a refusal."
+              },
+              {
+                "type": "string",
+                "const": "transport-error",
+                "description": "No whole response was read: the send failed before any header arrived, or the body\ncould not be read to its end. Whether the backend acted on it is not known."
+              }
+            ],
+            "description": "How one request a source sent ended, as its [`RequestReport`] says it."
           }
         }
       }

@@ -392,6 +392,8 @@ mod status_read;
 mod stop_guard;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 mod store;
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] each journey is a whole run, or a `plan review`, over the loopback GitHub board through the linked `github-projects` source, and what they exercise is the gate `taskgraph` installs, the sink the write-back worker reports into and the `engine` loop that journals it, so the crate is the narrowest edge they can honestly sit behind; same grounds as `mod linear_writeback` above.
+mod store_requests;
 mod summary;
 mod surface;
 mod surface_records;

@@ -2203,6 +2203,13 @@ pub(crate) struct HookMigrated {
     pub(crate) envelope: Option<u64>,
 }
 
+/// `store-request-unanswered`: one plan-store request a backend did not answer, as the store
+/// reported it. The store's own type, so the payload's members are the report's and cannot
+/// part from them.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub(crate) struct StoreRequestUnanswered(pub(crate) onetaskgraph_plugin_api::RequestReport);
+
 /// One branch a restack brings a draft onto, and the head it brings it onto.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RestackOnto {
@@ -3051,6 +3058,7 @@ payload_messages! {
     GuardEvaluated => "guard-evaluated";
     ConversationFresh => "conversation-fresh";
     HookMigrated => "hook-migrated";
+    StoreRequestUnanswered => "store-request-unanswered";
 }
 
 /// Whether a retained numeric field is the zero a new record leaves it at.
@@ -3275,7 +3283,8 @@ mod tests {
     /// nodes for failure, `node-requeued`'s first attempt and its pinned
     /// re-dispatch carrying `branch` and `attempt`, `hook-migrated` as the verb
     /// writes it for a run nothing drives and with the `envelope` a driver that
-    /// appended it names — is recorded once in each.
+    /// appended it names, `store-request-unanswered` refused, failed in transport
+    /// and rate limited — is recorded once in each.
     const RECORDED: &str = include_str!("../tests/recorded/pipeline-kinds.jsonl");
 
     /// Every recorded envelope is admitted by its kind's registered document, every

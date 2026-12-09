@@ -139,6 +139,7 @@ mod spans;
 mod stack;
 mod stopguard;
 mod storeops;
+mod storerequests;
 mod summary;
 mod supersession;
 mod sys;

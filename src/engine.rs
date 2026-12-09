@@ -1196,6 +1196,14 @@ fn record_exit(
     reason: Option<String>,
     answered_from: usize,
 ) {
+    // Whatever the store reported since the loop's last pass goes first — the home's status
+    // write is the last store call a settled run makes, and nothing follows it but this.
+    if let Err(why) = report_store_requests(paths, &mut Journal::open(paths)) {
+        eprintln!(
+            "onepipeline: run '{}' could not record a plan-store request that went unanswered: {why}",
+            paths.run
+        );
+    }
     // What the run's checks stood at as this driver let go: read off the run's own
     // record, which is what the next driver would resume following from.
     let (checks_running, checks_unfollowed) = crate::checkwatch::ending(paths);
@@ -2341,6 +2349,8 @@ fn converge(
             report_unprojected(paths, journal, writeback)?;
             report_closures(paths, journal, writeback)?;
         }
+        // Outside the write-back's arm: the loop's own store calls report as well.
+        report_store_requests(paths, journal)?;
 
         // A superseded driver ends once what it had in flight has settled: what is left of
         // the project is the run that took it over's to drive. Before it goes it says so on
@@ -2566,6 +2576,9 @@ fn converge(
                     .as_ref()
                     .is_some_and(|writeback| writeback.has_unprojected() || writeback.has_closed())
                 {
+                    return true;
+                }
+                if crate::storerequests::held() {
                     return true;
                 }
                 // A settlement the fence still names has landed, so the fence can let it go.
@@ -3206,6 +3219,7 @@ fn close_out_and_drain(
         report_closures(paths, journal, writeback)?;
     }
     // llmlint: ignore-end[changed_behavior_has_e2e]
+    report_store_requests(paths, journal)?;
 
     static CLOSEOUT_GATE_MET: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -13360,6 +13374,30 @@ fn report_closures(
         if record.outcome == crate::payload::HomeOutcome::Failed {
             raise(paths, journal, home_surface(&record))?;
         }
+    }
+    Ok(())
+}
+
+/// Journal one `store-request-unanswered` for every plan-store request a backend did not
+/// answer since this was last asked, whichever thread's store call sent it.
+///
+/// A rate-limited one is stamped `significance: progress`, which the `planner` profile leaves
+/// out: the store waits and sends it again, so it is detail. A refusal or a transport error
+/// carries no stamp and is shown.
+fn report_store_requests(paths: &RunPaths, journal: &mut Journal) -> Result<()> {
+    for report in crate::storerequests::take() {
+        let mut labels = journal::labels(&paths.run, None);
+        if report.outcome == onetaskgraph_plugin_api::RequestOutcome::RateLimited {
+            labels.extra.insert(
+                "significance".to_owned(),
+                json!(crate::vocabulary::Significance::Progress),
+            );
+        }
+        journal.emit(
+            journal::PipelineKind::StoreRequestUnanswered,
+            labels,
+            journal::object(&crate::payload::StoreRequestUnanswered(report))?,
+        )?;
     }
     Ok(())
 }
