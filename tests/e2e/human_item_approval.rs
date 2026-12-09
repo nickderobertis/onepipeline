@@ -1753,7 +1753,6 @@ fn approvals_reopen_and_approve_again_after_their_run_has_ended() {
     world.until_continued(run);
     assert_eq!(settled(&world, run, "ship").as_deref(), Some("done"));
 
-    // Neither item was dismissed by the end of the run.
     assert_eq!(show(&world, &repo, &question)["item"]["state"], "answered");
     assert_eq!(show(&world, &repo, &question)["reopen"], reopenable());
     assert_eq!(show(&world, &repo, &signed)["item"]["state"], "open");
@@ -1862,7 +1861,6 @@ fn reopen_is_offered_exactly_where_it_succeeds() {
     });
     assert!(attested(&world, run, "rev-live").is_empty());
 
-    // Run live: the open item, then each resolved one.
     assert!(reopen_agrees(&world, &repo, &waiting, None, false).is_none());
     let expected = [
         ("q", true),
@@ -1875,15 +1873,13 @@ fn reopen_is_offered_exactly_where_it_succeeds() {
     for (kind, available) in expected {
         let (item, receipt) = &receipts[&format!("{kind}-live")];
         let reopened = reopen_agrees(&world, &repo, item, Some(receipt), available);
-        // A reopened item is open, and its own receipt says so too.
         if let Some(reopened) = reopened {
             assert!(reopen_agrees(&world, &repo, item, Some(&reopened), false).is_none());
         }
     }
 
     world.run_from(&repo, &["stop", run]).exited(0);
-    // Run ended: what the end dismissed — the item still open on an unattested step —
-    // and each resolved one.
+    // The end dismissed the item still open on an unattested step.
     assert_eq!(show(&world, &repo, &waiting)["item"]["state"], "dismissed");
     assert!(reopen_agrees(&world, &repo, &waiting, None, false).is_none());
     for (kind, available) in expected {
