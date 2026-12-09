@@ -2349,7 +2349,13 @@ fn converge(
             report_unprojected(paths, journal, writeback)?;
             report_closures(paths, journal, writeback)?;
         }
-        // Outside the write-back's arm: the loop's own store calls report as well.
+        // Outside the write-back's arm: the loop's own store calls report as well. No journey
+        // fails one of those — a live edit's asset read, a held node's re-read — because the
+        // loopback board faults writes only, and a read fault there would buy a report that
+        // reaches this line by the path every other one does: one sink, filled by the gate
+        // `Store::engine` installs on every engine, whichever thread asks. The write-back
+        // journeys of `tests/e2e/store_requests.rs` are journalled by this call while their
+        // runs are still driven, which is this drain proven.
         report_store_requests(paths, journal)?;
 
         // A superseded driver ends once what it had in flight has settled: what is left of
