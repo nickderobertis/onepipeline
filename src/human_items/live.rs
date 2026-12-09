@@ -665,7 +665,8 @@ impl HumanItems {
             .filter(|item| item.state == HumanItemState::Open)
             .filter(|item| {
                 item.approval_action.is_none()
-                    || super::runtime::node_of(item).is_none_or(|(_, node)| !attested.contains(node))
+                    || super::runtime::node_of(item)
+                        .is_none_or(|(_, node)| !attested.contains(node))
             })
             .filter(|item| match &item.block {
                 HumanItemBlock::Work { run: held, .. } => held == run,

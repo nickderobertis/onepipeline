@@ -1461,6 +1461,7 @@ its bound `choice`, or completing the task, runs the adapter's `command`, where 
 key back records the approval and another key refuses, dismisses the item and raises a
 replacement. Where the step is already attested, the recorded approval attests nothing
 more: no command reaches the run and no second `human-attested` is journalled for the node.
+Dismissing such a reopened item likewise drops nothing: the attested step stays as it is.
 A reopened approval, or its replacement, standing for an attested step is not resolved by
 a driver as a step settled outside its item.
 

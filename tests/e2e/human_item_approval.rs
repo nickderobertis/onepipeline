@@ -1372,14 +1372,20 @@ fn an_approval_with_no_reference_or_no_configured_adapter_raises_nothing_and_say
 /// A question after `copy` whose plan names no approval: any answer attests its step.
 fn plain_question(id: &str) -> Value {
     let mut node = question(id, "authority");
-    node["human_item"].as_object_mut().unwrap().remove("approval");
+    node["human_item"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approval");
     node
 }
 
 /// A task after `copy` whose plan names no approval: completing it attests its step.
 fn plain_task(id: &str) -> Value {
     let mut node = task(id, "authority");
-    node["human_item"].as_object_mut().unwrap().remove("approval");
+    node["human_item"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approval");
     node
 }
 
@@ -1451,8 +1457,9 @@ fn reopens_keeping_the_attestation(world: &World, repo: &Path, run: &str, id: &s
 /// step stays attested and no attestation is taken back or added. A refused undo keeps the
 /// task completed and says why. A live driver passing over the reopened items leaves them
 /// open; approving each again asks the adapter again and records it, and the run's journal
-/// still holds exactly one `human-attested` per step. An answered question whose plan names
-/// no approval is still refused.
+/// still holds exactly one `human-attested` per step. Dismissing a reopened approval instead
+/// sends the run nothing either: its attested step stays as it was. An answered question
+/// whose plan names no approval is still refused.
 #[test]
 fn an_attested_approval_reopens_through_its_undo_and_approving_it_again_attests_nothing_more() {
     let world = World::new("item-approval-attested-reopen");
@@ -1466,13 +1473,15 @@ fn an_attested_approval_reopens_through_its_undo_and_approving_it_again_attests_
             copy(&world),
             question("approve", "authority"),
             task("sign", "authority"),
+            task("withdrawn", "authority"),
             plain_question("plain"),
             plain_task("hold"),
-            agent("ship", &["approve", "sign", "plain", "hold"]),
+            agent("ship", &["approve", "sign", "withdrawn", "plain", "hold"]),
         ],
     );
     let question = id_of(&open_item(&world, &repo, run, "approve"));
     let signed = id_of(&open_item(&world, &repo, run, "sign"));
+    let withdrawn = id_of(&open_item(&world, &repo, run, "withdrawn"));
     let plain = id_of(&open_item(&world, &repo, run, "plain"));
     let hold = id_of(&open_item(&world, &repo, run, "hold"));
 
@@ -1486,8 +1495,11 @@ fn an_attested_approval_reopens_through_its_undo_and_approving_it_again_attests_
     let completed = as_manager(&world, &repo, &["human-items", "complete", &signed]);
     completed.exited(0);
     assert_eq!(completed.json()["item"]["reopen"], reopenable());
-    world.until("both approvals to attest their steps", |world| {
-        attested(world, run, "approve").len() == 1 && attested(world, run, "sign").len() == 1
+    as_manager(&world, &repo, &["human-items", "complete", &withdrawn]).exited(0);
+    world.until("the approvals to attest their steps", |world| {
+        ["approve", "sign", "withdrawn"]
+            .iter()
+            .all(|node| attested(world, run, node).len() == 1)
     });
     for id in [&question, &signed] {
         assert_eq!(show(&world, &repo, id)["reopen"], reopenable());
@@ -1507,7 +1519,27 @@ fn an_attested_approval_reopens_through_its_undo_and_approving_it_again_attests_
 
     reopens_keeping_the_attestation(&world, &repo, run, &question, "approve");
     reopens_keeping_the_attestation(&world, &repo, run, &signed, "sign");
+    reopens_keeping_the_attestation(&world, &repo, run, &withdrawn, "withdrawn");
     assert!(lines(&authority(&world, "approved")).is_empty());
+
+    // Dismissed rather than approved again: the step its first approval attested is not
+    // dropped, and nothing is sent to the run to refuse.
+    let edits = |world: &World| {
+        [
+            "node-settled",
+            "command-accepted",
+            "edit-committed",
+            "edit-rejected",
+        ]
+        .map(|kind| world.events_of(run, kind).len())
+    };
+    let before = edits(&world);
+    let dismissed = as_manager(&world, &repo, &["human-items", "dismiss", &withdrawn]);
+    dismissed.exited(0);
+    assert_eq!(dismissed.json()["item"]["item"]["state"], "dismissed");
+    assert_eq!(dismissed.stderr, "", "{}", world.dump());
+    assert_eq!(edits(&world), before, "{}", world.dump());
+    assert_eq!(attested(&world, run, "withdrawn").len(), 1);
 
     // Answering the plain question queues its attestation, which the live driver applies on
     // a pass that also reconciles the reopened items: they stay open.
@@ -1554,9 +1586,15 @@ fn an_attested_approval_reopens_through_its_undo_and_approving_it_again_attests_
 
     as_manager(&world, &repo, &["human-items", "complete", &hold]).exited(0);
     world.until_continued(run);
+    // What follows every attested step ran, the withdrawn one's included.
     assert_eq!(settled(&world, run, "ship").as_deref(), Some("done"));
-    assert_eq!(attested(&world, run, "approve").len(), 1);
-    assert_eq!(attested(&world, run, "sign").len(), 1);
+    for node in ["approve", "sign", "withdrawn"] {
+        assert_eq!(attested(&world, run, node).len(), 1, "{node}");
+    }
+    assert_eq!(
+        show(&world, &repo, &withdrawn)["item"]["state"],
+        "dismissed"
+    );
 }
 
 /// The library call an embedding page makes, with a person's own provenance: an approval
@@ -1620,7 +1658,11 @@ fn the_library_call_reopens_an_attested_approval_and_a_changed_reference_replace
     let answered = answer(&question).expect("the approval is recorded");
     assert!(answered.item.reopen.available, "{:?}", answered.item.reopen);
     let completed = complete(&signed).expect("the completion is recorded");
-    assert!(completed.item.reopen.available, "{:?}", completed.item.reopen);
+    assert!(
+        completed.item.reopen.available,
+        "{:?}",
+        completed.item.reopen
+    );
     world.until("both approvals to attest their steps", |world| {
         attested(world, run, "approve").len() == 1 && attested(world, run, "sign").len() == 1
     });

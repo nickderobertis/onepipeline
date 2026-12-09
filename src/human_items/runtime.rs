@@ -771,8 +771,7 @@ impl Gate {
                 // A reopened approval whose step its earlier approval attested stands for
                 // that step still: it waits to be approved again or dismissed by a person.
                 HumanItemState::Open
-                    if item.approval_action.is_some()
-                        && state.attestations.contains(&node.id) => {}
+                    if item.approval_action.is_some() && state.attestations.contains(&node.id) => {}
                 HumanItemState::Open if statuses.get(&node.id) == Some(&NodeStatus::Done) => {
                     let _ = self
                         .store
@@ -1027,8 +1026,9 @@ pub(crate) fn release(store: &HumanItems, item: &HumanItem) -> Result<(), String
         } // llmlint: ignore-end[changed_behavior_has_e2e]
     }
     let paths = RunPaths::under(store.root(), run);
-    // An approval given again after a reopen, on a step its first approval attested:
-    // the attestation stands, so the approval attests nothing more.
+    // A reopened approval resolved again on a step its first approval attested: the
+    // attestation stands, so approving it again attests nothing more and dismissing it
+    // drops nothing.
     if item.approval_action.is_some()
         && crate::checkpoint::current(&paths)
             .attestations
