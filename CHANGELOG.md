@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.129.2](https://github.com/nickderobertis/onepipeline/compare/v0.129.1...v0.129.2) - 2026-12-09
+
+### Added
+
+- reopen an approved item after its step is attested by undoing its approval ([#2019](https://github.com/nickderobertis/onepipeline/pull/2019))
+
 ## [0.129.1](https://github.com/nickderobertis/onepipeline/compare/v0.129.0...v0.129.1) - 2026-12-09
 
 ### Added

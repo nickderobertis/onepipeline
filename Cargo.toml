@@ -1699,7 +1699,7 @@ clap = { version = "4.6", features = ["derive"] }
 
 [package]
 name = "onepipeline"
-version = "0.129.1"
+version = "0.129.2"
 edition = "2021"
 rust-version.workspace = true
 description = "Execute a task DAG over oneagentgraph and onevcs, merging their event streams into one."
