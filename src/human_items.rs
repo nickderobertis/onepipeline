@@ -2342,15 +2342,23 @@ pub(crate) fn batch_refusal(answers: &[HumanItemBatchAnswer], actor: &str) -> Op
 pub(crate) fn reopen_refusal(item: &HumanItem, undoable: bool, step_waits: bool) -> Option<String> {
     let reason = match item.state {
         HumanItemState::Open => "the item is open, so there is nothing to reopen",
-        // A plan-owned approval whose step nothing has attested yet: the resolution
-        // can still be taken back, through the adapter's undo where it recorded one.
+        // A plan-owned approval its adapter recorded is withdrawn through that adapter's
+        // undo, whether or not its step is attested: the attestation stands, and only
+        // the approval is taken back.
         HumanItemState::Answered | HumanItemState::Completed
-            if step_waits && item.approval_action.is_some() =>
+            if item.approval_action.is_some() && item.approved() =>
         {
-            if !item.approved() || undoable {
+            if undoable {
                 return None;
             }
             "its approval adapter declares no undo, so the recorded approval cannot be taken back"
+        }
+        // A request for revision on a plan-owned approval whose step still waits: the
+        // adapter recorded nothing, so it reopens with nothing to undo.
+        HumanItemState::Answered | HumanItemState::Completed
+            if step_waits && item.approval_action.is_some() =>
+        {
+            return None;
         }
         HumanItemState::Answered => "an answered question cannot be reopened",
         _ if runtime::node_of(item).is_some() => {

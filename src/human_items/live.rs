@@ -653,12 +653,20 @@ impl HumanItems {
     /// holds — with the reason [`RUN_ENDED`]. Host holds and items held by
     /// nothing are left open. Answers how many were retired.
     pub fn run_ended(&self, run: &str) -> Result<usize, HumanItemRefusal> {
+        // A reopened approval whose step an earlier approval attested holds no work: it
+        // waits for its approval to be given again, which the run's end does not take away.
+        let attested = crate::checkpoint::current(&crate::ledger::RunPaths::under(&self.root, run))
+            .attestations;
         let mut writer = Writer::open(self)?;
         let targets: Vec<HumanItem> = writer
             .snapshot
             .items
             .values()
             .filter(|item| item.state == HumanItemState::Open)
+            .filter(|item| {
+                item.approval_action.is_none()
+                    || super::runtime::node_of(item).is_none_or(|(_, node)| !attested.contains(node))
+            })
             .filter(|item| match &item.block {
                 HumanItemBlock::Work { run: held, .. } => held == run,
                 // A plan hold the run raised is that run's; one raised outside

@@ -1441,18 +1441,41 @@ completed task, or a question answered with its bound `choice`. It is refused wh
 was asked of the adapter, when the adapter refused, after a request for revision, and in a
 run whose configuration enables no human items.
 
-*Reopen.* The item of such a node whose step has not been attested reopens, where the
-rule above refuses every answered question and every human node's item: a request for
-revision reopens with no script run, since the adapter recorded nothing; a recorded
-approval reopens only once its adapter's `undo` answered that it undid the stored version,
-and an `undo` that refuses, or an adapter declaring none, leaves the item resolved and its
-step attestable. A reopened item keeps its `approval` and `approval_action`, and its step
-is again refused an `attest`. Once the step is attested, reopen is refused as before: the
-engine takes no attestation back. A reopen and an `attest` of the same step are decided in
-one order: the `attest` is judged again where it is recorded, under the lock the reopen
-judges the step and runs its `undo` under, so an `attest` accepted while the approval stood
-and overtaken by that reopen is refused and journalled `edit-rejected`, and one recorded
-first refuses the reopen.
+*Reopen.* *Amended on a later manager ruling `a0`, which replaces the earlier rule that
+such an item reopens only while its step is unattested; entry 180 of
+`docs/contract-divergences.md` records the amendment.* Where the rule above refuses every
+answered question and every human node's item, the item of such a node reopens as follows.
+A recorded approval — an `answered` or `completed` item carrying `approval` and an
+`approval_action`, whose resolution is that approval — reopens through its adapter's
+`undo`, run with the stored `{board_copy, key, actor, on_behalf_of}`, **whether or not its
+step is attested**. On success the item returns to `open` with a null resolution and
+`human-item-reopened` is journalled; the attestation stays, and the engine takes none back:
+no node state, dependent or run settlement changes. An `undo` that refuses or fails, or an
+adapter declaring none, leaves the item resolved and says why. A request for revision on a
+step not yet attested reopens with no script run, since the adapter recorded nothing. A
+reopened item keeps its `approval` and `approval_action`; while its step is unattested, the
+step is again refused an `attest`.
+
+*Approving again.* A reopened item is approved as it was the first time: answering it with
+its bound `choice`, or completing the task, runs the adapter's `command`, where the stored
+key back records the approval and another key refuses, dismisses the item and raises a
+replacement. Where the step is already attested, the recorded approval attests nothing
+more: no command reaches the run and no second `human-attested` is journalled for the node.
+A reopened approval, or its replacement, standing for an attested step is not resolved by
+a driver as a step settled outside its item.
+
+*After the run ends.* A run's end dismisses no `answered` or `completed` approval item, nor
+a reopened one standing for an attested step. Reopen and the later approval both work after
+the run that raised the item has ended, through `human-items reopen`, `human-items answer`
+and `complete`, and `HumanItems::apply`. Every view's and receipt's `reopen` says what a
+`reopen` would then do. An item with no `approval_action` keeps the reopen rules above,
+among them that an answered question cannot be reopened.
+
+A reopen and an `attest` of the same step are decided in one order: the `attest` is judged
+again where it is recorded, under the lock the reopen judges the step and runs its `undo`
+under, so an `attest` accepted while the approval stood and overtaken by that reopen is
+refused and journalled `edit-rejected`, and one recorded first stands, the reopen then
+withdrawing the approval and leaving the attestation in place.
 
 Records keep their versions, as they did for `choices` and `expiry`: `HumanItem` and
 `HumanItemInput` stay at schema version 1 and the plan schema at 3, an item, journal,

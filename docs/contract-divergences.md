@@ -14859,8 +14859,25 @@ cites by number. What this build decided beyond that text:
   loader's and the raise's refusals. `tests/contract.rs` drives the amendment's fenced block
   through the public types and the published schema.
 
-**Ruling:** manager ruling `a0` fixes the reopen and replacement rules; the rest awaits the
-planner who owns the contract.
+- **Reopen amended to reach an attested step**, on a later manager ruling `a0`, which
+  replaces the "only while its step is unattested" rule above. A recorded approval reopens
+  through its adapter's `undo` whether or not its step is attested, and the attestation
+  stands. What this build decided beyond that ruling: whether a recorded approval reopens is
+  judged by the item and its adapter alone, so a receipt and a view say the same before and
+  after the answer's attestation is released; an approval given again on an attested step
+  sends the run nothing, rather than an `attest` the run would refuse as already attested; a
+  driver leaves an open approval item standing for a step the run attested — a reopened one,
+  or the replacement a changed key raised for it — open rather than resolving it as settled
+  outside its item, telling the two apart by the run's own attestations; and a run's end
+  likewise leaves such an item open. The item shapes and their schema version are unchanged.
+  `tests/e2e/human_item_approval.rs` drives an attested approval's reopen and re-approval
+  through the CLI and `HumanItems::apply`, a refused `undo`, a changed key on re-approval, the
+  same after the run settled, and every state's `reopen.available` against the reopen's own
+  outcome, with the run live and stopped.
+
+**Ruling:** manager ruling `a0` fixes the reopen and replacement rules, and a later manager
+ruling `a0` amends the reopen rule as above; the rest awaits the planner who owns the
+contract.
 
 ## 181. A plan-store request a backend did not answer is a journal record — OPEN
 
