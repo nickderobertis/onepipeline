@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.129.0](https://github.com/nickderobertis/onepipeline/compare/v0.128.0...v0.129.0) - 2026-12-08
+
+### Added
+
+- [**breaking**] connect plan human items to configured approval adapters ([#2009](https://github.com/nickderobertis/onepipeline/pull/2009))
+
 ## [0.128.0](https://github.com/nickderobertis/onepipeline/compare/v0.127.5...v0.128.0) - 2026-12-08
 
 ### Added
