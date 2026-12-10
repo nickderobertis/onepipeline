@@ -838,3 +838,78 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
         "a sealed send reached another run: {theirs:?}"
     );
 }
+
+/// A held question's ask ends as its item does: a domain that declares no
+/// `question` check fails it closed and holds it, and the ask then answers a
+/// refusal when its reply window runs out unanswered, or when a person dismisses
+/// the item instead of answering it — never an empty answer.
+#[cfg(unix)]
+#[test]
+fn a_held_questions_ask_is_refused_when_its_item_closes_unanswered() {
+    let world = super::sealed_world("sealed-held-question");
+    let run = "sealed-held-question";
+    super::run_sealed(&world, run, "true");
+    let config = world.graphs().join("oneharness-worker.toml");
+    let sealed = |args: &[&str]| {
+        let mut command = world.cmd(args);
+        command
+            .env("ONEHARNESS_DOMAIN", DOMAIN)
+            .env("ONEPIPELINE_SEALED_CONFIG", &config)
+            .env("ONEPIPELINE_NODE_ID", "vaulted")
+            .env("ONEPIPELINE_RUN_ID", run)
+            .env_remove("ONEPIPELINE_RELAY_SPOOL");
+        command
+    };
+    let held = |items: &[Value]| -> Vec<String> {
+        items
+            .iter()
+            .filter(|item| item["item"]["kind"] == "question")
+            .filter_map(|item| item["item"]["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    // No answer inside the reply window: refused, and nothing printed as an answer.
+    let timed_out = world.run_on(
+        sealed(&["ask", "--timeout", "2", "which-table-holds-it"]),
+        "a held question nobody answers",
+    );
+    timed_out.exited(2);
+    assert!(
+        timed_out.stderr.contains("held for a cleared person")
+            && timed_out.stderr.contains("not answered in time"),
+        "{}",
+        timed_out.stderr
+    );
+    assert!(timed_out.stdout.trim().is_empty(), "{}", timed_out.stdout);
+    let first = held(&super::sealed_items(&world));
+    assert_eq!(first.len(), 1, "the question was not held as one item");
+    assert!(
+        super::sealed_items(&world)[0]["item"]["body"]
+            .as_str()
+            .is_some_and(|body| body.contains("verdict: fail (no-check)")),
+        "a question with no check was not failed closed: {:?}",
+        super::sealed_items(&world)
+    );
+    // Dismissed while the ask waits: refused as closed without an answer.
+    let mut waiting = sealed(&["ask", "--timeout", "120", "which-index"]);
+    waiting
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = waiting.spawn().expect("the ask starts");
+    let mut second = Vec::new();
+    world.until("the second question to be held", |world| {
+        second = held(&super::sealed_items(world))
+            .into_iter()
+            .filter(|id| !first.contains(id))
+            .collect();
+        !second.is_empty()
+    });
+    world.run(&["human-items", "dismiss", &second[0]]).exited(0);
+    let ended = child.wait_with_output().expect("the ask ends");
+    let stderr = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(ended.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("closed without an answer"),
+        "a dismissed question's ask was not refused: {stderr}"
+    );
+    assert!(String::from_utf8_lossy(&ended.stdout).trim().is_empty());
+}
