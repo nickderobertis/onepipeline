@@ -349,6 +349,9 @@ mod review_stop;
 // `onevcs` and `oneharness-core`, journalled by `engine` and read by `views`, so the crate is the
 // narrowest edge these journeys can honestly sit behind.
 mod rework;
+// Unix alone, as every journey in it is: a sealed live area, its relay spool and its
+// sandbox are Unix's, and its helpers mark worker scripts executable by mode.
+#[cfg(unix)]
 mod sealed;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the reason is at the
