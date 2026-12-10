@@ -1069,6 +1069,63 @@ fn a_candidate_that_never_stops_changing_is_held_and_never_released() {
     one_text_free_item(&world, "branch", "task", "fail (candidate-changed)");
 }
 
+/// A sealed worker whose turn fails after saying the canary settles with outcome
+/// words alone: nothing of it reaches the runs root, its live area's plaintext is
+/// removed, and the sessions it wrote are still recorded for a cleared person.
+#[cfg(unix)]
+#[test]
+fn a_failed_sealed_attempt_leaves_no_plaintext_and_records_its_sessions() {
+    let run = "sealed-failed";
+    let world = sealed_world(run);
+    world.script("harness.says", &format!("reading {CANARY} now"));
+    world.script("harness.fail", &format!("failed while reading {CANARY}"));
+    let drafting = world.pr_author_graph();
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    world
+        .run_on_agentgraph(&["start", &path, "--attach", "--pr-author-graph", &drafting])
+        .settled();
+    assert!(
+        world
+            .events_of(run, "node-settled")
+            .iter()
+            .any(|event| event["labels"]["node"] == "vaulted"),
+        "the failed sealed node never settled: {}",
+        world.dump()
+    );
+    assert!(
+        world
+            .invocations()
+            .iter()
+            .any(|call| call["tool"] == "claude-says"),
+        "the failing turn never said the canary: {}",
+        world.dump()
+    );
+    let runs_root = world.run_file(run, ".").join("..");
+    assert_eq!(
+        holding(&runs_root, CANARY),
+        Vec::<PathBuf>::new(),
+        "{}",
+        world.dump()
+    );
+    let live = world.root.join("vault-root").join("live");
+    assert_eq!(
+        std::fs::read_dir(&live).map(Iterator::count).unwrap_or(0),
+        0,
+        "a failed attempt left its live area"
+    );
+    let sessions: Value = serde_json::from_str(
+        &std::fs::read_to_string(world.run_file(run, "sealed").join("vaulted.sessions.json"))
+            .expect("the failed attempt's sessions are recorded"),
+    )
+    .expect("the sessions record parses");
+    assert!(
+        sessions["history_ids"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty()),
+        "the failed attempt recorded no sealed session: {sessions}"
+    );
+}
+
 /// Declare the fixture check for `kind` too, beside the `branch` one.
 fn checks_kind(world: &World, kind: &str) {
     let path = world.graphs().join("oneharness-worker.toml");
