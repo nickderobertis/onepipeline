@@ -213,6 +213,52 @@ pub fn of_record(kind: &str, payload: &Map<String, Value>) -> Option<Result<Reso
     entry_of_record(kind, payload).map(|resolved| resolved.map(Resolved::Entry))
 }
 
+/// One line of a sealed session's history, as [`unseal`] reads it: the opening
+/// line carrying the instruction, an event, or a line it resolves nothing from.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum SealedLine {
+    /// The opening line, with the instruction the run was given.
+    RunStarted {
+        /// The instruction.
+        prompt: String,
+    },
+    /// One event of the run.
+    Event {
+        /// The event.
+        event: SealedEvent,
+    },
+    /// Any other line (a run's closing line among them): nothing to resolve.
+    #[serde(other)]
+    Other,
+}
+
+/// The event a sealed history line carries.
+#[derive(Deserialize)]
+struct SealedEvent {
+    /// `message`, `reasoning`, or a tool call's kind.
+    kind: String,
+    /// The tool's name, for a call.
+    #[serde(default)]
+    name: Option<String>,
+    /// The tool's input, for a call.
+    #[serde(default)]
+    input: Option<Value>,
+    /// What it said or returned.
+    #[serde(default)]
+    output: Option<Value>,
+}
+
+impl SealedEvent {
+    /// Its output, where that is text.
+    fn text(&self) -> Option<String> {
+        self.output
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }
+}
+
 /// Every record of sealed node `node` of `view`'s run, resolved in full from the
 /// node's sealed sessions with `key` — a key the caller supplies, never the domain's
 /// configured key backend — each read audited under `reader`. Only a view a person
@@ -237,6 +283,9 @@ pub fn unseal(
     let domain = crate::sealed::send::domain_at(&sessions.domain, &sessions.config)?;
     let mut resolved = Vec::new();
     for id in &sessions.history_ids {
+        // oneharness publishes no constructor for a session's reference; its store
+        // refuses one that is not `<domain>:history/<id>`, so a change to that
+        // spelling fails this read loudly rather than reading something else.
         let reference = oneharness_core::io::confidentiality::SealedRef::try_from(format!(
             "{}:history/{id}",
             sessions.domain
@@ -249,27 +298,31 @@ pub fn unseal(
             reader,
         )
         .map_err(|why| crate::Error::Refused(format!("sealed session {id}: {why}")))?;
-        for line in String::from_utf8_lossy(&bytes).lines() {
-            let Ok(record) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let text = |key: &str| record["event"][key].as_str().map(str::to_owned);
-            let entry = match (record["type"].as_str(), record["event"]["kind"].as_str()) {
-                (Some("run-started"), _) => record["prompt"]
-                    .as_str()
-                    .map(|prompt| Text::Instruction(prompt.to_owned())),
-                (Some("event"), Some("message")) => text("output").map(Text::Message),
-                (Some("event"), Some("reasoning")) => text("output").map(Text::Reasoning),
-                (Some("event"), Some(kind)) => Some(Text::Tool {
-                    kind: ToolKind::of(kind),
-                    name: text("name"),
-                    input: record["event"]
-                        .get("input")
-                        .filter(|input| !input.is_null())
-                        .cloned(),
-                    output: text("output"),
-                }),
-                _ => None,
+        let text = String::from_utf8(bytes).map_err(|_| {
+            crate::Error::Refused(format!("sealed session {id}: its history is not text"))
+        })?;
+        for (at, line) in text.lines().enumerate() {
+            // Each line is a history record or the session is refused: a record
+            // that does not parse is never quietly left out of what a person reads.
+            let record: SealedLine = serde_json::from_str(line).map_err(|why| {
+                crate::Error::Refused(format!(
+                    "sealed session {id}: line {} is no history record: {why}",
+                    at + 1
+                ))
+            })?;
+            let entry = match record {
+                SealedLine::RunStarted { prompt } => Some(Text::Instruction(prompt)),
+                SealedLine::Event { event } => match event.kind.as_str() {
+                    "message" => event.text().map(Text::Message),
+                    "reasoning" => event.text().map(Text::Reasoning),
+                    kind => Some(Text::Tool {
+                        kind: ToolKind::of(kind),
+                        name: event.name.clone(),
+                        output: event.text(),
+                        input: event.input.filter(|input| !input.is_null()),
+                    }),
+                },
+                SealedLine::Other => None,
             };
             if let Some(entry) = entry {
                 resolved.push(Resolved::Entry(described(entry)));
