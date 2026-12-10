@@ -643,3 +643,69 @@ fn a_binary_change_fails_unscreened_before_any_check() {
         one_text_free_item(&world, "branch", "task", "fail (binary-unscreened)");
     }
 }
+
+/// Every output a person or another agent reads a run through, for `run`.
+fn every_view(world: &World, run: &str) -> Vec<(String, String)> {
+    let mut seen = Vec::new();
+    for args in [
+        vec!["status", run],
+        vec!["status", run, "--json"],
+        vec!["monitor", run],
+        vec!["transcript", run],
+        vec!["transcript", run, "vaulted"],
+        vec!["agents", run],
+        vec!["results", run],
+        vec!["channel", "queue", run],
+        vec!["watch", run, "--timeout", "1"],
+    ] {
+        let ran = world.run(&args);
+        seen.push((args.join(" "), format!("{}\n{}", ran.stdout, ran.stderr)));
+    }
+    seen
+}
+
+/// A run of one sealed node beside an unsealed one, the sealed turn reasoning,
+/// running and saying a canary: no canary reaches the run's directory — journal,
+/// channel queues, reports, write-back — the host's human-item journal, the plan
+/// store, or any view, while the unsealed node's content still shows.
+#[cfg(unix)]
+#[test]
+fn a_sealed_nodes_content_reaches_no_journal_store_or_view() {
+    let world = sealed_world("sealed-shape");
+    world.script("harness.work", "public work");
+    world.script("harness.says", &format!("reading {CANARY} now"));
+    let drafting = world.pr_author_graph();
+    let run = "sealed-shape";
+    let path = world.plan(
+        run,
+        &plan_of(run, vec![sealed("vaulted"), lifecycle("open", &[])]),
+    );
+    world
+        .run_on_agentgraph(&["start", &path, "--attach", "--pr-author-graph", &drafting])
+        .exited(0)
+        .settled();
+    assert!(
+        world
+            .invocations()
+            .iter()
+            .any(|call| call["tool"] == "claude-says"),
+        "the sealed turn never said the canary: {}",
+        world.dump()
+    );
+    let runs_root = world.run_file(run, ".").join("..");
+    let leaked = holding(&runs_root, CANARY);
+    assert_eq!(leaked, Vec::<PathBuf>::new(), "{}", world.dump());
+    assert_eq!(
+        holding(&world.root.join("store"), CANARY),
+        Vec::<PathBuf>::new()
+    );
+    for (view, said) in every_view(&world, run) {
+        assert!(!said.contains(CANARY), "`{view}` shows the canary:\n{said}");
+    }
+    let open = world.run(&["transcript", run, "open"]);
+    assert!(
+        open.stdout.contains("Ran what the task asked for."),
+        "the unsealed node's content does not show:\n{}",
+        open.stdout
+    );
+}

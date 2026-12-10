@@ -845,6 +845,28 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
         // nothing about supervising a live one.
         fake::wait_for(&dir.join("turn.settle"));
     }
+    // `harness.says` is what a sealed worker's turn — one run inside a domain —
+    // reasons, runs and says beyond its fixed words: a journey's synthetic canary,
+    // carried by every kind of record a turn streams. Never a drafter's, nor an
+    // observer's.
+    if streaming
+        && std::env::var_os("ONEHARNESS_DOMAIN").is_some()
+        && !prompt.contains("Observe this run")
+        && !prompt.contains("Read this branch's diff")
+    {
+        if let Some(says) = fake::node_script(dir, "harness", "says") {
+            fake::record(dir, "claude-says", std::slice::from_ref(&says));
+            activity(&says);
+            tool_call(7, &format!("echo {says}"));
+            println!(
+                "{}",
+                serde_json::json!({
+                    "type": "assistant",
+                    "message": {"content": [{"type": "text", "text": says}]},
+                })
+            );
+        }
+    }
     if streaming {
         assistant_text();
         hold_at("said");
