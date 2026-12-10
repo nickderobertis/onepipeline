@@ -718,6 +718,12 @@ pub(crate) struct Sessions {
     pub(crate) history_ids: Vec<String>,
 }
 
+/// Whether `node` names one file directly under the run's `sealed/` directory:
+/// a node id a caller hands in never reaches a path outside it.
+fn one_component(node: &str) -> bool {
+    !node.is_empty() && node != "." && node != ".." && !node.contains(['/', '\\', ':', '\0'])
+}
+
 fn sessions_file(paths: &crate::ledger::RunPaths, node: &str) -> std::path::PathBuf {
     paths
         .dir
@@ -727,6 +733,9 @@ fn sessions_file(paths: &crate::ledger::RunPaths, node: &str) -> std::path::Path
 
 /// The sealed sessions node `node` of the run at `paths` recorded, if it is sealed.
 pub(crate) fn sessions_of(paths: &crate::ledger::RunPaths, node: &str) -> Option<Sessions> {
+    if !one_component(node) {
+        return None;
+    }
     let text = std::fs::read_to_string(sessions_file(paths, node)).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -839,6 +848,9 @@ pub(crate) mod held {
 
     /// The branch node `node` of run `run` holds, if it holds one.
     pub(crate) fn read(run: &str, node: &str) -> Option<Held> {
+        if !super::one_component(node) {
+            return None;
+        }
         let text = std::fs::read_to_string(file(run, node)).ok()?;
         serde_json::from_str(&text).ok()
     }

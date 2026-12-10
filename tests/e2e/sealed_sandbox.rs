@@ -954,3 +954,65 @@ fn a_domain_that_cannot_answer_fails_its_export_closed() {
         "a proposal its domain could not screen was appended"
     );
 }
+
+/// A sealed process's question is screened only on a run, so it asks on nothing
+/// else: from inside a flow, with no run named, its ask is refused before anything
+/// reaches the flow.
+#[cfg(unix)]
+#[test]
+fn a_sealed_ask_from_a_flow_is_refused() {
+    let world = super::sealed_world("sealed-flow-ask");
+    let out = world.root.join("flow-ask.out");
+    let one = crate::harness::binary().display().to_string();
+    // The question is read from a file, so the canary is in nothing but what the
+    // ask would send.
+    let question = world.root.join("flow-question.txt");
+    std::fs::write(&question, format!("is-{CANARY}-here")).expect("the question");
+    let script = format!(
+        "ONEHARNESS_DOMAIN={DOMAIN} '{one}' ask --file '{question}' > '{out}' 2>&1; \
+         echo \"exit $?\" >> '{out}'",
+        question = question.display(),
+        out = out.display()
+    );
+    let mut command = world.cmd(&[
+        "flow",
+        "run",
+        "--name",
+        "sealed-flow",
+        "--",
+        "sh",
+        "-c",
+        &script,
+    ]);
+    command.env_remove("ONEPIPELINE_RUN_ID");
+    world
+        .run_on(command, "a sealed ask inside a flow")
+        .exited(0);
+    let asked = std::fs::read_to_string(&out).expect("the ask's output");
+    assert!(
+        asked.ends_with("exit 2\n") && asked.contains("never on a flow"),
+        "a sealed ask on a flow was not refused: {asked}"
+    );
+    let flows = world.runs.join(".flows");
+    let mut leaked = Vec::new();
+    for entry in walk(&flows) {
+        if std::fs::read_to_string(&entry).is_ok_and(|text| text.contains(CANARY)) {
+            leaked.push(entry);
+        }
+    }
+    assert!(leaked.is_empty(), "the flow holds the canary: {leaked:?}");
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}

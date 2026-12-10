@@ -1356,6 +1356,18 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
         )),
         "the unsealed records hold no tool call with its name and input: {unsealed:?}"
     );
+    // A node id names one record directly under the run's sealed records, never a
+    // path reaching around them, even back to the same file.
+    assert!(
+        unseal(
+            &view,
+            "../sealed/vaulted",
+            &DomainKey::from_bytes(key),
+            "a cleared person"
+        )
+        .is_err(),
+        "a node id reaching out of the sealed records was read"
+    );
     let audit = std::fs::read_to_string(world.root.join("vault-root").join("audit.jsonl"))
         .expect("the domain audits its reads");
     assert!(audit.contains("a cleared person"), "{audit}");

@@ -899,6 +899,13 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             // A sealed process's question is asked as its dispatch, never as a word
             // its environment was handed, and leaves only as a passed `question`.
             let sealed = crate::sealed::send::ambient();
+            // Only a run's ask is screened, so a sealed process asks on nothing else.
+            if sealed.is_some() && !matches!(on, crate::ask::On::Run(_)) {
+                return Err(Error::Refused(
+                    "a sealed process asks only on its own dispatch's run, never on a flow"
+                        .to_owned(),
+                ));
+            }
             let asker = match &sealed {
                 Some(_) => crate::sealed::send::asker()?,
                 None => crate::ask::asker()?,
