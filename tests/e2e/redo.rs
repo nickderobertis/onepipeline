@@ -1038,7 +1038,7 @@ fn a_redone_node_reads_which_of_its_dependencies_changed_since_it_last_settled_d
     launch(&world, name, &project, &[]).exited(0);
     let reads = status_reads(&world, "finalize");
     assert_eq!(reads.len(), 1, "{reads:#?}");
-    assert_eq!(reads[0]["schema_version"], 4);
+    assert_eq!(reads[0]["schema_version"], 5);
     let running = reading_of(&reads[0], "finalize");
     assert_eq!(running["status"], "running", "{running}");
     assert_eq!(changed(running), json!(["spike-a", "spike-b"]), "{running}");

@@ -11125,10 +11125,14 @@ fn the_run_reading_is_the_committed_schema_and_what_the_contract_names() {
     // uses is one the schema allows.
     let example: Value = serde_json::from_str(&fenced_block_naming("json", "\"liveness\""))
         .expect("the contract's run reading example is JSON");
+    assert_eq!(
+        example["schema_version"], committed["properties"]["schema_version"]["const"],
+        "the contract's example states a schema version the committed schema does not"
+    );
     let reading = RunReading {
         labels: Default::default(),
         group: None,
-        schema_version: 4,
+        schema_version: 5,
         run_id: "demo-1".into(),
         public_id: "demo-1".into(),
         word: "ENDED failed",

@@ -796,7 +796,7 @@ The word `status`, `status <RUN>` and `runs` print for a run, and what `views::l
 `onepipeline status <RUN> --json` prints that reading as exactly one line, one JSON object, and exits `0`. `--json` requires a run, and the argument parser refuses it without one; an unknown run is refused the way `status <RUN>` refuses it. `schemas/run-reading.schema.json` is the authoritative statement of the document, which reads, for a run that ended over a failed node:
 
 ```json
-{"schema_version": 4, "labels": {}, "group": null, "run_id": "demo-1", "public_id": "demo-1", "word": "ENDED failed", "liveness": "DRIVER DEAD", "driven": false,
+{"schema_version": 5, "labels": {}, "group": null, "run_id": "demo-1", "public_id": "demo-1", "word": "ENDED failed", "liveness": "DRIVER DEAD", "driven": false,
  "ending": {"kind": "failed", "nodes": [{"id": "sign-off", "status": "failed", "outcome": "settled-from-evidence"}]},
  "paused": null,
  "nodes": [{"id": "build", "status": "done", "outcome": "merged", "detail": null, "provenance": {"settled": "run", "run": "demo-1"}},
