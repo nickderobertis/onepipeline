@@ -30,6 +30,7 @@ const DOMAIN: &str = "vault";
 /// `checks/` and fails one carrying [`CANARY`]. The domain is initialised.
 fn sealed_world(name: &str) -> World {
     let world = World::new(name);
+    crate::harness::human_items_on(&world);
     world.write_graphs();
     world.repository("local-direct", &[]);
     let checks = world.root.join("checks");
@@ -88,6 +89,50 @@ fn sealed(id: &str) -> Value {
     let mut node = lifecycle(id, &[]);
     node["sets"] = json!([format!("members.worker.domain={DOMAIN}")]);
     node
+}
+
+/// Every text-free item a sealed node's failed export raised, as the host's
+/// human-item journal recorded each one raised.
+fn sealed_items(world: &World) -> Vec<Value> {
+    let journal = world
+        .run_file("", ".")
+        .join("human-items")
+        .join("events.ndjson");
+    std::fs::read_to_string(&journal)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["kind"] == "human-item-raised")
+        .map(|event| event["payload"].clone())
+        .filter(|item| item["item"]["title"] == "A sealed node is waiting on a cleared person")
+        .collect()
+}
+
+/// The one item a held `kind` export of node `vaulted` raised names only the node,
+/// its domain, the kind, the verdict and its sealed history ids, blocks the node's
+/// work at priority `high`, and carries no canary.
+fn one_text_free_item(world: &World, kind: &str, item_kind: &str, verdict: &str) {
+    let items = sealed_items(world);
+    assert_eq!(items.len(), 1, "{items:?}\n{}", world.dump());
+    let item = &items[0]["item"];
+    assert!(
+        !item.to_string().contains(CANARY),
+        "the item carries the canary: {item}"
+    );
+    assert_eq!(item["kind"], item_kind, "{item}");
+    assert_eq!(item["priority"], "high", "{item}");
+    assert_eq!(item["block"]["node"], "vaulted", "{item}");
+    let body = item["body"].as_str().unwrap_or_default();
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines[0], "node: vaulted", "{body}");
+    assert_eq!(lines[1], format!("domain: {DOMAIN}"), "{body}");
+    assert_eq!(lines[2], format!("kind: {kind}"), "{body}");
+    assert_eq!(lines[3], format!("verdict: {verdict}"), "{body}");
+    assert!(lines[4].starts_with("sealed history ids: "), "{body}");
+    assert!(
+        body.contains(&format!("oneharness history show --domain {DOMAIN} <id>")),
+        "{body}"
+    );
 }
 
 /// Every check call's input, in call order.
@@ -291,6 +336,7 @@ fn a_sealed_nodes_failing_branch_is_held_and_nothing_crosses() {
         Vec::<PathBuf>::new(),
         "the domain store holds plaintext"
     );
+    one_text_free_item(&world, "branch", "task", "fail");
 }
 
 /// A plan whose node's members resolve to different domains is refused at load,
@@ -420,4 +466,181 @@ fn an_edit_changing_a_nodes_domain_is_rejected_and_changes_nothing() {
         committed_sets() == 1
     });
     world.release("held.go");
+}
+
+/// What a sealed worker's shell commits with: an identity of its own, since the
+/// sealed environment gives its process a home of its own.
+const COMMIT: &str = "git -c user.name=worker -c user.email=worker@example.invalid commit -q";
+
+/// Run one sealed node whose worker runs `shell` in its worktree, and answer the
+/// origin's `main` before the run.
+fn run_sealed(world: &World, run: &str, shell: &str) -> String {
+    world.script("harness.shell", shell);
+    let drafting = world.pr_author_graph();
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    let base = git(
+        world,
+        &world.root.join("origin.git"),
+        &["rev-parse", "main"],
+    );
+    world
+        .run_on_agentgraph(&["start", &path, "--attach", "--pr-author-graph", &drafting])
+        .settled();
+    base.trim().to_owned()
+}
+
+/// The outcome node `vaulted` last settled with.
+fn outcome(world: &World, run: &str) -> Value {
+    world
+        .events_of(run, "node-settled")
+        .into_iter()
+        .filter(|event| event["labels"]["node"] == "vaulted")
+        .last()
+        .map(|event| event["payload"]["outcome"].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// Nothing of [`CANARY`] in any object of the shared execution checkout or the bare
+/// origin, and the origin's `main` still at `base`.
+fn nothing_crossed(world: &World, base: &str) {
+    let origin = world.root.join("origin.git");
+    assert_eq!(
+        git(world, &origin, &["rev-parse", "main"]).trim(),
+        base,
+        "a held branch was published"
+    );
+    for repo in [origin, world.root.join("service")] {
+        assert_eq!(
+            objects_holding(world, &repo, CANARY),
+            Vec::<String>::new(),
+            "{} holds the canary",
+            repo.display()
+        );
+    }
+}
+
+/// A sealed worker that commits a canary line and removes it in a later commit
+/// passes its `branch` check: what crosses is one commit on the base holding the
+/// screened tree, and no object of the shared execution checkout or the bare origin
+/// carries the canary or either original commit message.
+#[cfg(unix)]
+#[test]
+fn a_canary_committed_and_removed_crosses_as_neither_commit() {
+    let world = sealed_world("sealed-squash");
+    let base = run_sealed(
+        &world,
+        "sealed-squash",
+        &format!(
+            "printf 'secret {CANARY}\\n' > notes.md && git add notes.md && {COMMIT} -m 'note {CANARY}' \
+             && git rm -q notes.md && {COMMIT} -m 'forget the {CANARY} note' \
+             && printf 'public\\n' > public.md && git add public.md && {COMMIT} -m public"
+        ),
+    );
+    assert_eq!(
+        outcome(&world, "sealed-squash"),
+        json!("merged"),
+        "{}",
+        world.dump()
+    );
+    let origin = world.root.join("origin.git");
+    assert_eq!(
+        git(&world, &origin, &["log", "--format=%P %s", "-1", "main"]).trim(),
+        format!("{base} feat: ship vaulted")
+    );
+    assert_eq!(
+        git(
+            &world,
+            &origin,
+            &["show", "--format=", "--name-only", "main"]
+        )
+        .trim(),
+        "public.md"
+    );
+    for repo in [origin, world.root.join("service")] {
+        let found = objects_holding(&world, &repo, CANARY);
+        assert_eq!(found, Vec::<String>::new(), "{}", repo.display());
+    }
+}
+
+/// A sealed worker whose committed tip is canary-free but which leaves the canary
+/// in an uncommitted edit of a tracked file — or in a new untracked file — fails its
+/// `branch` check: it settles `export-held` and nothing crosses.
+#[cfg(unix)]
+#[test]
+fn uncommitted_and_untracked_canaries_are_screened_and_held() {
+    for (run, leaves) in [
+        (
+            "sealed-uncommitted",
+            format!("printf '{CANARY}\\n' >> tracked.md"),
+        ),
+        (
+            "sealed-untracked",
+            format!("printf '{CANARY}\\n' > untracked.md"),
+        ),
+    ] {
+        let world = sealed_world(run);
+        let base = run_sealed(
+            &world,
+            run,
+            &format!(
+                "printf 'clean\\n' > tracked.md && git add tracked.md && {COMMIT} -m clean && {leaves}"
+            ),
+        );
+        assert_eq!(
+            outcome(&world, run),
+            json!("export-held"),
+            "{run}: {}",
+            world.dump()
+        );
+        let calls = check_calls(&world);
+        assert_eq!(calls.len(), 1, "{run}: {calls:?}");
+        assert!(
+            calls[0].to_string().contains(CANARY),
+            "{run}: the check never saw the candidate"
+        );
+        nothing_crossed(&world, &base);
+        one_text_free_item(&world, "branch", "task", "fail");
+    }
+}
+
+/// A sealed worker adding a binary file, and one modifying a binary file the base
+/// holds, each with the canary only inside its bytes, fails its `branch` export as
+/// `binary-unscreened` before any check runs: the fixture check records no call, the
+/// node settles `export-held`, and nothing crosses.
+#[cfg(unix)]
+#[test]
+fn a_binary_change_fails_unscreened_before_any_check() {
+    for (run, modifies) in [
+        ("sealed-binary-added", false),
+        ("sealed-binary-modified", true),
+    ] {
+        let world = sealed_world(run);
+        if modifies {
+            let checkout = world.root.join("service");
+            std::fs::write(checkout.join("blob.bin"), b"base\0bytes\0").expect("the base blob");
+            git(&world, &checkout, &["add", "blob.bin"]);
+            git(&world, &checkout, &["commit", "-qm", "a binary"]);
+            git(&world, &checkout, &["push", "-q", "origin", "HEAD:main"]);
+        }
+        let base = run_sealed(
+            &world,
+            run,
+            &format!(
+                "printf 'x\\000{CANARY}\\000' > blob.bin && git add blob.bin && {COMMIT} -m bytes"
+            ),
+        );
+        assert_eq!(
+            outcome(&world, run),
+            json!("export-held"),
+            "{run}: {}",
+            world.dump()
+        );
+        assert_eq!(
+            check_calls(&world),
+            Vec::<Value>::new(),
+            "{run}: a check screened a binary"
+        );
+        nothing_crossed(&world, &base);
+        one_text_free_item(&world, "branch", "task", "fail (binary-unscreened)");
+    }
 }

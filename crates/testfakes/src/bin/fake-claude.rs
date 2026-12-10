@@ -683,6 +683,21 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
             // asked, first, whether the turn before it wrote anything.
             fake::record(dir, "claude-work", &[path.display().to_string()]);
         }
+        // `harness.shell` is a command the worker's turn runs in its worktree, as a
+        // real agent's shell tool call would: committing, deleting, writing bytes.
+        // A command that fails fails the turn's double outright.
+        // Never a drafter's turn, which reads the branch and changes nothing.
+        let drafting = prompt.contains("Read this branch's diff");
+        if let Some(command) = fake::node_script(dir, "harness", "shell").filter(|_| !drafting) {
+            let ran = std::process::Command::new("sh")
+                .args(["-c", &command])
+                .current_dir(&cwd)
+                .status();
+            if !ran.as_ref().is_ok_and(|status| status.success()) {
+                return fake::refuse(&format!("harness.shell did not succeed: {ran:?}"));
+            }
+            fake::record(dir, "claude-shell", &[cwd.display().to_string()]);
+        }
         // The turn that stops and asks its manager, through the operator's
         // `ask-manager` wrapper — which runs *inside this process*, and reads the
         // run it addresses out of this process's own environment. Scripted, and
