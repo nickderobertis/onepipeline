@@ -1167,3 +1167,37 @@ fn a_sealed_workers_sends_leave_only_through_their_export() {
         world.dump()
     );
 }
+
+/// A domain declaring no `proposal` check fails every proposal closed: a canary-free
+/// finding from a sealed worker raises the text-free task item, and nothing of it is
+/// queued.
+#[cfg(unix)]
+#[test]
+fn a_domain_with_no_proposal_check_holds_even_a_clean_proposal() {
+    let world = sealed_world("sealed-no-proposal-check");
+    let one = crate::harness::binary().display().to_string();
+    world.script("harness.work", "public work");
+    let run = "sealed-no-proposal-check";
+    run_sealed(
+        &world,
+        run,
+        &format!(
+            "{one} surface \"$ONEPIPELINE_RUN_ID\" --kind finding --message 'split the parser' \
+             > {out} 2>&1; true",
+            out = world.root.join("sent-proposal").display()
+        ),
+    );
+    assert!(
+        sent(&world, "proposal").contains("held"),
+        "{}",
+        sent(&world, "proposal")
+    );
+    assert!(
+        world
+            .queued_surfaces(run)
+            .iter()
+            .all(|surface| surface["kind"] != "finding"),
+        "a proposal no check passed was queued"
+    );
+    one_text_free_item(&world, "proposal", "task", "fail (no-check)");
+}

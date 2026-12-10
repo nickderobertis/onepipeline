@@ -1159,12 +1159,19 @@ fn attempt_once(
                 .change_url
                 .clone()
                 .or_else(|| session.as_ref().and_then(crate::vcs::change_opened_in));
+            // A sealed node settles on outcome words alone: no prose of its dispatch's
+            // reaches the journal.
+            let sealed = crate::sealed::current(run, &node.id).is_some();
             end_session(stream, tx, session.as_ref(), &whose, vcs_filter);
+            let mut settlement = drained.settlement;
+            if sealed {
+                settlement.detail = None;
+            }
             return Attempt::settled(Settlement {
                 branch,
                 completed_steps: completed,
                 change_url,
-                ..drained.settlement
+                ..settlement
             });
         }
         if declared_steps {
