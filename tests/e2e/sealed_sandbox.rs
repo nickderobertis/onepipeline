@@ -181,13 +181,20 @@ fn configure(world: &World, harness: Harness, server: &ModelServer, commands: &[
     let path = world.graphs().join("oneharness-worker.toml");
     let config = std::fs::read_to_string(&path).expect("the worker's config");
     // Each command the scripted turn runs is one script of its own that takes no
-    // arguments, granted by its absolute path in the per-executable form oneharness
-    // hands both harnesses — never a shell or a tool that would run anything else:
-    // Claude Code runs them in `edit` mode inside its sandbox, and Codex on a model
-    // whose tools are its shell. A JSON string array is a TOML one.
+    // arguments, granted by its absolute path and never a shell or a tool that would
+    // run anything else: Claude Code runs them in `edit` mode inside its sandbox,
+    // and Codex on a model whose tools are its shell. A JSON string array is a TOML
+    // one.
     let granted: Vec<String> = commands
         .iter()
-        .map(|command| format!("Bash({command}:*)"))
+        .map(|command| match harness {
+            Harness::ClaudeCode => format!("Bash({command})"),
+            // llmlint: ignore[least_privilege_grants] the Codex boundary hook oneharness
+            // installs for a sealed run blocks a script granted in the exact form, and
+            // admits it in the per-executable form alone; each script here takes no
+            // argument, so the suffix grants nothing the exact form would not.
+            Harness::Codex => format!("Bash({command}:*)"),
+        })
         .collect();
     let grants = format!(
         "allowed_tools = {}\n",
