@@ -912,27 +912,47 @@ pub mod export {
     /// check runs: a diff carries no binary bytes, so no check could screen it.
     pub const BINARY_UNSCREENED: &str = "binary-unscreened";
 
-    /// How one export came out: `pass`, or `fail` with the reason a failure that is
-    /// not a check's own carries. A pass cannot carry a reason.
+    /// Why an export failed where the engine, not a check, decided it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Refusal {
+        /// The domain declares no check for the kind, so it fails closed.
+        NoCheck,
+        /// The domain could not answer, so it fails closed.
+        DomainError,
+        /// The candidate changes a binary path no check could screen.
+        BinaryUnscreened,
+        /// The worktree kept changing after each screened candidate.
+        CandidateChanged,
+    }
+
+    impl Refusal {
+        /// The word a text-free item names.
+        pub(crate) fn word(self) -> &'static str {
+            match self {
+                Self::NoCheck => "no-check",
+                Self::DomainError => "domain-error",
+                Self::BinaryUnscreened => BINARY_UNSCREENED,
+                Self::CandidateChanged => "candidate-changed",
+            }
+        }
+    }
+
+    /// How one export came out: `pass`, or `fail` with the engine's own refusal
+    /// where a check did not decide it. A pass cannot carry a reason.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Verdict {
         /// It may leave.
         Pass,
-        /// It may not, and why, where that is the engine's own word rather than a
-        /// check's.
-        Fail(Option<String>),
+        /// It may not: a check failed it (`None`), or the engine refused it.
+        Fail(Option<Refusal>),
     }
 
     impl Verdict {
-        fn fail(reason: &str) -> Self {
-            Self::Fail(Some(reason.to_owned()))
-        }
-
         /// The verdict word a text-free item names.
         pub(crate) fn word(&self) -> String {
             match self {
                 Self::Pass => "pass".to_owned(),
-                Self::Fail(Some(reason)) => format!("fail ({reason})"),
+                Self::Fail(Some(refusal)) => format!("fail ({})", refusal.word()),
                 Self::Fail(None) => "fail".to_owned(),
             }
         }
@@ -952,9 +972,9 @@ pub mod export {
             history_ids,
         }) {
             Ok(verdict) if verdict.verdict == ExportOutcome::Pass => Verdict::Pass,
-            Ok(verdict) if verdict.checks.is_empty() => Verdict::fail("no-check"),
+            Ok(verdict) if verdict.checks.is_empty() => Verdict::Fail(Some(Refusal::NoCheck)),
             Ok(_) => Verdict::Fail(None),
-            Err(_) => Verdict::fail("domain-error"),
+            Err(_) => Verdict::Fail(Some(Refusal::DomainError)),
         }
     }
 
@@ -1002,7 +1022,7 @@ pub mod export {
         })
     }
 
-    /// What a `branch` export carries, or `Err(BINARY_UNSCREENED)` for a candidate
+    /// What a `branch` export carries, or `Err(Refusal::BinaryUnscreened)` for a candidate
     /// changing any path git classifies as binary.
     ///
     /// # Errors
@@ -1012,7 +1032,7 @@ pub mod export {
         title: &str,
         worktree: &Path,
         candidate: &onevcs::Candidate,
-    ) -> Result<std::result::Result<Value, &'static str>> {
+    ) -> Result<std::result::Result<Value, Refusal>> {
         let range = [candidate.base.as_str(), candidate.tree.as_str()];
         let numstat = git(
             worktree,
@@ -1026,7 +1046,7 @@ pub mod export {
             ],
         )?;
         if numstat.lines().any(|line| line.starts_with("-\t-\t")) {
-            return Ok(Err(BINARY_UNSCREENED));
+            return Ok(Err(Refusal::BinaryUnscreened));
         }
         let diff = git(
             worktree,
@@ -1083,7 +1103,7 @@ pub mod export {
             let candidate = crate::vcs::prepare_release(token)?;
             let content = match branch_content(title, worktree, &candidate)? {
                 Ok(content) => content,
-                Err(reason) => return Ok(Branch::Held(Verdict::fail(reason))),
+                Err(refusal) => return Ok(Branch::Held(Verdict::Fail(Some(refusal)))),
             };
             let verdict = check(domain, BRANCH, content, history_ids.to_vec());
             if verdict != Verdict::Pass {
@@ -1097,7 +1117,7 @@ pub mod export {
                 return Ok(Branch::Released(released));
             }
         }
-        Ok(Branch::Held(Verdict::fail("candidate-changed")))
+        Ok(Branch::Held(Verdict::Fail(Some(Refusal::CandidateChanged))))
     }
 }
 
