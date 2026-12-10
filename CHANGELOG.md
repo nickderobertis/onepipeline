@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.129.3](https://github.com/nickderobertis/onepipeline/compare/v0.129.2...v0.129.3) - 2026-12-10
+
+### Fixed
+
+- *(deps)* link onetaskgraph 0.18.5, so a user layer's Linear source may set new_projects ([#2024](https://github.com/nickderobertis/onepipeline/pull/2024))
+
 ## [0.129.2](https://github.com/nickderobertis/onepipeline/compare/v0.129.1...v0.129.2) - 2026-12-09
 
 ### Added
