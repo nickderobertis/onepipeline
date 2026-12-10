@@ -14709,6 +14709,45 @@ fn the_sealed_vocabulary_is_the_codes() {
     assert_eq!(key, "run/node/1");
     assert_eq!(sealed::live_id(&key), "d866ef4f97e6ecca");
     assert!(CONTRACT.contains("`domain-change: <node> <old|none> -> <new|none>`"));
+    // A sealed send's refusals are the words the section states.
+    for word in [
+        sealed::send::REPLY_EXPORT_UNAVAILABLE,
+        sealed::send::SURFACE_KIND_UNKNOWN,
+    ] {
+        assert!(named.contains(word), "the contract never names `{word}`");
+    }
+    assert_eq!(
+        sealed::send::REPLY_EXPORT_UNAVAILABLE,
+        "reply-export-unavailable"
+    );
+    assert_eq!(sealed::send::SURFACE_KIND_UNKNOWN, "surface-kind-unknown");
+    // The relay admits exactly the verbs it names, and the human-item verbs.
+    for verb in sealed::RELAY_VERBS.iter().copied().chain(["human-items"]) {
+        assert!(sealed::relay::admits(verb), "the relay refuses `{verb}`");
+    }
+    for verb in [
+        "start",
+        "status",
+        "transcript",
+        "agents",
+        "relay",
+        "follow-up-draft",
+    ] {
+        assert!(!sealed::relay::admits(verb), "the relay admits `{verb}`");
+    }
+    // The spool layout: requests under `in/`, answers under `out/`, each by rename,
+    // the engine's own spool under `<live area>/relay`.
+    for spelling in [
+        "`<dir>/in/<id>.json`",
+        "`<dir>/out/<id>.json`",
+        "`<live area>/relay`",
+        "`onepipeline relay --spool <dir> -- <command...>`",
+    ] {
+        assert!(
+            CONTRACT.contains(spelling),
+            "the contract never spells {spelling}"
+        );
+    }
     // A held branch waits on its item, and its completion requeues it as this word.
     for word in ["waiting", "node-requeued", "export-released"] {
         assert!(named.contains(word), "the contract never names `{word}`");
