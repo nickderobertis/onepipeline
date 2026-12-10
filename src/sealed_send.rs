@@ -92,6 +92,7 @@ pub(crate) fn screen(
     paths: &crate::ledger::RunPaths,
     node: &str,
 ) -> Result<Screened> {
+    own_run(paths)?;
     let domain = domain(name)?;
     let history_ids = domain
         .inherited_live()
@@ -121,6 +122,22 @@ pub(crate) fn node() -> Result<String> {
         .ok()
         .filter(|node| !node.trim().is_empty())
         .ok_or_else(|| Error::Invalid("a sealed send names no dispatched node to hold".to_owned()))
+}
+
+/// Refuse a sealed send naming any run but its dispatch's own: the run, like its
+/// node and asker, comes from the engine's dispatch record, never from the caller.
+///
+/// # Errors
+///
+/// A run other than the one [`crate::agentgraph::RUN_ID_ENV`] names, or none named.
+pub(crate) fn own_run(paths: &crate::ledger::RunPaths) -> Result<()> {
+    match std::env::var(crate::agentgraph::RUN_ID_ENV) {
+        Ok(own) if own == paths.run => Ok(()),
+        _ => Err(Error::Refused(format!(
+            "a sealed process sends only to its own dispatch's run, which {} names",
+            crate::agentgraph::RUN_ID_ENV
+        ))),
+    }
 }
 
 /// The asker a sealed question is recorded with: the dispatch's own scratch

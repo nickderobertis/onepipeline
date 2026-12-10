@@ -567,7 +567,8 @@ fn a_request_spooled_after_the_relay_exits_is_never_appended() {
     command
         .env("ONEHARNESS_DOMAIN", DOMAIN)
         .env("ONEPIPELINE_SEALED_CONFIG", &config)
-        .env("ONEPIPELINE_NODE_ID", "vaulted");
+        .env("ONEPIPELINE_NODE_ID", "vaulted")
+        .env("ONEPIPELINE_RUN_ID", run);
     let relayed = world.run_on(command, "relay one sealed send");
     relayed.exited(0);
     // Spooled once it has exited: never answered, never appended.
@@ -600,4 +601,132 @@ fn a_request_spooled_after_the_relay_exits_is_never_appended() {
         "the relay never served the request made while it ran: {messages:?}"
     );
     assert_eq!(served[0]["domain"], DOMAIN, "{}", served[0]);
+}
+
+/// The relay reads no path and reaches no run but its dispatch's for a sandboxed
+/// process: a request that is no document, names a verb it does not admit, or
+/// carries `--file` or `--flow` is refused with exit 2 and nothing appended; a
+/// sealed send naming another run is refused, relayed or direct; a file `ask`,
+/// `surface` or `decline-ruling` would read on the relay's side is refused; and a
+/// file the sandboxed client names is read on its side and arrives as the text.
+#[cfg(unix)]
+#[test]
+fn the_relay_refuses_what_would_reach_past_its_own_run() {
+    let world = super::sealed_world("sandbox-relay-refusals");
+    checks_kind(&world, "proposal");
+    let (run, other) = ("sandbox-relay-refusals", "sandbox-relay-other");
+    super::run_sealed(&world, run, "true");
+    super::run_sealed(&world, other, "true");
+    let spool = world.root.join("spool");
+    let answers = world.root.join("answers");
+    std::fs::create_dir_all(&answers).expect("the answers directory");
+    let host_file = world.root.join("host-file.txt");
+    std::fs::write(&host_file, "host-file-secret").expect("the host file");
+    let client_file = world.root.join("client-file.txt");
+    std::fs::write(&client_file, "read-on-the-client-side").expect("the client's file");
+    let one = crate::harness::binary().display().to_string();
+    let raw = [
+        ("malformed", "{\"verb\": \"surface\"".to_owned()),
+        (
+            "unadmitted",
+            json!({"verb": "start", "args": [], "stdin": ""}).to_string(),
+        ),
+        (
+            "host-file",
+            json!({"verb": "surface", "args": [run, "--kind", "check-in", host_file], "stdin": ""})
+                .to_string(),
+        ),
+        (
+            "host-file-ask",
+            json!({"verb": "ask", "args": ["--file", host_file], "stdin": ""}).to_string(),
+        ),
+        (
+            "host-file-decline",
+            json!({"verb": "decline-ruling", "args": [run, "--ruling", "r-9", host_file], "stdin": ""})
+                .to_string(),
+        ),
+        (
+            "flow",
+            json!({"verb": "surface", "args": ["--flow", "f-1", host_file], "stdin": ""})
+                .to_string(),
+        ),
+    ];
+    let mut script = String::from("spool=\"$ONEPIPELINE_RELAY_SPOOL\"\n");
+    for (id, body) in &raw {
+        let staged = world.root.join(format!("{id}.staged"));
+        std::fs::write(&staged, body).expect("the raw request");
+        script.push_str(&format!(
+            "mv '{staged}' \"$spool/in/{id}.json\"\n\
+             i=0; until [ -f \"$spool/out/{id}.json\" ] || [ $i -ge 300 ]; do sleep 0.1; i=$((i+1)); done\n\
+             cp \"$spool/out/{id}.json\" '{answers}/{id}.json'\n",
+            staged = staged.display(),
+            answers = answers.display(),
+        ));
+    }
+    script.push_str(&format!(
+        "'{one}' surface {run} --kind check-in '{file}' > '{answers}/inlined.out' 2>&1; echo \"exit $?\" >> '{answers}/inlined.out'\n\
+         '{one}' surface {other} --kind check-in --message other-run-relayed > '{answers}/other.out' 2>&1; echo \"exit $?\" >> '{answers}/other.out'\n\
+         env -u ONEPIPELINE_RELAY_SPOOL '{one}' surface {other} --kind check-in --message other-run-direct > '{answers}/other-direct.out' 2>&1; echo \"exit $?\" >> '{answers}/other-direct.out'\n",
+        file = client_file.display(),
+        answers = answers.display(),
+    ));
+    let config = world.graphs().join("oneharness-worker.toml");
+    let spool_arg = spool.display().to_string();
+    let mut command = world.cmd(&["relay", "--spool", &spool_arg, "--", "sh", "-c", &script]);
+    command
+        .env("ONEHARNESS_DOMAIN", DOMAIN)
+        .env("ONEPIPELINE_SEALED_CONFIG", &config)
+        .env("ONEPIPELINE_NODE_ID", "vaulted")
+        .env("ONEPIPELINE_RUN_ID", run);
+    world
+        .run_on(command, "relay refused and inlined sends")
+        .exited(0);
+    for (id, _) in &raw {
+        let answer: Value = serde_json::from_str(
+            &std::fs::read_to_string(answers.join(format!("{id}.json")))
+                .unwrap_or_else(|why| panic!("the relay never answered `{id}`: {why}")),
+        )
+        .expect("the answer is a document");
+        assert_eq!(answer["exit"], 2, "`{id}` was not refused: {answer}");
+        assert!(
+            answer["stderr"]
+                .as_str()
+                .is_some_and(|e| e.contains("refused")),
+            "`{id}` was not refused by name: {answer}"
+        );
+    }
+    let read = |name: &str| std::fs::read_to_string(answers.join(name)).expect("an answer");
+    assert!(
+        read("inlined.out").ends_with("exit 0\n"),
+        "{}",
+        read("inlined.out")
+    );
+    for name in ["other.out", "other-direct.out"] {
+        let out = read(name);
+        assert!(
+            out.ends_with("exit 2\n") && out.contains("own dispatch's run"),
+            "a sealed send to another run was not refused: {out}"
+        );
+    }
+    let messages = |of: &str| -> Vec<String> {
+        world
+            .queued_surfaces(of)
+            .iter()
+            .filter_map(|surface| surface["message"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let own = messages(run);
+    assert!(
+        own.iter().any(|m| m == "read-on-the-client-side"),
+        "the client's --file did not arrive as the text: {own:?}"
+    );
+    assert!(
+        !own.iter().any(|m| m.contains("host-file-secret")),
+        "the relay read a host path for a sandboxed process: {own:?}"
+    );
+    let theirs = messages(other);
+    assert!(
+        !theirs.iter().any(|m| m.starts_with("other-run-")),
+        "a sealed send reached another run: {theirs:?}"
+    );
 }

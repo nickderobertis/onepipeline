@@ -37,6 +37,97 @@ fn write_renamed(path: &Path, value: &impl serde::Serialize) -> std::io::Result<
     std::fs::rename(partial, path)
 }
 
+/// `verb args…` parsed as this binary parses its own command line.
+fn parsed(verb: &str, args: &[String]) -> Result<crate::cli::Command, clap::Error> {
+    use clap::Parser;
+    crate::cli::Cli::try_parse_from(
+        std::iter::once("onepipeline")
+            .chain(std::iter::once(verb))
+            .chain(args.iter().map(String::as_str)),
+    )
+    .map(|cli| cli.command)
+}
+
+/// The path a parsed relay verb would read, and whether it names a flow: what the
+/// serving half, outside the sandbox, must never do on a sandboxed process's behalf.
+fn reaches(command: &crate::cli::Command) -> (Option<&Path>, bool) {
+    use crate::cli::Command;
+    use crate::human_items::HumanItemsCommand;
+    match command {
+        Command::Ask(args) => (args.file.as_deref(), false),
+        Command::Surface(args) => (args.file.as_deref(), args.flow.is_some()),
+        Command::DeclineRuling(args) => (args.file.as_deref(), false),
+        Command::Reply(args) => (args.file.as_deref(), args.flow.is_some()),
+        Command::HumanItems(args) => {
+            let path = match &args.command {
+                HumanItemsCommand::Raise { input, context, .. } => {
+                    input.as_deref().or(context.as_deref())
+                }
+                HumanItemsCommand::AnswerBatch { input, .. } => Some(input.as_path()),
+                _ => None,
+            };
+            (args.sample.as_deref().or(path), false)
+        }
+        _ => (None, false),
+    }
+}
+
+/// A request's arguments with any file it names read here, inside the sandbox,
+/// and carried as its standard input instead — so the serving half never reads a
+/// path a sandboxed process names — and that input, or standard input where no
+/// file is named. An unreadable file or input refuses rather than sending part of it.
+fn inlined(verb: &str, args: &[String]) -> std::result::Result<(Vec<String>, String), String> {
+    let file = parsed(verb, args)
+        .ok()
+        .and_then(|command| reaches(&command).0.map(Path::to_path_buf));
+    let Some(file) = file else {
+        let mut stdin = String::new();
+        if !std::io::stdin().is_terminal() {
+            std::io::stdin()
+                .read_to_string(&mut stdin)
+                .map_err(|why| format!("cannot read standard input: {why}"))?;
+        }
+        return Ok((args.to_vec(), stdin));
+    };
+    let path = file.to_string_lossy().into_owned();
+    let stdin =
+        std::fs::read_to_string(&file).map_err(|why| format!("cannot read {path}: {why}"))?;
+    let mut kept = args.to_vec();
+    let flag = format!("--file={path}");
+    if let Some(at) = kept.iter().position(|arg| *arg == flag) {
+        kept.remove(at);
+    } else if let Some(at) = kept
+        .windows(2)
+        .position(|pair| pair[0] == "--file" && pair[1] == path)
+    {
+        kept.drain(at..at + 2);
+    } else if let Some(at) = kept.iter().rposition(|arg| *arg == path) {
+        kept.remove(at);
+    }
+    Ok((kept, stdin))
+}
+
+/// Why the serving half refuses `request`, where it does: a verb it does not
+/// admit, arguments this binary would not parse, or a request that would have it
+/// read a path or reach a flow on a sandboxed process's behalf.
+fn refusal(request: &RelayRequest) -> Option<String> {
+    if !admits(&request.verb) {
+        return Some(
+            "the relay admits only ask, surface, decline-ruling, reply and the human-item verbs"
+                .to_owned(),
+        );
+    }
+    match parsed(&request.verb, &request.args) {
+        Err(why) => Some(format!("the relayed arguments do not parse: {why}")),
+        Ok(command) => match reaches(&command) {
+            (None, false) => None,
+            _ => Some(
+                "the relay reads no file and reaches no flow for a sandboxed process".to_owned(),
+            ),
+        },
+    }
+}
+
 /// The client half: where this process runs in a domain under a relay spool and was
 /// asked for a verb the relay admits, spool it, wait for its answer, print it as a
 /// direct call would, and answer the exit code. `None` everywhere else.
@@ -49,16 +140,15 @@ pub fn client_from_env() -> Option<i32> {
     if !admits(&verb) {
         return None;
     }
-    let mut stdin = String::new();
-    if !std::io::stdin().is_terminal() {
-        let _ = std::io::stdin().read_to_string(&mut stdin);
-    }
-    let id = request_id();
-    let request = RelayRequest {
-        verb,
-        args: args[1..].to_vec(),
-        stdin,
+    let (args, stdin) = match inlined(&verb, &args[1..]) {
+        Ok(inlined) => inlined,
+        Err(why) => {
+            eprintln!("onepipeline: refused: {why}");
+            return Some(crate::error::EXIT_REFUSED);
+        }
     };
+    let id = request_id();
+    let request = RelayRequest { verb, args, stdin };
     if let Err(why) = write_renamed(&spool.join("in").join(format!("{id}.json")), &request) {
         eprintln!("onepipeline: the relay spool could not be written: {why}");
         return Some(crate::error::EXIT_REFUSED);
@@ -122,17 +212,19 @@ impl Relay {
                     let answer = spool.join("out").join(format!("{id}.json"));
                     let (env, program) = (env.clone(), program.clone());
                     std::thread::spawn(move || {
+                        let refused = |why: &str| RelayResponse {
+                            exit: crate::error::EXIT_REFUSED,
+                            stdout: String::new(),
+                            stderr: format!("onepipeline: refused: {why}\n"),
+                        };
                         let response = match serde_json::from_str::<RelayRequest>(&text) {
-                            Ok(request) if admits(&request.verb) => {
-                                submit(&program, &env, &request)
-                            }
-                            _ => RelayResponse {
-                                exit: crate::error::EXIT_REFUSED,
-                                stdout: String::new(),
-                                stderr: "onepipeline: refused: the relay admits only ask, \
-                                         surface, decline-ruling, reply and the human-item verbs\n"
-                                    .to_owned(),
+                            Ok(request) => match refusal(&request) {
+                                Some(why) => refused(&why),
+                                None => submit(&program, &env, &request),
                             },
+                            Err(_) => {
+                                refused("the relay request is not a {verb, args, stdin} document")
+                            }
                         };
                         let _ = write_renamed(&answer, &response);
                     });
