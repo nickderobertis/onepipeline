@@ -1263,7 +1263,7 @@ fn a_domain_with_no_proposal_check_holds_even_a_clean_proposal() {
 #[test]
 fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
     use oneharness_core::io::confidentiality::DomainKey;
-    use onepipeline::views::transcript::{of_record, unseal, Resolved};
+    use onepipeline::views::transcript::{of_record, unseal, Resolved, Text, ToolKind};
     let world = sealed_world("sealed-unseal");
     world.script("harness.says", &format!("reading {CANARY} now"));
     let run = "sealed-unseal";
@@ -1281,12 +1281,32 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
         "a cleared person",
     )
     .expect("the right key unseals the node");
+    // Each record form the real writer leaves resolves with its own fields: the
+    // instruction, the turn's own words, and a tool call by name with its input.
+    let entries: Vec<_> = unsealed.iter().filter_map(Resolved::entry).collect();
     assert!(
-        unsealed
+        entries
             .iter()
-            .filter_map(Resolved::entry)
-            .any(|entry| format!("{:?}", entry.text).contains(CANARY)),
+            .any(|entry| matches!(&entry.text, Text::Instruction(prompt) if !prompt.is_empty())),
+        "the unsealed records hold no instruction: {unsealed:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(&entry.text, Text::Message(said) if said.contains(CANARY))),
         "the unsealed records do not hold what the turn said: {unsealed:?}"
+    );
+    assert!(
+        entries.iter().any(|entry| matches!(
+            &entry.text,
+            Text::Tool {
+                kind: ToolKind::Call,
+                name: Some(_),
+                input: Some(_),
+                ..
+            }
+        )),
+        "the unsealed records hold no tool call with its name and input: {unsealed:?}"
     );
     let audit = std::fs::read_to_string(world.root.join("vault-root").join("audit.jsonl"))
         .expect("the domain audits its reads");

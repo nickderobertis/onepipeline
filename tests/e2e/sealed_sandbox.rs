@@ -727,6 +727,7 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
          '{one}' surface {other} --kind check-in --message other-run-relayed > '{answers}/other.out' 2>&1; echo \"exit $?\" >> '{answers}/other.out'\n\
          env -u ONEPIPELINE_RELAY_SPOOL '{one}' surface {other} --kind check-in --message other-run-direct > '{answers}/other-direct.out' 2>&1; echo \"exit $?\" >> '{answers}/other-direct.out'\n\
          env -u ONEPIPELINE_RELAY_SPOOL _ONEHARNESS_DOMAIN_LIVE='{answers}' '{one}' surface {run} --kind check-in --message no-provenance > '{answers}/no-area.out' 2>&1; echo \"exit $?\" >> '{answers}/no-area.out'\n\
+         '{one}' surface {run} --kind check-in '{answers}/no-such-file' > '{answers}/unreadable.out' 2>&1; echo \"exit $?\" >> '{answers}/unreadable.out'\n\
          '{one}' human-items answer hi-any --text an-answer > '{answers}/items-answer.out' 2>&1; echo \"exit $?\" >> '{answers}/items-answer.out'\n\
          '{one}' human-items complete hi-any > '{answers}/items-complete.out' 2>&1; echo \"exit $?\" >> '{answers}/items-complete.out'\n\
          env -u ONEPIPELINE_RELAY_SPOOL '{one}' human-items dismiss hi-any > '{answers}/items-dismiss.out' 2>&1; echo \"exit $?\" >> '{answers}/items-dismiss.out'\n",
@@ -771,6 +772,12 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
             "a sealed send to another run was not refused: {out}"
         );
     }
+    // A file the client cannot read refuses on its side, and nothing is spooled.
+    let unreadable = read("unreadable.out");
+    assert!(
+        unreadable.ends_with("exit 2\n") && unreadable.contains("cannot read"),
+        "a send whose file could not be read was not refused: {unreadable}"
+    );
     // Nothing was read or written through a planted link.
     assert_eq!(
         std::fs::read_to_string(&victim).expect("the victim file"),
