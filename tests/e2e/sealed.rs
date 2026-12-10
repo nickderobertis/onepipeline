@@ -494,8 +494,7 @@ fn outcome(world: &World, run: &str) -> Value {
     world
         .events_of(run, "node-settled")
         .into_iter()
-        .filter(|event| event["labels"]["node"] == "vaulted")
-        .next_back()
+        .rfind(|event| event["labels"]["node"] == "vaulted")
         .map(|event| event["payload"]["outcome"].clone())
         .unwrap_or(Value::Null)
 }
