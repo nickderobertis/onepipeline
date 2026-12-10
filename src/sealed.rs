@@ -5,14 +5,14 @@
 //! nothing about what one protects. What lives here is the engine's one reading
 //! of **which domain a node is in**: what `oneagentgraph::config::member_domain`
 //! answers for every member of the graph the node is dispatched under, composed
-//! exactly as a dispatch composes it ([`crate::graph::dispatch_sets`]). A plan
+//! exactly as a dispatch composes it (`graph::dispatch_sets`). A plan
 //! puts a node in a domain with one `onepipeline.sets` entry,
 //! `members.<member>.domain=<name>`; the plan itself carries no domain field.
 //!
 //! Two rules hang off that one answer: a node whose members resolve to
 //! different domains is refused where the plan is loaded, and an edit that would
 //! move a node between domains — or into or out of one — is refused as
-//! `domain-change` ([`domain_change`]).
+//! `domain-change` (`domain_change`).
 
 use oneharness_core::io::confidentiality::{Domain, LiveArea};
 use schemars::JsonSchema;
