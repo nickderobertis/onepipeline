@@ -1042,7 +1042,8 @@ pub mod export {
         }
     }
 
-    fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    /// What `git args…` printed, as it printed it.
+    fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
         let output = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -1057,7 +1058,17 @@ pub mod export {
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(output.stdout)
+    }
+
+    /// What `git args…` printed, which must be UTF-8 text.
+    fn git(dir: &Path, args: &[&str]) -> Result<String> {
+        String::from_utf8(git_bytes(dir, args)?).map_err(|_| {
+            Error::Invalid(format!(
+                "git {} printed no UTF-8 text",
+                args.first().copied().unwrap_or_default()
+            ))
+        })
     }
 
     /// The shared execution checkout a sealed session's clone borrows its objects
@@ -1087,7 +1098,8 @@ pub mod export {
     }
 
     /// What a `branch` export carries, or `Err(Refusal::BinaryUnscreened)` for a candidate
-    /// changing any path git classifies as binary.
+    /// changing any path git classifies as binary, or whose diff or paths are not
+    /// UTF-8 text: what a check reads is exactly what crosses, never a lossy copy.
     ///
     /// # Errors
     ///
@@ -1112,14 +1124,42 @@ pub mod export {
         if numstat.lines().any(|line| line.starts_with("-\t-\t")) {
             return Ok(Err(Refusal::BinaryUnscreened));
         }
-        let diff = git(
+        let Ok(diff) = String::from_utf8(git_bytes(
             worktree,
-            &["diff", "--no-ext-diff", "--no-textconv", range[0], range[1]],
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                range[0],
+                range[1],
+            ],
+        )?) else {
+            return Ok(Err(Refusal::BinaryUnscreened));
+        };
+        // NUL-separated, so a path is read as git holds it rather than as its quoted
+        // spelling, and with renames split, so both of a rename's paths are named.
+        let names = git_bytes(
+            worktree,
+            &[
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                range[0],
+                range[1],
+            ],
         )?;
-        let paths: Vec<String> = git(worktree, &["diff", "--name-only", range[0], range[1]])?
-            .lines()
-            .map(str::to_owned)
-            .collect();
+        let mut paths = Vec::new();
+        for name in names
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+        {
+            let Ok(name) = std::str::from_utf8(name) else {
+                return Ok(Err(Refusal::BinaryUnscreened));
+            };
+            paths.push(name.to_owned());
+        }
         let checkout = execution_checkout(worktree)?;
         let content = super::BranchExport {
             title: title.to_owned(),

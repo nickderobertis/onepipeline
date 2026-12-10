@@ -703,15 +703,24 @@ fn uncommitted_and_untracked_canaries_are_screened_and_held() {
 }
 
 /// A sealed worker adding a binary file, and one modifying a binary file the base
-/// holds, each with the canary only inside its bytes, fails its `branch` export as
+/// holds, each with the canary only inside its bytes, and one adding text whose
+/// bytes are not UTF-8, each fails its `branch` export as
 /// `binary-unscreened` before any check runs: the fixture check records no call, the
 /// node settles `export-held`, and nothing crosses.
 #[cfg(unix)]
 #[test]
 fn a_binary_change_fails_unscreened_before_any_check() {
-    for (run, modifies) in [
-        ("sealed-binary-added", false),
-        ("sealed-binary-modified", true),
+    let bytes =
+        format!("printf 'x\\000{CANARY}\\000' > blob.bin && git add blob.bin && {COMMIT} -m bytes");
+    // Text git does not call binary, but whose bytes are not UTF-8: no check could
+    // read it as it would cross.
+    let latin1 = format!(
+        "printf 'caf\\351 {CANARY}\\n' > notes.txt && git add notes.txt && {COMMIT} -m text"
+    );
+    for (run, modifies, shell) in [
+        ("sealed-binary-added", false, &bytes),
+        ("sealed-binary-modified", true, &bytes),
+        ("sealed-not-utf8-added", false, &latin1),
     ] {
         let world = sealed_world(run);
         if modifies {
@@ -721,13 +730,7 @@ fn a_binary_change_fails_unscreened_before_any_check() {
             git(&world, &checkout, &["commit", "-qm", "a binary"]);
             git(&world, &checkout, &["push", "-q", "origin", "HEAD:main"]);
         }
-        let base = run_sealed(
-            &world,
-            run,
-            &format!(
-                "printf 'x\\000{CANARY}\\000' > blob.bin && git add blob.bin && {COMMIT} -m bytes"
-            ),
-        );
+        let base = run_sealed(&world, run, shell);
         assert_eq!(
             outcome(&world, run),
             json!("export-held"),
