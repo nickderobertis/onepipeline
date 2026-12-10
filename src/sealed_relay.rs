@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{RelayRequest, RelayResponse, RELAY_SPOOL_ENV, RELAY_VERBS};
+use super::{RelayRequest, RelayResponse, RelayVerb, RELAY_SPOOL_ENV};
 
 /// How often either half looks at the spool.
 const POLL: Duration = Duration::from_millis(100);
 
-/// The verbs the relay admits: [`RELAY_VERBS`] and the human-item verbs.
+/// The verbs the relay admits: [`super::RELAY_VERBS`] and the human-item verbs.
 pub fn admits(verb: &str) -> bool {
-    RELAY_VERBS.contains(&verb) || verb == "human-items"
+    RelayVerb::named(verb).is_some()
 }
 
 /// A request's name in the spool: unique to this process and moment.
@@ -38,11 +38,11 @@ fn write_renamed(path: &Path, value: &impl serde::Serialize) -> std::io::Result<
 }
 
 /// `verb args…` parsed as this binary parses its own command line.
-fn parsed(verb: &str, args: &[String]) -> Result<crate::cli::Command, clap::Error> {
+fn parsed(verb: RelayVerb, args: &[String]) -> Result<crate::cli::Command, clap::Error> {
     use clap::Parser;
     crate::cli::Cli::try_parse_from(
         std::iter::once("onepipeline")
-            .chain(std::iter::once(verb))
+            .chain(std::iter::once(verb.as_str()))
             .chain(args.iter().map(String::as_str)),
     )
     .map(|cli| cli.command)
@@ -76,7 +76,7 @@ fn reaches(command: &crate::cli::Command) -> (Option<&Path>, bool) {
 /// and carried as its standard input instead — so the serving half never reads a
 /// path a sandboxed process names — and that input, or standard input where no
 /// file is named. An unreadable file or input refuses rather than sending part of it.
-fn inlined(verb: &str, args: &[String]) -> std::result::Result<(Vec<String>, String), String> {
+fn inlined(verb: RelayVerb, args: &[String]) -> std::result::Result<(Vec<String>, String), String> {
     let file = parsed(verb, args)
         .ok()
         .and_then(|command| reaches(&command).0.map(Path::to_path_buf));
@@ -107,17 +107,12 @@ fn inlined(verb: &str, args: &[String]) -> std::result::Result<(Vec<String>, Str
     Ok((kept, stdin))
 }
 
-/// Why the serving half refuses `request`, where it does: a verb it does not
-/// admit, arguments this binary would not parse, or a request that would have it
-/// read a path or reach a flow on a sandboxed process's behalf.
+/// Why the serving half refuses `request`, where it does: arguments this binary
+/// would not parse, or a request that would have it read a path or reach a flow
+/// on a sandboxed process's behalf. A verb it does not admit never parses as a
+/// request at all.
 fn refusal(request: &RelayRequest) -> Option<String> {
-    if !admits(&request.verb) {
-        return Some(
-            "the relay admits only ask, surface, decline-ruling, reply and the human-item verbs"
-                .to_owned(),
-        );
-    }
-    match parsed(&request.verb, &request.args) {
+    match parsed(request.verb, &request.args) {
         Err(why) => Some(format!("the relayed arguments do not parse: {why}")),
         Ok(command) => match reaches(&command) {
             (None, false) => None,
@@ -136,11 +131,8 @@ pub fn client_from_env() -> Option<i32> {
     let spool = std::env::var_os(RELAY_SPOOL_ENV).map(PathBuf::from)?;
     super::send::ambient()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let verb = args.first()?.clone();
-    if !admits(&verb) {
-        return None;
-    }
-    let (args, stdin) = match inlined(&verb, &args[1..]) {
+    let verb = RelayVerb::named(args.first()?)?;
+    let (args, stdin) = match inlined(verb, &args[1..]) {
         Ok(inlined) => inlined,
         Err(why) => {
             eprintln!("onepipeline: refused: {why}");
@@ -222,9 +214,10 @@ impl Relay {
                                 Some(why) => refused(&why),
                                 None => submit(&program, &env, &request),
                             },
-                            Err(_) => {
-                                refused("the relay request is not a {verb, args, stdin} document")
-                            }
+                            Err(_) => refused(
+                                "the relay request is not a {verb, args, stdin} document naming \
+                                 ask, surface, decline-ruling, reply or the human-item verbs",
+                            ),
                         };
                         let _ = write_renamed(&answer, &response);
                     });
@@ -252,7 +245,7 @@ impl Drop for Relay {
 fn submit(program: &Path, env: &[(String, String)], request: &RelayRequest) -> RelayResponse {
     let mut command = std::process::Command::new(program);
     command
-        .arg(&request.verb)
+        .arg(request.verb.as_str())
         .args(&request.args)
         .envs(
             env.iter()

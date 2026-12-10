@@ -442,7 +442,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
                 };
                 if let crate::sealed::send::Screened::Held { item } = crate::sealed::send::screen(
                     &domain,
-                    crate::sealed::export::PROPOSAL,
+                    crate::sealed::export::Kind::Proposal,
                     &content,
                     &paths,
                     &crate::sealed::send::node()?,
@@ -479,7 +479,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
                 };
                 if let crate::sealed::send::Screened::Held { item } = crate::sealed::send::screen(
                     &domain,
-                    crate::sealed::export::PROPOSAL,
+                    crate::sealed::export::Kind::Proposal,
                     &content,
                     paths,
                     &crate::sealed::send::node()?,
@@ -910,7 +910,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
                 };
                 if let crate::sealed::send::Screened::Held { item } = crate::sealed::send::screen(
                     domain,
-                    crate::sealed::export::QUESTION,
+                    crate::sealed::export::Kind::Question,
                     &content,
                     paths,
                     &crate::sealed::send::node()?,

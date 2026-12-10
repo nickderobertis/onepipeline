@@ -14724,7 +14724,16 @@ fn the_sealed_vocabulary_is_the_codes() {
     // The relay admits exactly the verbs it names, and the human-item verbs.
     for verb in sealed::RELAY_VERBS.iter().copied().chain(["human-items"]) {
         assert!(sealed::relay::admits(verb), "the relay refuses `{verb}`");
+        assert_eq!(
+            sealed::RelayVerb::named(verb).map(sealed::RelayVerb::as_str),
+            Some(verb),
+            "`sealed::RelayVerb` does not spell `{verb}` as the contract does"
+        );
     }
+    assert!(
+        named.contains("sealed::RelayVerb"),
+        "the contract never names `sealed::RelayVerb`"
+    );
     for verb in [
         "start",
         "status",

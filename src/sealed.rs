@@ -95,7 +95,7 @@ pub struct ProposalExport {
 #[serde(deny_unknown_fields)]
 pub struct RelayRequest {
     /// The verb, one the relay admits.
-    pub verb: String,
+    pub verb: RelayVerb,
     /// Its arguments, after the verb.
     pub args: Vec<String>,
     /// What it read on stdin.
@@ -117,6 +117,43 @@ pub struct RelayResponse {
 
 /// The verbs the relay admits.
 pub const RELAY_VERBS: [&str; 4] = ["ask", "surface", "decline-ruling", "reply"];
+
+/// A verb the relay admits: one of [`RELAY_VERBS`], or the human-item verbs. A
+/// request naming any other does not parse, and is answered refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RelayVerb {
+    /// `ask`.
+    Ask,
+    /// `surface`.
+    Surface,
+    /// `decline-ruling`.
+    DeclineRuling,
+    /// `reply`.
+    Reply,
+    /// `human-items`, with its own subcommand among the arguments.
+    HumanItems,
+}
+
+impl RelayVerb {
+    /// The verb as a command line spells it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => RELAY_VERBS[0],
+            Self::Surface => RELAY_VERBS[1],
+            Self::DeclineRuling => RELAY_VERBS[2],
+            Self::Reply => RELAY_VERBS[3],
+            Self::HumanItems => "human-items",
+        }
+    }
+
+    /// The verb `word` names, where the relay admits it.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(word.to_owned())).ok()
+    }
+}
 
 /// The domain one dispatch graph's members resolve to: `Some` naming the one
 /// domain every member is sealed in, `None` when none is. Each member's domain is
@@ -514,8 +551,8 @@ pub(crate) fn hold(
         paths,
         &node.id,
         &live.name,
-        export::BRANCH,
-        &verdict.word(),
+        export::Kind::Branch,
+        verdict,
         &ids,
     ) {
         eprintln!(
@@ -788,7 +825,7 @@ pub(crate) mod held {
         /// The domain the node is sealed in.
         pub(crate) domain: String,
         /// The domain store reference holding the bundle.
-        pub(crate) bundle: String,
+        pub(crate) bundle: oneharness_core::io::confidentiality::SealedRef,
         /// The sealed sessions the held branch's content came from.
         pub(crate) history_ids: Vec<String>,
     }
@@ -840,7 +877,7 @@ pub(crate) mod held {
             .map_err(|why| Error::Invalid(format!("node '{node}': {why}")))?;
         let held = Held {
             domain: live.name.clone(),
-            bundle: String::from(reference),
+            bundle: reference,
             history_ids,
         };
         let path = file(run, node);
@@ -872,8 +909,7 @@ pub(crate) mod held {
         };
         let refused =
             |why: String| Error::Invalid(format!("node '{node}': its held branch: {why}"));
-        let reference = oneharness_core::io::confidentiality::SealedRef::try_from(held.bundle)
-            .map_err(|why| refused(why.to_string()))?;
+        let reference = held.bundle;
         let bytes = live
             .domain
             .store()
@@ -911,6 +947,28 @@ pub mod export {
     /// The reason a branch whose candidate changes a binary path fails, before any
     /// check runs: a diff carries no binary bytes, so no check could screen it.
     pub const BINARY_UNSCREENED: &str = "binary-unscreened";
+
+    /// One of the engine's export kinds, [`super::EXPORT_KINDS`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Kind {
+        /// [`BRANCH`].
+        Branch,
+        /// [`QUESTION`].
+        Question,
+        /// [`PROPOSAL`].
+        Proposal,
+    }
+
+    impl Kind {
+        /// The kind's word, as its domain's checks are declared under.
+        pub(crate) fn word(self) -> &'static str {
+            match self {
+                Self::Branch => BRANCH,
+                Self::Question => QUESTION,
+                Self::Proposal => PROPOSAL,
+            }
+        }
+    }
 
     /// Why an export failed where the engine, not a check, decided it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -962,12 +1020,12 @@ pub mod export {
     /// Fails closed: a domain that cannot answer fails it.
     pub(crate) fn check(
         domain: &Domain,
-        kind: &str,
+        kind: Kind,
         content: Value,
         history_ids: Vec<String>,
     ) -> Verdict {
         match domain.export(ExportRequest {
-            kind: kind.to_owned(),
+            kind: kind.word().to_owned(),
             content,
             history_ids,
         }) {
@@ -1105,7 +1163,7 @@ pub mod export {
                 Ok(content) => content,
                 Err(refusal) => return Ok(Branch::Held(Verdict::Fail(Some(refusal)))),
             };
-            let verdict = check(domain, BRANCH, content, history_ids.to_vec());
+            let verdict = check(domain, Kind::Branch, content, history_ids.to_vec());
             if verdict != Verdict::Pass {
                 return Ok(Branch::Held(verdict));
             }
@@ -1160,21 +1218,20 @@ pub mod item {
         paths: &RunPaths,
         node: &str,
         domain: &str,
-        kind: &str,
-        verdict: &str,
+        kind: super::export::Kind,
+        verdict: &super::export::Verdict,
         history_ids: &[String],
     ) -> Result<String, String> {
-        let item_kind = if kind == super::export::QUESTION {
-            HumanItemKind::Question
-        } else {
-            HumanItemKind::Task
+        let item_kind = match kind {
+            super::export::Kind::Question => HumanItemKind::Question,
+            super::export::Kind::Branch | super::export::Kind::Proposal => HumanItemKind::Task,
         };
         crate::human_items::runtime::raise_sealed(
             paths,
             node,
             item_kind,
             TITLE,
-            body(node, domain, kind, verdict, history_ids),
+            body(node, domain, kind.word(), &verdict.word(), history_ids),
             crate::sys::now_millis(),
         )
     }
