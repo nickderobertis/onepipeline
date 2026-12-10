@@ -62,6 +62,16 @@ fn steered(name: &str) -> World {
             )
             .exited(0);
     }
+    // The run's own write-back lands after the parking: wait for the stores to stand
+    // still, so what a send moves is all the send's.
+    let mut last = stores(&world);
+    world.until("the run's stores to stand still", |world| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let now = stores(world);
+        let still = now == last;
+        last = now;
+        still
+    });
     world
 }
 
@@ -1051,5 +1061,153 @@ fn a_sealed_workers_follow_up_draft_is_filed_under_its_dispatch_record() {
         filed(&world).len(),
         1,
         "an unconfigured relay ran a command"
+    );
+}
+
+/// A domain process's send the export cannot carry, or whose domain cannot be
+/// opened, is refused before anything is appended: a reply to a flow, a phase
+/// raise, and a send given no sealed configuration to open its domain from, which
+/// fails `(domain-error)`.
+#[test]
+fn a_send_the_reply_export_cannot_screen_is_refused() {
+    let world = steered("reply-unscreenable");
+    let run = "reply-unscreenable";
+    let context = world.root.join("phase-context.json");
+    std::fs::write(
+        &context,
+        json!({"owner": {"session": REPLY_CANARY}}).to_string(),
+    )
+    .expect("the phase context");
+    let context = context.display().to_string();
+    let before = stores(&world);
+    let envelope =
+        json!({"version": 2, "commands": [{"op": "amend", "id": "later", "text": "clean"}]})
+            .to_string();
+    let flow = world.run_with_stdin_on(in_domain(&world, &["reply", "--flow", "f-1"]), &envelope);
+    flow.exited(2);
+    assert!(flow.stderr.contains("never a flow"), "{}", flow.stderr);
+    let phase = world.run_on(
+        in_domain(
+            &world,
+            &[
+                "human-items",
+                "raise",
+                "--phase",
+                "design",
+                "--context",
+                &context,
+            ],
+        ),
+        "a domain process's phase raise",
+    );
+    phase.exited(2);
+    assert!(
+        phase.stderr.contains("raises no phase item"),
+        "{}",
+        phase.stderr
+    );
+    let mut unopened = in_domain(&world, &["reply", run]);
+    unopened.env_remove("ONEPIPELINE_SEALED_CONFIG");
+    let unopened = world.run_with_stdin_on(unopened, &envelope);
+    unopened.exited(2);
+    assert!(
+        unopened
+            .stderr
+            .contains("reply export fail (domain-error): nothing was appended"),
+        "{}",
+        unopened.stderr
+    );
+    assert_eq!(moved(&before, &stores(&world)), Vec::<PathBuf>::new());
+}
+
+/// `onepipeline relay`, serving no dispatch, runs a `follow-up-draft` under its own
+/// environment in its own working directory: a command named by no absolute path is
+/// `follow-up-draft-unconfigured`, one that cannot start is refused, neither runs
+/// anything; a configured one runs with the relay's variables, `ONEPIPELINE_RELAYED=1`
+/// and no spool; and `onepipeline follow-up-draft`, which no command line of this
+/// binary spells, spools nothing.
+#[test]
+fn the_relay_serving_no_dispatch_runs_a_follow_up_draft_under_its_own_environment() {
+    let world = sealed_world("follow-up-draft-relay");
+    let filing = world.root.join("filing.py");
+    std::fs::write(&filing, FILING).expect("the filing command");
+    std::fs::write(world.root.join("filing.status"), "0").expect("its status");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&filing, std::fs::Permissions::from_mode(0o755))
+            .expect("the filing command is executable");
+    }
+    let drafting = world.root.join("drafting.py");
+    std::fs::write(&drafting, DRAFTING).expect("the drafting client");
+    let results = spool(&world).join("results");
+    let one = crate::harness::binary().display().to_string();
+    let script = format!(
+        "python3 '{drafting}' --title relayed < /dev/null > '{r}/stdout' 2> '{r}/stderr'; echo $? > '{r}/exit'\n\
+         '{one}' follow-up-draft --title spelled > '{r}/spelled' 2>&1; echo \"exit $?\" >> '{r}/spelled'\n",
+        drafting = drafting.display(),
+        r = results.display(),
+    );
+    let read = |name: &str| std::fs::read_to_string(results.join(name)).unwrap_or_default();
+    for (configured, why) in [
+        ("filing.py".to_owned(), "follow-up-draft-unconfigured"),
+        (
+            world.root.join("no-such-filing").display().to_string(),
+            "could not start",
+        ),
+    ] {
+        relay(
+            &world,
+            &script,
+            &[("ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT", configured)],
+        )
+        .exited(0);
+        assert_eq!(read("exit").trim(), "2");
+        assert!(read("stderr").contains(why), "{}", read("stderr"));
+        assert!(
+            filed(&world).is_empty(),
+            "a misconfigured relay ran a command"
+        );
+    }
+    relay(
+        &world,
+        &script,
+        &[
+            (
+                "ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT",
+                filing.display().to_string(),
+            ),
+            ("ONEPIPELINE_RUN_ID", "relays-run".to_owned()),
+        ],
+    )
+    .exited(0);
+    assert_eq!(read("exit").trim(), "0", "{}", read("stderr"));
+    let records = filed(&world);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0];
+    assert_eq!(record["argv"], json!(["--title", "relayed"]));
+    assert_eq!(
+        record["env"]["ONEPIPELINE_RUN_ID"], "relays-run",
+        "{record}"
+    );
+    assert_eq!(record["env"]["ONEHARNESS_DOMAIN"], DOMAIN, "{record}");
+    assert_eq!(record["env"]["ONEPIPELINE_RELAYED"], "1", "{record}");
+    assert_eq!(
+        record["env"]["ONEPIPELINE_RELAY_SPOOL"],
+        Value::Null,
+        "{record}"
+    );
+    assert_eq!(
+        std::fs::canonicalize(record["cwd"].as_str().unwrap_or_default()).ok(),
+        std::env::current_dir()
+            .ok()
+            .and_then(|dir| std::fs::canonicalize(dir).ok()),
+        "{record}"
+    );
+    let spelled = read("spelled");
+    assert!(!spelled.ends_with("exit 0\n"), "{spelled}");
+    assert_eq!(
+        filed(&world).len(),
+        1,
+        "`onepipeline follow-up-draft` was spooled"
     );
 }

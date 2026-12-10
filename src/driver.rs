@@ -369,16 +369,21 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         }
         Verb::Relay(args) => crate::sealed::relay::run(&args.spool, &args.command),
         Verb::Reply(args) => {
+            let sealed = crate::sealed::send::ambient();
+            let flow_refused = || {
+                Error::Refused("a process in a domain replies to a run, never a flow".to_owned())
+            };
+            if sealed.is_some() && args.flow.is_some() {
+                return Err(flow_refused());
+            }
             let (target, file) =
                 target_and_file(args.run.as_ref(), args.file.as_ref(), args.flow.as_deref())?;
             let text = reply_text(file.as_ref())?;
             // A process in a domain sends only what its `reply` export passed, and what
             // is queued is the envelope that export was given, never its bytes again.
-            if let Some(domain) = crate::sealed::send::ambient() {
+            if let Some(domain) = sealed {
                 let Target::Run(paths) = target else {
-                    return Err(Error::Refused(
-                        "a process in a domain replies to a run, never a flow".to_owned(),
-                    ));
+                    return Err(flow_refused());
                 };
                 let text = match args.provenance {
                     Some(provenance) => verbs::stated_as(&text, provenance)?,

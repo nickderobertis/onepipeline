@@ -2763,17 +2763,16 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
         }
         return Ok(0);
     }
+    let dir = std::env::current_dir().map_err(|e| Error::Invalid(e.to_string()))?;
+    let store = HumanItems::open(crate::ledger::runs_root(), &dir).map_err(|e| refused(&e))?;
     let actor = Actor::from_environment();
-    // A write is built whole before the store is opened, and a process in a domain
-    // writes only what its `reply` export passed: what is applied is that value.
+    // A write is built whole, and a process in a domain writes only what its `reply`
+    // export passed: what is applied is that value.
     let command = match write_of(command, &actor)? {
         Ok(write) => {
             if let Some(domain) = crate::sealed::send::ambient() {
                 crate::sealed::send::screen_reply(&domain, &write.export())?;
             }
-            let dir = std::env::current_dir().map_err(|e| Error::Invalid(e.to_string()))?;
-            let store =
-                HumanItems::open(crate::ledger::runs_root(), &dir).map_err(|e| refused(&e))?;
             return match write {
                 Write::Action(action) => {
                     let receipt = store.apply(*action).map_err(|e| refused(&e))?;
@@ -2796,8 +2795,6 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
                 .to_owned(),
         ));
     }
-    let dir = std::env::current_dir().map_err(|e| Error::Invalid(e.to_string()))?;
-    let store = HumanItems::open(crate::ledger::runs_root(), &dir).map_err(|e| refused(&e))?;
     match command {
         HumanItemsCommand::Config { .. } => unreachable!("answered above"),
         HumanItemsCommand::Raise {
@@ -2909,8 +2906,8 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
     }
 }
 
-/// A write the human-items CLI makes, built whole from its command line before the
-/// store is opened: the value a domain's `reply` export screens is the one applied.
+/// A write the human-items CLI makes, built whole from its command line before
+/// anything is applied: the value a domain's `reply` export screens is the one applied.
 enum Write {
     /// One action.
     Action(Box<HumanItemAction>),
