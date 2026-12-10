@@ -367,6 +367,9 @@
         "tests/e2e/turns.rs",
         "tests/e2e/malformed_envelopes.rs",
         "tests/e2e/bus_config.rs",
+        "tests/e2e/sealed.rs",
+        "tests/e2e/sealed_sandbox.rs",
+        "tests/e2e/sealed_model_server.py",
         "docs/contract.md",
         "docs/contract-divergences.md",
         "tests/e2e/dispatch_env_hook.sh",
@@ -398,7 +401,8 @@
         "node_validator",
         "turns",
         "malformed_envelopes",
-        "bus_config"
+        "bus_config",
+        "sealed"
       ]
     },
     "e2e-channel": {

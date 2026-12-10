@@ -272,7 +272,7 @@ pub struct RunReading {
     // llmlint: ignore[invalid_states_unrepresentable] this is the contract's nullable string view field, matching RunSummary and LaunchRecord; explicit groups and origins are validated with RunGroup at launch and deserialization, and overlays carry RunGroup. The reader only projects those checked records; a new public field type would change the shared view contract.
     pub group: Option<String>,
     /// The version of this document.
-    #[schemars(extend("const" = 4))]
+    #[schemars(extend("const" = RUN_READING_SCHEMA_VERSION))]
     pub schema_version: u32,
     /// The run.
     pub run_id: String,

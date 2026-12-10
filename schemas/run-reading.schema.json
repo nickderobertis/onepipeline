@@ -20,7 +20,7 @@
       "format": "uint32",
       "minimum": 0,
       "description": "The version of this document.",
-      "const": 4
+      "const": 5
     },
     "run_id": {
       "type": "string",
