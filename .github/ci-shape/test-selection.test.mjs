@@ -21,6 +21,11 @@ const withoutOwnTier = (filter) => `(${filter}) and not ${ownTierSincePin}`;
 const splitOut = [["onepipeline::narrow_write", "narrow-write"]];
 const inSplit = (name) => splitOut.some(([binary]) => name.startsWith(`${binary}::`));
 const asE2e = (name) => name.replace(/^onepipeline::[a-z_]+::/, "onepipeline::e2e::");
+// A binary that began compiling the e2e harness in after the base justfile was written: its tier drops those
+// `harness::` tests, which the base filter could not have known to leave out, and leaves them to `e2e`'s.
+const sharesHarnessSincePin = ["onepipeline::contract"];
+const harnessSincePin = (name) =>
+  sharesHarnessSincePin.some((binary) => name.startsWith(`${binary}::harness::`));
 test("real nextest listings preserve every test when version readers move to their targets", { timeout: 600000 }, () => {
   const dir = mkdtempSync(join(process.env.ONEPIPELINE_NODE_SCRATCH_DIR ?? tmpdir(), "test-selection-"));
   try {
@@ -30,7 +35,7 @@ test("real nextest listings preserve every test when version readers move to the
       const beforeFilter = command("just", ["--justfile", base, "--evaluate", `${original}-tier`]).trim();
       const afterFilter = command("just", ["--evaluate", `${original}-tier`]).trim();
       const movedFilter = command("just", ["--evaluate", `version-${moved}-tier`]).trim();
-      const before = list(withoutOwnTier(beforeFilter)).filter((name) => !inSplit(name));
+      const before = list(withoutOwnTier(beforeFilter)).filter((name) => !inSplit(name) && !harnessSincePin(name));
       const after = list(afterFilter);
       const version = list(movedFilter);
       assert.equal(version.length, 1, `${moved}'s version target must contain exactly its one moved test`);
@@ -48,7 +53,8 @@ test("real nextest listings preserve every test when version readers move to the
     }
     const before = command("just", ["--justfile", base, "--evaluate", "offline-tiers"]).trim();
     const after = command("just", ["--evaluate", "offline-tiers"]).trim();
-    const leftToE2e = (name) => inSplit(name) && /::harness::/.test(name) && e2e.includes(asE2e(name));
+    const leftToE2e = (name) =>
+      (inSplit(name) || harnessSincePin(name)) && /::harness::/.test(name) && e2e.includes(asE2e(name));
     assert.deepEqual(list(after), list(withoutOwnTier(before)).filter((name) => !leftToE2e(name)));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
