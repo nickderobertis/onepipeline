@@ -241,7 +241,7 @@ pub struct Paused {
 const PAUSED_WORD: &str = "PAUSED";
 
 /// The version of the document `status <RUN> --json` prints.
-const RUN_READING_SCHEMA_VERSION: u32 = 4;
+const RUN_READING_SCHEMA_VERSION: u32 = 5;
 
 /// Whether a run is driven or ended, as one document a script reads:
 /// `onepipeline status <RUN> --json`.
@@ -362,6 +362,10 @@ pub struct ReadingNode {
     /// from the store is not named. Omitted when none changed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changed_dependencies: Vec<String>,
+    /// The confidentiality domain the node is sealed in, as its dispatch recorded it:
+    /// present on a sealed node once dispatched, omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 /// Where a node's standing settlement was made, as `status <RUN> --json` reads it.
@@ -603,6 +607,11 @@ fn reading_nodes(view: &RunView, statuses: &BTreeMap<String, NodeStatus>) -> Vec
                     .flatten(),
                 provenance: standing.then(|| provenance_of(view, &node.id)).flatten(),
                 changed_dependencies: changed_dependencies(view, node),
+                domain: view
+                    .state
+                    .activity
+                    .get(&node.id)
+                    .and_then(|activity| activity.domain.clone()),
             }
         })
         .collect()
@@ -4946,6 +4955,17 @@ fn working(activity: &crate::projection::NodeActivity) -> String {
     // produced nothing, which is neither a dispatch nothing is driving nor one
     // that is doing something. Said in those words rather than as an age of
     // nothing.
+    // A sealed node says its domain and its shape's counts, never what it did.
+    if let (Some(domain), Some(sealed)) = (&activity.domain, &activity.sealed) {
+        let last = sealed
+            .last_at
+            .map(|at| format!(", {} ago", ago(at)))
+            .unwrap_or_default();
+        return format!(
+            "sealed in {domain}: {} turn(s), {} tool call(s), {} message(s), {} char(s){last}{alive}",
+            sealed.turns, sealed.tool_calls, sealed.messages, sealed.chars
+        );
+    }
     let Some(progress) = activity.progress else {
         return format!("nothing recorded yet{alive}");
     };
@@ -9523,11 +9543,36 @@ mod tests {
         })
     }
 
+    /// A sealed dispatch says its domain and its shape's counts, and never a word of
+    /// what it did, whatever its fold last held.
+    #[test]
+    fn a_sealed_dispatch_reports_its_domain_and_counts_and_nothing_it_said() {
+        let rendered = working(&crate::projection::NodeActivity {
+            domain: Some("vault".into()),
+            sealed: Some(crate::projection::SealedActivity {
+                turns: 2,
+                tool_calls: 3,
+                messages: 4,
+                chars: 50,
+                last_at: Some(sys::now_millis()),
+            }),
+            doing: Some(crate::projection::Doing::Said("SECRET".into())),
+            progress: recorded(9, sys::now_millis()),
+            last_heartbeat_at: None,
+        });
+        assert_eq!(
+            rendered,
+            "sealed in vault: 2 turn(s), 3 tool call(s), 4 message(s), 50 char(s), 0s ago"
+        );
+    }
+
     /// A dispatch that has recorded something without naming a tool claims the
     /// count and the age and nothing more.
     #[test]
     fn a_dispatch_that_has_named_no_tool_reports_its_count_rather_than_a_guess() {
         let rendered = working(&crate::projection::NodeActivity {
+            domain: None,
+            sealed: None,
             doing: None,
             progress: recorded(3, sys::now_millis()),
             last_heartbeat_at: None,
@@ -9542,6 +9587,8 @@ mod tests {
     fn a_heartbeat_is_reported_beside_the_age_of_the_work_rather_than_as_work() {
         let now = sys::now_millis();
         let rendered = working(&crate::projection::NodeActivity {
+            domain: None,
+            sealed: None,
             doing: Some(crate::projection::Doing::Said("Bash red-green.sh".into())),
             progress: recorded(4, now - 600_000),
             last_heartbeat_at: Some(now),
@@ -9562,6 +9609,8 @@ mod tests {
     #[test]
     fn a_dispatch_that_has_only_heartbeated_reports_no_work_and_still_reads_as_alive() {
         let rendered = working(&crate::projection::NodeActivity {
+            domain: None,
+            sealed: None,
             doing: None,
             progress: None,
             last_heartbeat_at: Some(sys::now_millis()),

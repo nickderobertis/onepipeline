@@ -702,6 +702,38 @@ fn a_sealed_nodes_content_reaches_no_journal_store_or_view() {
     for (view, said) in every_view(&world, run) {
         assert!(!said.contains(CANARY), "`{view}` shows the canary:\n{said}");
     }
+    // The node's domain and its shape's counts are what every reader gets.
+    let reading = world.run(&["status", run, "--json"]).json();
+    let node = |id: &str| {
+        reading["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|node| node["id"] == id).cloned())
+            .unwrap_or_else(|| panic!("status lists no {id}: {reading}"))
+    };
+    assert_eq!(node("vaulted")["domain"], DOMAIN, "{reading}");
+    assert!(node("open").get("domain").is_none(), "{reading}");
+    let paths = onepipeline::views::RunPaths::under(&world.runs, run);
+    let view = onepipeline::views::RunView::open(&paths).expect("the run folds");
+    let activity = &view.state.activity["vaulted"];
+    assert_eq!(activity.domain.as_deref(), Some(DOMAIN));
+    let sealed = activity
+        .sealed
+        .expect("a sealed node's activity is counted");
+    assert!(
+        sealed.turns >= 1 && sealed.tool_calls >= 1 && sealed.messages >= 1,
+        "{sealed:?}"
+    );
+    assert!(sealed.chars > 0 && sealed.last_at.is_some(), "{sealed:?}");
+    // What it is doing is never its turns' text: at most the publication step the
+    // engine's own closeout reached.
+    assert!(
+        activity.doing.as_ref().is_none_or(|doing| doing
+            .said()
+            .is_some_and(|said| said.starts_with("publication "))),
+        "a sealed node's doing holds its text: {:?}",
+        activity.doing
+    );
+    assert!(view.state.activity["open"].sealed.is_none());
     let open = world.run(&["transcript", run, "open"]);
     assert!(
         open.stdout.contains("Ran what the task asked for."),

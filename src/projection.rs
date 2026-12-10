@@ -689,6 +689,32 @@ pub struct NodeActivity {
     /// Held apart from [`progress`](Self::progress) because the two answer
     /// opposite questions, and their union answers neither.
     pub last_heartbeat_at: Option<u64>,
+    /// The confidentiality domain the node's dispatch is sealed in, or `None` for an
+    /// unsealed one. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// What a sealed node's dispatch has done, counted from the shape of its records
+    /// alone: never its text. `None` for an unsealed node. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<SealedActivity>,
+}
+
+/// A sealed node's activity as its records' shape gives it: how many turns, tool
+/// calls and messages, how many characters they carried, and when the last arrived,
+/// in epoch milliseconds — and nothing of what any of them said.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedActivity {
+    /// Turns started.
+    pub turns: u64,
+    /// Tool calls made.
+    pub tool_calls: u64,
+    /// Messages and reasoning the turns produced.
+    pub messages: u64,
+    /// Characters the records carried, as their shape counts them.
+    pub chars: u64,
+    /// When the last one arrived, in epoch milliseconds.
+    pub last_at: Option<u64>,
 }
 
 /// What a node's dispatch last said it was doing: words read off the record,
@@ -1502,6 +1528,12 @@ fn fold_record(state: &mut RunState, event: &Envelope, at: Option<u64>) {
         }
         Some(journal::PipelineKind::NodeDispatched) => {
             if let Some(node) = &event.labels.node {
+                // A sealed dispatch names its domain before any of its records arrive.
+                if let Some(domain) = event.payload.get("domain").and_then(Value::as_str) {
+                    let activity = state.activity.entry(node.clone()).or_default();
+                    activity.domain = Some(domain.to_owned());
+                    activity.sealed.get_or_insert_with(SealedActivity::default);
+                }
                 state
                     .recorded
                     .insert(node.clone(), Recorded::At(NodeStatus::Running));
@@ -3046,6 +3078,30 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
         Some(progress) => Some(progress.and(at)),
         None => Progress::first(at),
     };
+    // A sealed record is counted from its shape and read no further: `doing` never
+    // holds a sealed node's text, nor a reference into its history.
+    if let Some(domain) = event.payload.get("domain").and_then(Value::as_str) {
+        activity.domain = Some(domain.to_owned());
+        let sealed = activity.sealed.get_or_insert_with(SealedActivity::default);
+        match event.kind.0.as_str() {
+            "turn-started" => sealed.turns += 1,
+            TURN_ACTIVITY
+                if event.payload.get("kind").and_then(Value::as_str) == Some("tool_call") =>
+            {
+                sealed.tool_calls += 1;
+            }
+            TURN_ACTIVITY | "turn-message" => sealed.messages += 1,
+            _ => {}
+        }
+        sealed.chars += event
+            .payload
+            .get("chars")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        sealed.last_at = at.or(sealed.last_at);
+        activity.doing = None;
+        return;
+    }
     if event.source == Source::Vcs {
         // The sibling's own word for the step, unrewritten — how a kind is
         // spelled is that library's to decide, and a table of this crate's own

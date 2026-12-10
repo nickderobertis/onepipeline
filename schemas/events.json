@@ -1,5 +1,5 @@
 {
-  "version": "2.12.0",
+  "version": "2.13.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -979,6 +979,24 @@
               "additionalProperties": true
             },
             "description": "The notes a re-dispatch carried forward."
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The confidentiality domain a sealed node's dispatch runs in."
+          },
+          "live_area": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LiveAreaRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The live area a sealed node's dispatch opens: its key and its id."
           }
         },
         "required": [
@@ -986,7 +1004,28 @@
         ],
         "description": "`node-dispatched`: a first dispatch, or a re-dispatch and why.",
         "title": "NodeDispatched",
-        "$schema": "https://json-schema.org/draft/2020-12/schema"
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+          "LiveAreaRecord": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "`<run>/<node>/<attempt>`."
+              },
+              "id": {
+                "type": "string",
+                "description": "The first 16 hex characters of the key's sha256."
+              }
+            },
+            "required": [
+              "key",
+              "id"
+            ],
+            "description": "The live area a sealed dispatch opens, as its `node-dispatched` records it."
+          }
+        }
       }
     },
     {

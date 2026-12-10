@@ -331,6 +331,13 @@
             "type": "string"
           },
           "description": "Each of its dependencies, in the order the node names them, whose result changed since\nthe node last settled `done` before this run — a dependency settled again by any run\nsince, one that ended before this node settled `done` over it included — and every\ndependency of a node that never settled `done`. A dependency continued unchanged\nfrom the store is not named. Omitted when none changed."
+        },
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The confidentiality domain the node is sealed in, as its dispatch recorded it:\npresent on a sealed node once dispatched, omitted otherwise."
         }
       },
       "required": [

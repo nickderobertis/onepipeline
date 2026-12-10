@@ -15,13 +15,102 @@
 //! `domain-change` ([`domain_change`]).
 
 use oneharness_core::io::confidentiality::{Domain, LiveArea};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::controls::NodeControls;
 use crate::error::{Error, Result};
 use crate::plan::{Node, NodeKind, Step};
 
 /// The word an edit moving a node between domains is refused with.
-pub(crate) const DOMAIN_CHANGE: &str = "domain-change";
+pub const DOMAIN_CHANGE: &str = "domain-change";
+
+/// The engine's export kinds, each a sealed node's only way out: `branch`, when its
+/// work settles; `question`, an `onepipeline ask`; `proposal`, every other surface or
+/// channel write; and `reply`, a reply envelope or human-item answer.
+pub const EXPORT_KINDS: [&str; 4] = [
+    export::BRANCH,
+    export::QUESTION,
+    export::PROPOSAL,
+    export::REPLY,
+];
+
+/// What a `branch` export carries: the screened candidate's diff against its base,
+/// the paths that diff touches, and where its base can be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BranchExport {
+    /// The node's title.
+    pub title: String,
+    /// The diff of the base commit to the candidate tree.
+    pub diff: String,
+    /// Every path that diff touches.
+    pub paths: Vec<String>,
+    /// Where the base the diff is against can be read.
+    pub base: BranchBase,
+}
+
+/// Where a `branch` export's base can be read: `git -C <checkout> show <commit>:<path>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BranchBase {
+    /// The absolute path of the shared execution checkout.
+    pub checkout: String,
+    /// The base commit id.
+    pub commit: String,
+}
+
+/// What a `question` export carries: the asked text, and what it is about — the
+/// asker's `--about`, omitted when none was given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionExport {
+    /// The question.
+    pub text: String,
+    /// What it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+}
+
+/// What a `proposal` export carries: its title where the write has one, and its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProposalExport {
+    /// Its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Its text.
+    pub text: String,
+}
+
+/// One request a sealed process spooled for the relay: `<spool>/in/<id>.json`,
+/// written by rename.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelayRequest {
+    /// The verb, one the relay admits.
+    pub verb: String,
+    /// Its arguments, after the verb.
+    pub args: Vec<String>,
+    /// What it read on stdin.
+    pub stdin: String,
+}
+
+/// The relay's answer to one spooled request: `<spool>/out/<id>.json`, written by
+/// rename, which the waiting process exits with as a direct call would.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelayResponse {
+    /// The exit code.
+    pub exit: i32,
+    /// What it printed on stdout.
+    pub stdout: String,
+    /// What it printed on stderr.
+    pub stderr: String,
+}
+
+/// The verbs the relay admits.
+pub const RELAY_VERBS: [&str; 4] = ["ask", "surface", "decline-ruling", "reply"];
 
 /// The domain one dispatch graph's members resolve to: `Some` naming the one
 /// domain every member is sealed in, `None` when none is. Each member's domain is
@@ -165,7 +254,7 @@ pub(crate) const RELAY_DIR: &str = "relay";
 /// the first 16 lowercase hex characters of the key's sha256, one sealed path
 /// component short enough for the area's `tmp` to stay inside the unix-socket
 /// address budget a sealed harness's sandbox binds under.
-pub(crate) fn live_id(key: &str) -> String {
+pub fn live_id(key: &str) -> String {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(key.as_bytes());
     digest
@@ -176,7 +265,7 @@ pub(crate) fn live_id(key: &str) -> String {
 }
 
 /// The key a dispatch's live area is recorded under: `<run>/<node>/<attempt>`.
-pub(crate) fn live_key(run: &str, node: &str, attempt: u64) -> String {
+pub fn live_key(run: &str, node: &str, attempt: u64) -> String {
     format!("{run}/{node}/{attempt}")
 }
 
@@ -366,7 +455,7 @@ pub(crate) fn place(
 
 /// The settlement word of a sealed node whose `branch` export failed: its branch is
 /// held in the domain store until a cleared person acts.
-pub(crate) const EXPORT_HELD: &str = "export-held";
+pub const EXPORT_HELD: &str = "export-held";
 
 /// Hold a sealed node's branch after its export failed with `verdict`: close its
 /// session unreleased, keep the bundle in the domain store and remove the plaintext,
@@ -649,21 +738,25 @@ pub(crate) mod held {
 
 /// The export path: every outbound item from a sealed node goes through its
 /// domain's `Domain::export`, and only a `pass` leaves.
-pub(crate) mod export {
+pub mod export {
     use super::Result;
     use crate::error::Error;
     use oneharness_core::io::confidentiality::{Domain, ExportOutcome, ExportRequest};
-    use serde_json::{json, Value};
+    use serde_json::Value;
     use std::path::{Path, PathBuf};
 
     /// A sealed node's work, when it settles.
-    pub(crate) const BRANCH: &str = "branch";
+    pub const BRANCH: &str = "branch";
     /// An `onepipeline ask` from a sealed process.
-    pub(crate) const QUESTION: &str = "question";
+    pub const QUESTION: &str = "question";
+    /// Every other surface or channel write a sealed process raises.
+    pub const PROPOSAL: &str = "proposal";
+    /// A reply envelope or human-item answer from a sealed process.
+    pub const REPLY: &str = "reply";
 
     /// The reason a branch whose candidate changes a binary path fails, before any
     /// check runs: a diff carries no binary bytes, so no check could screen it.
-    pub(crate) const BINARY_UNSCREENED: &str = "binary-unscreened";
+    pub const BINARY_UNSCREENED: &str = "binary-unscreened";
 
     /// How one export came out: `pass` or `fail`, and the reason a failure that is
     /// not a check's own carries.
@@ -798,15 +891,18 @@ pub(crate) mod export {
             .map(str::to_owned)
             .collect();
         let checkout = execution_checkout(worktree)?;
-        Ok(Ok(json!({
-            "title": title,
-            "diff": diff,
-            "paths": paths,
-            "base": {
-                "checkout": checkout.display().to_string(),
-                "commit": candidate.base,
+        let content = super::BranchExport {
+            title: title.to_owned(),
+            diff,
+            paths,
+            base: super::BranchBase {
+                checkout: checkout.display().to_string(),
+                commit: candidate.base.clone(),
             },
-        })))
+        };
+        Ok(Ok(
+            serde_json::to_value(content).map_err(|why| Error::Invalid(why.to_string()))?
+        ))
     }
 
     /// How a sealed node's `branch` export came out.
@@ -861,15 +957,15 @@ pub(crate) mod export {
 
 /// The text-free item a failed export raises for a cleared person: it names only the
 /// node, its domain, the outbound kind, the verdict and the node's sealed history ids.
-pub(crate) mod item {
+pub mod item {
     use crate::human_items::HumanItemKind;
     use crate::ledger::RunPaths;
 
     /// Every such item's title.
-    pub(crate) const TITLE: &str = "A sealed node is waiting on a cleared person";
+    pub const TITLE: &str = "A sealed node is waiting on a cleared person";
 
     /// The item's body.
-    pub(crate) fn body(
+    pub fn body(
         node: &str,
         domain: &str,
         kind: &str,
