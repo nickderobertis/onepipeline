@@ -258,6 +258,55 @@ fn answer_until_ended(
     asked
 }
 
+/// The reason the clean declined ruling gives: canary-free, so its export passes.
+const CLEAN_REASON: &str = "the-fixtures-table-is-retired";
+
+/// Hold one raised item to the text-free shape: priority `high`, the fixed title,
+/// blocking node `vaulted`, and a body naming only that node, its domain, the
+/// outbound `kind`, the `verdict` and its sealed history ids, then the one line on
+/// how a cleared person reads them — nothing else, and no canary.
+fn text_free(raised: &Value, kind: &str, verdict: &str) {
+    let item = &raised["item"];
+    assert_eq!(item["priority"], "high", "{item}");
+    assert_eq!(
+        item["title"], "A sealed node is waiting on a cleared person",
+        "{item}"
+    );
+    assert_eq!(item["block"]["node"], "vaulted", "{item}");
+    assert!(
+        item["choices"].as_array().is_none_or(Vec::is_empty),
+        "{item}"
+    );
+    let body = item["body"].as_str().unwrap_or_default();
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines.len(), 7, "{body}");
+    assert_eq!(lines[0], "node: vaulted", "{body}");
+    assert_eq!(lines[1], format!("domain: {DOMAIN}"), "{body}");
+    assert_eq!(lines[2], format!("kind: {kind}"), "{body}");
+    assert_eq!(lines[3], format!("verdict: {verdict}"), "{body}");
+    let ids = lines[4]
+        .strip_prefix("sealed history ids: ")
+        .unwrap_or_else(|| panic!("{body}"));
+    assert!(
+        !ids.is_empty()
+            && ids.split(' ').all(|id| {
+                !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+            }),
+        "the history ids line holds more than sealed ids: {body}"
+    );
+    assert_eq!(lines[5], "", "{body}");
+    assert_eq!(
+        lines[6],
+        format!(
+            "Read each in a cleared session with `oneharness history show --domain {DOMAIN} <id>`."
+        ),
+        "{body}"
+    );
+    for canary in [CANARY, KIND_CANARY] {
+        assert!(!raised.to_string().contains(canary), "{raised}");
+    }
+}
+
 /// One sandboxed worker's whole send script, on `harness`, and what it shows.
 fn sends_through_the_sandbox(harness: Harness) {
     let run = format!("sandbox-sends-{}", harness.cli());
@@ -305,6 +354,9 @@ fn sends_through_the_sandbox(harness: Harness) {
             "env -u ONEPIPELINE_RELAY_SPOOL",
             format!("{one} surface {run} --kind kind-{KIND_CANARY} --message words"),
         ),
+        // A clean declined ruling: the answer to the clean question above is the
+        // run's first ruling, `a0`, addressed to this node.
+        format!("{one} decline-ruling {run} --ruling a0 --reason {CLEAN_REASON}"),
     ];
     let server = ModelServer::start(&world, &commands, "All done.");
     configure(&world, harness, &server);
@@ -362,16 +414,50 @@ fn sends_through_the_sandbox(harness: Harness) {
     assert_eq!(findings[0]["message"], "split-the-parser");
     assert_eq!(findings[0]["domain"], DOMAIN);
     // Each held send raised only the text-free item blocking the node.
+    // The clean declined ruling reached the ordinary declined-ruling surface,
+    // carrying its checked reason and its domain.
+    assert!(!outputs[10].contains("held"), "{}", outputs[10]);
+    let declined: Vec<Value> = world
+        .queued_surfaces(&run)
+        .into_iter()
+        .filter(|surface| surface["kind"] == "declined-ruling")
+        .collect();
+    assert_eq!(declined.len(), 1, "{declined:?}");
+    assert_eq!(declined[0]["domain"], DOMAIN, "{}", declined[0]);
+    assert_eq!(
+        declined[0]["declined_ruling"]["reason"], CLEAN_REASON,
+        "{}",
+        declined[0]
+    );
+    assert_eq!(
+        declined[0]["declined_ruling"]["ruling"], "a0",
+        "{}",
+        declined[0]
+    );
+    assert_eq!(
+        declined[0]["declined_ruling"]["node"], "vaulted",
+        "{}",
+        declined[0]
+    );
+    assert!(!declined[0].to_string().contains(CANARY), "{}", declined[0]);
+    // Each held send raised only the text-free item blocking the node, and the clean
+    // sends — the question, the proposal, the declined ruling — raised none.
     let items = sealed_items(&world);
     let kinds: Vec<&str> = items
         .iter()
         .map(|item| item["item"]["kind"].as_str().unwrap_or_default())
         .collect();
     assert_eq!(kinds, ["question", "question", "task", "task"], "{items:?}");
-    for item in &items {
-        assert_eq!(item["item"]["block"]["node"], "vaulted");
-        assert!(!item.to_string().contains(CANARY), "{item}");
+    let held_kinds = ["question", "question", "proposal", "proposal"];
+    for (item, kind) in items.iter().zip(held_kinds) {
+        text_free(item, kind, "fail");
     }
+    assert!(
+        !items
+            .iter()
+            .any(|item| item.to_string().contains(CLEAN_REASON)),
+        "the clean declined ruling raised an item: {items:?}"
+    );
     assert!(
         check_calls(&world)
             .iter()
@@ -414,6 +500,7 @@ fn a_clean_proposal_without_a_check(harness: Harness) {
         .all(|surface| surface["kind"] != "finding"));
     let items = sealed_items(&world);
     assert_eq!(items.len(), 1, "{items:?}");
+    text_free(&items[0], "proposal", "fail (no-check)");
     assert!(items[0]["item"]["body"]
         .as_str()
         .is_some_and(|body| body.contains("kind: proposal\nverdict: fail (no-check)")));
