@@ -85,6 +85,9 @@ for path, line in outbound:
 sys.exit(0)
 "#;
 
+/// A canary a surface kind can carry: a kind is lowercase.
+const KIND_CANARY: &str = "canary-7f3a9c";
+
 /// The domain every journey here seals its node in.
 const DOMAIN: &str = "vault";
 
@@ -962,4 +965,205 @@ fn a_candidate_that_changed_after_its_pass_is_screened_again_before_release() {
             nothing_crossed(&world, &base);
         }
     }
+}
+
+/// Declare the fixture check for `kind` too, beside the `branch` one.
+fn checks_kind(world: &World, kind: &str) {
+    let path = world.graphs().join("oneharness-worker.toml");
+    let config = std::fs::read_to_string(&path).expect("the worker's config");
+    let branch = config
+        .lines()
+        .find(|line| line.starts_with("command = [\"python3\""))
+        .expect("the branch check's command")
+        .to_owned();
+    std::fs::write(
+        &path,
+        format!("{config}\n[[domains.{DOMAIN}.export.{kind}]]\nname = \"canary\"\n{branch}\n"),
+    )
+    .expect("the check is declared");
+}
+
+/// What one of the sealed worker's sends printed and exited with, by its name.
+fn sent(world: &World, name: &str) -> String {
+    std::fs::read_to_string(world.root.join(format!("sent-{name}"))).unwrap_or_default()
+}
+
+/// A sealed worker's sends, through the relay its dispatch serves and directly: a
+/// canary-free question reaches the ordinary channel carrying `domain`, asked as the
+/// dispatch whatever `ONEPIPELINE_CHANNEL_ASKER` says, and its reply is the ask's
+/// output; a question carrying the canary — in its words or only in `--about` —
+/// raises only the text-free question item, whose answer is the ask's output, and
+/// one sent directly, past the relay, fails its export and is refused; a canary-free proposal is raised with `domain`, a canary
+/// proposal and a canary declined-ruling reason raise only the text-free task item;
+/// a canary only in `--kind` is refused as `surface-kind-unknown`; a reply is
+/// refused as `reply-export-unavailable`; and no canary reaches any journal,
+/// channel, workstream or human-item record.
+#[cfg(unix)]
+#[test]
+fn a_sealed_workers_sends_leave_only_through_their_export() {
+    let world = sealed_world("sealed-sends");
+    for kind in ["question", "proposal"] {
+        checks_kind(&world, kind);
+    }
+    let one = crate::harness::binary().display().to_string();
+    let out = |name: &str| {
+        world
+            .root
+            .join(format!("sent-{name}"))
+            .display()
+            .to_string()
+    };
+    world.script("harness.work", "public work");
+    world.script(
+        "harness.shell",
+        &format!(
+            "ONEPIPELINE_CHANNEL_ASKER=asker-{CANARY} {one} ask 'which table holds it?' > {a} 2>&1; \
+             {one} ask 'is {CANARY} the key?' > {b} 2>/dev/null; \
+             {one} ask --about about-{CANARY} 'which index?' > {c} 2>/dev/null; \
+             env -u ONEPIPELINE_RELAY_SPOOL {one} ask --about direct-{CANARY} 'which column?' > {d} 2>&1; echo \"exit $?\" >> {d}; \
+             {one} surface \"$ONEPIPELINE_RUN_ID\" --kind finding --message 'split the parser' > {e} 2>&1; \
+             {one} surface \"$ONEPIPELINE_RUN_ID\" --kind finding --message 'the {CANARY} is here' > {f} 2>&1; \
+             {one} surface \"$ONEPIPELINE_RUN_ID\" --kind kind-{KIND_CANARY} --message 'words' > {g} 2>&1; echo \"exit $?\" >> {g}; \
+             env -u ONEPIPELINE_RELAY_SPOOL {one} surface \"$ONEPIPELINE_RUN_ID\" --kind kind-{KIND_CANARY} --message 'words' > {h} 2>&1; echo \"exit $?\" >> {h}; \
+             {one} decline-ruling \"$ONEPIPELINE_RUN_ID\" --ruling r-1 --reason 'because {CANARY}' > {i} 2>&1; \
+             echo '{{\"version\": 2, \"completion\": false}}' | {one} reply \"$ONEPIPELINE_RUN_ID\" > {j} 2>&1; echo \"exit $?\" >> {j}; \
+             true",
+            a = out("ask-clean"),
+            b = out("ask-held"),
+            c = out("ask-about"),
+            d = out("ask-direct"),
+            e = out("surface-clean"),
+            f = out("surface-held"),
+            g = out("kind-relayed"),
+            h = out("kind-direct"),
+            i = out("decline-held"),
+            j = out("reply"),
+        ),
+    );
+    let drafting = world.pr_author_graph();
+    let run = "sealed-sends";
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    world
+        .run_on(
+            world.agentgraph_cmd(&["start", &path, "--detach", "--pr-author-graph", &drafting]),
+            "start the sealed sender",
+        )
+        .exited(0);
+    // Answer whatever the worker is waiting on, until its run ends: the clean
+    // question on the channel, each held question through its item.
+    let mut answered_items: Vec<String> = Vec::new();
+    let mut clean_question: Option<Value> = None;
+    world.until("the sealed worker's run to end", |world| {
+        for surface in world.queued_surfaces(run) {
+            if surface["kind"] == "planner-question" && clean_question.is_none() {
+                let correlation = surface["correlation"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                world
+                    .run_with_stdin(
+                        &["reply", run, "--correlation", &correlation],
+                        &json!({"version": 2, "completion": false, "message": "the fixtures table"})
+                            .to_string(),
+                    )
+                    .exited(0);
+                clean_question = Some(surface);
+            }
+        }
+        for item in sealed_items(world) {
+            let id = item["item"]["id"].as_str().unwrap_or_default().to_owned();
+            if item["item"]["kind"] == "question" && !answered_items.contains(&id) {
+                world
+                    .run(&[
+                        "human-items",
+                        "answer",
+                        &id,
+                        "--text",
+                        "ask the cleared person",
+                    ])
+                    .exited(0);
+                answered_items.push(id);
+            }
+        }
+        world.run_file(run, "result.json").is_file()
+    });
+    let clean = clean_question.expect("the clean question reached the channel");
+    assert_eq!(clean["domain"], DOMAIN, "{clean}");
+    assert!(!clean.to_string().contains(CANARY), "{clean}");
+    assert!(
+        sent(&world, "ask-clean").contains("the fixtures table"),
+        "{}",
+        sent(&world, "ask-clean")
+    );
+    // Sent directly from the sealed environment, the question fails its export and,
+    // with no human-item store the sealed process can reach, is refused outright:
+    // nothing is written.
+    let direct = sent(&world, "ask-direct");
+    assert!(
+        direct.contains("held") && direct.contains("exit 2"),
+        "{direct}"
+    );
+    assert!(!direct.contains(CANARY), "{direct}");
+    for name in ["ask-held", "ask-about"] {
+        assert!(
+            sent(&world, name).contains("ask the cleared person"),
+            "{name}: {}",
+            sent(&world, name)
+        );
+    }
+    for name in ["kind-relayed", "kind-direct"] {
+        let said = sent(&world, name);
+        assert!(
+            said.contains("surface-kind-unknown") && said.contains("exit 2"),
+            "{name}: {said}"
+        );
+    }
+    let reply = sent(&world, "reply");
+    assert!(
+        reply.contains("reply-export-unavailable") && reply.contains("exit 2"),
+        "{reply}"
+    );
+    let findings: Vec<Value> = world
+        .queued_surfaces(run)
+        .into_iter()
+        .filter(|surface| surface["kind"] == "finding")
+        .collect();
+    assert_eq!(findings.len(), 1, "{findings:?}\n{}", world.dump());
+    assert_eq!(findings[0]["domain"], DOMAIN);
+    let items = sealed_items(&world);
+    let kinds: Vec<&str> = items
+        .iter()
+        .map(|item| item["item"]["kind"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        kinds.iter().filter(|kind| **kind == "question").count(),
+        2,
+        "{kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|kind| **kind == "task").count(),
+        2,
+        "{kinds:?}"
+    );
+    for item in &items {
+        let body = item["item"]["body"].as_str().unwrap_or_default();
+        assert!(
+            body.starts_with("node: vaulted\ndomain: vault\nkind: "),
+            "{body}"
+        );
+        assert!(!item.to_string().contains(CANARY), "{item}");
+    }
+    let runs_root = world.run_file(run, ".").join("..");
+    assert_eq!(
+        holding(&runs_root, CANARY),
+        Vec::<PathBuf>::new(),
+        "{}",
+        world.dump()
+    );
+    assert_eq!(
+        holding(&runs_root, KIND_CANARY),
+        Vec::<PathBuf>::new(),
+        "{}",
+        world.dump()
+    );
 }

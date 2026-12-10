@@ -194,6 +194,22 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
     // that already answer for their pipe, because a line-oriented document and a blocking
     // stream are what a closed pipe cuts short.
     match cli.command {
+        // A sealed process's answer is a reply, whose export no task has stated yet.
+        Verb::HumanItems(args)
+            if crate::sealed::send::ambient().is_some()
+                && matches!(
+                    args.command,
+                    crate::human_items::HumanItemsCommand::Raise { .. }
+                        | crate::human_items::HumanItemsCommand::Answer { .. }
+                        | crate::human_items::HumanItemsCommand::AnswerBatch { .. }
+                        | crate::human_items::HumanItemsCommand::Complete { .. }
+                        | crate::human_items::HumanItemsCommand::Dismiss { .. }
+                        | crate::human_items::HumanItemsCommand::Reopen { .. }
+                        | crate::human_items::HumanItemsCommand::Note { .. }
+                ) =>
+        {
+            Err(crate::sealed::send::refuse_reply())
+        }
         Verb::HumanItems(args) => crate::human_items::dispatch(args),
         Verb::Start(args) => start(&args),
         Verb::Label(args) => {
@@ -367,6 +383,10 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             }
             Ok(receipt.exit_code())
         }
+        Verb::Reply(_) if crate::sealed::send::ambient().is_some() => {
+            Err(crate::sealed::send::refuse_reply())
+        }
+        Verb::Relay(args) => crate::sealed::relay::run(&args.spool, &args.command),
         Verb::Reply(args) => {
             let (target, file) =
                 target_and_file(args.run.as_ref(), args.file.as_ref(), args.flow.as_deref())?;
@@ -412,7 +432,26 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
                     buffer
                 }
             };
-            let surfaced = verbs::decline_ruling(&resolve(&args.run)?, &args.ruling, &reason)?;
+            let paths = resolve(&args.run)?;
+            // A sealed process's reason, and the ruling it names, leave only as a
+            // passed `proposal`.
+            if let Some(domain) = crate::sealed::send::ambient() {
+                let content = crate::sealed::ProposalExport {
+                    title: Some(args.ruling.clone()),
+                    text: reason.clone(),
+                };
+                if let crate::sealed::send::Screened::Held { item } = crate::sealed::send::screen(
+                    &domain,
+                    crate::sealed::export::PROPOSAL,
+                    &content,
+                    &paths,
+                    &crate::sealed::send::node()?,
+                )? {
+                    println!("held for a cleared person: human item {item}");
+                    return Ok(EXIT_SUCCESS);
+                }
+            }
+            let surfaced = verbs::decline_ruling(&paths, &args.ruling, &reason)?;
             println!("{}", verbs::render_surfaced(&surfaced));
             Ok(EXIT_SUCCESS)
         }
@@ -423,6 +462,32 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             // an empty stdin refuses the command rather than queuing a surface
             // with nothing in it.
             let message = surface_message(args.message.as_ref(), file.as_ref())?;
+            // A sealed process raises only the engine's own kinds, and only a passed
+            // `proposal`.
+            if let Some(domain) = crate::sealed::send::ambient() {
+                if !crate::sealed::send::engine_kind(args.kind.as_str()) {
+                    return Err(crate::sealed::send::refuse_kind());
+                }
+                let Target::Run(paths) = &target else {
+                    return Err(Error::Invalid(
+                        "a sealed process surfaces only to its own run".to_owned(),
+                    ));
+                };
+                let content = crate::sealed::ProposalExport {
+                    title: None,
+                    text: message.clone(),
+                };
+                if let crate::sealed::send::Screened::Held { item } = crate::sealed::send::screen(
+                    &domain,
+                    crate::sealed::export::PROPOSAL,
+                    &content,
+                    paths,
+                    &crate::sealed::send::node()?,
+                )? {
+                    println!("held for a cleared person: human item {item}");
+                    return Ok(EXIT_SUCCESS);
+                }
+            }
             let surfaced = match target {
                 Target::Run(paths) => verbs::surface(&paths, args.kind, message)?,
                 Target::Flow(flow) => crate::flow::surface(&flow, args.kind, message)?,
@@ -831,7 +896,37 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
                 )?)),
                 (None, None) => return Err(crate::ask::no_run()),
             };
-            let asker = crate::ask::asker()?;
+            // A sealed process's question is asked as its dispatch, never as a word
+            // its environment was handed, and leaves only as a passed `question`.
+            let sealed = crate::sealed::send::ambient();
+            let asker = match &sealed {
+                Some(_) => crate::sealed::send::asker()?,
+                None => crate::ask::asker()?,
+            };
+            if let (Some(domain), crate::ask::On::Run(paths)) = (&sealed, &on) {
+                let content = crate::sealed::QuestionExport {
+                    text: question.as_str().to_owned(),
+                    about: args.about.clone(),
+                };
+                if let crate::sealed::send::Screened::Held { item } = crate::sealed::send::screen(
+                    domain,
+                    crate::sealed::export::QUESTION,
+                    &content,
+                    paths,
+                    &crate::sealed::send::node()?,
+                )? {
+                    eprintln!(
+                        "onepipeline: the question is held for a cleared person: human item {item}"
+                    );
+                    let answer = crate::human_items::runtime::await_answer(
+                        paths,
+                        &item,
+                        Duration::from_secs(args.timeout.map_or(3600, std::num::NonZeroU64::get)),
+                    )?;
+                    println!("{answer}");
+                    return Ok(EXIT_SUCCESS);
+                }
+            }
             let about = crate::ask::about(
                 &args,
                 std::env::var(crate::dispatchenv::NODE_ID_ENV)

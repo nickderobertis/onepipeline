@@ -152,6 +152,52 @@ pub(crate) fn raise_sealed(
         .map_err(|why| why.to_string())
 }
 
+/// Wait for item `id` of `paths`' run to be answered or completed, and answer the
+/// words its resolution carries: what a held sealed question delivers to its asker.
+///
+/// # Errors
+///
+/// The store that cannot be read, an item dismissed or expired, and no answer
+/// within `patience`.
+pub(crate) fn await_answer(
+    paths: &RunPaths,
+    id: &str,
+    patience: Duration,
+) -> crate::error::Result<String> {
+    let launch = crate::ledger::read_json::<LaunchRecord>(&paths.launch())?;
+    let store = store_for(paths, &launch)
+        .ok_or_else(|| crate::error::Error::Refused("this run reads no human items".to_owned()))?;
+    let started = Instant::now();
+    loop {
+        let items = store
+            .items()
+            .map_err(|why| crate::error::Error::Refused(why.to_string()))?;
+        if let Some(item) = items.get(id) {
+            match item.state {
+                HumanItemState::Answered | HumanItemState::Completed => {
+                    return Ok(item
+                        .resolution
+                        .as_ref()
+                        .and_then(|resolution| resolution.text.clone())
+                        .unwrap_or_default());
+                }
+                HumanItemState::Dismissed | HumanItemState::Expired => {
+                    return Err(crate::error::Error::Refused(format!(
+                        "human item {id} was closed without an answer"
+                    )));
+                }
+                HumanItemState::Open => {}
+            }
+        }
+        if started.elapsed() >= patience {
+            return Err(crate::error::Error::Refused(format!(
+                "human item {id} was not answered in time"
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 /// The dedup key of the item a run's human node gets: its run/node identity.
 pub(crate) fn node_key(run: &str, node: &str) -> String {
     format!("run:{run}#{node}")

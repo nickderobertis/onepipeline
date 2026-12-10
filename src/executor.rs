@@ -419,6 +419,19 @@ impl Executor for LocalExecutor {
         }
         // The conversation a redone draft's worker continues, where its lifecycle found one to
         // continue: see [`continue_conversation`]. A drafting or reply graph continues none.
+        // A sealed dispatch's sends leave through its relay, which submits each with this
+        // dispatch's own environment — its run, its node, its asker — outside the sandbox.
+        let relay = match &sealed {
+            Some(live) => Some(crate::sealed::relay::Relay::serve(
+                live.spool(),
+                env.clone(),
+                std::env::current_exe().map_err(|source| Error::Ledger {
+                    path: PathBuf::from("onepipeline"),
+                    source,
+                })?,
+            )),
+            None => None,
+        };
         // A sealed node's redo starts a fresh conversation on its restored branch.
         let continues = continued_by(&req.labels).filter(|_| sealed.is_none());
         let mut run = GraphRun::start(&Launch {
@@ -472,6 +485,7 @@ impl Executor for LocalExecutor {
             }
         };
         Ok(Box::new(LocalDispatch {
+            _relay: relay,
             run,
             cancel: req.cancel,
             labels: req.labels,
@@ -955,6 +969,9 @@ fn session_labels(
 /// One dispatch running on this machine.
 #[derive(Debug)]
 struct LocalDispatch {
+    /// A sealed dispatch's relay, serving its spool for exactly as long as the
+    /// dispatch is held: nothing spooled after it is dropped is ever submitted.
+    _relay: Option<crate::sealed::relay::Relay>,
     run: GraphRun,
     cancel: CancellationToken,
     labels: Labels,

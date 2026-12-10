@@ -686,9 +686,15 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
         // `harness.shell` is a command the worker's turn runs in its worktree, as a
         // real agent's shell tool call would: committing, deleting, writing bytes.
         // A command that fails fails the turn's double outright.
-        // Never a drafter's turn, which reads the branch and changes nothing.
-        let drafting = prompt.contains("Read this branch's diff");
-        if let Some(command) = fake::node_script(dir, "harness", "shell").filter(|_| !drafting) {
+        // Never a drafter's, a supervisor's or an evaluator's turn, which read the
+        // work and change nothing; and once, as one worker turn's tool call.
+        let worker = !prompt.contains("Read this branch's diff")
+            && !prompt.contains(fake::SUPERVISOR_OPENING)
+            && !prompt.contains(fake::EVALUATOR_OPENING);
+        if let Some(command) = fake::node_script(dir, "harness", "shell")
+            .filter(|_| worker && !dir.join("harness.shell.ran").exists())
+        {
+            let _ = std::fs::write(dir.join("harness.shell.ran"), "");
             let ran = std::process::Command::new("sh")
                 .args(["-c", &command])
                 .current_dir(&cwd)

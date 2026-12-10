@@ -22,6 +22,12 @@ use crate::controls::NodeControls;
 use crate::error::{Error, Result};
 use crate::plan::{Node, NodeKind, Step};
 
+#[path = "sealed_send.rs"]
+pub mod send;
+
+#[path = "sealed_relay.rs"]
+pub mod relay;
+
 /// The word an edit moving a node between domains is refused with.
 pub const DOMAIN_CHANGE: &str = "domain-change";
 
@@ -283,7 +289,7 @@ pub(crate) fn domain_for(
     graph_ref: &str,
     graph: &oneagentgraph::config::GraphConfig,
     name: &str,
-) -> Result<Domain> {
+) -> Result<(Domain, std::path::PathBuf)> {
     use oneagentgraph::config::Member;
     let refused = |kind: &str| Error::Invalid(format!("domain '{name}' cannot be used: {kind}"));
     let graph_dir = graph_dir(graph_ref);
@@ -309,7 +315,7 @@ pub(crate) fn domain_for(
         || std::path::PathBuf::from("."),
         std::path::Path::to_path_buf,
     );
-    let mut config = oneharness_core::io::config::load(&[path], false, &start)
+    let mut config = oneharness_core::io::config::load(std::slice::from_ref(&path), false, &start)
         .map_err(|why| refused(&format!("its oneharness configuration: {why}")))?
         .config;
     config.domain = Some(name.to_owned());
@@ -317,7 +323,7 @@ pub(crate) fn domain_for(
         .map_err(|why| refused(&why.to_string()))?
         .ok_or_else(|| refused("undeclared"))?;
     domain.store().map_err(|why| refused(&why.to_string()))?;
-    Ok(domain)
+    Ok((domain, path))
 }
 
 /// One sealed dispatch's place in its domain: the live area it opened and
@@ -331,6 +337,8 @@ pub(crate) struct Live {
     pub(crate) area: LiveArea,
     /// `<run>/<node>/<attempt>`.
     pub(crate) key: String,
+    /// The sealed member's own configuration the domain was opened from.
+    pub(crate) config: std::path::PathBuf,
     /// The area's id, [`live_id`] of `key`.
     pub(crate) id: String,
 }
@@ -363,6 +371,10 @@ impl Live {
             RELAY_SPOOL_ENV.to_owned(),
             self.spool().display().to_string(),
         ));
+        env.push((
+            send::CONFIG_ENV.to_owned(),
+            self.config.display().to_string(),
+        ));
         env
     }
 
@@ -394,7 +406,7 @@ pub(crate) fn enter(
     node: &str,
     attempt: u64,
     name: &str,
-    domain: impl FnOnce() -> Result<Domain>,
+    domain: impl FnOnce() -> Result<(Domain, std::path::PathBuf)>,
 ) -> Result<std::sync::Arc<Live>> {
     let key = live_key(run, node, attempt);
     if let Some(open) = registry().get(&(run.to_owned(), node.to_owned())) {
@@ -404,7 +416,7 @@ pub(crate) fn enter(
     }
     // An earlier attempt's area, still held: closed before the next opens.
     leave(run, node);
-    let domain = domain()?;
+    let (domain, config) = domain()?;
     let id = live_id(&key);
     let area = domain
         .open_live(&id)
@@ -414,6 +426,7 @@ pub(crate) fn enter(
         domain,
         area,
         key,
+        config,
         id,
     });
     if std::fs::create_dir_all(live.spool().join("in")).is_err()

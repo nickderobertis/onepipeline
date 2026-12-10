@@ -1452,7 +1452,7 @@ pub fn surface(paths: &RunPaths, kind: SurfaceKind, message: String) -> Result<S
     let message_offered = message.clone();
     let offer = ChannelState::of_paths(paths)?.push_checked(
         Surface {
-            domain: None,
+            domain: crate::sealed::send::stamped(),
             id: 0,
             kind: kind.as_str().to_string(),
             message,
@@ -1483,7 +1483,7 @@ pub fn surface(paths: &RunPaths, kind: SurfaceKind, message: String) -> Result<S
             paths,
             &mut journal,
             &Surface {
-                domain: None,
+                domain: crate::sealed::send::stamped(),
                 id: 0,
                 kind: kind.as_str().to_string(),
                 message: message_offered,
@@ -1559,7 +1559,7 @@ pub fn decline_ruling(paths: &RunPaths, ruling: &str, reason: &str) -> Result<Su
         declined.node, declined.ruling, declined.reply, declined.text, declined.reason
     );
     let surface = Surface {
-        domain: None,
+        domain: crate::sealed::send::stamped(),
         id: 0,
         kind: SurfaceKind::DECLINED_RULING.to_owned(),
         message,

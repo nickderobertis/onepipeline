@@ -12,6 +12,10 @@ use onepipeline::cli::Cli;
 
 fn main() -> ExitCode {
     reads_take_no_optional_locks();
+    // A sealed process under a relay spools its sends rather than writing them.
+    if let Some(code) = onepipeline::sealed::relay::client_from_env() {
+        return exit(code);
+    }
     let cli = Cli::parse();
     match onepipeline::run(cli) {
         Ok(code) => exit(code),
