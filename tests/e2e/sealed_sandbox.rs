@@ -642,7 +642,9 @@ fn a_request_spooled_after_the_relay_exits_is_never_appended() {
 /// `surface` or `decline-ruling` would read on the relay's side is refused; and a
 /// file the sandboxed client names is read on its side and arrives as the text; and
 /// a send whose live area cannot be opened is refused, not screened without history;
-/// and a human-item mutation from a sealed process is refused as an unavailable reply.
+/// a human-item mutation from a sealed process is refused as an unavailable reply;
+/// and the relay neither reads a request nor writes an answer through a link a
+/// sandboxed process planted in its spool.
 #[cfg(unix)]
 #[test]
 fn the_relay_refuses_what_would_reach_past_its_own_run() {
@@ -685,7 +687,23 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
                 .to_string(),
         ),
     ];
-    let mut script = String::from("spool=\"$ONEPIPELINE_RELAY_SPOOL\"\n");
+    // Links a sandboxed process plants in the spool: a request that is a link to a
+    // host file holding one, and a link where the old partial answer name stood.
+    let linked = world.root.join("linked-request.json");
+    std::fs::write(
+        &linked,
+        json!({"verb": "surface", "args": [run, "--kind", "check-in", "--message", "served-through-a-link"], "stdin": ""}).to_string(),
+    )
+    .expect("the linked request");
+    let victim = world.root.join("victim.txt");
+    std::fs::write(&victim, "untouched").expect("the victim file");
+    let mut script = format!(
+        "spool=\"$ONEPIPELINE_RELAY_SPOOL\"\n\
+         ln -s '{victim}' \"$spool/out/flow.partial\"\n\
+         ln -s '{linked}' \"$spool/in/linked.json\"\n",
+        victim = victim.display(),
+        linked = linked.display(),
+    );
     for (id, body) in &raw {
         let staged = world.root.join(format!("{id}.staged"));
         std::fs::write(&staged, body).expect("the raw request");
@@ -746,6 +764,16 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
             "a sealed send to another run was not refused: {out}"
         );
     }
+    // Nothing was read or written through a planted link.
+    assert_eq!(
+        std::fs::read_to_string(&victim).expect("the victim file"),
+        "untouched",
+        "the relay wrote its answer through a link a sandboxed process planted"
+    );
+    assert!(
+        !spool.join("out").join("linked.json").exists(),
+        "the relay answered a request it read through a link"
+    );
     // A live area named but not one of the domain's refuses the send rather than
     // screening it with no sealed history to read.
     let no_area = read("no-area.out");
@@ -777,6 +805,10 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
     assert!(
         own.iter().any(|m| m == "read-on-the-client-side"),
         "the client's --file did not arrive as the text: {own:?}"
+    );
+    assert!(
+        !own.iter().any(|m| m == "served-through-a-link"),
+        "a request read through a link was appended: {own:?}"
     );
     assert!(
         !own.iter().any(|m| m == "no-provenance"),

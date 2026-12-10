@@ -28,13 +28,92 @@ fn request_id() -> String {
     format!("{}-{nanos}", std::process::id())
 }
 
-/// Write `value` to `path` by rename, so a reader never meets half a document.
+/// Write `value` to `path` by rename, so a reader never meets half a document. The
+/// partial is a name of this write's own, created afresh: it never opens a file or
+/// a link already standing in the spool, and the rename replaces whatever stands at
+/// `path` rather than writing through it.
 fn write_renamed(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
-    let partial = path.with_extension("partial");
-    let mut file = std::fs::File::create(&partial)?;
+    let partial = path.with_extension(format!("{}.partial", request_id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&partial)?;
     file.write_all(&serde_json::to_vec(value).map_err(std::io::Error::other)?)?;
     file.sync_all()?;
     std::fs::rename(partial, path)
+}
+
+/// Read the request at `path` only where it is a regular file itself, never through
+/// a link a sandboxed process planted or from a pipe that would never close.
+fn read_request(path: &Path) -> std::io::Result<String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a spooled request is a link",
+        ));
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a spooled request is not a regular file",
+        ));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// One of a spool's directories, held by descriptor where the platform allows, so
+/// a sandboxed process that swaps it for a link once the relay serves it moves
+/// nothing the relay reads or writes; elsewhere refused where it is a link.
+struct Anchored {
+    path: PathBuf,
+    #[cfg(target_os = "linux")]
+    _held: std::fs::File,
+}
+
+impl Anchored {
+    fn at(dir: &Path) -> std::io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(dir)?;
+            Ok(Self {
+                path: PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd())),
+                _held: held,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let metadata = std::fs::symlink_metadata(dir)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "a spool directory is a link or no directory",
+                ));
+            }
+            Ok(Self {
+                path: dir.to_path_buf(),
+            })
+        }
+    }
 }
 
 /// `verb args…` parsed as this binary parses its own command line.
@@ -174,9 +253,17 @@ impl Relay {
     pub(crate) fn serve(spool: PathBuf, env: Vec<(String, String)>, program: PathBuf) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
+        // Anchored before the command it serves starts, so what it reads and writes
+        // is the spool as the engine laid it out, whatever a sandbox does to it after.
+        let anchored = Anchored::at(&spool.join("in"))
+            .and_then(|inbox| Ok((inbox, Anchored::at(&spool.join("out"))?)));
         let serving = std::thread::spawn(move || {
+            let Ok((inbox, outbox)) = anchored else {
+                eprintln!("onepipeline: the relay spool is not two directories; nothing is served");
+                return;
+            };
             while !stopping.load(Ordering::SeqCst) {
-                let mut spooled: Vec<PathBuf> = std::fs::read_dir(spool.join("in"))
+                let mut spooled: Vec<PathBuf> = std::fs::read_dir(&inbox.path)
                     .map(|entries| {
                         entries
                             .flatten()
@@ -193,7 +280,7 @@ impl Relay {
                     let (Some(id), Ok(text)) = (
                         path.file_stem()
                             .map(|stem| stem.to_string_lossy().into_owned()),
-                        std::fs::read_to_string(&path),
+                        read_request(&path),
                     ) else {
                         continue;
                     };
@@ -201,7 +288,7 @@ impl Relay {
                     if std::fs::remove_file(&path).is_err() {
                         continue;
                     }
-                    let answer = spool.join("out").join(format!("{id}.json"));
+                    let answer = outbox.path.join(format!("{id}.json"));
                     let (env, program) = (env.clone(), program.clone());
                     std::thread::spawn(move || {
                         let refused = |why: &str| RelayResponse {
