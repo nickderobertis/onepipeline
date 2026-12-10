@@ -1760,9 +1760,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-core"
-version = "0.18.3"
+version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b81ff378870ac998aeb7a08ee2a933c1fbaf36fb7f548251b54962b3e4e0df4"
+checksum = "b9e4fb1a70f9a6de1381c79693fed0566d729bae40c348077a79ece6c404449a"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1790,9 +1790,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-github-projects"
-version = "0.18.3"
+version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "436042917ff34f707276458b4282fec5aacfd422cb783eebf17fb731b2644499"
+checksum = "5afde48fce8dba245d97b98f1257b071e7f2daa3d44f47539ac5a71928d584df"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1808,9 +1808,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-in-memory"
-version = "0.18.3"
+version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4147cfd07c822e787839edaf58ec7c5d73455facef036de4d95886d0ba25909f"
+checksum = "3cef2b42c7561c80cd0a941851996f47deaaa00cf355deec33200d95fce68f58"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1822,9 +1822,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-linear"
-version = "0.18.3"
+version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a6d0658862950d25b8ad5cac87c3478377bedc51ff35ba9cb735a762b49e9bb"
+checksum = "a6cd1c6e39d47ea67b5a507771a6ac6d749b42331442e151449452940d3dc5dd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1842,9 +1842,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-local-md"
-version = "0.18.3"
+version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5010fa55629ca33222c9e951698be882d4ceb74d16c9720ad400917f81acbcaa"
+checksum = "d8a6169738d06a0b87049d16c8aac9a852a03482a7443b0fbb631f1f22f3e9c2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1859,9 +1859,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-plugin-api"
-version = "0.18.3"
+version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa4abb86222793257f2a5bc4be998d09b84917a86ad4a486c4b953515333d126"
+checksum = "9ee0f4a0895c2c71eaa2d13384ab385f49ade0c142f1b40fd76ddddb1484cbec"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

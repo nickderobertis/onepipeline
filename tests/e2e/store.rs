@@ -488,6 +488,53 @@ fn a_user_layer_refining_a_source_no_layer_defines_leaves_it_unconfigured_and_pl
     );
 }
 
+/// A host's user layer whose project-scoped Linear source says `new_projects: reuse` is read,
+/// not refused, and the plans of every configured source still check.
+///
+/// The shape a host files follow-ups into one Linear project with: its user layer declares a
+/// Linear source scoped to that project and says a write needing a new project reuses it.
+/// Before onetaskgraph 0.18.5 the store's layer schema had no `new_projects`, so every read of
+/// such a layer — each `plan check` and each launch — was refused as an unknown property.
+/// The field is read, not merely tolerated: the same layer saying `reuse` with no `project`
+/// still loads, and a plan check reaching that source is refused for naming no project to
+/// reuse, in the Linear plugin's own words.
+#[test]
+fn a_user_layer_whose_linear_source_reuses_its_project_is_read_and_plans_check() {
+    const KEY: &str = "ONEPIPELINE_TEST_REUSE_LINEAR_KEY";
+    let world = World::new("store-linear-reuse").with_env(KEY, "a-key-no-request-sends");
+    let layer = world
+        .root
+        .join("xdg")
+        .join("onetaskgraph")
+        .join("config.yaml");
+    std::fs::create_dir_all(layer.parent().expect("a directory")).expect("the user layer's home");
+    let linear_layer = |project: &str| {
+        format!(
+            "sources:\n  followups:\n    plugin: linear\n    config:\n      api_key_env: {KEY}\n      \
+             team: ENG\n{project}      new_projects: reuse\n      endpoint: http://127.0.0.1:9/graphql\n"
+        )
+    };
+    let name = "reused";
+    let project = world.plan(
+        name,
+        &plan_of(name, vec![agent("design", &[]), agent("build", &["design"])]),
+    );
+
+    std::fs::write(
+        &layer,
+        linear_layer("      project: 986a467e-775a-4f8f-80dd-aca405063cf4\n"),
+    )
+    .expect("a user layer whose Linear source reuses its project");
+    world.run(&["plan", "check", &project]).exited(0);
+
+    std::fs::write(&layer, linear_layer("")).expect("a user layer reusing no project");
+    world.run(&["plan", "check", &project]).exited(0);
+    world
+        .run(&["plan", "check", "followups:board"])
+        .exited(REFUSED)
+        .err_has("`new_projects: reuse` needs `project`");
+}
+
 /// A plan whose tasks are all in a public source loads while a source declared private
 /// cannot be authenticated, and no node is dispatched as if that source held no prerequisite
 /// of it: each is held under `source`, naming the source and why it did not answer, until a
