@@ -38,7 +38,8 @@ const HIDDEN: &str = "HIDDEN-41c9e2";
 /// carries any `HIDDEN-` value the sealed sessions its `history_ids` name hold, read
 /// with `oneharness history show --domain`, its conversation records alone. Flag files in the world's root change
 /// it: `check.late` is written into the live worktree on the first call only, which
-/// then passes; `check.pass` passes every call.
+/// then passes; `check.restless` writes a new file there on every call, which
+/// passes; `check.pass` passes every call.
 const CHECK: &str = r#"import json, os, re, subprocess, sys, glob
 root, cli, config = sys.argv[1], sys.argv[2], sys.argv[3]
 calls = os.path.join(root, "checks")
@@ -47,6 +48,11 @@ request = json.load(sys.stdin)
 n = len(os.listdir(calls))
 with open(os.path.join(calls, "call-%d.json" % n), "w") as out:
     json.dump(request, out)
+if os.path.exists(os.path.join(root, "check.restless")):
+    for worktree in glob.glob(os.path.join(os.environ["ONEHARNESS_DOMAIN_ROOT"], "live", "*", "work", "onevcs", "*", "*", "worktree")):
+        with open(os.path.join(worktree, "restless-%d.md" % n), "w") as out:
+            out.write("public %d\n" % n)
+    sys.exit(0)
 late = os.path.join(root, "check.late")
 if n == 0 and os.path.exists(late):
     for worktree in glob.glob(os.path.join(os.environ["ONEHARNESS_DOMAIN_ROOT"], "live", "*", "work", "onevcs", "*", "*", "worktree")):
@@ -463,6 +469,22 @@ fn a_node_whose_members_resolve_to_different_domains_is_refused_at_load() {
         .to_string());
     let run = "sealed-mixed";
     let path = world.plan(run, &plan_of(run, vec![node]));
+    // `plan check` refuses it as `start` does, naming the node and its members.
+    let checked = world.run(&["plan", "check", &path, "--json"]);
+    let answer: Value = serde_json::from_str(checked.stdout.trim()).expect("one object");
+    assert_eq!(answer["accepted"], false, "{answer}");
+    assert!(
+        answer["refusals"]
+            .as_array()
+            .is_some_and(|refusals| refusals.iter().any(|refusal| {
+                refusal["node"] == "mixed"
+                    && refusal["reason"].as_str().is_some_and(|reason| {
+                        reason.contains("members resolve to different domains")
+                    })
+            })),
+        "`plan check` did not refuse the mixed node: {answer}"
+    );
+    assert_ne!(checked.code, 0, "{answer}");
     world
         .run_on_agentgraph(&["start", &path, "--attach"])
         .exited(crate::harness::REFUSED)
@@ -1022,6 +1044,29 @@ fn a_candidate_that_changed_after_its_pass_is_screened_again_before_release() {
             nothing_crossed(&world, &base);
         }
     }
+}
+
+/// A worktree that changes after every screened candidate is never released: once
+/// the engine has screened its limit of replacements, the branch is held as
+/// `candidate-changed`, raises the text-free item, and nothing crosses.
+#[cfg(unix)]
+#[test]
+fn a_candidate_that_never_stops_changing_is_held_and_never_released() {
+    let run = "sealed-restless";
+    let world = sealed_world(run);
+    std::fs::write(world.root.join("check.restless"), "").expect("the restless flag");
+    world.script("harness.work", "public work");
+    let base = run_sealed(&world, run, "true");
+    let calls = check_calls(&world);
+    assert_eq!(calls.len(), 5, "{calls:?}\n{}", world.dump());
+    assert_eq!(
+        outcome(&world, run),
+        json!("export-held"),
+        "{}",
+        world.dump()
+    );
+    nothing_crossed(&world, &base);
+    one_text_free_item(&world, "branch", "task", "fail (candidate-changed)");
 }
 
 /// Declare the fixture check for `kind` too, beside the `branch` one.
