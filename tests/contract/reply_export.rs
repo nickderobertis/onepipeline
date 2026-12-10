@@ -1,8 +1,10 @@
 //! The `reply` export's content, held against every record a domain-carrying
 //! `onepipeline reply` appends: the contract says what is appended is exactly
-//! what was checked, so no caller-supplied string may reach a run's journal,
-//! its channel queues, its notes, or the plan store's tasks and amendments
-//! unless that send's recorded export carried it.
+//! what was checked, so no caller-supplied string — any key or value of the
+//! envelope, command ids, addressees and op words included, or the identity its
+//! environment carries — may reach a run's journal, its channel queues, its
+//! notes, or the plan store's tasks and amendments unless that send's recorded
+//! export carried it.
 //!
 //! The run is a real one, started through the real binary over the e2e
 //! harness's world and paused on a person, so every send is applied by the
@@ -25,6 +27,10 @@ use crate::harness::{agent, human, plan_of, World};
 /// appended record holds can be read back out of the stores.
 const SENT: &str = "sent-";
 
+/// The session and login a cleared manager's sends run as: caller-supplied
+/// strings its environment carries rather than its envelope.
+const IDENTITY: [&str; 2] = ["sent-session", "sent-login"];
+
 /// The domain a cleared manager's sends carry.
 const DOMAIN: &str = "vault";
 
@@ -35,7 +41,7 @@ d = sys.argv[1]\n\
 open(os.path.join(d, '%03d.json' % len(os.listdir(d))), 'w').write(sys.stdin.read())\n";
 
 /// Every caller-supplied token — a run of `[a-z0-9-]` opening with [`SENT`] — in `text`.
-fn tokens(text: &str) -> BTreeSet<String> {
+pub(crate) fn tokens(text: &str) -> BTreeSet<String> {
     text.match_indices(SENT)
         .map(|(at, _)| {
             text[at..]
@@ -46,8 +52,86 @@ fn tokens(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Every string `value` holds — each string value and each object key, at every
+/// depth — which for a sender's input is every caller-supplied string of it.
+pub(crate) fn strings(value: &Value) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::String(text) => {
+                found.insert(text.clone());
+            }
+            Value::Array(items) => stack.extend(items),
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    found.insert(key.clone());
+                    stack.push(field);
+                }
+            }
+            _ => {}
+        }
+    }
+    found.retain(|text| !text.is_empty());
+    found
+}
+
+/// The lines a send wrote, by the file holding them: each line of a file it
+/// created, appended to or rewrote that the file did not hold before it, so a
+/// record appended to a journal and a task rewritten in the plan store are both
+/// read, and nothing the stores held before the send is.
+pub(crate) fn written(
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    after: &BTreeMap<PathBuf, Vec<u8>>,
+) -> BTreeMap<PathBuf, String> {
+    let mut found = BTreeMap::new();
+    for (path, bytes) in after {
+        let old = match before.get(path) {
+            Some(old) if old == bytes => continue,
+            Some(old) => String::from_utf8_lossy(old).into_owned(),
+            None => String::new(),
+        };
+        let old: BTreeSet<&str> = old.lines().collect();
+        let new = String::from_utf8_lossy(bytes);
+        let lines: Vec<&str> = new.lines().filter(|line| !old.contains(line)).collect();
+        if !lines.is_empty() {
+            found.insert(path.clone(), lines.join("\n"));
+        }
+    }
+    found
+}
+
+/// Every caller-supplied string of a send that a line it wrote holds — as written,
+/// or escaped as a JSON string escapes it — and that its exported `content` does
+/// not, with the file holding each. A string the content holds is one its export
+/// carried, whole or inside a longer value it carried (an actor the engine spells
+/// `session:<the caller's session>`).
+pub(crate) fn uncarried(
+    caller: &BTreeSet<String>,
+    content: &Value,
+    written: &BTreeMap<PathBuf, String>,
+) -> Vec<(String, PathBuf)> {
+    let exported = strings(content);
+    caller
+        .iter()
+        .filter(|sent| {
+            !exported
+                .iter()
+                .any(|carried| carried.contains(sent.as_str()))
+        })
+        .filter_map(|sent| {
+            let escaped = Value::String(sent.clone()).to_string();
+            let escaped = &escaped[1..escaped.len() - 1];
+            written
+                .iter()
+                .find(|(_, lines)| lines.contains(sent.as_str()) || lines.contains(escaped))
+                .map(|(path, _)| (sent.clone(), path.clone()))
+        })
+        .collect()
+}
+
 /// Every file under `roots`, by path.
-fn stores(roots: &[PathBuf]) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(crate) fn stores(roots: &[PathBuf]) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut stack = roots.to_vec();
     while let Some(dir) = stack.pop() {
@@ -66,7 +150,7 @@ fn stores(roots: &[PathBuf]) -> BTreeMap<PathBuf, Vec<u8>> {
 /// The caller-supplied tokens a send brought into the stores — held by bytes it
 /// appended or rewrote and by nothing the stores held before it — by the file
 /// that holds each.
-fn appended(
+pub(crate) fn appended(
     before: &BTreeMap<PathBuf, Vec<u8>>,
     after: &BTreeMap<PathBuf, Vec<u8>>,
 ) -> BTreeMap<String, PathBuf> {
@@ -214,6 +298,8 @@ fn a_domain_carrying_reply_appends_nothing_its_reply_export_did_not_carry() {
         command
             .env("ONEHARNESS_DOMAIN", DOMAIN)
             .env("ONEPIPELINE_SEALED_CONFIG", &config)
+            .env("ONEPIPELINE_LAUNCHER_SESSION", IDENTITY[0])
+            .env("USER", IDENTITY[1])
             .env_remove("ONEPIPELINE_RELAY_SPOOL")
             .env_remove("ONEPIPELINE_RUN_ID")
             .env_remove("ONEPIPELINE_NODE_ID");
@@ -241,6 +327,18 @@ fn a_domain_carrying_reply_appends_nothing_its_reply_export_did_not_carry() {
         );
         let content = &recorded["content"];
         assert!(content.get("envelope").is_some(), "{content}");
+        // Every caller-supplied string of the send — each key and value of its
+        // envelope, the command ids, addressees and op words among them — that a
+        // line it wrote holds is one its export carried. The run and the
+        // correlation it answers are addresses: each names what the engine
+        // already holds, which the send's own record is filed under.
+        let mut caller = strings(&envelope);
+        caller.extend(IDENTITY.map(str::to_owned));
+        let escaped = uncarried(&caller, content, &written(&before, &after));
+        assert!(
+            escaped.is_empty(),
+            "{envelope} wrote caller-supplied strings its export never carried: {escaped:?}"
+        );
         let carried = tokens(&content.to_string());
         let landed = appended(&before, &after);
         let sent_tokens = tokens(&envelope.to_string());
@@ -254,13 +352,13 @@ fn a_domain_carrying_reply_appends_nothing_its_reply_export_did_not_carry() {
             unwritten.is_empty(),
             "{envelope} wrote none of {unwritten:?} anywhere"
         );
-        let uncarried: Vec<(&String, &PathBuf)> = landed
+        let strays: Vec<(&String, &PathBuf)> = landed
             .iter()
             .filter(|(token, _)| !carried.contains(*token))
             .collect();
         assert!(
-            uncarried.is_empty(),
-            "{envelope} appended strings its export never carried: {uncarried:?}"
+            strays.is_empty(),
+            "{envelope} appended strings its export never carried: {strays:?}"
         );
     }
     let _ = asked.kill();
