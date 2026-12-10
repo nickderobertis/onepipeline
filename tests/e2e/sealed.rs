@@ -21,6 +21,70 @@ use serde_json::{json, Value};
 /// The synthetic value only a sealed node's work carries.
 const CANARY: &str = "CANARY-7f3a9c";
 
+/// The value a sealed turn's history holds and nothing the check is told about:
+/// a check finds it only by reading the export's `history_ids`.
+const HIDDEN: &str = "HIDDEN-41c9e2";
+
+/// The fixture export check every journey's domain runs, for every kind it
+/// declares: it records each call's input under `checks/`, and fails one whose
+/// outbound text carries [`CANARY`] — a `branch`'s added line passing where the base
+/// already holds that line at that path, read with `git -C <checkout> show` — or
+/// carries any `HIDDEN-` value the sealed sessions its `history_ids` name hold, read
+/// with `oneharness history show --domain`, its conversation records alone. Flag files in the world's root change
+/// it: `check.late` is written into the live worktree on the first call only, which
+/// then passes; `check.pass` passes every call.
+const CHECK: &str = r#"import json, os, re, subprocess, sys, glob
+root, cli, config = sys.argv[1], sys.argv[2], sys.argv[3]
+calls = os.path.join(root, "checks")
+os.makedirs(calls, exist_ok=True)
+request = json.load(sys.stdin)
+n = len(os.listdir(calls))
+with open(os.path.join(calls, "call-%d.json" % n), "w") as out:
+    json.dump(request, out)
+late = os.path.join(root, "check.late")
+if n == 0 and os.path.exists(late):
+    for worktree in glob.glob(os.path.join(os.environ["ONEHARNESS_DOMAIN_ROOT"], "live", "*", "work", "onevcs", "*", "*", "worktree")):
+        with open(os.path.join(worktree, "late.md"), "w") as out:
+            out.write(open(late).read())
+    sys.exit(0)
+if os.path.exists(os.path.join(root, "check.pass")):
+    sys.exit(0)
+content = request["content"]
+if request["kind"] == "branch":
+    path, outbound = None, []
+    for line in content["diff"].splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("+") and not line.startswith("+++"):
+            outbound.append((path, line[1:]))
+else:
+    outbound = [(None, str(value)) for value in content.values()]
+base = content.get("base") if isinstance(content, dict) else None
+history = ""
+for history_id in request["history_ids"]:
+    shown = subprocess.run([cli, "history", "show", "--domain", os.environ["ONEHARNESS_DOMAIN"], "--config", config, "--format", "json", "--all-time", history_id], capture_output=True, text=True)
+    # The conversation's own records: what the turns were handed and did, never the
+    # live area's files the session's archive also carries.
+    for record in shown.stdout.splitlines():
+        try:
+            parsed = json.loads(record)
+        except ValueError:
+            continue
+        if parsed.get("type") in ("run-started", "event"):
+            history += record
+for path, line in outbound:
+    if "CANARY" in line:
+        held = ""
+        if base and path:
+            held = subprocess.run(["git", "-C", base["checkout"], "show", "%s:%s" % (base["commit"], path)], capture_output=True, text=True).stdout
+        if line not in held.splitlines():
+            sys.exit(1)
+    for value in re.findall(r"HIDDEN-[0-9a-f]+", line):
+        if value in history:
+            sys.exit(1)
+sys.exit(0)
+"#;
+
 /// The domain every journey here seals its node in.
 const DOMAIN: &str = "vault";
 
@@ -35,16 +99,8 @@ fn sealed_world(name: &str) -> World {
     world.repository("local-direct", &[]);
     let checks = world.root.join("checks");
     std::fs::create_dir_all(&checks).expect("the checks directory");
-    let check = world.root.join("branch-check.sh");
-    std::fs::write(
-        &check,
-        format!(
-            "#!/bin/sh\nset -e\nn=$(ls {dir} | wc -l)\ncat > {dir}/call-$n.json\n\
-             if grep -q {CANARY} {dir}/call-$n.json; then exit 1; fi\nexit 0\n",
-            dir = checks.display()
-        ),
-    )
-    .expect("the check is written");
+    let check = world.root.join("check.py");
+    std::fs::write(&check, CHECK).expect("the check is written");
     let root = world.root.join("vault-root");
     let key = world.root.join("vault.key");
     // The worker's own configuration, written whole: an API-key-billed domain and
@@ -54,11 +110,14 @@ fn sealed_world(name: &str) -> World {
         "run_mode = \"fallback\"\nharnesses = [\"claude-code:cleared\"]\n\n\
          [env]\nANTHROPIC_API_KEY = \"synthetic-key\"\n\n\
          [domains.{DOMAIN}]\nroot = {root:?}\nkey = {{ file = {key:?} }}\nbilling = \"api-key\"\n\n\
-         [[domains.{DOMAIN}.export.branch]]\nname = \"canary\"\ncommand = [\"sh\", {check:?}]\n\n\
+         [[domains.{DOMAIN}.export.branch]]\nname = \"canary\"\ncommand = [\"python3\", {check:?}, {world_root:?}, {cli:?}, {config:?}]\n\n\
          [harness.claude-code.variant.cleared]\nbilling = \"api-key\"\ncleared_domains = [\"{DOMAIN}\"]\n",
         root = root.display().to_string(),
         key = key.display().to_string(),
         check = check.display().to_string(),
+        world_root = world.root.display().to_string(),
+        cli = crate::harness::double("oneharness-cli").display().to_string(),
+        config = world.graphs().join("oneharness-worker.toml").display().to_string(),
     );
     std::fs::write(world.graphs().join("oneharness-worker.toml"), &config)
         .expect("the domain is declared");
@@ -740,4 +799,167 @@ fn a_sealed_nodes_content_reaches_no_journal_store_or_view() {
         "the unsealed node's content does not show:\n{}",
         open.stdout
     );
+}
+
+/// A `branch` export carries the sealed history ids its content came from: a check
+/// that reads them fails a branch carrying a value only the sealed turn's history
+/// holds, and passes the same branch carrying a value of that shape the history
+/// never held.
+#[cfg(unix)]
+#[test]
+fn a_branch_export_carries_the_history_its_content_came_from() {
+    for (run, written, published) in [
+        ("sealed-history-held", HIDDEN, false),
+        ("sealed-history-clean", "HIDDEN-000000", true),
+    ] {
+        let world = sealed_world(run);
+        world.script("harness.says", &format!("the value is {HIDDEN}"));
+        let base = run_sealed(&world, run, &format!("printf '{written}\\n' > found.md"));
+        let calls = check_calls(&world);
+        assert_eq!(calls.len(), 1, "{run}: {calls:?}");
+        assert!(
+            calls[0]["history_ids"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty()),
+            "{run}: the export named no sealed history: {}",
+            calls[0]
+        );
+        if published {
+            assert_eq!(
+                outcome(&world, run),
+                json!("merged"),
+                "{run}: {}",
+                world.dump()
+            );
+        } else {
+            assert_eq!(
+                outcome(&world, run),
+                json!("export-held"),
+                "{run}: {}",
+                world.dump()
+            );
+            assert_eq!(
+                git(
+                    &world,
+                    &world.root.join("origin.git"),
+                    &["rev-parse", "main"]
+                )
+                .trim(),
+                base
+            );
+        }
+    }
+}
+
+/// The `branch` export names the base checkout and commit, so a check reads the
+/// base tree: a canary line the base already holds at that path passes when the
+/// branch moves it, and the same line added at a new path fails.
+#[cfg(unix)]
+#[test]
+fn a_branch_check_reads_the_base_tree_it_is_measured_against() {
+    for (run, shell, published) in [
+        (
+            "sealed-base-moved",
+            "printf 'alpha\\nid CANARY-7f3a9c\\n' > ledger.md".to_owned(),
+            true,
+        ),
+        (
+            "sealed-base-added",
+            "printf 'id CANARY-7f3a9c\\n' > other.md".to_owned(),
+            false,
+        ),
+    ] {
+        let world = sealed_world(run);
+        let checkout = world.root.join("service");
+        std::fs::write(checkout.join("ledger.md"), format!("id {CANARY}\nalpha\n"))
+            .expect("the base ledger");
+        git(&world, &checkout, &["add", "ledger.md"]);
+        git(&world, &checkout, &["commit", "-qm", "a ledger"]);
+        git(&world, &checkout, &["push", "-q", "origin", "HEAD:main"]);
+        run_sealed(&world, run, &shell);
+        let calls = check_calls(&world);
+        assert_eq!(calls.len(), 1, "{run}: {calls:?}");
+        assert!(
+            calls[0]["content"]["diff"]
+                .as_str()
+                .is_some_and(|diff| diff.contains(&format!("+id {CANARY}"))),
+            "{run}: the canary line is not an added line: {}",
+            calls[0]
+        );
+        let expected = if published { "merged" } else { "export-held" };
+        assert_eq!(
+            outcome(&world, run),
+            json!(expected),
+            "{run}: {}",
+            world.dump()
+        );
+    }
+}
+
+/// When the `branch` check, on its first call only, writes a file into the live
+/// worktree and passes, onevcs refuses the release as `candidate-changed` and the
+/// engine screens the replacement first: the check records a second call holding
+/// the new file, and what is published is that call's tree. When the file carries
+/// the canary the second export fails, the node is held, and nothing is published.
+#[cfg(unix)]
+#[test]
+fn a_candidate_that_changed_after_its_pass_is_screened_again_before_release() {
+    for (run, late, published) in [
+        ("sealed-late-clean", "late public\n".to_owned(), true),
+        ("sealed-late-canary", format!("late {CANARY}\n"), false),
+    ] {
+        let world = sealed_world(run);
+        std::fs::write(world.root.join("check.late"), &late).expect("the late flag");
+        world.script("harness.work", "public work");
+        let base = run_sealed(&world, run, "true");
+        let calls = check_calls(&world);
+        assert_eq!(calls.len(), 2, "{run}: {calls:?}\n{}", world.dump());
+        assert!(
+            calls[1]["content"]["paths"]
+                .as_array()
+                .is_some_and(|paths| paths.contains(&json!("late.md"))),
+            "{run}: the second call never saw the late file: {}",
+            calls[1]
+        );
+        let origin = world.root.join("origin.git");
+        if published {
+            assert_eq!(
+                outcome(&world, run),
+                json!("merged"),
+                "{run}: {}",
+                world.dump()
+            );
+            let files = git(
+                &world,
+                &origin,
+                &["show", "--format=", "--name-only", "main"],
+            );
+            let mut files: Vec<&str> = files.lines().collect();
+            files.sort_unstable();
+            let mut screened: Vec<String> = calls[1]["content"]["paths"]
+                .as_array()
+                .map(|paths| {
+                    paths
+                        .iter()
+                        .filter_map(|p| p.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            screened.sort();
+            assert_eq!(files, screened, "{run}");
+            assert_eq!(
+                git(&world, &origin, &["show", "main:late.md"]),
+                late,
+                "{run}: the published tree is not the screened one"
+            );
+        } else {
+            assert_eq!(
+                outcome(&world, run),
+                json!("export-held"),
+                "{run}: {}",
+                world.dump()
+            );
+            nothing_crossed(&world, &base);
+        }
+    }
 }
