@@ -305,11 +305,7 @@ fn clean_sends(world: &World, tag: &str, spare: &str) -> Vec<Send> {
         Send::Reply(
             json!({"version": 2, "commands": [{"op": "set-node-sets", "id": "later", "sets": ["members.worker.oneharness_config=./oneharness-worker.toml"]}]}),
         ),
-        item(vec![
-            "raise".into(),
-            "--input".into(),
-            raise.display().to_string(),
-        ]),
+        item(vec!["raise".into(), format!("--input={}", raise.display())]),
         item(vec![
             "answer".into(),
             answered,
@@ -700,7 +696,9 @@ fn clean_sends_appended(world: &World, run: &str, tag: &str, spare: &str, route:
             Send::Item(args, _) => {
                 let files: String = args
                     .iter()
-                    .filter_map(|arg| std::fs::read_to_string(arg).ok())
+                    .filter_map(|arg| {
+                        std::fs::read_to_string(arg.trim_start_matches("--input=")).ok()
+                    })
                     .collect();
                 let mut strings = tokens(&args.join(" "));
                 strings.extend(tokens(&files));
@@ -893,17 +891,23 @@ const DRAFT_CANARY: &str = "CANARY-d4af7e";
 
 /// The fixture filing command: it records its argv, working directory, the
 /// variables the relay sets and its standard input under `filed.jsonl`, prints to
-/// both streams, and exits with the status `filing.status` holds.
+/// both streams, and exits with the status `filing.status` holds — or, for `flood`,
+/// fills its standard error past a pipe's capacity before reading any input and
+/// exits 0, or, for `signal`, is killed.
 const FILING: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 root = sys.argv[0].rsplit("/", 1)[0]
+status = open(os.path.join(root, "filing.status")).read().strip()
+if status == "flood":
+    sys.stderr.write("e" * 262144)
+    sys.stderr.flush()
+    status = "0"
 names = ["ONEHARNESS_DOMAIN", "_ONEHARNESS_DOMAIN_LIVE", "ONEPIPELINE_RUN_ID", "ONEPIPELINE_NODE_ID", "ONEPIPELINE_RELAYED", "ONEPIPELINE_RELAY_SPOOL"]
 record = {"argv": sys.argv[1:], "cwd": os.getcwd(), "env": {name: os.environ.get(name) for name in names}, "stdin": sys.stdin.read()}
 with open(os.path.join(root, "filed.jsonl"), "a") as filed:
     filed.write(json.dumps(record) + "\n")
 print("filed-stdout")
 sys.stderr.write("filed-stderr\n")
-status = open(os.path.join(root, "filing.status")).read().strip()
 if status == "signal":
     os.kill(os.getpid(), 9)
 sys.exit(int(status))
@@ -1273,4 +1277,29 @@ fn the_relay_serving_no_dispatch_runs_a_follow_up_draft_under_its_own_environmen
     .exited(0);
     assert_eq!(read("exit").trim(), "2", "{}", read("stderr"));
     assert_eq!(filed(&world).len(), 2);
+    // A command that fills its standard error before it reads its input, given more
+    // input than a pipe holds, still finishes: the input is written beside the wait.
+    std::fs::write(world.root.join("filing.status"), "flood").expect("its status");
+    let body = world.root.join("flood-body.md");
+    std::fs::write(&body, "i".repeat(262_144)).expect("the long body");
+    let flooding = format!(
+        "python3 '{drafting}' --title flooded < '{body}' > '{r}/stdout' 2> '{r}/stderr'; echo $? > '{r}/exit'\n",
+        drafting = drafting.display(),
+        body = body.display(),
+        r = results.display(),
+    );
+    relay(
+        &world,
+        &flooding,
+        &[(
+            "ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT",
+            filing.display().to_string(),
+        )],
+    )
+    .exited(0);
+    assert_eq!(read("exit").trim(), "0", "{}", read("stderr").len());
+    assert_eq!(read("stderr").len(), 262_144 + "filed-stderr\n".len());
+    let records = filed(&world);
+    assert_eq!(records.len(), 3, "{}", records.len());
+    assert_eq!(records[2]["stdin"].as_str().map(str::len), Some(262_144));
 }

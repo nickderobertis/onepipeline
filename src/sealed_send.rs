@@ -156,12 +156,16 @@ pub(crate) fn own_run(paths: &crate::ledger::RunPaths) -> Result<()> {
 ///
 /// A run other than the dispatch's own.
 pub(crate) fn dispatch_run_only(run: &str) -> Result<()> {
-    match std::env::var(crate::agentgraph::RUN_ID_ENV) {
-        Ok(own) if !own.trim().is_empty() && own != run => Err(Error::Refused(format!(
+    let refused = || {
+        Error::Refused(format!(
             "a sealed process sends only to its own dispatch's run, which {} names",
             crate::agentgraph::RUN_ID_ENV
-        ))),
-        _ => Ok(()),
+        ))
+    };
+    match std::env::var(crate::agentgraph::RUN_ID_ENV) {
+        Ok(own) if own.trim().is_empty() || own == run => Ok(()),
+        Ok(_) | Err(std::env::VarError::NotUnicode(_)) => Err(refused()),
+        Err(std::env::VarError::NotPresent) => Ok(()),
     }
 }
 
