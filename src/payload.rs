@@ -481,12 +481,17 @@ pub(crate) struct NodeDispatched {
     /// The notes a re-dispatch carried forward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) notes_carried: Option<Vec<Object>>,
+    // llmlint: ignore-block[invalid_states_unrepresentable] a wire document's mirror: the
+    // contract fixes `domain` as a top-level field of `node-dispatched`, and its one writer,
+    // `sealed::stamp_dispatch`, inserts it and the live area together or neither, while a
+    // dispatch journalled before sealed nodes existed carries neither.
     /// The confidentiality domain a sealed node's dispatch runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) domain: Option<String>,
     /// The live area a sealed node's dispatch opens: its key and its id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) live_area: Option<LiveAreaRecord>,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
 }
 
 /// The live area a sealed dispatch opens, as its `node-dispatched` records it.

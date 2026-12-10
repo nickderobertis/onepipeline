@@ -396,6 +396,10 @@ pub struct AgentSession {
     /// The confidentiality domain a sealed node's session is sealed in: such a
     /// session is listed by its domain and its sealed history id alone, every other
     /// field empty. Omitted when `None`.
+    // llmlint: ignore[invalid_states_unrepresentable] the read API's shape this node's task
+    // fixes verbatim, `AgentSession.domain: Option<String>`, added to a public struct
+    // consumers already construct and match; the one sealed constructor empties every
+    // content-bearing field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
 }

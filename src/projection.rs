@@ -689,6 +689,10 @@ pub struct NodeActivity {
     /// Held apart from [`progress`](Self::progress) because the two answer
     /// opposite questions, and their union answers neither.
     pub last_heartbeat_at: Option<u64>,
+    // llmlint: ignore-block[invalid_states_unrepresentable] the read API onepipeline-ui
+    // links, whose shape this node's task fixes verbatim — `NodeActivity.domain:
+    // Option<String>` beside `NodeActivity.sealed: Option<SealedActivity>` — and where each
+    // projection site that sets the domain sets the activity counts beside it.
     /// The confidentiality domain the node's dispatch is sealed in, or `None` for an
     /// unsealed one. Omitted when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -697,6 +701,7 @@ pub struct NodeActivity {
     /// alone: never its text. `None` for an unsealed node. Omitted when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<SealedActivity>,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
 }
 
 /// A sealed node's activity as its records' shape gives it: how many turns, tool
