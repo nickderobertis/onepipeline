@@ -376,6 +376,11 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             if sealed.is_some() && args.flow.is_some() {
                 return Err(flow_refused());
             }
+            // A dispatched process replies only to its own dispatch's run; a cleared
+            // manager, dispatched by nothing, steers whichever run it names.
+            if let (Some(_), Some(run)) = (&sealed, &args.run) {
+                crate::sealed::send::dispatch_run_only(run)?;
+            }
             let (target, file) =
                 target_and_file(args.run.as_ref(), args.file.as_ref(), args.flow.as_deref())?;
             let text = reply_text(file.as_ref())?;

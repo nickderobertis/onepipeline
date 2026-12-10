@@ -85,7 +85,10 @@ fn in_domain(world: &World, args: &[&str]) -> Command {
             "ONEPIPELINE_SEALED_CONFIG",
             world.graphs().join("oneharness-worker.toml"),
         )
-        .env_remove("ONEPIPELINE_RELAY_SPOOL");
+        .env_remove("ONEPIPELINE_RELAY_SPOOL")
+        // A cleared manager is dispatched by nothing.
+        .env_remove("ONEPIPELINE_RUN_ID")
+        .env_remove("ONEPIPELINE_NODE_ID");
     command
 }
 
@@ -823,6 +826,11 @@ fn a_relayed_reply_is_checked_against_the_senders_own_sealed_history() {
             ),
             sending(&world, "reply-hidden", &amend(&format!("keep {HIDDEN}"))),
             sending(&world, "reply-clean", &amend("keep HIDDEN-000000")),
+            sending(
+                &world,
+                "reply-elsewhere",
+                &amend("keep HIDDEN-000000").replace("\"$ONEPIPELINE_RUN_ID\"", "another-run"),
+            ),
             "true".to_owned(),
         ]
         .concat(),
@@ -840,6 +848,11 @@ fn a_relayed_reply_is_checked_against_the_senders_own_sealed_history() {
             "{name}: {said}"
         );
     }
+    let elsewhere = sent(&world, "reply-elsewhere");
+    assert!(
+        elsewhere.contains("own dispatch's run") && elsewhere.ends_with("exit 2\n"),
+        "a dispatched process replied to another run: {elsewhere}"
+    );
     for name in ["answer-clean", "reply-clean"] {
         let said = sent(&world, name);
         assert!(!said.ends_with("exit 2\n"), "{name}: {said}");
@@ -890,7 +903,10 @@ with open(os.path.join(root, "filed.jsonl"), "a") as filed:
     filed.write(json.dumps(record) + "\n")
 print("filed-stdout")
 sys.stderr.write("filed-stderr\n")
-sys.exit(int(open(os.path.join(root, "filing.status")).read()))
+status = open(os.path.join(root, "filing.status")).read().strip()
+if status == "signal":
+    os.kill(os.getpid(), 9)
+sys.exit(int(status))
 "#;
 
 /// The sealed process's half: spool a `follow-up-draft` of its argv and input by
@@ -1117,7 +1133,41 @@ fn a_send_the_reply_export_cannot_screen_is_refused() {
         "{}",
         unopened.stderr
     );
+    // A live area named but unreadable gives no history to screen against.
+    let mut arealess = in_domain(&world, &["reply", run]);
+    arealess.env("_ONEHARNESS_DOMAIN_LIVE", world.root.join("no-such-area"));
+    let arealess = world.run_with_stdin_on(arealess, &envelope);
+    arealess.exited(2);
+    assert!(
+        arealess.stderr.contains("reply export fail (domain-error)"),
+        "{}",
+        arealess.stderr
+    );
+    // `--as` states whose words these are before the export: a contradiction is
+    // refused, and nothing is checked.
+    let checked = check_calls(&world).len();
+    let stated = json!({"version": 2, "provenance": "user", "commands": [{"op": "amend", "id": "later", "text": "clean"}]});
+    let conflicting = world.run_with_stdin_on(
+        in_domain(&world, &["reply", run, "--as", "manager"]),
+        &stated.to_string(),
+    );
+    conflicting.exited(2);
+    assert_eq!(check_calls(&world).len(), checked);
     assert_eq!(moved(&before, &stores(&world)), Vec::<PathBuf>::new());
+    // And agreeing, the provenance it states is part of the value exported.
+    world
+        .run_with_stdin_on(
+            in_domain(&world, &["reply", run, "--as", "manager"]),
+            &envelope,
+        )
+        .exited(0);
+    let calls = check_calls(&world);
+    assert_eq!(calls.len(), checked + 1);
+    assert_eq!(
+        calls[checked]["content"]["envelope"]["commands"][0]["text"], "clean",
+        "{}",
+        calls[checked]
+    );
 }
 
 /// `onepipeline relay`, serving no dispatch, runs a `follow-up-draft` under its own
@@ -1210,4 +1260,17 @@ fn the_relay_serving_no_dispatch_runs_a_follow_up_draft_under_its_own_environmen
         1,
         "`onepipeline follow-up-draft` was spooled"
     );
+    // A command ended by a signal answers exit 2.
+    std::fs::write(world.root.join("filing.status"), "signal").expect("its status");
+    relay(
+        &world,
+        &script,
+        &[(
+            "ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT",
+            filing.display().to_string(),
+        )],
+    )
+    .exited(0);
+    assert_eq!(read("exit").trim(), "2", "{}", read("stderr"));
+    assert_eq!(filed(&world).len(), 2);
 }

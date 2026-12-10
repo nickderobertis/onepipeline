@@ -148,6 +148,23 @@ pub(crate) fn own_run(paths: &crate::ledger::RunPaths) -> Result<()> {
     }
 }
 
+/// Refuse a reply from a dispatched process naming any run but its dispatch's own,
+/// which [`crate::agentgraph::RUN_ID_ENV`] names; a process that names none is no
+/// dispatch, and its reply may name any run.
+///
+/// # Errors
+///
+/// A run other than the dispatch's own.
+pub(crate) fn dispatch_run_only(run: &str) -> Result<()> {
+    match std::env::var(crate::agentgraph::RUN_ID_ENV) {
+        Ok(own) if !own.trim().is_empty() && own != run => Err(Error::Refused(format!(
+            "a sealed process sends only to its own dispatch's run, which {} names",
+            crate::agentgraph::RUN_ID_ENV
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The asker a sealed question is recorded with: the dispatch's own scratch
 /// directory, the word its engine names it by, never `ONEPIPELINE_CHANNEL_ASKER`.
 pub(crate) fn asker() -> Result<Option<crate::channel::Asker>> {

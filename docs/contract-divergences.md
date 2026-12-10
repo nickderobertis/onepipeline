@@ -14977,6 +14977,9 @@ kind's content* and *a sealed process's follow-up draft*, which the task of node
 - **A relayed human-item `--input` reaches the relay as `-`**, which `raise` and `answer-batch`
   read as their standard input: entry 182's spooling half dropped that required argument with
   its file, so no relayed `answer-batch` or `raise` could parse.
+- **A dispatched sealed process replies only to its own run**, as entry 182 holds every other
+  sealed send; a process whose environment names no `ONEPIPELINE_RUN_ID` — a cleared manager —
+  replies to any run, which the task's steering requires.
 - **`onepipeline relay`, serving no dispatch, runs a `follow-up-draft` under its own
   environment** in its own working directory: it has no dispatch record to take a run, node
   and domain from, and its environment is the host's, never the sandbox's.
