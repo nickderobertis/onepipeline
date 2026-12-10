@@ -641,7 +641,8 @@ fn a_request_spooled_after_the_relay_exits_is_never_appended() {
 /// sealed send naming another run is refused, relayed or direct; a file `ask`,
 /// `surface` or `decline-ruling` would read on the relay's side is refused; and a
 /// file the sandboxed client names is read on its side and arrives as the text; and
-/// a send whose live area cannot be opened is refused, not screened without history.
+/// a send whose live area cannot be opened is refused, not screened without history;
+/// and a human-item mutation from a sealed process is refused as an unavailable reply.
 #[cfg(unix)]
 #[test]
 fn the_relay_refuses_what_would_reach_past_its_own_run() {
@@ -700,7 +701,10 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
         "'{one}' surface {run} --kind check-in '{file}' > '{answers}/inlined.out' 2>&1; echo \"exit $?\" >> '{answers}/inlined.out'\n\
          '{one}' surface {other} --kind check-in --message other-run-relayed > '{answers}/other.out' 2>&1; echo \"exit $?\" >> '{answers}/other.out'\n\
          env -u ONEPIPELINE_RELAY_SPOOL '{one}' surface {other} --kind check-in --message other-run-direct > '{answers}/other-direct.out' 2>&1; echo \"exit $?\" >> '{answers}/other-direct.out'\n\
-         env -u ONEPIPELINE_RELAY_SPOOL _ONEHARNESS_DOMAIN_LIVE='{answers}' '{one}' surface {run} --kind check-in --message no-provenance > '{answers}/no-area.out' 2>&1; echo \"exit $?\" >> '{answers}/no-area.out'\n",
+         env -u ONEPIPELINE_RELAY_SPOOL _ONEHARNESS_DOMAIN_LIVE='{answers}' '{one}' surface {run} --kind check-in --message no-provenance > '{answers}/no-area.out' 2>&1; echo \"exit $?\" >> '{answers}/no-area.out'\n\
+         '{one}' human-items answer hi-any --text an-answer > '{answers}/items-answer.out' 2>&1; echo \"exit $?\" >> '{answers}/items-answer.out'\n\
+         '{one}' human-items complete hi-any > '{answers}/items-complete.out' 2>&1; echo \"exit $?\" >> '{answers}/items-complete.out'\n\
+         env -u ONEPIPELINE_RELAY_SPOOL '{one}' human-items dismiss hi-any > '{answers}/items-dismiss.out' 2>&1; echo \"exit $?\" >> '{answers}/items-dismiss.out'\n",
         file = client_file.display(),
         answers = answers.display(),
     ));
@@ -749,6 +753,19 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
         no_area.ends_with("exit 2\n") && no_area.contains("live area could not be opened"),
         "a send whose live area could not be opened was not refused: {no_area}"
     );
+    // A sealed process's human-item answer is a reply, whose export no task has
+    // stated: refused by name, relayed or direct, before any item is touched.
+    for name in [
+        "items-answer.out",
+        "items-complete.out",
+        "items-dismiss.out",
+    ] {
+        let out = read(name);
+        assert!(
+            out.ends_with("exit 2\n") && out.contains("reply-export-unavailable"),
+            "a sealed human-item mutation was not refused as an unavailable reply: {out}"
+        );
+    }
     let messages = |of: &str| -> Vec<String> {
         world
             .queued_surfaces(of)
