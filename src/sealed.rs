@@ -950,29 +950,33 @@ pub mod export {
 
     /// One of the engine's export kinds, [`super::EXPORT_KINDS`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum Kind {
+    pub enum Kind {
         /// [`BRANCH`].
         Branch,
         /// [`QUESTION`].
         Question,
         /// [`PROPOSAL`].
         Proposal,
+        /// [`REPLY`].
+        Reply,
     }
 
     impl Kind {
         /// The kind's word, as its domain's checks are declared under.
-        pub(crate) fn word(self) -> &'static str {
+        #[must_use]
+        pub fn word(self) -> &'static str {
             match self {
                 Self::Branch => BRANCH,
                 Self::Question => QUESTION,
                 Self::Proposal => PROPOSAL,
+                Self::Reply => REPLY,
             }
         }
     }
 
     /// Why an export failed where the engine, not a check, decided it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum Refusal {
+    pub enum Refusal {
         /// The domain declares no check for the kind, so it fails closed.
         NoCheck,
         /// The domain could not answer, so it fails closed.
@@ -985,7 +989,8 @@ pub mod export {
 
     impl Refusal {
         /// The word a text-free item names.
-        pub(crate) fn word(self) -> &'static str {
+        #[must_use]
+        pub fn word(self) -> &'static str {
             match self {
                 Self::NoCheck => "no-check",
                 Self::DomainError => "domain-error",
@@ -998,7 +1003,7 @@ pub mod export {
     /// How one export came out: `pass`, or `fail` with the engine's own refusal
     /// where a check did not decide it. A pass cannot carry a reason.
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(crate) enum Verdict {
+    pub enum Verdict {
         /// It may leave.
         Pass,
         /// It may not: a check failed it (`None`), or the engine refused it.
@@ -1007,7 +1012,8 @@ pub mod export {
 
     impl Verdict {
         /// The verdict word a text-free item names.
-        pub(crate) fn word(&self) -> String {
+        #[must_use]
+        pub fn word(&self) -> String {
             match self {
                 Self::Pass => "pass".to_owned(),
                 Self::Fail(Some(refusal)) => format!("fail ({})", refusal.word()),
@@ -1189,13 +1195,15 @@ pub mod item {
     pub const TITLE: &str = "A sealed node is waiting on a cleared person";
 
     /// The item's body.
+    #[must_use]
     pub fn body(
         node: &str,
         domain: &str,
-        kind: &str,
-        verdict: &str,
+        kind: super::export::Kind,
+        verdict: &super::export::Verdict,
         history_ids: &[String],
     ) -> String {
+        let (kind, verdict) = (kind.word(), verdict.word());
         let ids = if history_ids.is_empty() {
             "(none)".to_owned()
         } else {
@@ -1224,14 +1232,16 @@ pub mod item {
     ) -> Result<String, String> {
         let item_kind = match kind {
             super::export::Kind::Question => HumanItemKind::Question,
-            super::export::Kind::Branch | super::export::Kind::Proposal => HumanItemKind::Task,
+            super::export::Kind::Branch
+            | super::export::Kind::Proposal
+            | super::export::Kind::Reply => HumanItemKind::Task,
         };
         crate::human_items::runtime::raise_sealed(
             paths,
             node,
             item_kind,
             TITLE,
-            body(node, domain, kind.word(), &verdict.word(), history_ids),
+            body(node, domain, kind, verdict, history_ids),
             crate::sys::now_millis(),
         )
     }

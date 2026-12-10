@@ -14662,15 +14662,27 @@ fn the_sealed_node_documents_are_the_public_types() {
 /// naming only the node, its domain, the kind, the verdict and the history ids.
 #[test]
 fn the_sealed_item_is_the_one_the_contract_states() {
+    use onepipeline::sealed::export::{Kind, Refusal, Verdict};
     use onepipeline::sealed::item;
     assert!(CONTRACT.contains(&format!("title `{}`", item::TITLE)));
     let body = item::body(
         "vaulted",
         "vault",
-        "branch",
-        "fail (binary-unscreened)",
+        Kind::Branch,
+        &Verdict::Fail(Some(Refusal::BinaryUnscreened)),
         &["01a25de9-1cb9-7423-8124-a2a4d03fd21b".to_owned()],
     );
+    // The verdict words the contract states, and the types that are all of them.
+    assert_eq!(Verdict::Pass.word(), "pass");
+    assert_eq!(Verdict::Fail(None).word(), "fail");
+    let named = backticked();
+    for name in [
+        "sealed::export::Kind",
+        "sealed::export::Verdict",
+        "sealed::export::Refusal",
+    ] {
+        assert!(named.contains(name), "the contract never names `{name}`");
+    }
     assert_eq!(
         format!("{body}\n"),
         fenced_blocks("text sealed-item-body")[0]

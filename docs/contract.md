@@ -974,7 +974,7 @@ The criteria groups, as the reader and the composition answer them:
 }
 ```
 
-*The text-free item.* Kind `question` for a `question` and `task` otherwise, priority `high`, title `A sealed node is waiting on a cleared person` (`sealed::item::TITLE`), blocking that node's work, and a body (`sealed::item::body`) naming only the node, its domain, the outbound kind, the verdict — `pass`, `fail`, or `fail (<reason>)` for a reason the engine gave — and the node's sealed history ids:
+*The text-free item.* Kind `question` for a `question` and `task` otherwise, priority `high`, title `A sealed node is waiting on a cleared person` (`sealed::item::TITLE`), blocking that node's work, and a body (`sealed::item::body`) naming only the node, its domain, the outbound kind (`sealed::export::Kind`), the verdict (`sealed::export::Verdict`) — `pass`, `fail`, or `fail (<reason>)` for a reason the engine gave (`sealed::export::Refusal`) — and the node's sealed history ids:
 
 ```text sealed-item-body
 node: vaulted
