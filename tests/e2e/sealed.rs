@@ -292,3 +292,96 @@ fn a_sealed_nodes_failing_branch_is_held_and_nothing_crosses() {
         "the domain store holds plaintext"
     );
 }
+
+/// A plan whose node's members resolve to different domains is refused at load,
+/// naming each member's, and nothing is launched.
+#[cfg(unix)]
+#[test]
+fn a_node_whose_members_resolve_to_different_domains_is_refused_at_load() {
+    let world = sealed_world("sealed-mixed");
+    std::fs::write(
+        world.graphs().join("two-members.yaml"),
+        format!(
+            "version: {}\nname: two-members\nmembers:\n  worker:\n    kind: oneharness\n    \
+             oneharness_config: ./oneharness-worker.toml\n  helper:\n    kind: oneharness\n    \
+             oneharness_config: ./oneharness-worker.toml\n",
+            oneagentgraph::config::SCHEMA_VERSION
+        ),
+    )
+    .expect("the two-member graph is written");
+    let mut node = sealed("mixed");
+    node["agent_graph"] = json!(world.graphs().join("two-members.yaml").display().to_string());
+    let run = "sealed-mixed";
+    let path = world.plan(run, &plan_of(run, vec![node]));
+    world
+        .run_on_agentgraph(&["start", &path, "--attach"])
+        .exited(crate::harness::REFUSED)
+        .err_has("members resolve to different domains")
+        .err_has(&format!("worker={DOMAIN}"))
+        .err_has("helper=none");
+    assert!(
+        !world.run_file(run, "launch.json").exists(),
+        "a refused plan was launched"
+    );
+}
+
+/// An edit that would change a node's domain — into one, out of one, or for every
+/// unsettled node at once — is rejected as `domain-change`, naming the node and both
+/// domains, and commits nothing; an edit that keeps every node's domain commits.
+#[cfg(unix)]
+#[test]
+fn an_edit_changing_a_nodes_domain_is_rejected_and_changes_nothing() {
+    let world = sealed_world("sealed-edits");
+    let run = "sealed-edits";
+    world.script("held.wait", "hold");
+    // Each node under the world's own node-scope graph, at the schema a member's
+    // `domain` is read at.
+    let graph = world.graphs().join("node-scope.yaml").display().to_string();
+    let node = |id: &str, deps: &[&str]| {
+        let mut node = crate::harness::agent(id, deps);
+        node["agent_graph"] = json!(graph);
+        node
+    };
+    let mut vaulted = node("vaulted", &["held"]);
+    vaulted["sets"] = json!([format!("members.worker.domain={DOMAIN}")]);
+    let path = world.plan(
+        run,
+        &plan_of(
+            run,
+            vec![node("held", &[]), node("plain", &["held"]), vaulted],
+        ),
+    );
+    world.run(&["start", &path, "--detach"]).exited(0);
+    world.until("a node to be in flight", |world| {
+        !world.events_of(run, "node-dispatched").is_empty()
+    });
+    let reply = |commands: Value| {
+        world.run_with_stdin(
+            &["reply", run],
+            &json!({"version": 3, "commands": commands}).to_string(),
+        )
+    };
+    reply(json!([{"op": "set-node-sets", "id": "plain", "sets": [format!("members.worker.domain={DOMAIN}")]}]))
+        .exited(crate::harness::REFUSED)
+        .err_has(&format!("domain-change: plain none -> {DOMAIN}"));
+    reply(json!([{"op": "set-node-sets", "id": "vaulted", "sets": []}]))
+        .exited(crate::harness::REFUSED)
+        .err_has(&format!("domain-change: vaulted {DOMAIN} -> none"));
+    reply(json!([{"op": "set-run-node-sets", "sets": [format!("members.worker.domain={DOMAIN}")]}]))
+        .exited(crate::harness::REFUSED)
+        .err_has("domain-change: ")
+        .err_has(&format!("none -> {DOMAIN}"));
+    let committed_sets = || {
+        world
+            .events_of(run, "edit-committed")
+            .iter()
+            .filter(|event| event.to_string().contains("set-"))
+            .count()
+    };
+    assert_eq!(committed_sets(), 0, "a rejected edit committed");
+    // The same sealed node's sets, its domain kept: committed.
+    reply(json!([{"op": "set-node-sets", "id": "vaulted", "sets": [format!("members.worker.domain={DOMAIN}"), "members.worker.oneharness_config=./oneharness-worker.toml"]}]))
+        .exited(0);
+    world.until("the domain-keeping edit to commit", |_| committed_sets() == 1);
+    world.release("held.go");
+}
