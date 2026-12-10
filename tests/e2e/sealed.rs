@@ -96,6 +96,36 @@ const DOMAIN: &str = "vault";
 /// with a fixture `branch` check that records each call's input under
 /// `checks/` and fails one carrying [`CANARY`]. The domain is initialised.
 fn sealed_world(name: &str) -> World {
+    sealed_world_on(name, Harness::ClaudeCode)
+}
+
+/// Which harness a sealed world's worker runs on, through its cleared API-key twin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Harness {
+    ClaudeCode,
+    Codex,
+}
+
+impl Harness {
+    /// The harness id oneharness selects it by.
+    fn id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+        }
+    }
+
+    /// The variable its API key is read from.
+    fn key_env(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "ANTHROPIC_API_KEY",
+            Self::Codex => "OPENAI_API_KEY",
+        }
+    }
+}
+
+/// [`sealed_world`], its worker on `harness`.
+fn sealed_world_on(name: &str, harness: Harness) -> World {
     let world = World::new(name);
     crate::harness::human_items_on(&world);
     world.write_graphs();
@@ -110,11 +140,13 @@ fn sealed_world(name: &str) -> World {
     // the cleared Claude Code variant a sealed run selects, with a synthetic key the
     // double's account handshake answers to.
     let config = format!(
-        "run_mode = \"fallback\"\nharnesses = [\"claude-code:cleared\"]\n\n\
-         [env]\nANTHROPIC_API_KEY = \"synthetic-key\"\n\n\
+        "run_mode = \"fallback\"\nharnesses = [\"{id}:cleared\"]\n\n\
+         [env]\n{key_env} = \"synthetic-key\"\n\n\
          [domains.{DOMAIN}]\nroot = {root:?}\nkey = {{ file = {key:?} }}\nbilling = \"api-key\"\n\n\
          [[domains.{DOMAIN}.export.branch]]\nname = \"canary\"\ncommand = [\"python3\", {check:?}, {world_root:?}, {cli:?}, {config:?}]\n\n\
-         [harness.claude-code.variant.cleared]\nbilling = \"api-key\"\ncleared_domains = [\"{DOMAIN}\"]\n",
+         [harness.{id}.variant.cleared]\nbilling = \"api-key\"\ncleared_domains = [\"{DOMAIN}\"]\n",
+        id = harness.id(),
+        key_env = harness.key_env(),
         root = root.display().to_string(),
         key = key.display().to_string(),
         check = check.display().to_string(),
@@ -1571,4 +1603,139 @@ fn question_and_proposal_exports_carry_the_history_their_content_came_from() {
         "{}",
         world.dump()
     );
+}
+
+/// A loopback stand-in for the OpenAI key check oneharness makes before a sealed
+/// Codex turn — every request answered `200` — and its URL. It serves for as long
+/// as the test process lives.
+fn key_check_stub() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = listener.local_addr().expect("its address");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let body = "{\"data\":[]}";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{address}/v1/models")
+}
+
+/// On the Codex harness, its API-key twin standing in through `fake-codex`, a
+/// sealed worker that never commits: canary-free, its uncommitted edit of a tracked
+/// file and its new untracked file are screened, released and published as one
+/// commit on the base whose tree holds both and is the tree its `branch` check
+/// received; with the canary in either, the export fails and nothing is published.
+#[cfg(unix)]
+#[test]
+fn a_sealed_codex_worker_that_never_commits_publishes_only_a_screened_tree() {
+    let stub = key_check_stub();
+    for (run, edit, untracked, published) in [
+        (
+            "sealed-codex-clean",
+            "edited".to_owned(),
+            "new".to_owned(),
+            true,
+        ),
+        (
+            "sealed-codex-edit",
+            format!("edited {CANARY}"),
+            "new".to_owned(),
+            false,
+        ),
+        (
+            "sealed-codex-new",
+            "edited".to_owned(),
+            format!("new {CANARY}"),
+            false,
+        ),
+    ] {
+        let world = sealed_world_on(run, Harness::Codex);
+        let checkout = world.root.join("service");
+        std::fs::write(checkout.join("tracked.md"), "base\n").expect("the tracked file");
+        git(&world, &checkout, &["add", "tracked.md"]);
+        git(&world, &checkout, &["commit", "-qm", "a tracked file"]);
+        git(&world, &checkout, &["push", "-q", "origin", "HEAD:main"]);
+        world.script(
+            "codex.shell",
+            &format!("printf '{edit}\\n' >> tracked.md && printf '{untracked}\\n' > untracked.md"),
+        );
+        let drafting = world.pr_author_graph();
+        let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+        let origin = world.root.join("origin.git");
+        let base = git(&world, &origin, &["rev-parse", "main"])
+            .trim()
+            .to_owned();
+        let mut command =
+            world.agentgraph_cmd(&["start", &path, "--attach", "--pr-author-graph", &drafting]);
+        command
+            .env("ONEHARNESS_BIN_CODEX", crate::harness::double("fake-codex"))
+            .env("ONEHARNESS_CODEX_KEY_CHECK_URL", &stub);
+        world.run_on(command, "start the sealed codex worker");
+        assert!(
+            world
+                .invocations()
+                .iter()
+                .any(|call| call["tool"] == "codex"),
+            "{run}: the worker's turn never reached codex: {}",
+            world.dump()
+        );
+        let calls = check_calls(&world);
+        assert_eq!(calls.len(), 1, "{run}: {calls:?}\n{}", world.dump());
+        let mut screened: Vec<&str> = calls[0]["content"]["paths"]
+            .as_array()
+            .map(|paths| paths.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        screened.sort_unstable();
+        assert_eq!(screened, ["tracked.md", "untracked.md"], "{run}");
+        if published {
+            assert_eq!(
+                outcome(&world, run),
+                json!("merged"),
+                "{run}: {}",
+                world.dump()
+            );
+            assert_eq!(
+                git(&world, &origin, &["log", "--format=%P %s", "-1", "main"]).trim(),
+                format!("{base} feat: ship vaulted")
+            );
+            let mut files: Vec<String> = git(
+                &world,
+                &origin,
+                &["show", "--format=", "--name-only", "main"],
+            )
+            .lines()
+            .map(str::to_owned)
+            .collect();
+            files.sort();
+            assert_eq!(
+                files, screened,
+                "{run}: the published tree is not the screened one"
+            );
+            assert_eq!(
+                git(&world, &origin, &["show", "main:tracked.md"]),
+                "base\nedited\n"
+            );
+            assert_eq!(
+                git(&world, &origin, &["show", "main:untracked.md"]),
+                "new\n"
+            );
+        } else {
+            assert_eq!(
+                outcome(&world, run),
+                json!("export-held"),
+                "{run}: {}",
+                world.dump()
+            );
+            nothing_crossed(&world, &base);
+        }
+    }
 }
