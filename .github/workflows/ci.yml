@@ -557,6 +557,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ steps.ci-tools.outputs.node }}
+      # The windows-latest image intermittently ships without `unzip`, and
+      # install-action then stops with `unzip: command not found` before any
+      # crate code runs (runs 48497942136 and 48529175482).
+      - name: Make unzip available for install-action
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install unzip -y --no-progress
       - uses: taiki-e/install-action@v2
         with:
           tool: ${{ steps.ci-tools.outputs.quick_tools }}
