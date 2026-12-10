@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.131.0](https://github.com/nickderobertis/onepipeline/compare/v0.130.0...v0.131.0) - 2026-12-10
+
+### Added
+
+- *(domain)* screen every stored string of a cleared manager's replies through the domain's reply export ([#2030](https://github.com/nickderobertis/onepipeline/pull/2030))
+
 ## [0.130.0](https://github.com/nickderobertis/onepipeline/compare/v0.129.3...v0.130.0) - 2026-12-10
 
 ### Added
