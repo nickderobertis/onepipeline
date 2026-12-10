@@ -15,6 +15,14 @@ use super::{RelayRequest, RelayResponse, RelayVerb, RELAY_SPOOL_ENV};
 /// How often either half looks at the spool.
 const POLL: Duration = Duration::from_millis(100);
 
+/// The largest request the relay reads, in bytes: a sandbox fills no more of the
+/// relay's memory than this per request.
+pub const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
+
+/// How many requests the relay runs at once; the rest wait in the spool, so a
+/// sandbox spooling many starts no more processes outside it than this.
+pub const MAX_IN_FLIGHT: usize = 8;
+
 /// The verbs the relay admits: [`super::RELAY_VERBS`] and the human-item verbs.
 pub fn admits(verb: &str) -> bool {
     RelayVerb::named(verb).is_some()
@@ -47,9 +55,11 @@ fn write_renamed(path: &Path, value: &impl serde::Serialize) -> std::io::Result<
     std::fs::rename(partial, path)
 }
 
-/// Read the request at `path` only where it is a regular file itself, never through
-/// a link a sandboxed process planted or from a pipe that would never close.
+/// Read the request at `path` only where it is a regular file with one link, at
+/// most [`MAX_REQUEST_BYTES`] of UTF-8: never through a symlink or a hard link a
+/// sandboxed process planted, from a pipe or device, or past the bound.
 fn read_request(path: &Path) -> std::io::Result<String> {
+    let refused = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_owned());
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -64,16 +74,24 @@ fn read_request(path: &Path) -> std::io::Result<String> {
             "a spooled request is a link",
         ));
     }
-    let mut file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "a spooled request is not a regular file",
-        ));
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(refused("a spooled request is not a regular file"));
     }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(text)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(refused("a spooled request is a hard link"));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_REQUEST_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_REQUEST_BYTES {
+        return Err(refused("a spooled request is too large"));
+    }
+    String::from_utf8(bytes).map_err(|_| refused("a spooled request is not UTF-8"))
 }
 
 /// One of a spool's directories, held by descriptor where the platform allows, so
@@ -193,6 +211,15 @@ fn inlined(verb: RelayVerb, args: &[String]) -> std::result::Result<(Vec<String>
 fn refusal(request: &RelayRequest) -> Option<String> {
     match parsed(request.verb, &request.args) {
         Err(why) => Some(format!("the relayed arguments do not parse: {why}")),
+        // A watch advances a manager session's delivery cursor and may never end.
+        Ok(crate::cli::Command::HumanItems(args))
+            if matches!(
+                args.command,
+                crate::human_items::HumanItemsCommand::Watch { .. }
+            ) =>
+        {
+            Some("the relay runs no human-items watch for a sandboxed process".to_owned())
+        }
         Ok(command) => match reaches(&command) {
             (None, false) => None,
             _ => Some(
@@ -262,6 +289,7 @@ impl Relay {
                 eprintln!("onepipeline: the relay spool is not two directories; nothing is served");
                 return;
             };
+            let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             while !stopping.load(Ordering::SeqCst) {
                 let mut spooled: Vec<PathBuf> = std::fs::read_dir(&inbox.path)
                     .map(|entries| {
@@ -274,39 +302,51 @@ impl Relay {
                     .unwrap_or_default();
                 spooled.sort();
                 for path in spooled {
-                    if stopping.load(Ordering::SeqCst) {
+                    if stopping.load(Ordering::SeqCst)
+                        || in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT
+                    {
                         break;
                     }
-                    let (Some(id), Ok(text)) = (
-                        path.file_stem()
-                            .map(|stem| stem.to_string_lossy().into_owned()),
-                        read_request(&path),
-                    ) else {
+                    let Some(id) = path
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                    else {
                         continue;
                     };
-                    // Claimed before it runs, so no request is submitted twice.
+                    let read = read_request(&path);
+                    // Claimed before it runs, so no request is submitted twice; an entry
+                    // that is unreadable is claimed too — unlinking the entry itself,
+                    // never what it points at — and answered refused, so its sender
+                    // never waits on it and it is never read again.
                     if std::fs::remove_file(&path).is_err() {
                         continue;
                     }
                     let answer = outbox.path.join(format!("{id}.json"));
                     let (env, program) = (env.clone(), program.clone());
+                    let held = Arc::clone(&in_flight);
+                    held.fetch_add(1, Ordering::SeqCst);
                     std::thread::spawn(move || {
                         let refused = |why: &str| RelayResponse {
                             exit: crate::error::EXIT_REFUSED,
                             stdout: String::new(),
                             stderr: format!("onepipeline: refused: {why}\n"),
                         };
-                        let response = match serde_json::from_str::<RelayRequest>(&text) {
-                            Ok(request) => match refusal(&request) {
-                                Some(why) => refused(&why),
-                                None => submit(&program, &env, &request),
+                        let response = match read {
+                            Err(why) => refused(&format!("the spooled request: {why}")),
+                            Ok(text) => match serde_json::from_str::<RelayRequest>(&text) {
+                                Ok(request) => match refusal(&request) {
+                                    Some(why) => refused(&why),
+                                    None => submit(&program, &env, &request),
+                                },
+                                Err(_) => refused(
+                                    "the relay request is not a {verb, args, stdin} document \
+                                     naming ask, surface, decline-ruling, reply or the \
+                                     human-item verbs",
+                                ),
                             },
-                            Err(_) => refused(
-                                "the relay request is not a {verb, args, stdin} document naming \
-                                 ask, surface, decline-ruling, reply or the human-item verbs",
-                            ),
                         };
                         let _ = write_renamed(&answer, &response);
+                        held.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
                 std::thread::sleep(POLL);

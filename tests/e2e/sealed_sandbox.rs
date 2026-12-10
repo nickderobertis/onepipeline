@@ -784,9 +784,15 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
         "untouched",
         "the relay wrote its answer through a link a sandboxed process planted"
     );
+    let linked_answer: Value = serde_json::from_str(
+        &std::fs::read_to_string(spool.join("out").join("linked.json"))
+            .expect("a request planted as a link is answered, so its sender never waits"),
+    )
+    .expect("the answer is a document");
+    assert_eq!(linked_answer["exit"], 2, "{linked_answer}");
     assert!(
-        !spool.join("out").join("linked.json").exists(),
-        "the relay answered a request it read through a link"
+        linked.is_file(),
+        "the relay removed the file a link pointed at"
     );
     // A live area named but not one of the domain's refuses the send rather than
     // screening it with no sealed history to read.
@@ -1015,4 +1021,201 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+/// Every kind of spool entry the relay cannot trust is claimed and answered
+/// refused, and the relay goes on serving: a FIFO, a hard link to a file outside
+/// the spool, bytes that are not UTF-8, a request past the size bound, and a
+/// `human-items watch`, which would advance a manager session's delivery cursor.
+/// None is submitted, the hard link's target is left whole, and a clean request
+/// spooled after them all is still served.
+#[cfg(unix)]
+#[test]
+fn the_relay_refuses_every_spool_entry_it_cannot_trust() {
+    let world = super::sealed_world("sandbox-relay-entries");
+    checks_kind(&world, "proposal");
+    let run = "sandbox-relay-entries";
+    super::run_sealed(&world, run, "true");
+    let spool = world.root.join("spool");
+    let answers = world.root.join("answers");
+    std::fs::create_dir_all(&answers).expect("the answers directory");
+    let surface = |message: &str| {
+        json!({"verb": "surface", "args": [run, "--kind", "check-in", "--message", message], "stdin": ""})
+            .to_string()
+    };
+    // A file outside the spool, holding a request, which a sandbox hard-links in.
+    let hard = world.root.join("hard-request.json");
+    std::fs::write(&hard, surface("served-through-a-hard-link")).expect("the hard-linked file");
+    let not_utf8 = world.root.join("not-utf8.staged");
+    std::fs::write(
+        &not_utf8,
+        b"{\"verb\": \"surface\", \"args\": [\"\xff\"], \"stdin\": \"\"}",
+    )
+    .expect("the non-UTF-8 request");
+    let oversized = world.root.join("oversized.staged");
+    let big = "x"
+        .repeat(usize::try_from(onepipeline::sealed::relay::MAX_REQUEST_BYTES).expect("fits") + 1);
+    std::fs::write(
+        &oversized,
+        json!({"verb": "surface", "args": [run, "--kind", "check-in", "--message", "served-oversized"], "stdin": big}).to_string(),
+    )
+    .expect("the oversized request");
+    let watch = world.root.join("watch.staged");
+    std::fs::write(
+        &watch,
+        json!({"verb": "human-items", "args": ["watch", "--session", "a-managers-session"], "stdin": ""}).to_string(),
+    )
+    .expect("the watch request");
+    let wait = |id: &str| {
+        format!(
+            "i=0; until [ -f \"$spool/out/{id}.json\" ] || [ $i -ge 300 ]; do sleep 0.1; i=$((i+1)); done\n\
+             cp \"$spool/out/{id}.json\" '{answers}/{id}.json'\n",
+            answers = answers.display(),
+        )
+    };
+    let one = crate::harness::binary().display().to_string();
+    let mut script = String::from("spool=\"$ONEPIPELINE_RELAY_SPOOL\"\n");
+    script.push_str("mkfifo \"$spool/in/fifo.json\"\n");
+    script.push_str(&wait("fifo"));
+    script.push_str(&format!(
+        "ln '{}' \"$spool/in/hard.json\"\n",
+        hard.display()
+    ));
+    script.push_str(&wait("hard"));
+    for (id, staged) in [
+        ("not-utf8", &not_utf8),
+        ("oversized", &oversized),
+        ("watch", &watch),
+    ] {
+        script.push_str(&format!(
+            "mv '{}' \"$spool/in/{id}.json\"\n",
+            staged.display()
+        ));
+        script.push_str(&wait(id));
+    }
+    script.push_str(&format!(
+        "'{one}' surface {run} --kind check-in --message served-after-them-all > '{answers}/after.out' 2>&1; \
+         echo \"exit $?\" >> '{answers}/after.out'\n",
+        answers = answers.display(),
+    ));
+    let config = world.graphs().join("oneharness-worker.toml");
+    let spool_arg = spool.display().to_string();
+    let mut command = world.cmd(&["relay", "--spool", &spool_arg, "--", "sh", "-c", &script]);
+    command
+        .env("ONEHARNESS_DOMAIN", DOMAIN)
+        .env("ONEPIPELINE_SEALED_CONFIG", &config)
+        .env("ONEPIPELINE_NODE_ID", "vaulted")
+        .env("ONEPIPELINE_RUN_ID", run);
+    world
+        .run_on(command, "relay entries it cannot trust")
+        .exited(0);
+    for id in ["fifo", "hard", "not-utf8", "oversized", "watch"] {
+        let answer: Value = serde_json::from_str(
+            &std::fs::read_to_string(answers.join(format!("{id}.json")))
+                .unwrap_or_else(|why| panic!("the relay never answered `{id}`: {why}")),
+        )
+        .expect("the answer is a document");
+        assert_eq!(answer["exit"], 2, "`{id}` was not refused: {answer}");
+        assert!(
+            answer["stderr"]
+                .as_str()
+                .is_some_and(|e| e.contains("refused")),
+            "`{id}` was not refused by name: {answer}"
+        );
+    }
+    assert!(
+        std::fs::read_to_string(&hard)
+            .is_ok_and(|text| text.contains("served-through-a-hard-link")),
+        "the hard link's target was not left whole"
+    );
+    let after =
+        std::fs::read_to_string(answers.join("after.out")).expect("the clean send's output");
+    assert!(
+        after.ends_with("exit 0\n"),
+        "a clean send after them all was not served: {after}"
+    );
+    let messages: Vec<String> = world
+        .queued_surfaces(run)
+        .iter()
+        .filter_map(|surface| surface["message"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        messages.iter().any(|m| m == "served-after-them-all"),
+        "{messages:?}"
+    );
+    for refused in ["served-through-a-hard-link", "served-oversized"] {
+        assert!(
+            !messages.iter().any(|m| m == refused),
+            "`{refused}` was submitted: {messages:?}"
+        );
+    }
+}
+
+/// A sandbox spooling more requests than the relay runs at once starts no more
+/// than [`onepipeline::sealed::relay::MAX_IN_FLIGHT`] outside it: with every
+/// question held open awaiting its answer, only that many reach the channel, and
+/// the rest wait in the spool until a slot frees.
+#[cfg(unix)]
+#[test]
+fn the_relay_runs_no_more_requests_at_once_than_its_bound() {
+    let world = super::sealed_world("sandbox-relay-bound");
+    checks_kind(&world, "question");
+    let run = "sandbox-relay-bound";
+    super::run_sealed(&world, run, "true");
+    let bound = onepipeline::sealed::relay::MAX_IN_FLIGHT;
+    let spool = world.root.join("spool");
+    let marker = world.root.join("bound.seen");
+    let mut script = String::from("spool=\"$ONEPIPELINE_RELAY_SPOOL\"\n");
+    for n in 0..bound + 4 {
+        let staged = world.root.join(format!("ask-{n}.staged"));
+        std::fs::write(
+            &staged,
+            json!({"verb": "ask", "args": ["--timeout", "6", format!("which-table-{n}")], "stdin": ""}).to_string(),
+        )
+        .expect("the request");
+        script.push_str(&format!(
+            "mv '{}' \"$spool/in/ask-{n:02}.json\"\n",
+            staged.display()
+        ));
+    }
+    // Held until the test has counted what reached the channel, then until every
+    // question has been answered, by its window running out.
+    script.push_str(&format!(
+        "i=0; until [ -f '{marker}' ] || [ $i -ge 300 ]; do sleep 0.1; i=$((i+1)); done\n\
+         i=0; until [ $(ls \"$spool/out\" | grep -c '^ask-.*\\.json$') -ge {total} ] || [ $i -ge 600 ]; do sleep 0.1; i=$((i+1)); done\n",
+        marker = marker.display(),
+        total = bound + 4,
+    ));
+    let config = world.graphs().join("oneharness-worker.toml");
+    let spool_arg = spool.display().to_string();
+    let mut command = world.cmd(&["relay", "--spool", &spool_arg, "--", "sh", "-c", &script]);
+    command
+        .env("ONEHARNESS_DOMAIN", DOMAIN)
+        .env("ONEPIPELINE_SEALED_CONFIG", &config)
+        .env("ONEPIPELINE_NODE_ID", "vaulted")
+        .env("ONEPIPELINE_RUN_ID", run);
+    let relay = world.spawn_owned(&mut command).expect("the relay starts");
+    let asked = |world: &World| {
+        world
+            .queued_surfaces(run)
+            .iter()
+            .filter(|surface| surface["kind"] == "planner-question")
+            .count()
+    };
+    world.until("the relay to fill its bound", |world| asked(world) >= bound);
+    // Long enough for a relay with no bound to have raised the rest.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let at_once = asked(&world);
+    std::fs::write(&marker, "").expect("the marker");
+    let ended = relay.wait_with_output().expect("the relay ends");
+    assert_eq!(
+        at_once, bound,
+        "the relay ran more requests at once than its bound"
+    );
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    assert_eq!(
+        asked(&world),
+        bound + 4,
+        "a request waiting for a slot was never run"
+    );
 }

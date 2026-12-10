@@ -14742,6 +14742,15 @@ fn the_sealed_vocabulary_is_the_codes() {
             "`sealed::RelayVerb` does not spell `{verb}` as the contract does"
         );
     }
+    assert_eq!(sealed::relay::MAX_REQUEST_BYTES, 4 * 1024 * 1024);
+    assert_eq!(sealed::relay::MAX_IN_FLIGHT, 8);
+    for name in [
+        "sealed::relay::MAX_REQUEST_BYTES",
+        "sealed::relay::MAX_IN_FLIGHT",
+        "human-items watch",
+    ] {
+        assert!(named.contains(name), "the contract never names `{name}`");
+    }
     assert!(
         named.contains("sealed::RelayVerb"),
         "the contract never names `sealed::RelayVerb`"
