@@ -10,7 +10,7 @@
 //! value its `history_ids` sessions hold.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use onepipeline_testfakes::profile::process::{Child, Command, Stdio};
 
@@ -757,5 +757,299 @@ fn a_sandboxed_cleared_managers_sends_take_the_same_path_through_the_relay() {
     assert_eq!(
         holding(&world.run_file("", "."), &format!("{SENT}late")),
         Vec::<PathBuf>::new()
+    );
+}
+
+/// What a sealed worker's shell command wrote to `world.root/sent-<name>`.
+fn sent(world: &World, name: &str) -> String {
+    std::fs::read_to_string(world.root.join(format!("sent-{name}"))).unwrap_or_default()
+}
+
+/// The shell fragment running `command`, its output and exit to `sent-<name>`.
+fn sending(world: &World, name: &str, command: &str) -> String {
+    let out = world
+        .root
+        .join(format!("sent-{name}"))
+        .display()
+        .to_string();
+    format!("{command} > '{out}' 2>&1; echo \"exit $?\" >> '{out}'; ")
+}
+
+/// A send relayed for a cleared session is checked against that session's own
+/// sealed history: a sealed worker whose turn said a `HIDDEN-` value replies and
+/// answers through its dispatch's relay, and the fixture check — failing an
+/// outbound value found only in the export's `history_ids` sessions, read with
+/// `oneharness history show --domain` — fails the reply and the answer carrying
+/// that value and passes the same sends carrying one the history never held.
+#[test]
+fn a_relayed_reply_is_checked_against_the_senders_own_sealed_history() {
+    let world = sealed_world("reply-history");
+    checks_kind(&world, "reply");
+    world.script("harness.says", &format!("the value is {HIDDEN}"));
+    world.script("harness.work", "public work");
+    let (hidden, clean) = (
+        raised(&world, "hidden", "question"),
+        raised(&world, "clean", "question"),
+    );
+    let one = crate::harness::binary().display().to_string();
+    let amend = |text: &str| {
+        format!(
+            "echo '{}' | {one} reply \"$ONEPIPELINE_RUN_ID\"",
+            json!({"version": 2, "commands": [{"op": "amend", "id": "vaulted", "text": text}]})
+        )
+    };
+    world.script(
+        "harness.shell",
+        &[
+            sending(
+                &world,
+                "answer-hidden",
+                &format!("{one} human-items answer {hidden} --text 'use {HIDDEN}'"),
+            ),
+            sending(
+                &world,
+                "answer-clean",
+                &format!("{one} human-items answer {clean} --text 'use HIDDEN-000000'"),
+            ),
+            sending(&world, "reply-hidden", &amend(&format!("keep {HIDDEN}"))),
+            sending(&world, "reply-clean", &amend("keep HIDDEN-000000")),
+            "true".to_owned(),
+        ]
+        .concat(),
+    );
+    let drafting = world.pr_author_graph();
+    let run = "reply-history";
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    world
+        .run_on_agentgraph(&["start", &path, "--attach", "--pr-author-graph", &drafting])
+        .settled();
+    for name in ["answer-hidden", "reply-hidden"] {
+        let said = sent(&world, name);
+        assert!(
+            said.contains("reply export fail: nothing was appended") && said.ends_with("exit 2\n"),
+            "{name}: {said}"
+        );
+    }
+    for name in ["answer-clean", "reply-clean"] {
+        let said = sent(&world, name);
+        assert!(!said.ends_with("exit 2\n"), "{name}: {said}");
+    }
+    let replies: Vec<Value> = check_calls(&world)
+        .into_iter()
+        .filter(|call| call["kind"] == "reply")
+        .collect();
+    assert_eq!(replies.len(), 4, "{replies:?}");
+    for call in &replies {
+        assert!(
+            call["history_ids"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty()),
+            "a relayed send named no sealed history: {call}"
+        );
+    }
+    let stored = world.run_file("", ".");
+    assert_eq!(
+        holding(&stored, HIDDEN),
+        Vec::<PathBuf>::new(),
+        "{}",
+        world.dump()
+    );
+    assert!(
+        !holding(&stored, "use HIDDEN-000000").is_empty(),
+        "the clean answer was not appended"
+    );
+    assert!(
+        !holding(&stored, "keep HIDDEN-000000").is_empty(),
+        "the clean amendment was not appended"
+    );
+}
+
+/// The synthetic value a sealed worker's follow-up draft carries, which the engine
+/// appends nowhere.
+const DRAFT_CANARY: &str = "CANARY-d4af7e";
+
+/// The fixture filing command: it records its argv, working directory, the
+/// variables the relay sets and its standard input under `filed.jsonl`, prints to
+/// both streams, and exits with the status `filing.status` holds.
+const FILING: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+root = sys.argv[0].rsplit("/", 1)[0]
+names = ["ONEHARNESS_DOMAIN", "_ONEHARNESS_DOMAIN_LIVE", "ONEPIPELINE_RUN_ID", "ONEPIPELINE_NODE_ID", "ONEPIPELINE_RELAYED", "ONEPIPELINE_RELAY_SPOOL"]
+record = {"argv": sys.argv[1:], "cwd": os.getcwd(), "env": {name: os.environ.get(name) for name in names}, "stdin": sys.stdin.read()}
+with open(os.path.join(root, "filed.jsonl"), "a") as filed:
+    filed.write(json.dumps(record) + "\n")
+print("filed-stdout")
+sys.stderr.write("filed-stderr\n")
+sys.exit(int(open(os.path.join(root, "filing.status")).read()))
+"#;
+
+/// The sealed process's half: spool a `follow-up-draft` of its argv and input by
+/// rename, wait for the relay's answer, and print and exit with it.
+const DRAFTING: &str = r#"import json, os, sys, time
+spool = os.environ["ONEPIPELINE_RELAY_SPOOL"]
+name = "draft-%d" % os.getpid()
+request = {"verb": "follow-up-draft", "args": sys.argv[1:], "stdin": sys.stdin.read()}
+partial = os.path.join(spool, "in", name + ".partial")
+with open(partial, "w") as out:
+    out.write(json.dumps(request))
+os.rename(partial, os.path.join(spool, "in", name + ".json"))
+answer = os.path.join(spool, "out", name + ".json")
+while not os.path.exists(answer):
+    time.sleep(0.1)
+response = json.load(open(answer))
+sys.stdout.write(response["stdout"])
+sys.stderr.write(response["stderr"])
+sys.exit(response["exit"])
+"#;
+
+/// Every record the fixture filing command wrote, in order.
+fn filed(world: &World) -> Vec<Value> {
+    std::fs::read_to_string(world.root.join("filed.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// Run `run`'s one sealed node, whose worker spools a `follow-up-draft` from an
+/// environment forging its run, node, domain and live area, with the relay's own
+/// environment carrying `filing` as its command when given one.
+fn draft_from_a_sealed_worker(world: &World, run: &str, filing: Option<&Path>) {
+    let drafting = world.root.join("drafting.py");
+    std::fs::write(&drafting, DRAFTING).expect("the drafting client");
+    let body = world.root.join("draft-body.md");
+    std::fs::write(&body, format!("## What\nFile {DRAFT_CANARY}.\n")).expect("the draft body");
+    let out = |name: &str| {
+        world
+            .root
+            .join(format!("{run}-{name}"))
+            .display()
+            .to_string()
+    };
+    world.script(
+        "harness.shell",
+        &format!(
+            "ONEPIPELINE_RUN_ID=forged-run ONEPIPELINE_NODE_ID=forged-node ONEHARNESS_DOMAIN=forged-domain \
+             _ONEHARNESS_DOMAIN_LIVE=/forged/live python3 '{drafting}' --title 'draft {DRAFT_CANARY}' \
+             < '{body}' > '{stdout}' 2> '{stderr}'; echo $? > '{exit}'; true",
+            drafting = drafting.display(),
+            body = body.display(),
+            stdout = out("stdout"),
+            stderr = out("stderr"),
+            exit = out("exit"),
+        ),
+    );
+    let _ = std::fs::remove_file(world.fakes.join("harness.shell.ran"));
+    let graph = world.pr_author_graph();
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    let mut start =
+        world.agentgraph_cmd(&["start", &path, "--attach", "--pr-author-graph", &graph]);
+    match filing {
+        Some(filing) => start.env("ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT", filing),
+        None => start.env_remove("ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT"),
+    };
+    world.run_on(start, "start the sealed drafter").settled();
+}
+
+/// A sealed worker's follow-up draft is filed outside its sandbox, under the dispatch
+/// record's run, node and domain: the command the relay's environment names runs once
+/// with the request's argv and input, in the launch checkout, with the dispatch's
+/// live area, `ONEPIPELINE_RELAYED=1` and no spool, whatever the worker forged; the
+/// worker exits with its status and standard error and none of its standard output;
+/// nothing of the draft is appended anywhere; a request spooled once the dispatch has
+/// ended runs nothing; and a relay with no command configured answers
+/// `follow-up-draft-unconfigured` and runs nothing.
+#[test]
+fn a_sealed_workers_follow_up_draft_is_filed_under_its_dispatch_record() {
+    let world = sealed_world("follow-up-draft");
+    world.script("harness.work", "public work");
+    let filing = world.root.join("filing.py");
+    std::fs::write(&filing, FILING).expect("the filing command");
+    std::fs::write(world.root.join("filing.status"), "7").expect("its status");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&filing, std::fs::Permissions::from_mode(0o755))
+            .expect("the filing command is executable");
+    }
+    let run = "follow-up-draft";
+    draft_from_a_sealed_worker(&world, run, Some(&filing));
+    let records = filed(&world);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0];
+    assert_eq!(
+        record["argv"],
+        json!(["--title", format!("draft {DRAFT_CANARY}")])
+    );
+    assert_eq!(record["stdin"], format!("## What\nFile {DRAFT_CANARY}.\n"));
+    let launch: Value = serde_json::from_str(
+        &std::fs::read_to_string(world.run_file(run, "launch.json")).expect("the launch record"),
+    )
+    .expect("a document");
+    assert_eq!(
+        std::fs::canonicalize(record["cwd"].as_str().unwrap_or_default()).ok(),
+        std::fs::canonicalize(launch["dir"].as_str().unwrap_or_default()).ok(),
+        "{record}"
+    );
+    let env = &record["env"];
+    assert_eq!(env["ONEHARNESS_DOMAIN"], DOMAIN, "{record}");
+    assert_eq!(env["ONEPIPELINE_RUN_ID"], run, "{record}");
+    assert_eq!(env["ONEPIPELINE_NODE_ID"], "vaulted", "{record}");
+    assert_eq!(env["ONEPIPELINE_RELAYED"], "1", "{record}");
+    assert_eq!(env["ONEPIPELINE_RELAY_SPOOL"], Value::Null, "{record}");
+    let live = PathBuf::from(env["_ONEHARNESS_DOMAIN_LIVE"].as_str().unwrap_or_default());
+    assert_eq!(
+        live.parent(),
+        Some(world.root.join("vault-root").join("live").as_path()),
+        "the draft ran with no live area of the dispatch's: {record}"
+    );
+    let read = |name: &str| {
+        std::fs::read_to_string(world.root.join(format!("{run}-{name}"))).unwrap_or_default()
+    };
+    assert_eq!(read("exit").trim(), "7");
+    assert_eq!(read("stderr"), "filed-stderr\n");
+    assert_eq!(read("stdout"), "");
+    assert_eq!(
+        holding(&world.run_file("", "."), DRAFT_CANARY),
+        Vec::<PathBuf>::new(),
+        "{}",
+        world.dump()
+    );
+    // Spooled once the dispatch has ended: nothing serves it.
+    let late = live.join("relay");
+    std::fs::create_dir_all(late.join("in")).expect("the ended dispatch's spool");
+    std::fs::create_dir_all(late.join("out")).expect("the ended dispatch's spool");
+    std::fs::write(
+        late.join("in").join("late.json"),
+        json!({"verb": "follow-up-draft", "args": ["late"], "stdin": ""}).to_string(),
+    )
+    .expect("the late request");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        !late.join("out").join("late.json").exists(),
+        "a late request was answered"
+    );
+    assert_eq!(
+        filed(&world).len(),
+        1,
+        "a request spooled after the dispatch ended ran"
+    );
+    // A relay whose environment names no command runs nothing.
+    world.script("harness.work", "public work, again");
+    let unconfigured = "follow-up-draft-unset";
+    draft_from_a_sealed_worker(&world, unconfigured, None);
+    let read = |name: &str| {
+        std::fs::read_to_string(world.root.join(format!("{unconfigured}-{name}")))
+            .unwrap_or_default()
+    };
+    assert_eq!(read("exit").trim(), "2");
+    assert!(
+        read("stderr").contains("follow-up-draft-unconfigured"),
+        "{}",
+        read("stderr")
+    );
+    assert_eq!(
+        filed(&world).len(),
+        1,
+        "an unconfigured relay ran a command"
     );
 }
