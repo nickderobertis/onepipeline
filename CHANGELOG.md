@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.130.0](https://github.com/nickderobertis/onepipeline/compare/v0.129.3...v0.130.0) - 2026-12-10
+
+### Added
+
+- *(domain)* [**breaking**] dispatch sealed nodes and let only exported content leave their domain ([#2023](https://github.com/nickderobertis/onepipeline/pull/2023))
+
 ## [0.129.3](https://github.com/nickderobertis/onepipeline/compare/v0.129.2...v0.129.3) - 2026-12-10
 
 ### Fixed
