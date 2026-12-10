@@ -2620,10 +2620,25 @@ struct BatchFile {
     answers: Vec<HumanItemBatchAnswer>,
 }
 
+/// The `--input` that names standard input rather than a file: what the relay
+/// carries a sandboxed process's input file as.
+pub const STDIN_INPUT: &str = "-";
+
+/// What the `--input` file `path` holds, or standard input where it is [`STDIN_INPUT`].
+fn input_bytes(path: &std::path::Path) -> crate::error::Result<Vec<u8>> {
+    use crate::error::Error;
+    if path == std::path::Path::new(STDIN_INPUT) {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes)
+            .map_err(|e| Error::Invalid(format!("standard input: {e}")))?;
+        return Ok(bytes);
+    }
+    std::fs::read(path).map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))
+}
+
 fn batch_file(path: &std::path::Path) -> crate::error::Result<Vec<HumanItemBatchAnswer>> {
     use crate::error::Error;
-    let bytes =
-        std::fs::read(path).map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?;
+    let bytes = input_bytes(path)?;
     let file: BatchFile = serde_json::from_slice(&bytes)
         .map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?;
     Ok(file.answers)
@@ -2748,10 +2763,42 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
         }
         return Ok(0);
     }
+    let actor = Actor::from_environment();
+    // A write is built whole before the store is opened, and a process in a domain
+    // writes only what its `reply` export passed: what is applied is that value.
+    let command = match write_of(command, &actor)? {
+        Ok(write) => {
+            if let Some(domain) = crate::sealed::send::ambient() {
+                crate::sealed::send::screen_reply(&domain, &write.export())?;
+            }
+            let dir = std::env::current_dir().map_err(|e| Error::Invalid(e.to_string()))?;
+            let store =
+                HumanItems::open(crate::ledger::runs_root(), &dir).map_err(|e| refused(&e))?;
+            return match write {
+                Write::Action(action) => {
+                    let receipt = store.apply(*action).map_err(|e| refused(&e))?;
+                    println!("{}", to_json(&receipt)?);
+                    Ok(0)
+                }
+                Write::Batch { answers, actor } => {
+                    batch_answered(store.apply_batch(answers, actor))
+                }
+            };
+        }
+        Err(command) => command,
+    };
+    if crate::sealed::send::ambient().is_some()
+        && matches!(command, HumanItemsCommand::Raise { .. })
+    {
+        return Err(Error::Refused(
+            "a process in a domain raises no phase item: its context is no value its `reply` \
+             export could carry, so nothing was raised"
+                .to_owned(),
+        ));
+    }
     let dir = std::env::current_dir().map_err(|e| Error::Invalid(e.to_string()))?;
     let store = HumanItems::open(crate::ledger::runs_root(), &dir).map_err(|e| refused(&e))?;
-    let actor = Actor::from_environment();
-    let action = match command {
+    match command {
         HumanItemsCommand::Config { .. } => unreachable!("answered above"),
         HumanItemsCommand::Raise {
             phase: Some(phase),
@@ -2769,14 +2816,14 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
                 Some(receipt) => println!("{}", to_json(&receipt)?),
                 None => println!("null"),
             }
-            return Ok(0);
+            Ok(0)
         }
         HumanItemsCommand::List(query) | HumanItemsCommand::Report(query) if query.json => {
             let views = store.query(&query.filter).map_err(|e| refused(&e))?;
             let started = std::time::Instant::now();
             println!("{}", to_json(&views)?);
             *rendered = started.elapsed().as_secs_f64() * 1000.0;
-            return Ok(0);
+            Ok(0)
         }
         HumanItemsCommand::List(query) => {
             let views = store.query(&query.filter).map_err(|e| refused(&e))?;
@@ -2792,7 +2839,7 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
             }
             print!("{text}");
             *rendered = started.elapsed().as_secs_f64() * 1000.0;
-            return Ok(0);
+            Ok(0)
         }
         HumanItemsCommand::Report(query) => {
             let views = store.query(&query.filter).map_err(|e| refused(&e))?;
@@ -2800,7 +2847,7 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
             let started = std::time::Instant::now();
             print!("{}", report(&views, line.as_deref(), query.full));
             *rendered = started.elapsed().as_secs_f64() * 1000.0;
-            return Ok(0);
+            Ok(0)
         }
         HumanItemsCommand::Show { id, json } => {
             let detail = store.show(&id).map_err(|e| refused(&e))?;
@@ -2812,7 +2859,7 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
                     println!("{} / {}: {}", node.run, node.node, node.title);
                 }
             }
-            return Ok(0);
+            Ok(0)
         }
         HumanItemsCommand::Watch { session, timeout } => {
             let session = session
@@ -2846,12 +2893,78 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
                 },
             )
             .map_err(Error::Invalid)?;
-            return Ok(if printed == 0 {
+            Ok(if printed == 0 {
                 crate::error::EXIT_WATCH_ELAPSED
             } else {
                 0
-            });
+            })
         }
+        HumanItemsCommand::Raise { .. }
+        | HumanItemsCommand::Answer { .. }
+        | HumanItemsCommand::AnswerBatch { .. }
+        | HumanItemsCommand::Complete { .. }
+        | HumanItemsCommand::Dismiss { .. }
+        | HumanItemsCommand::Reopen { .. }
+        | HumanItemsCommand::Note { .. } => unreachable!("written above"),
+    }
+}
+
+/// A write the human-items CLI makes, built whole from its command line before the
+/// store is opened: the value a domain's `reply` export screens is the one applied.
+enum Write {
+    /// One action.
+    Action(Box<HumanItemAction>),
+    /// An `answer-batch`'s entries, under one actor.
+    Batch {
+        answers: Vec<HumanItemBatchAnswer>,
+        actor: Actor,
+    },
+}
+
+impl Write {
+    /// What a domain's `reply` export is given: the action, or each batch entry as
+    /// the answer it is.
+    fn export(&self) -> crate::sealed::ReplyExport {
+        match self {
+            Self::Action(action) => crate::sealed::ReplyExport::Action {
+                action: action.clone(),
+            },
+            Self::Batch { answers, actor } => crate::sealed::ReplyExport::Actions {
+                actions: answers
+                    .iter()
+                    .map(|entry| HumanItemAction::Answer {
+                        id: entry.id.clone(),
+                        choice: entry.choice.clone(),
+                        text: entry.text.clone(),
+                        actor: actor.actor.clone(),
+                        on_behalf_of: actor.on_behalf_of.clone(),
+                        provenance: actor.provenance,
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
+/// The write `command` makes, acting as `actor`, or the command handed back when it
+/// is a read or a phase raise.
+///
+/// # Errors
+///
+/// An input that cannot be read, and text recorded as the user's words that does not
+/// verify.
+fn write_of(
+    command: HumanItemsCommand,
+    actor: &Actor,
+) -> crate::error::Result<Result<Write, HumanItemsCommand>> {
+    use crate::error::Error;
+    let actor = actor.clone();
+    let action = match command {
+        HumanItemsCommand::Raise {
+            phase: Some(_),
+            context: Some(_),
+            ..
+        } => return Ok(Err(command)),
         HumanItemsCommand::AnswerBatch { input, provenance } => {
             let answers = batch_file(&input)?;
             if records_the_users_words(provenance) {
@@ -2861,18 +2974,17 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
                     .collect();
                 users_words(&entries)?;
             }
-            return batch_answered(store.apply_batch(
+            return Ok(Ok(Write::Batch {
                 answers,
-                Actor {
+                actor: Actor {
                     provenance,
                     ..actor
                 },
-            ));
+            }));
         }
         HumanItemsCommand::Raise { input, .. } => {
             let input = input.ok_or_else(|| Error::Invalid("raise names --input".into()))?;
-            let bytes = std::fs::read(&input)
-                .map_err(|e| Error::Invalid(format!("{}: {e}", input.display())))?;
+            let bytes = input_bytes(&input)?;
             HumanItemAction::Raise(
                 serde_json::from_slice(&bytes).map_err(|e| Error::Invalid(e.to_string()))?,
             )
@@ -2942,10 +3054,9 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
                 provenance,
             }
         }
+        other => return Ok(Err(other)),
     };
-    let receipt = store.apply(action).map_err(|e| refused(&e))?;
-    println!("{}", to_json(&receipt)?);
-    Ok(0)
+    Ok(Ok(Write::Action(Box::new(action))))
 }
 
 /// Whether the CLI records this action's text as the user's words: under `--as user`,

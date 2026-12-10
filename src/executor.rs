@@ -421,6 +421,8 @@ impl Executor for LocalExecutor {
         // continue: see [`continue_conversation`]. A drafting or reply graph continues none.
         // A sealed dispatch's sends leave through its relay, which submits each with this
         // dispatch's own environment — its run, its node, its asker — outside the sandbox.
+        // A `follow-up-draft` it serves runs with this dispatch record's domain, live
+        // area, run and node, in the run's launch checkout.
         let relay = match &sealed {
             Some(live) => Some(crate::sealed::relay::Relay::serve(
                 live.spool(),
@@ -429,6 +431,7 @@ impl Executor for LocalExecutor {
                     path: PathBuf::from("onepipeline"),
                     source,
                 })?,
+                follow_up(live, &req.labels, launched.as_ref())?,
             )),
             None => None,
         };
@@ -494,6 +497,37 @@ impl Executor for LocalExecutor {
             _claim: claim,
         }))
     }
+}
+
+/// What a sealed dispatch's relay runs a `follow-up-draft` with: the domain and live
+/// area this dispatch opened, its run and node off its labels, and the launch
+/// checkout its launch record names — the current directory for a dispatch built
+/// outside a run.
+///
+/// # Errors
+///
+/// A current directory that cannot be read, for a dispatch with no launch record.
+fn follow_up(
+    live: &crate::sealed::Live,
+    labels: &Labels,
+    launched: Option<&crate::ledger::LaunchRecord>,
+) -> Result<crate::sealed::relay::FollowUp> {
+    let mut env = live.area.child_env();
+    env.push(("ONEHARNESS_DOMAIN".to_owned(), live.name.clone()));
+    if let Some(run) = labels.run_id.as_deref() {
+        env.push((crate::agentgraph::RUN_ID_ENV.to_owned(), run.to_owned()));
+    }
+    if let Some(node) = labels.node.as_deref() {
+        env.push((crate::dispatchenv::NODE_ID_ENV.to_owned(), node.to_owned()));
+    }
+    let dir = match launched {
+        Some(record) => record.dir.clone(),
+        None => std::env::current_dir().map_err(|source| Error::Ledger {
+            path: PathBuf::from("."),
+            source,
+        })?,
+    };
+    Ok(crate::sealed::relay::FollowUp { env, dir })
 }
 
 /// Where one dispatch may write whatever it likes.

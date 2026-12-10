@@ -1,0 +1,761 @@
+//! The `reply` export journeys: what a process carrying `ONEHARNESS_DOMAIN` sends
+//! back into the run — a reply envelope or a human-item write — is appended only
+//! once the whole value the engine will persist has passed its domain's `reply`
+//! checks, directly or through the relay; and a sealed dispatch's relay files a
+//! `follow-up-draft` under the dispatch record's run, node and domain.
+//!
+//! Each journey reuses the sealed world above: its own oneharness configuration
+//! under the world's temporary directory, and the fixture check that records the
+//! content it receives and fails one carrying a `CANARY-` value or a `HIDDEN-`
+//! value its `history_ids` sessions hold.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use onepipeline_testfakes::profile::process::{Child, Command, Stdio};
+
+use super::{check_calls, checks_kind, holding, sealed, sealed_world, CANARY, DOMAIN, HIDDEN};
+use crate::harness::{lifecycle, plan_of, World};
+use serde_json::{json, Value};
+
+/// The synthetic value a cleared manager's send carries where no store may hold it.
+const REPLY_CANARY: &str = "CANARY-5e4d1b";
+
+/// What every caller-supplied string of a send that passes opens with, so the
+/// strings an appended record holds can be read back out of the stores.
+const SENT: &str = "sent-";
+
+/// One send a cleared manager makes, through `onepipeline` and nothing else.
+#[derive(Debug, Clone)]
+enum Send {
+    /// `onepipeline reply <run>` of this envelope, naming the pending question's
+    /// correlation when it carries a verdict.
+    Reply(Value),
+    /// `onepipeline human-items <args…>`, with these variables laid over the world's.
+    Item(Vec<String>, Vec<(&'static str, String)>),
+}
+
+/// A world declaring a `reply` check beside a run nothing drives and still open:
+/// its sealed node `vaulted` holds a canary branch, so it waits with `later`,
+/// `spare-d` and `spare-u` pending behind it, the two spares parked. Every send
+/// below is screened with no live area, so its `history_ids` are empty.
+fn steered(name: &str) -> World {
+    let world = sealed_world(name);
+    checks_kind(&world, "reply");
+    world.script("harness.work", &format!("secret {CANARY}"));
+    let drafting = world.pr_author_graph();
+    let nodes = vec![
+        sealed("vaulted"),
+        lifecycle("later", &["vaulted"]),
+        lifecycle("spare-d", &["vaulted"]),
+        lifecycle("spare-u", &["vaulted"]),
+    ];
+    let path = world.plan(name, &plan_of(name, nodes));
+    world
+        .run_on_agentgraph(&["start", &path, "--attach", "--pr-author-graph", &drafting])
+        .settled();
+    for spare in ["spare-d", "spare-u"] {
+        world
+            .run_with_stdin(
+                &["reply", name],
+                &json!({"version": 2, "commands": [{"op": "cancel", "id": spare}]}).to_string(),
+            )
+            .exited(0);
+    }
+    world
+}
+
+/// `args` run as a process in [`DOMAIN`] would run it: the domain and the sealed
+/// member's configuration it is opened from, and no relay.
+fn in_domain(world: &World, args: &[&str]) -> Command {
+    let mut command = world.cmd(args);
+    command
+        .env("ONEHARNESS_DOMAIN", DOMAIN)
+        .env(
+            "ONEPIPELINE_SEALED_CONFIG",
+            world.graphs().join("oneharness-worker.toml"),
+        )
+        .env_remove("ONEPIPELINE_RELAY_SPOOL");
+    command
+}
+
+/// A question asked on `run` and left waiting, and its correlation: a verdict is
+/// answered to it.
+fn asking(world: &World, run: &str) -> (Child, String) {
+    let before = world.queued_surfaces(run).len();
+    let mut command = world.cmd(&["ask", "--timeout", "300", "what next?"]);
+    command
+        .env("ONEPIPELINE_RUN_ID", run)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command.spawn().expect("the ask starts");
+    let mut correlation = String::new();
+    world.until("the question to be queued", |world| {
+        let surfaces = world.queued_surfaces(run);
+        if let Some(asked) = surfaces
+            .iter()
+            .skip(before)
+            .find(|surface| surface["kind"] == "planner-question")
+        {
+            correlation = asked["correlation"].as_str().unwrap_or_default().to_owned();
+        }
+        !correlation.is_empty()
+    });
+    (child, correlation)
+}
+
+/// A human item raised without a domain: a `question` or a `task`, holding nothing.
+fn raised(world: &World, dedup: &str, kind: &str) -> String {
+    let input = json!({
+        "schema_version": 1, "dedup_key": dedup, "kind": kind,
+        "title": format!("Decide {dedup}"), "body": "What it needs from a person.",
+        "priority": "medium", "owner": {"session": "s-cleared", "run": null, "plan": null},
+        "block": {"scope": "nothing"}, "approval": null
+    });
+    let path = world.root.join(format!("raise-{dedup}.json"));
+    std::fs::write(&path, input.to_string()).expect("the raise input");
+    let run = world.run(&[
+        "human-items",
+        "raise",
+        "--input",
+        &path.display().to_string(),
+    ]);
+    run.exited(0);
+    run.json()["item"]["item"]["id"]
+        .as_str()
+        .expect("the raised item's id")
+        .to_owned()
+}
+
+/// End a question this test asked and nobody answered.
+fn stop(mut asked: Child) {
+    let _ = asked.kill();
+    let _ = asked.wait();
+}
+
+/// Every file under the runs root — every run's journal, channel queues, notes,
+/// stored tasks and amendments, and the human-items journal — by path.
+fn stores(world: &World) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut stack = vec![world.run_file("", ".")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    found
+}
+
+/// The paths `after` holds differently from `before`.
+fn moved(before: &BTreeMap<PathBuf, Vec<u8>>, after: &BTreeMap<PathBuf, Vec<u8>>) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = after
+        .iter()
+        .filter(|(path, bytes)| before.get(*path) != Some(*bytes))
+        .map(|(path, _)| path.clone())
+        .collect();
+    paths.extend(
+        before
+            .keys()
+            .filter(|path| !after.contains_key(*path))
+            .cloned(),
+    );
+    paths
+}
+
+/// Every caller-supplied token — a run of `[a-z0-9-]` opening with [`SENT`] — in `text`.
+fn tokens(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(SENT) {
+        let token: String = rest[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+            .collect();
+        rest = &rest[at + token.len()..];
+        found.push(token);
+    }
+    found
+}
+
+/// Every caller-supplied token a send brought into the stores: held by the bytes
+/// it appended or rewrote, and by nothing the stores held before it.
+fn appended_tokens(
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    after: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Vec<String> {
+    let held: Vec<String> = before
+        .values()
+        .flat_map(|bytes| tokens(&String::from_utf8_lossy(bytes)))
+        .collect();
+    moved(before, after)
+        .iter()
+        .filter_map(|path| after.get(path))
+        .flat_map(|bytes| tokens(&String::from_utf8_lossy(bytes)))
+        .filter(|token| !held.contains(token))
+        .collect()
+}
+
+/// The command `send` is made with, in a domain or not.
+fn command_of(
+    world: &World,
+    run: &str,
+    send: &Send,
+    correlation: &str,
+    domain: bool,
+) -> (Command, String) {
+    match send {
+        Send::Reply(envelope) => {
+            let mut args = vec!["reply", run];
+            if envelope.get("completion").is_some() {
+                args.extend(["--correlation", correlation]);
+            }
+            let command = if domain {
+                in_domain(world, &args)
+            } else {
+                world.cmd(&args)
+            };
+            (command, envelope.to_string())
+        }
+        Send::Item(args, env) => {
+            let mut all = vec!["human-items"];
+            all.extend(args.iter().map(String::as_str));
+            let mut command = if domain {
+                in_domain(world, &all)
+            } else {
+                world.cmd(&all)
+            };
+            for (key, value) in env {
+                command.env(key, value);
+            }
+            (command, String::new())
+        }
+    }
+}
+
+/// The canary-free sends of one round, tagged `tag` so each round's strings are
+/// its own: a verdict, a `note`, an `amend`, a `requeue` of `spare` with an amended
+/// task, an `add`, a `set-node-sets`, and a human item's raise, answer with a
+/// choice, `answer-batch` entry, `dismiss` reason, `note`, `complete` and `reopen`.
+fn clean_sends(world: &World, tag: &str, spare: &str) -> Vec<Send> {
+    let s = |field: &str| format!("{SENT}{tag}-{field}");
+    let answered = raised(world, &format!("ask-{tag}"), "question");
+    let batched = raised(world, &format!("batch-{tag}"), "question");
+    let dismissed = raised(world, &format!("dismiss-{tag}"), "question");
+    let completed = raised(world, &format!("complete-{tag}"), "task");
+    let batch = world.root.join(format!("batch-{tag}.json"));
+    std::fs::write(
+        &batch,
+        json!({"answers": [{"id": batched, "text": s("batch-text")}]}).to_string(),
+    )
+    .expect("the batch");
+    let raise = world.root.join(format!("domain-raise-{tag}.json"));
+    std::fs::write(
+        &raise,
+        json!({
+            "schema_version": 1, "dedup_key": s("raise-key"), "kind": "question",
+            "title": s("raise-title"), "body": s("raise-body"), "priority": "low",
+            "owner": {"session": s("raise-session"), "run": null, "plan": null},
+            "block": {"scope": "nothing"}, "approval": null
+        })
+        .to_string(),
+    )
+    .expect("the raise");
+    let mut added = lifecycle(&s("added"), &["vaulted"]);
+    added["title"] = json!(format!("feat: {}", s("added-title")));
+    added["task"] = json!(format!(
+        "## What\n{}\n\n## Why\n{}\n\n## Acceptance criteria\n- {}",
+        s("added-what"),
+        s("added-why"),
+        s("added-criterion")
+    ));
+    let item = |args: Vec<String>| Send::Item(args, Vec::new());
+    vec![
+        Send::Reply(
+            json!({"version": 2, "completion": false, "message": s("verdict-message"), "reason": s("verdict-reason")}),
+        ),
+        Send::Reply(
+            json!({"version": 2, "commands": [{"op": "note", "id": "later", "addressee": "worker", "text": s("note-text")}]}),
+        ),
+        Send::Reply(
+            json!({"version": 2, "commands": [{"op": "amend", "id": "later", "text": s("amend-criteria")}]}),
+        ),
+        Send::Reply(
+            json!({"version": 2, "commands": [{"op": "requeue", "id": spare, "amend": {"task": format!("## What\n{}\n\n## Why\nUsers.\n\n## Acceptance criteria\n- {}", s("requeue-what"), s("requeue-criterion"))}}]}),
+        ),
+        Send::Reply(json!({"version": 2, "commands": [{"op": "add", "node": added}]})),
+        Send::Reply(
+            json!({"version": 2, "commands": [{"op": "set-node-sets", "id": "later", "sets": ["members.worker.oneharness_config=./oneharness-worker.toml"]}]}),
+        ),
+        item(vec![
+            "raise".into(),
+            "--input".into(),
+            raise.display().to_string(),
+        ]),
+        item(vec![
+            "answer".into(),
+            answered,
+            "--text".into(),
+            s("answer-text"),
+        ]),
+        item(vec![
+            "answer-batch".into(),
+            "--input".into(),
+            batch.display().to_string(),
+        ]),
+        item(vec![
+            "dismiss".into(),
+            dismissed.clone(),
+            "--reason".into(),
+            s("dismiss-reason"),
+        ]),
+        item(vec![
+            "note".into(),
+            dismissed,
+            "--text".into(),
+            s("note-item-text"),
+        ]),
+        item(vec!["complete".into(), completed.clone()]),
+        item(vec!["reopen".into(), completed]),
+    ]
+}
+
+/// The sends of [`clean_sends`]' kinds each carrying [`REPLY_CANARY`] in one place
+/// only — the envelope's `author` or `reason`, a `note`'s text, an `amend`'s
+/// criteria, a `retry`'s amended task, an `add`'s node task, a `set-node-sets`
+/// value, a human item's `choice`, `actor`, `on_behalf_of`, `note` text, `dismiss`
+/// reason or one `answer-batch` entry — or under a key neither type declares, each
+/// beside clean message text.
+fn canary_sends(world: &World, tag: &str) -> Vec<(&'static str, Send)> {
+    let clean = "the clean ruling";
+    let open = |what: &str| raised(world, &format!("{tag}-{what}"), "question");
+    let dismissed = open("noted");
+    world
+        .run(&[
+            "human-items",
+            "dismiss",
+            &dismissed,
+            "--reason",
+            "done with it",
+        ])
+        .exited(0);
+    let batch = world.root.join(format!("canary-batch-{tag}.json"));
+    std::fs::write(
+        &batch,
+        json!({"answers": [
+            {"id": open("batch-clean"), "text": "clean"},
+            {"id": open("batch-canary"), "text": format!("it is {REPLY_CANARY}")}
+        ]})
+        .to_string(),
+    )
+    .expect("the batch");
+    let unknown_batch = world.root.join(format!("unknown-batch-{tag}.json"));
+    std::fs::write(
+        &unknown_batch,
+        json!({"answers": [{"id": open("batch-unknown"), "text": "clean", "aside": REPLY_CANARY}]})
+            .to_string(),
+    )
+    .expect("the batch");
+    let mut retried = lifecycle("spare-d-again", &["vaulted"]);
+    retried["task"] = json!(format!(
+        "## What\nShip it.\n\n## Why\nUsers.\n\n## Acceptance criteria\n- {REPLY_CANARY}"
+    ));
+    let mut added = lifecycle("added-canary", &["vaulted"]);
+    added["task"] = retried["task"].clone();
+    let commands = |command: Value| json!({"version": 2, "message": clean, "commands": [command]});
+    let item = |args: Vec<String>| Send::Item(args, Vec::new());
+    vec![
+        (
+            "author",
+            Send::Reply(
+                json!({"version": 2, "author": REPLY_CANARY, "completion": false, "message": clean}),
+            ),
+        ),
+        (
+            "reason",
+            Send::Reply(
+                json!({"version": 2, "completion": false, "message": clean, "reason": REPLY_CANARY}),
+            ),
+        ),
+        (
+            "note",
+            Send::Reply(commands(
+                json!({"op": "note", "id": "later", "addressee": "worker", "text": REPLY_CANARY}),
+            )),
+        ),
+        (
+            "amend",
+            Send::Reply(commands(
+                json!({"op": "amend", "id": "later", "text": REPLY_CANARY}),
+            )),
+        ),
+        (
+            "retry",
+            Send::Reply(commands(
+                json!({"op": "retry", "id": "spare-d", "node": retried}),
+            )),
+        ),
+        (
+            "add",
+            Send::Reply(commands(json!({"op": "add", "node": added}))),
+        ),
+        (
+            "set-node-sets",
+            Send::Reply(commands(
+                json!({"op": "set-node-sets", "id": "later", "sets": [format!("members.worker.oneharness_config=./{REPLY_CANARY}.toml")]}),
+            )),
+        ),
+        (
+            "unknown-key",
+            Send::Reply(
+                json!({"version": 2, "completion": false, "message": clean, "aside": REPLY_CANARY}),
+            ),
+        ),
+        (
+            "unknown-nested-key",
+            Send::Reply(commands(
+                json!({"op": "amend", "id": "later", "text": "clean", "aside": REPLY_CANARY}),
+            )),
+        ),
+        (
+            "choice",
+            item(vec![
+                "answer".into(),
+                open("choice"),
+                "--choice".into(),
+                REPLY_CANARY.into(),
+            ]),
+        ),
+        (
+            "actor",
+            Send::Item(
+                vec![
+                    "answer".into(),
+                    open("actor"),
+                    "--text".into(),
+                    clean.into(),
+                ],
+                vec![("ONEPIPELINE_LAUNCHER_SESSION", REPLY_CANARY.to_owned())],
+            ),
+        ),
+        (
+            "on-behalf-of",
+            Send::Item(
+                vec![
+                    "answer".into(),
+                    open("behalf"),
+                    "--text".into(),
+                    clean.into(),
+                ],
+                vec![("USER", REPLY_CANARY.to_owned())],
+            ),
+        ),
+        (
+            "item-note",
+            item(vec![
+                "note".into(),
+                dismissed,
+                "--text".into(),
+                REPLY_CANARY.into(),
+            ]),
+        ),
+        (
+            "dismiss",
+            item(vec![
+                "dismiss".into(),
+                open("dismissed"),
+                "--reason".into(),
+                REPLY_CANARY.into(),
+            ]),
+        ),
+        (
+            "answer-batch",
+            item(vec![
+                "answer-batch".into(),
+                "--input".into(),
+                batch.display().to_string(),
+            ]),
+        ),
+        (
+            "unknown-batch-key",
+            item(vec![
+                "answer-batch".into(),
+                "--input".into(),
+                unknown_batch.display().to_string(),
+            ]),
+        ),
+    ]
+}
+
+/// What one send printed and exited with.
+struct Sent {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// How a send is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// Directly, in [`DOMAIN`].
+    Direct,
+    /// Directly, in no domain.
+    Unsealed,
+    /// From a child of `onepipeline relay --spool`, in [`DOMAIN`], whose sandbox
+    /// writes nothing but the spool.
+    Relayed,
+}
+
+/// The spool a relayed send is made through.
+fn spool(world: &World) -> PathBuf {
+    world.root.join("cleared-spool")
+}
+
+/// `command` under `onepipeline relay --spool`, its child sandboxed by `bwrap`
+/// so it can write nothing outside the spool, with `command`'s variables laid
+/// over the relay's own: the relay is where a cleared manager's sends run.
+fn relay(world: &World, script: &str, env: &[(&'static str, String)]) -> crate::harness::Run {
+    let spool = spool(world).display().to_string();
+    std::fs::create_dir_all(spool.clone() + "/results").expect("the spool's results");
+    let mut command = in_domain(
+        world,
+        &[
+            "relay",
+            "--spool",
+            &spool,
+            "--",
+            "bwrap",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--bind",
+            &spool,
+            &spool,
+            "--",
+            "sh",
+            "-c",
+            script,
+        ],
+    );
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    world.run_on(command, "a cleared manager's sandboxed send")
+}
+
+/// Make `send` on `run` by `route`.
+fn make(world: &World, run: &str, send: &Send, correlation: &str, route: Route) -> Sent {
+    let (command, stdin) = command_of(world, run, send, correlation, route != Route::Unsealed);
+    if route != Route::Relayed {
+        let made = world.run_with_stdin_on(command, &stdin);
+        return Sent {
+            code: made.code,
+            stdout: made.stdout,
+            stderr: made.stderr,
+        };
+    }
+    // The same argv, run in the sandbox: its first word is this binary.
+    let mut argv: Vec<String> = vec![command.get_program().to_string_lossy().into_owned()];
+    argv.extend(
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned()),
+    );
+    let env: Vec<(&'static str, String)> = match send {
+        Send::Item(_, env) => env.clone(),
+        Send::Reply(_) => Vec::new(),
+    };
+    let input = world.root.join("relayed-input");
+    std::fs::write(&input, &stdin).expect("the relayed input");
+    let results = spool(world).join("results");
+    let runs = world.run_file("", ".");
+    let quoted: Vec<String> = argv.iter().map(|arg| format!("'{arg}'")).collect();
+    let script = format!(
+        "touch '{runs}/sandbox-probe' 2>/dev/null && echo writable > '{r}/probe' || echo unwritable > '{r}/probe'\n\
+         {argv} < '{input}' > '{r}/stdout' 2> '{r}/stderr'; echo $? > '{r}/exit'\n",
+        runs = runs.display(),
+        r = results.display(),
+        argv = quoted.join(" "),
+        input = input.display(),
+    );
+    relay(world, &script, &env).exited(0);
+    let read = |name: &str| std::fs::read_to_string(results.join(name)).unwrap_or_default();
+    assert_eq!(
+        read("probe").trim(),
+        "unwritable",
+        "the sandboxed child could write the run directory"
+    );
+    Sent {
+        code: read("exit")
+            .trim()
+            .parse()
+            .expect("the relayed send's exit"),
+        stdout: read("stdout"),
+        stderr: read("stderr"),
+    }
+}
+
+/// Every string leaf of `value`.
+fn leaves(value: &Value, into: &mut Vec<String>) {
+    match value {
+        Value::String(text) => into.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| leaves(item, into)),
+        Value::Object(map) => map.values().for_each(|item| leaves(item, into)),
+        _ => {}
+    }
+}
+
+/// Each canary placement, sent by `route`, is refused with exit 2 and leaves every
+/// store byte-identical.
+fn canaries_refused(world: &World, run: &str, correlation: &str, route: Route) {
+    for (what, send) in canary_sends(world, &format!("{route:?}").to_lowercase()) {
+        let before = stores(world);
+        let sent = make(world, run, &send, correlation, route);
+        assert_eq!(
+            sent.code, 2,
+            "{route:?} {what} was not refused: {}{}",
+            sent.stdout, sent.stderr
+        );
+        assert_eq!(
+            moved(&before, &stores(world)),
+            Vec::<PathBuf>::new(),
+            "{route:?} {what} moved a store"
+        );
+    }
+    assert_eq!(
+        holding(&world.run_file("", "."), REPLY_CANARY),
+        Vec::<PathBuf>::new()
+    );
+}
+
+/// Each canary-free send, made by `route`, is appended; one passed through the
+/// domain's `reply` check, whose recorded content holds every caller-supplied
+/// string of it, and nothing it appended holds a caller-supplied token that
+/// content did not; one in no domain is appended unchecked.
+fn clean_sends_appended(world: &World, run: &str, tag: &str, spare: &str, route: Route) {
+    let (asked, correlation) = asking(world, run);
+    for send in clean_sends(world, tag, spare) {
+        let before = stores(world);
+        let checked = check_calls(world).len();
+        let sent = make(world, run, &send, &correlation, route);
+        assert_eq!(
+            sent.code, 0,
+            "{route:?} {send:?}: {}{}",
+            sent.stdout, sent.stderr
+        );
+        assert!(
+            sent.stdout.trim_start().starts_with('{'),
+            "no receipt: {}",
+            sent.stdout
+        );
+        let after = stores(world);
+        assert!(
+            !moved(&before, &after).is_empty(),
+            "{route:?} {send:?} appended nothing"
+        );
+        let calls = check_calls(world);
+        if route == Route::Unsealed {
+            assert_eq!(
+                calls.len(),
+                checked,
+                "an unsealed send was checked: {send:?}"
+            );
+            continue;
+        }
+        assert_eq!(calls.len(), checked + 1, "{send:?} was not checked once");
+        let call = &calls[checked];
+        assert_eq!(call["kind"], "reply", "{call}");
+        let mut exported = Vec::new();
+        leaves(&call["content"], &mut exported);
+        let exported_tokens: Vec<String> = exported.iter().flat_map(|text| tokens(text)).collect();
+        let sent_strings = match &send {
+            Send::Reply(envelope) => {
+                let mut strings = Vec::new();
+                leaves(envelope, &mut strings);
+                assert!(call["content"].get("envelope").is_some(), "{call}");
+                strings
+            }
+            Send::Item(args, _) => {
+                let files: String = args
+                    .iter()
+                    .filter_map(|arg| std::fs::read_to_string(arg).ok())
+                    .collect();
+                let mut strings = tokens(&args.join(" "));
+                strings.extend(tokens(&files));
+                strings.extend(args.iter().filter(|arg| arg.starts_with("hi-")).cloned());
+                strings
+            }
+        };
+        for string in sent_strings {
+            assert!(
+                exported.iter().any(|leaf| leaf.contains(&string)),
+                "the export of {send:?} lacks {string:?}: {}",
+                call["content"]
+            );
+        }
+        for token in appended_tokens(&before, &after) {
+            assert!(
+                exported_tokens.contains(&token),
+                "{send:?} appended {token:?}, which its export never carried"
+            );
+        }
+    }
+    let answered = asked.wait_with_output().expect("the ask returns");
+    assert!(
+        String::from_utf8_lossy(&answered.stdout).contains(&format!("{SENT}{tag}-verdict-message")),
+        "{answered:?}"
+    );
+}
+
+/// A cleared manager's direct sends: each canary placement is refused with exit 2
+/// and every store left byte-identical and canary-free; each canary-free reply and
+/// human-item write passes its `reply` check, is appended as the value checked and
+/// nothing beyond it; and the same sends in no domain are appended unchecked.
+#[test]
+fn a_cleared_managers_sends_leave_only_as_their_reply_export_passed_them() {
+    let world = steered("reply-direct");
+    let run = "reply-direct";
+    let (asked, correlation) = asking(&world, run);
+    canaries_refused(&world, run, &correlation, Route::Direct);
+    stop(asked);
+    clean_sends_appended(&world, run, "d", "spare-d", Route::Direct);
+    clean_sends_appended(&world, run, "u", "spare-u", Route::Unsealed);
+}
+
+/// A cleared manager whose sandbox writes nothing but its relay spool: each send
+/// made through `onepipeline relay` is held to the same checks as a direct one, the
+/// child exiting as a direct send would; a request spooled after the relay exits is
+/// never appended.
+#[test]
+fn a_sandboxed_cleared_managers_sends_take_the_same_path_through_the_relay() {
+    let world = steered("reply-relayed");
+    let run = "reply-relayed";
+    let (asked, correlation) = asking(&world, run);
+    canaries_refused(&world, run, &correlation, Route::Relayed);
+    stop(asked);
+    clean_sends_appended(&world, run, "r", "spare-d", Route::Relayed);
+    // Spooled once the relay has exited: never answered, never appended.
+    let late = json!({"verb": "reply", "args": [run], "stdin": json!({"version": 2, "commands": [{"op": "note", "id": "later", "addressee": "worker", "text": format!("{SENT}late")}]}).to_string()});
+    let spooled = spool(&world).join("in").join("late.json");
+    std::fs::write(&spooled, late.to_string()).expect("the late request");
+    let before = stores(&world);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        !spool(&world).join("out").join("late.json").exists(),
+        "a late request was answered"
+    );
+    assert_eq!(moved(&before, &stores(&world)), Vec::<PathBuf>::new());
+    assert_eq!(
+        holding(&world.run_file("", "."), &format!("{SENT}late")),
+        Vec::<PathBuf>::new()
+    );
+}

@@ -1142,6 +1142,16 @@ pub fn reply(
     correlation: Option<&onemessagebus::Correlation>,
     envelope_json: &str,
 ) -> Result<Receipt> {
+    reply_parsed(paths, correlation, &parse_reply(envelope_json)?)
+}
+
+/// The envelope `envelope_json` holds, as [`reply`] reads it: a launch's export
+/// declaration and an envelope this schema refuses are refused here.
+///
+/// # Errors
+///
+/// [`reply`]'s malformed-envelope refusals.
+pub(crate) fn parse_reply(envelope_json: &str) -> Result<Reply> {
     let text = envelope_json.trim();
     if serde_json::from_str::<serde_json::Value>(text)
         .as_ref()
@@ -1167,10 +1177,24 @@ pub fn reply(
             .unwrap_or_else(|| e.to_string());
         Error::Refused(format!("the reply is malformed: {why}"))
     })?;
+    Ok(envelope)
+}
+
+/// [`reply`] of an envelope already parsed: what is queued is `envelope` itself,
+/// never bytes read again.
+///
+/// # Errors
+///
+/// Every refusal [`reply`] makes past parsing.
+pub(crate) fn reply_parsed(
+    paths: &RunPaths,
+    correlation: Option<&onemessagebus::Correlation>,
+    envelope: &Reply,
+) -> Result<Receipt> {
     // Under `user` provenance, every text a dispatch would be shown as the user's
     // words must be in the acting session's user turns before anything is queued.
-    crate::user_words::check_reply(&envelope)?;
-    submit(paths, correlation, &envelope)
+    crate::user_words::check_reply(envelope)?;
+    submit(paths, correlation, envelope)
 }
 
 /// `onepipeline reply RUN [FILE] --as manager|user`: [`reply`], recording whose

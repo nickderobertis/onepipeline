@@ -665,7 +665,8 @@ fn a_request_spooled_after_the_relay_exits_is_never_appended() {
 /// `surface` or `decline-ruling` would read on the relay's side is refused; and a
 /// file the sandboxed client names is read on its side and arrives as the text; and
 /// a send whose live area cannot be opened is refused, not screened without history;
-/// a human-item mutation from a sealed process is refused as an unavailable reply;
+/// a human-item mutation from a sealed process, in a domain declaring no `reply`
+/// check, fails its export closed and is refused;
 /// and the relay neither reads a request nor writes an answer through a link a
 /// sandboxed process planted in its spool.
 #[cfg(unix)]
@@ -817,8 +818,9 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
         no_area.ends_with("exit 2\n") && no_area.contains("live area could not be opened"),
         "a send whose live area could not be opened was not refused: {no_area}"
     );
-    // A sealed process's human-item answer is a reply, whose export no task has
-    // stated: refused by name, relayed or direct, before any item is touched.
+    // A sealed process's human-item write is a `reply` export, which this domain
+    // declares no check for: failed closed, relayed or direct, before any item is
+    // touched.
     for name in [
         "items-answer.out",
         "items-complete.out",
@@ -826,8 +828,8 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
     ] {
         let out = read(name);
         assert!(
-            out.ends_with("exit 2\n") && out.contains("reply-export-unavailable"),
-            "a sealed human-item mutation was not refused as an unavailable reply: {out}"
+            out.ends_with("exit 2\n") && out.contains("reply export fail (no-check)"),
+            "a sealed human-item mutation was not failed closed: {out}"
         );
     }
     let messages = |of: &str| -> Vec<String> {

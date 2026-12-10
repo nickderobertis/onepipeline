@@ -89,6 +89,30 @@ pub struct ProposalExport {
     pub text: String,
 }
 
+/// What a `reply` export carries: the complete value the engine will append, as it
+/// parsed it — a reply envelope, one human-item action, or an `answer-batch`'s
+/// actions, one per entry — and serializes again for what it appends, so a field
+/// of either type is exported because it is part of the value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ReplyExport {
+    /// `onepipeline reply`: the envelope.
+    Envelope {
+        /// The envelope, every command with every key and value.
+        envelope: crate::channel::Reply,
+    },
+    /// A human-item write: the action.
+    Action {
+        /// The action, every caller-supplied field.
+        action: Box<crate::human_items::HumanItemAction>,
+    },
+    /// An `answer-batch`: each entry as the answer it is, all exported at once.
+    Actions {
+        /// One `answer` per entry, in the batch's order.
+        actions: Vec<crate::human_items::HumanItemAction>,
+    },
+}
+
 /// One request a sealed process spooled for the relay: `<spool>/in/<id>.json`,
 /// written by rename.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -118,8 +142,20 @@ pub struct RelayResponse {
 /// The verbs the relay admits.
 pub const RELAY_VERBS: [&str; 4] = ["ask", "surface", "decline-ruling", "reply"];
 
-/// A verb the relay admits: one of [`RELAY_VERBS`], or the human-item verbs. A
-/// request naming any other does not parse, and is answered refused.
+/// The variable naming, in the relay's own environment, the absolute path of the
+/// command a `follow-up-draft` request runs. Unset, the request is refused.
+pub const RELAY_FOLLOW_UP_DRAFT_ENV: &str = "ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT";
+
+/// The variable a relayed `follow-up-draft` command is started with, set to `1`.
+pub const RELAYED_ENV: &str = "ONEPIPELINE_RELAYED";
+
+/// The refusal word of a `follow-up-draft` request to a relay whose environment
+/// names no command for it.
+pub const FOLLOW_UP_DRAFT_UNCONFIGURED: &str = "follow-up-draft-unconfigured";
+
+/// A verb the relay admits: one of [`RELAY_VERBS`], the human-item verbs, or a
+/// sealed process's `follow-up-draft`, which no command line of this binary spells.
+/// A request naming any other does not parse, and is answered refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RelayVerb {
@@ -133,6 +169,9 @@ pub enum RelayVerb {
     Reply,
     /// `human-items`, with its own subcommand among the arguments.
     HumanItems,
+    /// `follow-up-draft`: run the command [`RELAY_FOLLOW_UP_DRAFT_ENV`] names with
+    /// the request's arguments and input, never parsed here.
+    FollowUpDraft,
 }
 
 impl RelayVerb {
@@ -145,6 +184,7 @@ impl RelayVerb {
             Self::DeclineRuling => RELAY_VERBS[2],
             Self::Reply => RELAY_VERBS[3],
             Self::HumanItems => "human-items",
+            Self::FollowUpDraft => "follow-up-draft",
         }
     }
 

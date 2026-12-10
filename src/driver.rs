@@ -194,22 +194,6 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
     // that already answer for their pipe, because a line-oriented document and a blocking
     // stream are what a closed pipe cuts short.
     match cli.command {
-        // A sealed process's answer is a reply, whose export no task has stated yet.
-        Verb::HumanItems(args)
-            if crate::sealed::send::ambient().is_some()
-                && matches!(
-                    args.command,
-                    crate::human_items::HumanItemsCommand::Raise { .. }
-                        | crate::human_items::HumanItemsCommand::Answer { .. }
-                        | crate::human_items::HumanItemsCommand::AnswerBatch { .. }
-                        | crate::human_items::HumanItemsCommand::Complete { .. }
-                        | crate::human_items::HumanItemsCommand::Dismiss { .. }
-                        | crate::human_items::HumanItemsCommand::Reopen { .. }
-                        | crate::human_items::HumanItemsCommand::Note { .. }
-                ) =>
-        {
-            Err(crate::sealed::send::refuse_reply())
-        }
         Verb::HumanItems(args) => crate::human_items::dispatch(args),
         Verb::Start(args) => start(&args),
         Verb::Label(args) => {
@@ -383,14 +367,36 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             }
             Ok(receipt.exit_code())
         }
-        Verb::Reply(_) if crate::sealed::send::ambient().is_some() => {
-            Err(crate::sealed::send::refuse_reply())
-        }
         Verb::Relay(args) => crate::sealed::relay::run(&args.spool, &args.command),
         Verb::Reply(args) => {
             let (target, file) =
                 target_and_file(args.run.as_ref(), args.file.as_ref(), args.flow.as_deref())?;
             let text = reply_text(file.as_ref())?;
+            // A process in a domain sends only what its `reply` export passed, and what
+            // is queued is the envelope that export was given, never its bytes again.
+            if let Some(domain) = crate::sealed::send::ambient() {
+                let Target::Run(paths) = target else {
+                    return Err(Error::Refused(
+                        "a process in a domain replies to a run, never a flow".to_owned(),
+                    ));
+                };
+                let text = match args.provenance {
+                    Some(provenance) => verbs::stated_as(&text, provenance)?,
+                    None => text,
+                };
+                let envelope = verbs::parse_reply(&text)?;
+                crate::sealed::send::screen_reply(
+                    &domain,
+                    &crate::sealed::ReplyExport::Envelope {
+                        envelope: envelope.clone(),
+                    },
+                )?;
+                return said(&verbs::reply_parsed(
+                    &paths,
+                    args.correlation.as_ref(),
+                    &envelope,
+                )?);
+            }
             let receipt = match (target, args.provenance) {
                 (Target::Run(paths), None) => {
                     verbs::reply(&paths, args.correlation.as_ref(), &text)?
