@@ -16,6 +16,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::harness::{git, lifecycle, plan_of, World};
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the sandboxed relay journeys
+// run the real Claude Code and Codex CLIs against the engine's sealed dispatch, its
+// relay and its export path together, so they sit behind the crate's edge as these do.
+#[path = "sealed_sandbox.rs"]
+mod sandbox;
 use serde_json::{json, Value};
 
 /// The synthetic value only a sealed node's work carries.

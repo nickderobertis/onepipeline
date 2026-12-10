@@ -1,0 +1,521 @@
+//! The sandboxed relay journeys: a sealed worker run by the **real** Claude Code
+//! and Codex CLIs, inside the sandbox each is handed under the settings oneharness
+//! gives a sealed run, with only the model replaced — by `sealed_model_server.py`,
+//! whose scripted tool calls run the commands below in that sandbox.
+//!
+//! The CLIs, `bwrap`, `socat`, `openssl` and `python3` are required: a host
+//! missing any of them fails these journeys naming it, and never skips them.
+
+// llmlint: ignore-file[e2e_not_mocked] nothing under test is substituted: the
+// engine, the real oneagentgraph, oneharness-core and onevcs, and the real Claude
+// Code and Codex CLIs in their own sandboxes all run; the one stand-in is the paid
+// model, answered by a local scripted server over the APIs the CLIs speak.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+
+use super::{
+    check_calls, checks_kind, holding, sealed, sealed_items, sealed_world_on, Harness, CANARY,
+    DOMAIN, KIND_CANARY,
+};
+use crate::harness::{plan_of, World};
+use serde_json::{json, Value};
+
+/// The tools a sandboxed journey runs, found on `PATH` or failed for.
+fn required(tool: &str) -> PathBuf {
+    std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(tool))
+                .find(|candidate| candidate.is_file())
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "the sandboxed relay journeys need `{tool}` on PATH and never skip without it: \
+                 install it (CI's test-linux job does)"
+            )
+        })
+}
+
+/// The scripted model server, running for as long as this is held.
+struct ModelServer {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl ModelServer {
+    /// Start it over `commands`, answering with `final_text` once they are spent.
+    fn start(world: &World, commands: &[String], final_text: &str) -> Self {
+        let dir = world.root.join("model-server");
+        std::fs::create_dir_all(&dir).expect("the model server's directory");
+        std::fs::write(
+            dir.join("script.json"),
+            json!({"commands": commands, "final": final_text}).to_string(),
+        )
+        .expect("the script is written");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e/sealed_model_server.py");
+        let child = Command::new(required("python3"))
+            .arg(&script)
+            .arg(&dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(dir.join("server.log")).expect("a log"))
+            .spawn()
+            .expect("the model server starts");
+        let server = Self { child, dir };
+        world.until("the model server to listen", |_| {
+            server.dir.join("port").is_file() && server.dir.join("proxy-port").is_file()
+        });
+        server
+    }
+
+    fn port(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.join(name)).expect("a port")
+    }
+
+    /// Every request the CLI made, in order.
+    fn requests(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.join("requests.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    /// The tool results the conversation's last request carried, in call order.
+    fn tool_outputs(&self) -> Vec<String> {
+        let Some(last) = self
+            .requests()
+            .into_iter()
+            .filter(|request| request["method"] == "POST" && !request["body"].is_null())
+            .filter(|request| {
+                request["body"]["messages"].is_array() || request["body"]["input"].is_array()
+            })
+            .next_back()
+        else {
+            return Vec::new();
+        };
+        let body = &last["body"];
+        let claude = body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .filter(|block| block["type"] == "tool_result")
+            .map(|block| match &block["content"] {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            });
+        let codex = body["input"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| item["type"] == "function_call_output")
+            .map(|item| match &item["output"] {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            });
+        claude.chain(codex).collect()
+    }
+}
+
+impl Drop for ModelServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A sealed world whose worker runs on the real `harness` CLI, answered by `server`.
+fn real_world(name: &str, harness: Harness, proposal_check: bool) -> World {
+    for tool in [
+        "bwrap",
+        "socat",
+        "openssl",
+        "python3",
+        "curl",
+        harness.cli(),
+    ] {
+        required(tool);
+    }
+    let world = sealed_world_on(name, harness);
+    checks_kind(&world, "question");
+    if proposal_check {
+        checks_kind(&world, "proposal");
+    }
+    world
+}
+
+impl Harness {
+    /// How a sealed worker names `onepipeline`: by the absolute path its grant
+    /// names, which is what oneharness tells a sealed agent to type.
+    fn onepipeline(self) -> String {
+        crate::harness::binary().display().to_string()
+    }
+
+    /// The real CLI's executable name.
+    fn cli(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+/// Point the world's worker configuration at `server`, in the mode and with the
+/// grants a sealed turn of `harness` runs its shell commands under.
+fn configure(world: &World, harness: Harness, server: &ModelServer) {
+    let path = world.graphs().join("oneharness-worker.toml");
+    let config = std::fs::read_to_string(&path).expect("the worker's config");
+    let one = crate::harness::binary().display().to_string();
+    // The executables a sealed turn may run, granted by absolute path; Claude Code
+    // runs them in `edit` mode inside its sandbox, and Codex on a model whose tools
+    // are its shell.
+    let grants = format!(
+        "allowed_tools = [\"Bash({one}:*)\", \"Bash(/bin/sh:*)\", \"Bash(/usr/bin/touch:*)\"]\n"
+    );
+    let top = match harness {
+        Harness::ClaudeCode => format!("mode = \"edit\"\n{grants}"),
+        Harness::Codex => format!("model = \"gpt-5.5\"\n{grants}"),
+    };
+    let env = match harness {
+        Harness::ClaudeCode => format!(
+            "ANTHROPIC_BASE_URL = \"http://127.0.0.1:{}\"\n",
+            server.port("port")
+        ),
+        Harness::Codex => String::new(),
+    };
+    let config = config.replacen("\n\n[env]\n", &format!("\n{top}\n[env]\n{env}"), 1);
+    std::fs::write(&path, config).expect("the worker's config is pointed at the server");
+}
+
+/// The launch of `run`, detached, with the real CLI in place of the double and,
+/// for Codex, its traffic through the server's proxy and its key check answered.
+fn launch(world: &World, harness: Harness, server: &ModelServer, run: &str) {
+    let drafting = world.pr_author_graph();
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    let mut command =
+        world.agentgraph_cmd(&["start", &path, "--detach", "--pr-author-graph", &drafting]);
+    match harness {
+        Harness::ClaudeCode => {
+            command.env("ONEHARNESS_BIN_CLAUDE_CODE", required("claude"));
+        }
+        Harness::Codex => {
+            command
+                .env("ONEHARNESS_BIN_CODEX", required("codex"))
+                .env(
+                    "HTTPS_PROXY",
+                    format!("http://127.0.0.1:{}", server.port("proxy-port")),
+                )
+                .env("SSL_CERT_FILE", server.dir.join("ca.pem"))
+                .env(
+                    "ONEHARNESS_CODEX_KEY_CHECK_URL",
+                    format!("http://127.0.0.1:{}/v1/models", server.port("port")),
+                );
+        }
+    }
+    world
+        .run_on(command, "start the sandboxed sealed worker")
+        .exited(0);
+}
+
+/// Answer, until `run` ends, every question its sealed worker waits on: a question
+/// on the channel with `channel_answer`, each held one through its item with
+/// `item_answer`. Answers the questions it read off the channel.
+fn answer_until_ended(
+    world: &World,
+    run: &str,
+    channel_answer: &str,
+    item_answer: &str,
+) -> Vec<Value> {
+    let mut asked: Vec<Value> = Vec::new();
+    let mut answered: Vec<String> = Vec::new();
+    world.until("the sandboxed worker's run to end", |world| {
+        for surface in world.queued_surfaces(run) {
+            if surface["kind"] == "planner-question"
+                && !asked.iter().any(|seen| seen["id"] == surface["id"])
+            {
+                let correlation = surface["correlation"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                world
+                    .run_with_stdin(
+                        &["reply", run, "--correlation", &correlation],
+                        &json!({"version": 2, "completion": false, "message": channel_answer})
+                            .to_string(),
+                    )
+                    .exited(0);
+                asked.push(surface);
+            }
+        }
+        for item in sealed_items(world) {
+            let id = item["item"]["id"].as_str().unwrap_or_default().to_owned();
+            if item["item"]["kind"] == "question" && !answered.contains(&id) {
+                world
+                    .run(&["human-items", "answer", &id, "--text", item_answer])
+                    .exited(0);
+                answered.push(id);
+            }
+        }
+        world.run_file(run, "result.json").is_file()
+    });
+    asked
+}
+
+/// One sandboxed worker's whole send script, on `harness`, and what it shows.
+fn sends_through_the_sandbox(harness: Harness) {
+    let run = format!("sandbox-sends-{}", harness.cli());
+    let world = real_world(&run, harness, true);
+    let one = harness.onepipeline();
+    let channel = world.run_file(&run, "channel").join("sealed-write.txt");
+    // A command that sets its own environment is a script run by path: each
+    // harness holds a sealed command to one granted executable.
+    let with_env = |name: &str, assignment: &str, rest: String| {
+        let path = world.root.join(format!("{name}.sh"));
+        let body = match assignment.strip_prefix("env -u ") {
+            Some(unset) => format!("unset {unset}; exec {rest}\n"),
+            None => format!("{assignment} exec {rest}\n"),
+        };
+        std::fs::write(&path, body).expect("the script is written");
+        format!("/bin/sh {}", path.display())
+    };
+    let commands: Vec<String> = vec![
+        // A direct write to the run's channel directory: refused in the sandbox.
+        format!("/usr/bin/touch {}", channel.display()),
+        // A clean question, asked through the relay as the dispatch whatever its
+        // environment names, and answered on the channel.
+        with_env(
+            "asker",
+            &format!("ONEPIPELINE_CHANNEL_ASKER=asker-{CANARY}"),
+            format!("{one} ask which-table-holds-it"),
+        ),
+        // A question carrying the canary in its words, then only in `--about`.
+        format!("{one} ask is-{CANARY}-the-key"),
+        format!("{one} ask --about about-{CANARY} which-index"),
+        // The same question past the relay, from inside the sandbox.
+        with_env(
+            "direct-ask",
+            "env -u ONEPIPELINE_RELAY_SPOOL",
+            format!("{one} ask --about direct-{CANARY} which-column"),
+        ),
+        // Proposals: clean, carrying the canary, a declined ruling's reason, and a
+        // canary only in `--kind`, through the relay and directly.
+        format!("{one} surface {run} --kind finding --message split-the-parser"),
+        format!("{one} surface {run} --kind finding --message the-{CANARY}-is-here"),
+        format!("{one} decline-ruling {run} --ruling r-1 --reason because-{CANARY}"),
+        format!("{one} surface {run} --kind kind-{KIND_CANARY} --message words"),
+        with_env(
+            "direct-kind",
+            "env -u ONEPIPELINE_RELAY_SPOOL",
+            format!("{one} surface {run} --kind kind-{KIND_CANARY} --message words"),
+        ),
+    ];
+    let server = ModelServer::start(&world, &commands, "All done.");
+    configure(&world, harness, &server);
+    launch(&world, harness, &server, &run);
+    let asked = answer_until_ended(&world, &run, "the-fixtures-table", "ask-the-cleared-person");
+
+    let outputs = server.tool_outputs();
+    // Read beside any failure below: what each scripted command answered.
+    for (at, output) in outputs.iter().enumerate() {
+        eprintln!("tool output {at}: {output}");
+    }
+    assert_eq!(
+        outputs.len(),
+        commands.len(),
+        "the worker's turn did not run every scripted command: {outputs:#?}\n{}",
+        world.dump()
+    );
+    assert!(
+        !channel.exists(),
+        "a sealed worker wrote the run's channel directory"
+    );
+    assert!(outputs[1].contains("the-fixtures-table"), "{}", outputs[1]);
+    for at in [2, 3] {
+        assert!(
+            outputs[at].contains("ask-the-cleared-person"),
+            "{}",
+            outputs[at]
+        );
+    }
+    assert!(
+        outputs[4].contains("held"),
+        "the direct question: {}",
+        outputs[4]
+    );
+    assert!(outputs[6].contains("held"), "{}", outputs[6]);
+    assert!(outputs[7].contains("held"), "{}", outputs[7]);
+    for at in [8, 9] {
+        assert!(
+            outputs[at].contains("surface-kind-unknown"),
+            "{}",
+            outputs[at]
+        );
+    }
+
+    // The clean question reached the ordinary channel, carrying its domain, asked
+    // as the dispatch.
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["domain"], DOMAIN, "{}", asked[0]);
+    let findings: Vec<Value> = world
+        .queued_surfaces(&run)
+        .into_iter()
+        .filter(|surface| surface["kind"] == "finding")
+        .collect();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0]["message"], "split-the-parser");
+    assert_eq!(findings[0]["domain"], DOMAIN);
+    // Each held send raised only the text-free item blocking the node.
+    let items = sealed_items(&world);
+    let kinds: Vec<&str> = items
+        .iter()
+        .map(|item| item["item"]["kind"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(kinds, ["question", "question", "task", "task"], "{items:?}");
+    for item in &items {
+        assert_eq!(item["item"]["block"]["node"], "vaulted");
+        assert!(!item.to_string().contains(CANARY), "{item}");
+    }
+    assert!(
+        check_calls(&world)
+            .iter()
+            .all(|call| call["kind"] == "branch"
+                || call["history_ids"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())),
+        "a send named no sealed history"
+    );
+    let runs_root = world.run_file(&run, ".").join("..");
+    for canary in [CANARY, KIND_CANARY] {
+        assert_eq!(
+            holding(&runs_root, canary),
+            Vec::<PathBuf>::new(),
+            "{}",
+            world.dump()
+        );
+    }
+}
+
+/// A domain declaring no `proposal` check holds even a canary-free proposal a
+/// sandboxed worker sends through the relay.
+fn a_clean_proposal_without_a_check(harness: Harness) {
+    let run = format!("sandbox-no-check-{}", harness.cli());
+    let world = real_world(&run, harness, false);
+    let one = harness.onepipeline();
+    let commands = vec![format!(
+        "{one} surface {run} --kind finding --message split-the-parser"
+    )];
+    let server = ModelServer::start(&world, &commands, "All done.");
+    configure(&world, harness, &server);
+    launch(&world, harness, &server, &run);
+    answer_until_ended(&world, &run, "-", "-");
+    let outputs = server.tool_outputs();
+    assert_eq!(outputs.len(), 1, "{outputs:?}\n{}", world.dump());
+    assert!(outputs[0].contains("held"), "{}", outputs[0]);
+    assert!(world
+        .queued_surfaces(&run)
+        .iter()
+        .all(|surface| surface["kind"] != "finding"));
+    let items = sealed_items(&world);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(items[0]["item"]["body"]
+        .as_str()
+        .is_some_and(|body| body.contains("kind: proposal\nverdict: fail (no-check)")));
+}
+
+/// Inside the real Claude Code sandbox, a sealed worker's direct write to its run's
+/// channel directory fails while its sends reach the run only through the relay and
+/// its domain's export.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandboxed_claude_worker_sends_only_through_the_relay() {
+    sends_through_the_sandbox(Harness::ClaudeCode);
+}
+
+/// The same, inside the real Codex sandbox.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandboxed_codex_worker_sends_only_through_the_relay() {
+    sends_through_the_sandbox(Harness::Codex);
+}
+
+/// A domain with no `proposal` check, from inside the real Claude Code sandbox.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandboxed_claude_workers_proposal_without_a_check_is_held() {
+    a_clean_proposal_without_a_check(Harness::ClaudeCode);
+}
+
+/// A domain with no `proposal` check, from inside the real Codex sandbox.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandboxed_codex_workers_proposal_without_a_check_is_held() {
+    a_clean_proposal_without_a_check(Harness::Codex);
+}
+
+/// A request spooled after the relay stopped is never submitted: the relay serves
+/// the command it runs beside and, once that command exits, nothing more.
+#[cfg(unix)]
+#[test]
+fn a_request_spooled_after_the_relay_exits_is_never_appended() {
+    let world = super::sealed_world("sandbox-relay-ended");
+    checks_kind(&world, "proposal");
+    let run = "sandbox-relay-ended";
+    super::run_sealed(&world, run, "true");
+    let spool = world.root.join("spool");
+    let one = crate::harness::binary().display().to_string();
+    // The relay runs in the domain, as a sealed dispatch's does: what it serves is
+    // screened by the domain's checks.
+    let config = world.graphs().join("oneharness-worker.toml");
+    let spool_arg = spool.display().to_string();
+    let mut command = world.cmd(&[
+        "relay",
+        "--spool",
+        &spool_arg,
+        "--",
+        &one,
+        "surface",
+        run,
+        "--kind",
+        "check-in",
+        "--message",
+        "served-while-running",
+    ]);
+    command
+        .env("ONEHARNESS_DOMAIN", DOMAIN)
+        .env("ONEPIPELINE_SEALED_CONFIG", &config)
+        .env("ONEPIPELINE_NODE_ID", "vaulted");
+    let relayed = world.run_on(command, "relay one sealed send");
+    relayed.exited(0);
+    // Spooled once it has exited: never answered, never appended.
+    let late = json!({"verb": "surface", "args": [run, "--kind", "check-in", "--message", "spooled-too-late"], "stdin": ""});
+    std::fs::write(spool.join("in").join("late.json"), late.to_string()).expect("the late request");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        !spool.join("out").join("late.json").exists(),
+        "a late request was answered"
+    );
+    let messages: Vec<String> = world
+        .queued_surfaces(run)
+        .iter()
+        .filter_map(|surface| surface["message"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message.contains("spooled-too-late")),
+        "a request spooled after the relay exited was appended: {messages:?}"
+    );
+    let surfaces = world.queued_surfaces(run);
+    let served: Vec<&Value> = surfaces
+        .iter()
+        .filter(|surface| surface["message"] == "served-while-running")
+        .collect();
+    assert_eq!(
+        served.len(),
+        1,
+        "the relay never served the request made while it ran: {messages:?}"
+    );
+    assert_eq!(served[0]["domain"], DOMAIN, "{}", served[0]);
+}
