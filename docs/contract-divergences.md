@@ -14943,8 +14943,11 @@ the task of node `engine-confidentiality-domains` states as its contract.
 **Ruling:** the task of node `engine-confidentiality-domains` directs it; it awaits the planner
 who owns the contract.
 
+- **The planner-channel layout moves.** A surface a sealed process raised carries `domain`,
+  omitted on every other, so `schemas/planner-channel.json` moves to `3.2.0`.
+
 ```json
 {
-  "bundle_versions": {"events": "2.13.0"}
+  "bundle_versions": {"events": "2.13.0", "planner_channel": "3.2.0"}
 }
 ```

@@ -7828,6 +7828,7 @@ mod tests {
         let queue = |kind: &str, blocking: bool| {
             channel
                 .push(crate::channel::Surface {
+                    domain: None,
                     id: 0,
                     kind: kind.into(),
                     message: format!("something about {kind}"),
@@ -8064,6 +8065,7 @@ mod tests {
         let paths = quiet_run(&root, "demo");
         crate::channel::ChannelState::new(&paths)
             .push(crate::channel::Surface {
+                domain: None,
                 id: 0,
                 kind: "blocker".into(),
                 message: "Node build needs a decision; proceed?".into(),
@@ -8100,7 +8102,7 @@ mod tests {
                 .expect("a key");
         let channel = crate::channel::ChannelState::new(&paths);
         channel
-            .push(crate::channel::Surface {
+            .push(crate::channel::Surface { domain: None,
                 id: 0,
                 kind: "finding".into(),
                 message: "node 'build' did not converge on its conflict with the base; answer with a `retry`"

@@ -643,6 +643,7 @@ pub(crate) struct UnverifiedTitle {
 fn title_unverified_surface(title: &UnverifiedTitle) -> Surface {
     let node = &title.unverified.node;
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::TITLE_UNVERIFIED.into(),
         message: format!(
@@ -815,6 +816,7 @@ fn supersede(
         paths,
         journal,
         Surface {
+            domain: None,
             id: 0,
             kind: DRIVER_SUPERSEDED.into(),
             message,
@@ -6138,6 +6140,7 @@ fn unrecovered(
         paths,
         journal,
         Surface {
+            domain: None,
             id: 0,
             kind: UNRECOVERED.into(),
             message,
@@ -8608,6 +8611,7 @@ pub(crate) fn record_accounted_rejection(
     // Every rejection is also surfaced, so no accepted command is silently
     // dropped.
     let surface = Surface {
+        domain: None,
         id: 0,
         kind: "edit-rejected".into(),
         message: format!("reconciler: rejected — {error}"),
@@ -8664,6 +8668,7 @@ fn refuse_undecodable(
         paths,
         journal,
         Surface {
+            domain: None,
             id: 0,
             kind: "edit-rejected".into(),
             message: format!(
@@ -11346,6 +11351,7 @@ pub(crate) struct SessionConflict {
 /// question however many attempts it took.
 fn session_conflict_surface(conflict: &SessionConflict) -> Surface {
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -11658,6 +11664,7 @@ fn report(tx: &Sender<Message>, node: &str, phase: CancelPhase, detail: String) 
 /// against the node, so it reaches whoever is reading that workstream.
 fn cancelling_surface(step: &Cancelling) -> Surface {
     Surface {
+        domain: None,
         id: 0,
         kind: step.phase.kind().into(),
         message: format!("{}: {}", step.phase.kind(), bounded(&step.detail)),
@@ -12241,6 +12248,7 @@ pub(crate) fn chain_stopped_finding(stopped: &ChainStopped) -> Surface {
         )
     };
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: bounded(&message),
@@ -13211,6 +13219,7 @@ pub(crate) fn non_planner_edit(
         return None;
     }
     Some(Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::EDIT_APPLIED.into(),
         message: format!(
@@ -13243,6 +13252,7 @@ pub(crate) fn finding_surface(
     blocking: bool,
 ) -> Surface {
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: message.to_string(),
@@ -13301,6 +13311,7 @@ fn criterion_payload(checked: &CriterionChecked) -> serde_json::Map<String, serd
 fn criterion_finding(checked: &CriterionChecked, holds: &str) -> Surface {
     let holds = bounded(holds);
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -13420,6 +13431,7 @@ fn home_surface(record: &crate::payload::HomeStatus) -> Surface {
         .and_then(|class| class.as_str().map(str::to_owned))
         .unwrap_or_default();
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -13450,7 +13462,7 @@ fn closure_surface(record: &crate::payload::LandingClosures) -> Surface {
         .and_then(|class| serde_json::to_value(class).ok())
         .and_then(|class| class.as_str().map(str::to_owned))
         .unwrap_or_default();
-    Surface {
+    Surface { domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -13503,6 +13515,7 @@ fn unprojected_surface(failure: &crate::writeback::Unprojected) -> Surface {
         Some(_) | None => "",
     };
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -13719,6 +13732,7 @@ fn watch_for_quiet(
             paths,
             journal,
             Surface {
+                domain: None,
                 id: 0,
                 kind: "quiet-worker".into(),
                 message: format!(

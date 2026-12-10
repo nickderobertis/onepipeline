@@ -268,6 +268,7 @@ fn push_owed(root: &Path, owed: &OwedSurface) -> crate::error::Result<()> {
     let allowed =
         crate::boundary::guard(&view.state, &serde_json::json!({"message": owed.message}));
     let surface = crate::channel::Surface {
+        domain: None,
         id: 0,
         kind: SURFACE_KIND.to_owned(),
         message: if allowed.is_ok() {

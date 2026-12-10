@@ -1,5 +1,5 @@
 {
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "The planner-channel layout onepipeline publishes for a host's onemessagebus to link.",
   "schemas": [
     {
@@ -78,6 +78,13 @@
               }
             ],
             "description": "What a dispatch declined, as typed fields: present on every surface of\nkind `declined-ruling` and on no other, and omitted from the wire while\nabsent, so every other surface — and every one written before the field\nexisted — serializes exactly as it always did. A reader takes the facts\nof a declined ruling from here and never from [`message`](Self::message),\nwhose text is for people. Every write of a surface holds it to that, after\nthe channel's hooks as well as before."
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The confidentiality domain of the sealed node that raised it, whose domain's\nexport checks passed its text: present only on a surface a sealed process\nraised, and omitted from the wire while absent, so every other surface\nserializes exactly as it always did."
           }
         },
         "required": [

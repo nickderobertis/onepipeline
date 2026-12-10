@@ -982,6 +982,7 @@ fn wait_surface(node: &str, hold: &SourceHold, wait: &dyn Fn(&Unanswered) -> Nex
         message(node, hold, wait)
     };
     Surface {
+        domain: None,
         id: 0,
         kind: WAIT_SURFACE_KIND.to_owned(),
         message,

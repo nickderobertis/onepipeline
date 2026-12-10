@@ -553,7 +553,7 @@ fn wait_surface(node: &str, hold: &WorkspaceHold, unusable: Option<&str>) -> Sur
     let unusable = unusable
         .map(|slots| format!(", and the idle slot(s) it cannot take are {slots}"))
         .unwrap_or_default();
-    Surface {
+    Surface { domain: None,
         id: 0,
         kind: WAIT_SURFACE_KIND.to_owned(),
         message: format!(

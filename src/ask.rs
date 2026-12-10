@@ -268,6 +268,7 @@ impl Question {
             .or_else(|| reply_window(config.as_ref()))
             .unwrap_or(onemessagebus::DEFAULT_REPLY_WINDOW);
         let question = Surface {
+            domain: None,
             id: 0,
             kind: QUESTION_KIND.to_owned(),
             message: request.message.into_inner(),

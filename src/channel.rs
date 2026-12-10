@@ -3302,6 +3302,7 @@ mod tests {
             self.channel
                 .ask(
                     Surface {
+                        domain: None,
                         id: 0,
                         kind: "planner-question".to_owned(),
                         message: message.to_owned(),

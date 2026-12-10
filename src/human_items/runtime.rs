@@ -766,6 +766,7 @@ impl Gate {
         });
         if !told {
             let surface = crate::channel::Surface {
+                domain: None,
                 id: 0,
                 kind: UNRAISED_KIND.to_owned(),
                 message,

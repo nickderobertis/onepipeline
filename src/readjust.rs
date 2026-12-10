@@ -808,6 +808,7 @@ fn merged_elsewhere(
         paths,
         journal,
         Surface {
+            domain: None,
             id: 0,
             kind: CHANGE_MERGED_ELSEWHERE.to_owned(),
             message: format!(
@@ -1019,6 +1020,7 @@ pub(crate) fn notify(
         paths,
         journal,
         Surface {
+            domain: None,
             id: 0,
             kind: kind.to_owned(),
             message,

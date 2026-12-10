@@ -2038,6 +2038,7 @@ mod tests {
         );
         crate::channel::ChannelState::new(&paths)
             .push(crate::channel::Surface {
+                domain: None,
                 id: 0,
                 kind: "finding".to_owned(),
                 message: "raised while nobody was reading".to_owned(),

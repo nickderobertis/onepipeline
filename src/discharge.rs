@@ -224,6 +224,7 @@ mod tests {
         fn raised(&self, node: &str, correlation: Option<&str>, blocking: bool) {
             ChannelState::new(&self.paths)
                 .push(Surface {
+                    domain: None,
                     id: 0,
                     kind: SurfaceKind::FINDING.into(),
                     message: format!("what should become of '{node}'?"),

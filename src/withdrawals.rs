@@ -162,6 +162,7 @@ pub(crate) fn said(run: &str, entry: &WithdrawnNode) -> String {
 /// refusal, and that the next launch tries again.
 pub(crate) fn refused_surface(node: &str, change_url: &str, why: &str) -> crate::channel::Surface {
     crate::channel::Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::CHECK_IN.into(),
         message: format!(

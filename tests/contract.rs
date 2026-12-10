@@ -1250,7 +1250,7 @@ fn the_contract_states_the_planner_channel_documents_path_version_and_source() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), DOCUMENT_VERSION);
     assert_eq!(
-        divergence_block("176.")["bundle_versions"]["planner_channel"],
+        divergence_block("182.")["bundle_versions"]["planner_channel"],
         DOCUMENT_VERSION,
         "the planner-channel version must be the one the newest entry raising it records"
     );
@@ -2884,6 +2884,7 @@ fn the_release_adoption_surface_is_what_the_divergence_record_names() {
     assert!(kinds.contains(&"release-wait".to_string()));
     assert_eq!(wait["epoch"].as_str(), Some("queued_at"));
     let queued = serde_json::to_value(Surface {
+        domain: None,
         id: 1,
         kind: "release-wait".into(),
         message: "held".into(),
@@ -10383,6 +10384,7 @@ fn the_planner_channel_layout_is_this_crates_and_is_what_the_contract_states() {
         std::sync::Arc::new(LocalTransport::open(&dir).expect("the transport opens"));
     let channel = Channel::open(&transport).expect("the channel opens");
     let surface = |message: &str, from: &str| Surface {
+        domain: None,
         id: 0,
         kind: "check-in".to_owned(),
         message: message.to_owned(),

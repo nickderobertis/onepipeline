@@ -257,6 +257,7 @@ fn with_surface<'a>(
 /// A non-blocking report surface about `node`, as the release wait raises its own.
 fn report(kind: &str, node: &str, message: String) -> Surface {
     Surface {
+        domain: None,
         id: 0,
         kind: kind.to_owned(),
         message,

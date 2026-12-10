@@ -4044,6 +4044,7 @@ fn raise_adoptions_that_never_complete(
             paths,
             journal,
             crate::channel::Surface {
+                domain: None,
                 id: 0,
                 kind: crate::channel::SurfaceKind::ADOPTION_NEVER_COMPLETES.into(),
                 message: format!(

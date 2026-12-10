@@ -3061,6 +3061,7 @@ fn publish(
 /// another branch than the node's.
 fn not_this_draft_surface(node: &str, change: &str, reason: &str) -> crate::channel::Surface {
     crate::channel::Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
