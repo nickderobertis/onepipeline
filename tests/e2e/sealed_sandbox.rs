@@ -12,15 +12,18 @@
 // model, answered by a local scripted server over the APIs the CLIs speak.
 
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::{Child, Command};
 
-use super::{
-    check_calls, checks_kind, holding, sealed, sealed_items, sealed_world_on, Harness, CANARY,
-    DOMAIN, KIND_CANARY,
-};
-use crate::harness::{plan_of, World};
+#[cfg(target_os = "linux")]
+use super::{check_calls, holding, sealed, sealed_items, sealed_world_on, Harness, KIND_CANARY};
+use super::{checks_kind, CANARY, DOMAIN};
+#[cfg(target_os = "linux")]
+use crate::harness::plan_of;
+use crate::harness::World;
 use serde_json::{json, Value};
 
+#[cfg(target_os = "linux")]
 /// The tools a sandboxed journey runs, found on `PATH` or failed for.
 fn required(tool: &str) -> PathBuf {
     std::env::var_os("PATH")
@@ -37,12 +40,14 @@ fn required(tool: &str) -> PathBuf {
         })
 }
 
+#[cfg(target_os = "linux")]
 /// The scripted model server, running for as long as this is held.
 struct ModelServer {
     child: Child,
     dir: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 impl ModelServer {
     /// Start it over `commands`, answering with `final_text` once they are spent.
     fn start(world: &World, commands: &[String], final_text: &str) -> Self {
@@ -114,6 +119,7 @@ impl ModelServer {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for ModelServer {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -121,6 +127,7 @@ impl Drop for ModelServer {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// A sealed world whose worker runs on the real `harness` CLI, answered by `server`.
 fn real_world(name: &str, harness: Harness, proposal_check: bool) -> World {
     for tool in [
@@ -141,6 +148,7 @@ fn real_world(name: &str, harness: Harness, proposal_check: bool) -> World {
     world
 }
 
+#[cfg(target_os = "linux")]
 impl Harness {
     /// How a sealed worker names `onepipeline`: by the absolute path its grant
     /// names, which is what oneharness tells a sealed agent to type.
@@ -157,6 +165,7 @@ impl Harness {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Each of `bodies` as an executable script of its own under the world, named
 /// `<name>-<n>.sh`, and the absolute path that runs it: what a sealed turn runs, so
 /// each command is granted exactly rather than by an executable taking any argument.
@@ -175,6 +184,7 @@ fn scripts(world: &World, name: &str, bodies: &[String]) -> Vec<String> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 /// Point the world's worker configuration at `server`, in the mode and with the
 /// grants a sealed turn of `harness` runs its shell `commands` under.
 fn configure(world: &World, harness: Harness, server: &ModelServer, commands: &[String]) {
@@ -215,6 +225,7 @@ fn configure(world: &World, harness: Harness, server: &ModelServer, commands: &[
     std::fs::write(&path, config).expect("the worker's config is pointed at the server");
 }
 
+#[cfg(target_os = "linux")]
 /// The launch of `run`, detached, with the real CLI in place of the double and,
 /// for Codex, its traffic through the server's proxy and its key check answered.
 fn launch(world: &World, harness: Harness, server: &ModelServer, run: &str) {
@@ -245,6 +256,7 @@ fn launch(world: &World, harness: Harness, server: &ModelServer, run: &str) {
         .exited(0);
 }
 
+#[cfg(target_os = "linux")]
 /// Answer, until `run` ends, every question its sealed worker waits on: a question
 /// on the channel with `channel_answer`, each held one through its item with
 /// `item_answer`. Answers the questions it read off the channel.
@@ -289,9 +301,11 @@ fn answer_until_ended(
     asked
 }
 
+#[cfg(target_os = "linux")]
 /// The reason the clean declined ruling gives: canary-free, so its export passes.
 const CLEAN_REASON: &str = "the-fixtures-table-is-retired";
 
+#[cfg(target_os = "linux")]
 /// Hold one raised item to the text-free shape: priority `high`, the fixed title,
 /// blocking node `vaulted`, and a body naming only that node, its domain, the
 /// outbound `kind`, the `verdict` and its sealed history ids, then the one line on
@@ -338,6 +352,7 @@ fn text_free(raised: &Value, kind: &str, verdict: &str) {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// One sandboxed worker's whole send script, on `harness`, and what it shows.
 fn sends_through_the_sandbox(harness: Harness) {
     let run = format!("sandbox-sends-{}", harness.cli());
@@ -513,6 +528,7 @@ fn sends_through_the_sandbox(harness: Harness) {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// A domain declaring no `proposal` check holds even a canary-free proposal a
 /// sandboxed worker sends through the relay.
 fn a_clean_proposal_without_a_check(harness: Harness) {
