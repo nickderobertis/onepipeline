@@ -913,3 +913,44 @@ fn a_held_questions_ask_is_refused_when_its_item_closes_unanswered() {
     );
     assert!(String::from_utf8_lossy(&ended.stdout).trim().is_empty());
 }
+
+/// A domain that cannot answer fails its export closed: with the domain's key gone,
+/// a clean proposal is held as `fail (domain-error)` behind the text-free item, and
+/// nothing of it is appended to the run's channel.
+#[cfg(unix)]
+#[test]
+fn a_domain_that_cannot_answer_fails_its_export_closed() {
+    let world = super::sealed_world("sealed-domain-error");
+    checks_kind(&world, "proposal");
+    let run = "sealed-domain-error";
+    super::run_sealed(&world, run, "true");
+    let key = world.root.join("vault.key");
+    std::fs::rename(&key, world.root.join("vault.key.away")).expect("the key is moved away");
+    let mut command = world.cmd(&[
+        "surface",
+        run,
+        "--kind",
+        "finding",
+        "--message",
+        "a-clean-proposal",
+    ]);
+    command
+        .env("ONEHARNESS_DOMAIN", DOMAIN)
+        .env(
+            "ONEPIPELINE_SEALED_CONFIG",
+            world.graphs().join("oneharness-worker.toml"),
+        )
+        .env("ONEPIPELINE_NODE_ID", "vaulted")
+        .env("ONEPIPELINE_RUN_ID", run)
+        .env_remove("ONEPIPELINE_RELAY_SPOOL");
+    let sent = world.run_on(command, "a proposal its domain cannot screen");
+    sent.exited(0).out_has("held for a cleared person");
+    super::one_text_free_item(&world, "proposal", "task", "fail (domain-error)");
+    assert!(
+        !world
+            .queued_surfaces(run)
+            .iter()
+            .any(|surface| surface["message"] == "a-clean-proposal"),
+        "a proposal its domain could not screen was appended"
+    );
+}
