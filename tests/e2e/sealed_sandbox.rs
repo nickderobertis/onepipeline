@@ -83,15 +83,10 @@ impl ModelServer {
 
     /// The tool results the conversation's last request carried, in call order.
     fn tool_outputs(&self) -> Vec<String> {
-        let Some(last) = self
-            .requests()
-            .into_iter()
-            .filter(|request| request["method"] == "POST" && !request["body"].is_null())
-            .filter(|request| {
-                request["body"]["messages"].is_array() || request["body"]["input"].is_array()
-            })
-            .next_back()
-        else {
+        let Some(last) = self.requests().into_iter().rfind(|request| {
+            request["method"] == "POST"
+                && (request["body"]["messages"].is_array() || request["body"]["input"].is_array())
+        }) else {
             return Vec::new();
         };
         let body = &last["body"];
