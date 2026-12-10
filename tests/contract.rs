@@ -9,6 +9,14 @@
 //! below builds the real value with the compiler proving the fields exist, then
 //! asserts the document still names them.
 
+// The e2e harness's world, shared through `#[path]` as the note and smoke binaries
+// share it: the reply-export property drives a real run through the binary, and its
+// own self-tests stay with the e2e binary that owns the file.
+#[path = "e2e/harness.rs"]
+mod harness;
+#[path = "contract/reply_export.rs"]
+mod reply_export;
+
 use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
