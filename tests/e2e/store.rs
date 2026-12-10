@@ -517,7 +517,10 @@ fn a_user_layer_whose_linear_source_reuses_its_project_is_read_and_plans_check()
     let name = "reused";
     let project = world.plan(
         name,
-        &plan_of(name, vec![agent("design", &[]), agent("build", &["design"])]),
+        &plan_of(
+            name,
+            vec![agent("design", &[]), agent("build", &["design"])],
+        ),
     );
 
     std::fs::write(
