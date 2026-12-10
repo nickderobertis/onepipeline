@@ -1672,6 +1672,9 @@ fn refused(identity: &Identity, requested: &Model, served: &Model) -> RunResult 
         observed: served.as_str().to_string(),
     };
     RunResult {
+        domain: None,
+        skills_invoked: None,
+        text_chars: None,
         harness: identity.as_str().into(),
         variant: None,
         harness_id: identity.as_str().into(),
@@ -2283,6 +2286,8 @@ const OBSERVED: &str = "the turn ran";
 
 fn call(index: usize, command: &str) -> ActionEvent {
     ActionEvent {
+        category: None,
+        chars: None,
         kind: "tool_call".into(),
         name: Some("bash".into()),
         input: Some(serde_json::json!({"command": command})),
@@ -2305,6 +2310,8 @@ const REASONED: &str = "The quickest proof is to run it.";
 /// text and nothing else: no tool, no input and no call identity.
 fn spoken(index: usize, kind: &str, text: &str) -> ActionEvent {
     ActionEvent {
+        category: None,
+        chars: None,
         kind: kind.into(),
         name: None,
         input: None,
@@ -2328,6 +2335,8 @@ fn spoken(index: usize, kind: &str, text: &str) -> ActionEvent {
 /// omission — a result answers a call already named.
 fn observation(index: usize) -> ActionEvent {
     ActionEvent {
+        category: None,
+        chars: None,
         kind: "tool_result".into(),
         name: None,
         input: None,
@@ -2395,6 +2404,9 @@ fn report(
         config_files: Vec::new(),
         control: control::reported(),
         results: vec![RunResult {
+            domain: None,
+            skills_invoked: None,
+            text_chars: None,
             harness: identity.as_str().into(),
             variant: None,
             harness_id: identity.as_str().into(),

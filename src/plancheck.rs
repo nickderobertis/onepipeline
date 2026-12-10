@@ -275,6 +275,8 @@ fn check_node_sets(plan: &crate::plan::Plan) -> std::result::Result<(), Refusal>
             };
             crate::graph::validate_dispatch_sets(node, &default, &[])
                 .map_err(|why| Refusal::node(&node.id, why.to_string()).field(field))?;
+            crate::sealed::node_domain(node, &default, &[])
+                .map_err(|why| Refusal::node(&node.id, why.to_string()).field(field))?;
         }
     }
     Ok(())

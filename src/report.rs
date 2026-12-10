@@ -831,6 +831,8 @@ impl Voice {
     pub(crate) fn block(self, text: &str) -> Option<String> {
         oneharness_core::domain::render::render_event(
             &oneharness_core::domain::events::ActionEvent {
+                category: None,
+                chars: None,
                 kind: self.kind().to_string(),
                 name: None,
                 input: None,
@@ -893,7 +895,7 @@ impl ActivityText {
     /// history file a reference names, or the bounded copy a record without
     /// one carries, read exactly as [`of`](Self::of) reads it.
     pub(crate) fn relayed(payload: &serde_json::Map<String, Value>) -> Self {
-        use crate::views::transcript::{of_record, Text, ToolKind};
+        use crate::views::transcript::{entry_of_record, Text, ToolKind};
         let kind = payload
             .get("kind")
             .and_then(Value::as_str)
@@ -901,7 +903,7 @@ impl ActivityText {
         if !payload.contains_key("transcript") {
             return Self::of(kind, |key| payload.get(key));
         }
-        match of_record("turn-activity", payload) {
+        match entry_of_record("turn-activity", payload) {
             Some(Ok(resolved)) => match resolved.text {
                 Text::Message(text) => Self::Spoken {
                     voice: Voice::Message,

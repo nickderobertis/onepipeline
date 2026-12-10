@@ -948,6 +948,7 @@ pub fn compile(
             graph::validate_dispatch_sets(node, &context.default_graph.0, run_sets)
                 .map_err(|why| Error::Refused(why.to_string()))?;
         }
+        refuse_domain_change(graph, &candidate, frontier, context, command, run_sets)?;
     }
     // Last, and over the node the edit actually produced: the host's own rules
     // are the expensive check and the specific one, so a node this crate's own
@@ -957,6 +958,57 @@ pub fn compile(
     }
     *graph = candidate;
     Ok(operations)
+}
+
+/// Refuse an edit that would move a node between confidentiality domains, or into
+/// or out of one: a `retry`, a `requeue`'s `amend`, a `set-node-sets` and a
+/// `set-run-node-sets` are each held to the domain the node's dispatch graph
+/// resolved to before the edit, as [`crate::sealed::node_domain`] reads it.
+fn refuse_domain_change(
+    graph: &Graph,
+    candidate: &Graph,
+    frontier: &Frontier,
+    context: &GraphValidation,
+    command: &Command,
+    run_sets: &[String],
+) -> Result<()> {
+    let before_sets = frontier
+        .run_node_sets
+        .as_deref()
+        .unwrap_or(&context.launch_node_sets);
+    let pairs: Vec<(&str, &str)> = match command {
+        Command::Retry { id, node } => vec![(id.as_str(), node.id.as_str())],
+        Command::Requeue { id, amend: Some(_) } | Command::SetNodeSets { id, .. } => {
+            vec![(id.as_str(), id.as_str())]
+        }
+        Command::SetRunNodeSets { .. } => graph
+            .iter()
+            .filter(|node| {
+                !frontier.recorded.get(&node.id).is_some_and(|status| {
+                    matches!(
+                        status,
+                        NodeStatus::Done | NodeStatus::Failed | NodeStatus::Skipped
+                    )
+                })
+            })
+            .map(|node| (node.id.as_str(), node.id.as_str()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let default = context.default_graph.0.as_str();
+    for (old_id, new_id) in pairs {
+        let (Some(old), Some(new)) = (graph.get(old_id), candidate.get(new_id)) else {
+            continue;
+        };
+        let refused = |why: Error| Error::Refused(why.to_string());
+        let was = crate::sealed::node_domain(old, default, before_sets).map_err(refused)?;
+        let will = crate::sealed::node_domain(new, default, run_sets).map_err(refused)?;
+        if let Some(change) = crate::sealed::domain_change(old_id, was.as_deref(), will.as_deref())
+        {
+            return Err(change);
+        }
+    }
+    Ok(())
 }
 
 /// The node whose release adoption one command adds or changes: the node an `add`

@@ -195,6 +195,7 @@ fn status_answered_alike(release_world: &World, ours_world: &World) -> Value {
 
 fn surface(kind: &str, message: &str, from: &str, blocking: bool, asker: Option<&str>) -> Surface {
     Surface {
+        domain: None,
         id: 0,
         kind: kind.to_owned(),
         message: message.to_owned(),

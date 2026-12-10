@@ -1603,6 +1603,7 @@ impl Watch {
             ));
         }
         Surface {
+            domain: None,
             id: 0,
             kind: WAIT_SURFACE_KIND.to_owned(),
             message: format!(
@@ -4322,6 +4323,7 @@ mod tests {
 
     fn wait_queued_at(node: &str, queued_at: u64) -> Surface {
         Surface {
+            domain: None,
             id: 7,
             kind: WAIT_SURFACE_KIND.to_owned(),
             message: format!("node '{node}' is held"),

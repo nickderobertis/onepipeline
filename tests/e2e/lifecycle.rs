@@ -8578,6 +8578,8 @@ fn a_node_held_beside_an_idle_slot_it_cannot_take_is_told_which_slot_and_why() {
         let vcs = onevcs::Providers::real().vcs;
         let session = vcs
             .open_session(onevcs::SessionRequest {
+                placement: Default::default(),
+                resume_bundle: None,
                 repo: SERVICE_IDENTITY.to_owned(),
                 branch: None,
                 branch_name: None,
@@ -8891,6 +8893,8 @@ fn a_refused_open_holds_the_node_on_a_reading_that_names_the_slot_it_cannot_take
         let vcs = onevcs::Providers::real().vcs;
         let session = vcs
             .open_session(onevcs::SessionRequest {
+                placement: Default::default(),
+                resume_bundle: None,
                 repo: SERVICE_IDENTITY.to_owned(),
                 branch: None,
                 branch_name: None,

@@ -14917,3 +14917,40 @@ who owns the contract.
   "bundle_versions": {"events": "2.12.0"}
 }
 ```
+
+## 182. A sealed node runs in a confidentiality domain — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *A sealed node
+runs in a confidentiality domain, and leaves it only through its domain's export checks*, which
+the task of node `engine-confidentiality-domains` states as its contract.
+
+- **The read API moves.** `views::ReadingNode` gains `domain`, omitted when `None`, so `status
+  <RUN> --json` moves to `schema_version` 5; `projection::NodeActivity` gains `domain` and
+  `sealed`, both omitted when `None`.
+- **The event vocabulary's documents move, and no kind is added.** `node-dispatched` carries
+  `domain` and `live_area: {key, id}` for a sealed dispatch, both omitted otherwise. The
+  published bundle moves to `2.13.0`: a stream an earlier build wrote still validates, and a
+  reader that predates the fields skips them.
+- **The linked releases move together.** oneagentgraph 0.19.1, onejudge 0.29.0, oneharness-core
+  0.40.0 and onevcs 0.73.0, the lock resolving each once.
+- **A live area's id is a digest** — ruling a220: oneharness-core's `open_live` takes one sealed
+  path component, 16 lowercase hex characters, so the engine opens `sealed::live_id` of
+  `<run>/<node>/<attempt>` and records both.
+- **A domain is read from its sealed member's own worker configuration**, the place oneagentgraph
+  opens it from, rather than from the engine's ambient oneharness configuration, so the two never
+  open different declarations of one name.
+
+**Ruling:** the task of node `engine-confidentiality-domains` directs it; it awaits the planner
+who owns the contract.
+
+- **A held branch waits, and is released by its item.** `export-held` settles `waiting`; the
+  completion of its text-free item journals `node-requeued` with a new reason word,
+  `export-released`, which moves that document within the events bundle above.
+- **The planner-channel layout moves.** A surface a sealed process raised carries `domain`,
+  omitted on every other, so `schemas/planner-channel.json` moves to `3.2.0`.
+
+```json
+{
+  "bundle_versions": {"events": "2.13.0", "planner_channel": "3.2.0"}
+}
+```

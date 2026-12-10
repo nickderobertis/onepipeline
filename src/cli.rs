@@ -218,6 +218,8 @@ pub enum Command {
     DeclineRuling(DeclineRulingArgs),
     /// Complete a ready, waiting human action.
     Attest(AttestArgs),
+    /// Run a command beside a relay serving its sealed sends from a spool.
+    Relay(RelayArgs),
     /// End a run and its whole dispatch tree.
     Stop(StopArgs),
     /// Replace a run's label overlay.
@@ -2201,4 +2203,16 @@ impl std::fmt::Display for LaunchHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// `onepipeline relay --spool <DIR> -- <COMMAND>...`: run a command beside a relay
+/// serving its sealed sends from a spool.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct RelayArgs {
+    /// The spool directory the command's sealed sends are written to.
+    #[arg(long, value_name = "DIR")]
+    pub spool: PathBuf,
+    /// The command to run, and its arguments.
+    #[arg(last = true, required = true, value_name = "COMMAND")]
+    pub command: Vec<String>,
 }

@@ -122,7 +122,7 @@ fn dispatches_of(world: &World, run: &str, node: &str) -> Vec<Vec<String>> {
 /// copy a record without one carries.
 fn instruction_of(event: &Value) -> Option<String> {
     let payload = event["payload"].as_object()?;
-    match onepipeline::views::transcript::of_record("turn-started", payload)? {
+    match onepipeline::views::transcript::entry_of_record("turn-started", payload)? {
         Ok(resolved) => match resolved.text {
             onepipeline::views::transcript::Text::Instruction(instruction) => Some(instruction),
             other => panic!("a turn opening resolved to something other than a prompt: {other:?}"),

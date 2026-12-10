@@ -1033,36 +1033,51 @@ impl Deliver {
 #[serde(try_from = "String", into = "String")]
 pub struct SurfaceKind(String);
 
-impl SurfaceKind {
+/// Declares each of the engine's own surface kinds once: its constant, and its
+/// place in [`SurfaceKind::ENGINE`], so the two cannot drift.
+macro_rules! engine_surface_kinds {
+    ($($(#[$doc:meta])* $name:ident = $word:literal;)*) => {
+        impl SurfaceKind {
+            $($(#[$doc])* pub const $name: &'static str = $word;)*
+            /// Every one of the engine's own kinds: what a sealed process may raise.
+            pub(crate) const ENGINE: &'static [&'static str] = &[$(Self::$name),*];
+        }
+    };
+}
+
+engine_surface_kinds! {
     /// The word a queued surface names this kind with.
     ///
     /// The wire spelling belongs to this validated type rather than a string beside it, so the
     /// kind a queue holds and the kind a command line accepts cannot drift.
-    pub const CHECK_IN: &'static str = "check-in";
+    CHECK_IN = "check-in";
     /// Something a watcher decided the planner should know.
-    pub const FINDING: &'static str = "finding";
+    FINDING = "finding";
     /// An edit an author other than the planner applied on its own judgement,
     /// reported after the fact; the surface's source is that author's word.
-    pub const EDIT_APPLIED: &'static str = "edit-applied";
+    EDIT_APPLIED = "edit-applied";
     /// A rework's change request whose title nothing verified still describes the
     /// change, raised non-blocking and answered by a `retitle` of its node.
-    pub const TITLE_UNVERIFIED: &'static str = "title-unverified";
+    TITLE_UNVERIFIED = "title-unverified";
     /// Review comments a rework answered whose reply could not be drafted or
     /// posted, raised non-blocking; the reply is drafted again by the next
     /// `onepipeline review`.
-    pub const REVIEW_REPLY_PENDING: &'static str = "review-reply-pending";
+    REVIEW_REPLY_PENDING = "review-reply-pending";
     /// A session whose `post-checkout` provisioning failed, raised non-blocking
     /// once per failed session.
-    pub const PROVISIONING_FAILED: &'static str = "provisioning-failed";
+    PROVISIONING_FAILED = "provisioning-failed";
     /// A node of a run `adopt` took over whose release adoption the linked onevcs says
     /// can never complete, raised non-blocking once per rule at adoption: the run is
     /// driven on, and the node, the dependency and onevcs's rule and reason say what to
     /// change.
-    pub const ADOPTION_NEVER_COMPLETES: &'static str = "adoption-never-completes";
+    ADOPTION_NEVER_COMPLETES = "adoption-never-completes";
     /// A manager ruling a dispatch declined, with its reason, through
     /// `onepipeline decline-ruling`: raised non-blocking, carrying the typed
     /// [`DeclinedRuling`] record.
-    pub const DECLINED_RULING: &'static str = "declined-ruling";
+    DECLINED_RULING = "declined-ruling";
+}
+
+impl SurfaceKind {
     /// The engine's check-in kind.
     pub fn check_in() -> Self {
         Self(Self::CHECK_IN.into())
@@ -3302,6 +3317,7 @@ mod tests {
             self.channel
                 .ask(
                     Surface {
+                        domain: None,
                         id: 0,
                         kind: "planner-question".to_owned(),
                         message: message.to_owned(),

@@ -664,6 +664,7 @@ fn the_typed_channel_answers_only_a_verdict_and_names_its_ops_by_word() {
     let channel = Channel::open(&transport).expect("opens");
     channel
         .push(&Surface {
+            domain: None,
             id: 0,
             kind: "planner-question".to_owned(),
             message: "is the base right?".to_owned(),

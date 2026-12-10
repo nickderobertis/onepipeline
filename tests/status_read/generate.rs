@@ -461,6 +461,8 @@ fn dispatch_run(root: &Path, store: &Path) -> (Vec<u8>, Generated) {
                     run_id,
                     "claude-code",
                     ActionEvent {
+                        category: None,
+                        chars: None,
                         kind: "tool_result".into(),
                         name: Some("Bash".into()),
                         input: None,

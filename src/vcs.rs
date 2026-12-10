@@ -1824,6 +1824,34 @@ pub fn session_close(token: &SessionToken) -> Result<Session> {
     .map_err(refusal)
 }
 
+/// Commit a sealed session's pending work in its own clone and answer the complete
+/// tree to screen before it is released.
+pub(crate) fn prepare_release(token: &SessionToken) -> Result<onevcs::Candidate> {
+    crate::spans::within("onevcs:prepare_release", || {
+        onevcs::prepare_release(&providers(), token)
+    })
+    .map_err(refusal)
+}
+
+/// Hand only the screened `tree` across a sealed session's boundary, as one new
+/// commit on its base carrying `message`. `Ok(None)` is onevcs's `candidate-changed`:
+/// the worktree changed after `tree` was prepared, and nothing was released.
+pub(crate) fn release_session(
+    token: &SessionToken,
+    tree: &str,
+    message: &onevcs::ReleaseMessage,
+) -> Result<Option<onevcs::Released>> {
+    match moving_branches(|| {
+        crate::spans::within("onevcs:release_session", || {
+            onevcs::release_session(&providers(), token, tree, message)
+        })
+    }) {
+        Ok(released) => Ok(Some(released)),
+        Err(error) if error.to_string().contains("candidate-changed") => Ok(None),
+        Err(error) => Err(refusal(error)),
+    }
+}
+
 /// The commit one session's branch was last recorded at, when `onevcs` recorded
 /// one.
 ///
@@ -3556,6 +3584,8 @@ pub fn landing_commit_of(event: &crate::event::Envelope) -> Option<String> {
 /// The session a lifecycle node asks for.
 pub fn request_for(node: &crate::plan::Node) -> Option<SessionRequest> {
     Some(SessionRequest {
+        placement: Default::default(),
+        resume_bundle: None,
         repo: node.repo.clone()?,
         // A `resume` names the branch its continuation lives on, and the
         // reconciler has already pinned `branch` to it, so there is one answer
@@ -3766,6 +3796,7 @@ mod tests {
         git_out(&at, &["commit", "--quiet", "-am", "base"]);
         git_out(&at, &["checkout", "--quiet", "draft"]);
         Session {
+            sealed_bundle: None,
             token: SessionToken("s-test".into()),
             worktree: at,
             branch: "draft".into(),
@@ -4119,6 +4150,7 @@ mod tests {
     fn ours(token: &str, branch: &str) -> Envelope {
         session_opened_event(
             &Session {
+                sealed_bundle: None,
                 token: SessionToken(token.to_owned()),
                 worktree: std::path::PathBuf::from("/tmp/worktree"),
                 branch: branch.to_owned(),
@@ -4210,6 +4242,7 @@ mod tests {
             &Session {
                 conflict: Some(conflict.clone()),
                 ..Session {
+                    sealed_bundle: None,
                     token: SessionToken("s-abc".to_owned()),
                     worktree: std::path::PathBuf::from("/tmp/worktree"),
                     branch: "feature".to_owned(),
@@ -4916,6 +4949,7 @@ mod tests {
         commit_in(&repo, "b.md");
         let base_commit = head(&repo);
         let session = |worktree: std::path::PathBuf, paths: &[&str]| Session {
+            sealed_bundle: None,
             token: SessionToken("s-merge".to_owned()),
             worktree,
             branch: "feature".to_owned(),

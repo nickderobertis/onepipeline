@@ -338,7 +338,7 @@ pub(crate) fn pass(
             let correlation = correlation
                 .parse()
                 .map_err(|error| Error::Invalid(format!("review correlation: {error}")))?;
-            let offered = Surface {
+            let offered = Surface { domain: None,
                 id: 0, kind: "review-comment".to_owned(), message: format!("Node {node}, change request {url}: {} at {}\n{}\n\n{}\n\nAnswer with rework on {node}, naming {} in comments, or decline this comment.", comment.author, location(comment), comment.url, comment.body, comment.id.0), source: crate::channel::source::RECONCILER.to_owned(), blocking: false, queued_at: crate::sys::now_millis(), workstream: Some(node.to_owned()), abandoned: false, asker: None, correlation: Some(correlation),
                 declined_ruling: None,
             };
@@ -515,6 +515,7 @@ fn not_drafted(
         .parse()
         .map_err(|error| Error::Invalid(format!("review reply correlation: {error}")))?;
     let offered = Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::REVIEW_REPLY_PENDING.to_owned(),
         message: format!(

@@ -105,6 +105,7 @@ impl Failure {
         let lines: Vec<&str> = provision.output.trim_matches('\n').lines().collect();
         let last = &lines[lines.len().saturating_sub(SURFACE_OUTPUT_LINES)..];
         Surface {
+            domain: None,
             id: 0,
             kind: SurfaceKind::PROVISIONING_FAILED.into(),
             message: format!(

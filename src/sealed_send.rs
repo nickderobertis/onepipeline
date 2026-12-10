@@ -1,0 +1,184 @@
+//! A sealed process's sends: every surface, question, declined ruling and reply a
+//! process carrying `ONEHARNESS_DOMAIN` raises goes through its domain's export
+//! checks first, and only a `pass` is raised; a `fail` raises the text-free item.
+
+use std::path::PathBuf;
+
+use oneharness_core::io::confidentiality::Domain;
+use serde_json::Value;
+
+use crate::error::{Error, Result};
+
+/// The variable a sealed dispatch is told its sealed member's own oneharness
+/// configuration by — the declaration its domain is opened from.
+pub const CONFIG_ENV: &str = "ONEPIPELINE_SEALED_CONFIG";
+
+/// The variable oneharness names a process's domain by.
+const DOMAIN_ENV: &str = "ONEHARNESS_DOMAIN";
+
+/// The refusal word of a reply a sealed process sends before its export is stated.
+pub const REPLY_EXPORT_UNAVAILABLE: &str = "reply-export-unavailable";
+
+/// The refusal word of a sealed surface whose kind is no engine constant.
+pub const SURFACE_KIND_UNKNOWN: &str = "surface-kind-unknown";
+
+/// The domain this process runs in, where it runs in one.
+pub(crate) fn ambient() -> Option<String> {
+    std::env::var(DOMAIN_ENV)
+        .ok()
+        .filter(|domain| !domain.trim().is_empty())
+}
+
+static STAMPED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The domain a surface this process raises carries: set once its export passed.
+pub(crate) fn stamped() -> Option<String> {
+    STAMPED.get().cloned()
+}
+
+/// Domain `name`, opened from the sealed member's configuration [`CONFIG_ENV`] names.
+fn domain(name: &str) -> Result<Domain> {
+    let path = std::env::var_os(CONFIG_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "domain '{name}' cannot be used: this process was given no sealed configuration"
+            ))
+        })?;
+    domain_at(name, &path)
+}
+
+/// Domain `name`, opened from the sealed member's configuration at `path`.
+///
+/// # Errors
+///
+/// The configuration that cannot be read or does not declare the domain.
+pub(crate) fn domain_at(name: &str, path: &std::path::Path) -> Result<Domain> {
+    let refused = |kind: &str| Error::Invalid(format!("domain '{name}' cannot be used: {kind}"));
+    let start = path
+        .parent()
+        .map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf);
+    let mut config = oneharness_core::io::config::load(&[path.to_path_buf()], false, &start)
+        .map_err(|why| refused(&why.to_string()))?
+        .config;
+    config.domain = Some(name.to_owned());
+    Domain::from_config(&config)
+        .map_err(|why| refused(&why.to_string()))?
+        .ok_or_else(|| refused("undeclared"))
+}
+
+/// How one sealed send came out.
+pub(crate) enum Screened {
+    /// It may leave, carrying its domain.
+    Pass,
+    /// It may not: the text-free item `item` was raised in its place.
+    Held {
+        /// The item raised.
+        item: String,
+    },
+}
+
+/// Screen `content` of `kind` from the sealed process this is, in domain `name`:
+/// a pass stamps every surface this process raises with the domain; a fail raises
+/// the text-free item for `node` of `run` and answers it.
+///
+/// # Errors
+///
+/// The domain that cannot be opened, and the item that could not be raised.
+pub(crate) fn screen(
+    name: &str,
+    kind: crate::sealed::export::Kind,
+    content: &impl serde::Serialize,
+    paths: &crate::ledger::RunPaths,
+    node: &str,
+) -> Result<Screened> {
+    own_run(paths)?;
+    let domain = domain(name)?;
+    // The sessions this send's content came from: its live area's, which a sealed
+    // dispatch always names. An area named but unreadable refuses the send rather
+    // than screening it with no provenance; a process given no area has none.
+    let history_ids = match domain.inherited_live() {
+        Ok(None) => Vec::new(),
+        Ok(Some(live)) => live.history_ids().map_err(|why| {
+            Error::Refused(format!(
+                "the sealed send's history ids could not be read, so nothing was sent: {why}"
+            ))
+        })?,
+        Err(why) => {
+            return Err(Error::Refused(format!(
+                "the sealed send's live area could not be opened, so nothing was sent: {why}"
+            )))
+        }
+    };
+    let content: Value =
+        serde_json::to_value(content).map_err(|why| Error::Invalid(why.to_string()))?;
+    let verdict = crate::sealed::export::check(&domain, kind, content, history_ids.clone());
+    if verdict == crate::sealed::export::Verdict::Pass {
+        let _ = STAMPED.set(name.to_owned());
+        return Ok(Screened::Pass);
+    }
+    let item = crate::sealed::item::raise(paths, node, name, kind, &verdict, &history_ids)
+        .map_err(|why| {
+            Error::Refused(format!(
+                "the sealed send was held and its item could not be raised: {why}"
+            ))
+        })?;
+    Ok(Screened::Held { item })
+}
+
+/// The node a sealed send is for: the dispatch's own, never a caller's word.
+pub(crate) fn node() -> Result<String> {
+    std::env::var(crate::dispatchenv::NODE_ID_ENV)
+        .ok()
+        .filter(|node| !node.trim().is_empty())
+        .ok_or_else(|| Error::Invalid("a sealed send names no dispatched node to hold".to_owned()))
+}
+
+/// Refuse a sealed send naming any run but its dispatch's own: the run, like its
+/// node and asker, comes from the engine's dispatch record, never from the caller.
+///
+/// # Errors
+///
+/// A run other than the one [`crate::agentgraph::RUN_ID_ENV`] names, or none named.
+pub(crate) fn own_run(paths: &crate::ledger::RunPaths) -> Result<()> {
+    match std::env::var(crate::agentgraph::RUN_ID_ENV) {
+        Ok(own) if own == paths.run => Ok(()),
+        _ => Err(Error::Refused(format!(
+            "a sealed process sends only to its own dispatch's run, which {} names",
+            crate::agentgraph::RUN_ID_ENV
+        ))),
+    }
+}
+
+/// The asker a sealed question is recorded with: the dispatch's own scratch
+/// directory, the word its engine names it by, never `ONEPIPELINE_CHANNEL_ASKER`.
+pub(crate) fn asker() -> Result<Option<crate::channel::Asker>> {
+    match std::env::var_os(crate::executor::NODE_SCRATCH_DIR_ENV) {
+        None => Ok(None),
+        Some(word) => crate::channel::Asker::named(&word, crate::executor::NODE_SCRATCH_DIR_ENV)
+            .map(Some)
+            .map_err(|refusal| Error::Invalid(refusal.to_string())),
+    }
+}
+
+/// Whether `kind` is one of the engine's own surface kinds.
+pub(crate) fn engine_kind(kind: &str) -> bool {
+    crate::channel::SurfaceKind::ENGINE.contains(&kind)
+}
+
+/// The refusal of a reply or human-item answer from a sealed process.
+pub(crate) fn refuse_reply() -> Error {
+    Error::Refused(format!(
+        "{REPLY_EXPORT_UNAVAILABLE}: a sealed process's reply has no export yet, so nothing was \
+         sent"
+    ))
+}
+
+/// The refusal of a sealed surface whose kind is no engine constant. The kind is
+/// a caller's word and is never echoed.
+pub(crate) fn refuse_kind() -> Error {
+    Error::Refused(format!(
+        "{SURFACE_KIND_UNKNOWN}: a sealed process raises only the engine's own surface kinds, \
+         so nothing was written"
+    ))
+}

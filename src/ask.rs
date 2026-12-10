@@ -58,6 +58,11 @@ impl Text {
     fn into_inner(self) -> String {
         self.0
     }
+
+    /// The question's words.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// The question, from whichever of the three forms carried it: the argument
@@ -268,6 +273,7 @@ impl Question {
             .or_else(|| reply_window(config.as_ref()))
             .unwrap_or(onemessagebus::DEFAULT_REPLY_WINDOW);
         let question = Surface {
+            domain: crate::sealed::send::stamped(),
             id: 0,
             kind: QUESTION_KIND.to_owned(),
             message: request.message.into_inner(),

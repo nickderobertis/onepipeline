@@ -2862,6 +2862,8 @@ fn published(
         ..oneagentgraph::event::Labels::default()
     });
     let payload = oneagentgraph::event::TurnInterrupted {
+        domain: None,
+        outcome: None,
         member: member.to_string(),
         delivered: reason.is_none(),
         input_bytes,
@@ -3739,6 +3741,8 @@ mod tests {
         );
 
         let request = onevcs::SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: checkout.to_string_lossy().into_owned(),
             branch: None,
             branch_name: None,
@@ -4135,6 +4139,9 @@ mod tests {
             }))
             .expect("the sibling's reference shape");
         let activity = oneagentgraph::event::TurnActivity {
+            category: None,
+            chars: None,
+            domain: None,
             transcript: Some(reference),
             kind: "tool_call".into(),
             // Past the payload bound: a copy record's text this long is cut at

@@ -63,6 +63,7 @@ pub mod plan;
 pub mod provenance;
 pub mod report;
 pub mod rules;
+pub mod sealed;
 pub mod telemetry;
 pub mod templates;
 pub mod verbs;

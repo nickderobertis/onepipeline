@@ -391,6 +391,17 @@ jobs:
       # Linux-only e2e journeys refuse without.
       - name: Bootstrap
         run: just bootstrap
+      # The sandboxed relay journeys run the real Claude Code and Codex CLIs inside
+      # the sandboxes a sealed turn is handed — bubblewrap, and socat for Claude
+      # Code's network proxy — answered by a local scripted model server. A missing
+      # one fails those journeys rather than skipping them.
+      - name: Install the sealed sandbox journeys' CLIs and sandbox tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap socat
+          npm install -g @anthropic-ai/claude-code@2.1.337 @openai/codex@0.159.2
+          claude --version
+          codex --version
       # Teed for the re-run step below (`shell: bash` is pipefail, so the tee
       # cannot turn a failed run green); the archive is the instrumented test
       # build, kept for that step to re-run without compiling.
@@ -546,6 +557,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ steps.ci-tools.outputs.node }}
+      # The windows-latest image intermittently ships without `unzip`, and
+      # install-action then stops with `unzip: command not found` before any
+      # crate code runs (runs 48497942136 and 48529175482).
+      - name: Make unzip available for install-action
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install unzip -y --no-progress
       - uses: taiki-e/install-action@v2
         with:
           tool: ${{ steps.ci-tools.outputs.quick_tools }}

@@ -365,7 +365,7 @@ mod tests {
             requests(&self.paths, &correlation, kind.asks_for(), node)
                 .expect("the request records");
             ChannelState::new(&self.paths)
-                .push(Surface {
+                .push(Surface { domain: None,
                     id: 0,
                     kind: SurfaceKind::FINDING.into(),
                     message: format!("node '{node}' did not converge on its conflict with the base; answer with a `retry`"),

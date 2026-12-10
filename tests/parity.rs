@@ -1476,6 +1476,8 @@ fn unpublished_host(root: &Path) -> Vec<(&'static str, String)> {
     let vcs = onevcs::Providers::real().vcs;
     let session = vcs
         .open_session(onevcs::SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: checkout.to_string_lossy().into_owned(),
             branch: Some("work/parity".to_owned()),
             branch_name: None,

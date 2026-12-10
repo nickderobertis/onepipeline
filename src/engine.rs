@@ -643,6 +643,7 @@ pub(crate) struct UnverifiedTitle {
 fn title_unverified_surface(title: &UnverifiedTitle) -> Surface {
     let node = &title.unverified.node;
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::TITLE_UNVERIFIED.into(),
         message: format!(
@@ -815,6 +816,7 @@ fn supersede(
         paths,
         journal,
         Surface {
+            domain: None,
             id: 0,
             kind: DRIVER_SUPERSEDED.into(),
             message,
@@ -1330,6 +1332,12 @@ fn driving(
             &mut fresh_composer(paths),
         )? {
             moved = true;
+        }
+        // A held sealed branch whose item a cleared person completed is work this driver
+        // owes: the item store moved, not the channel, so it is driven again from here.
+        if !moved && crate::sealed::release_owed(paths, &state) {
+            outcome = drive(&mut journal, &mut state)?;
+            continue;
         }
         if moved {
             // Whatever the edit did, this driver drives again before it looks at letting go.
@@ -2252,6 +2260,12 @@ fn converge(
                     state,
                     crate::payload::ReadjustTrigger::Placement,
                 )?;
+                derived = None;
+            }
+            // A held sealed branch whose item a cleared person completed goes back to
+            // the queue, to be exported again under its domain's checks as they stand.
+            let statuses = statuses_of(&mut derived, state);
+            if crate::sealed::release_held(paths, journal, state, &statuses)? {
                 derived = None;
             }
             let statuses = statuses_of(&mut derived, state);
@@ -6138,6 +6152,7 @@ fn unrecovered(
         paths,
         journal,
         Surface {
+            domain: None,
             id: 0,
             kind: UNRECOVERED.into(),
             message,
@@ -8608,6 +8623,7 @@ pub(crate) fn record_accounted_rejection(
     // Every rejection is also surfaced, so no accepted command is silently
     // dropped.
     let surface = Surface {
+        domain: None,
         id: 0,
         kind: "edit-rejected".into(),
         message: format!("reconciler: rejected — {error}"),
@@ -8664,6 +8680,7 @@ fn refuse_undecodable(
         paths,
         journal,
         Surface {
+            domain: None,
             id: 0,
             kind: "edit-rejected".into(),
             message: format!(
@@ -9846,6 +9863,10 @@ fn start_ready(
                 (payload, carried_in)
             }
         }; // llmlint: ignore-end[changed_behavior_has_e2e]
+           // A sealed node's dispatch names its domain and the live area it opens, keyed
+           // `<run>/<node>/<attempt>` with the area's id: shape, never content.
+        let mut payload = payload;
+        crate::sealed::stamp_dispatch(&mut payload, paths, launch, state, &node);
         journal.emit(
             journal::PipelineKind::NodeDispatched,
             journal::labels(&paths.run, Some(&node.id)),
@@ -11342,6 +11363,7 @@ pub(crate) struct SessionConflict {
 /// question however many attempts it took.
 fn session_conflict_surface(conflict: &SessionConflict) -> Surface {
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -11654,6 +11676,7 @@ fn report(tx: &Sender<Message>, node: &str, phase: CancelPhase, detail: String) 
 /// against the node, so it reaches whoever is reading that workstream.
 fn cancelling_surface(step: &Cancelling) -> Surface {
     Surface {
+        domain: None,
         id: 0,
         kind: step.phase.kind().into(),
         message: format!("{}: {}", step.phase.kind(), bounded(&step.detail)),
@@ -12237,6 +12260,7 @@ pub(crate) fn chain_stopped_finding(stopped: &ChainStopped) -> Surface {
         )
     };
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: bounded(&message),
@@ -13207,6 +13231,7 @@ pub(crate) fn non_planner_edit(
         return None;
     }
     Some(Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::EDIT_APPLIED.into(),
         message: format!(
@@ -13239,6 +13264,7 @@ pub(crate) fn finding_surface(
     blocking: bool,
 ) -> Surface {
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: message.to_string(),
@@ -13297,6 +13323,7 @@ fn criterion_payload(checked: &CriterionChecked) -> serde_json::Map<String, serd
 fn criterion_finding(checked: &CriterionChecked, holds: &str) -> Surface {
     let holds = bounded(holds);
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -13416,6 +13443,7 @@ fn home_surface(record: &crate::payload::HomeStatus) -> Surface {
         .and_then(|class| class.as_str().map(str::to_owned))
         .unwrap_or_default();
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -13446,7 +13474,7 @@ fn closure_surface(record: &crate::payload::LandingClosures) -> Surface {
         .and_then(|class| serde_json::to_value(class).ok())
         .and_then(|class| class.as_str().map(str::to_owned))
         .unwrap_or_default();
-    Surface {
+    Surface { domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -13499,6 +13527,7 @@ fn unprojected_surface(failure: &crate::writeback::Unprojected) -> Surface {
         Some(_) | None => "",
     };
     Surface {
+        domain: None,
         id: 0,
         kind: crate::channel::SurfaceKind::FINDING.into(),
         message: format!(
@@ -13715,6 +13744,7 @@ fn watch_for_quiet(
             paths,
             journal,
             Surface {
+                domain: None,
                 id: 0,
                 kind: "quiet-worker".into(),
                 message: format!(
@@ -15195,6 +15225,7 @@ mod tests {
                 oneagentgraph::event::EventKind::OneharnessSession,
                 member,
                 serde_json::to_value(oneagentgraph::event::OneharnessSession {
+                    domain: None,
                     role,
                     turn,
                     identity: identity.into(),
@@ -15214,6 +15245,7 @@ mod tests {
                     oneagentgraph::event::EventKind::FallbackAdvanced,
                     member,
                     serde_json::to_value(oneagentgraph::event::FallbackAdvanced {
+                        domain: None,
                         identity: identity.into(),
                         reason: reason.into(),
                         role: side.map(|(role, _)| role),
@@ -15417,6 +15449,7 @@ mod tests {
         let (detail, truncated) =
             oneagentgraph::event::bound_text("no usable result; see `raw_response`");
         let written = serde_json::to_value(oneagentgraph::event::MemberDied {
+            domain: None,
             rule: oneagentgraph::member::Rule::ProviderFailure
                 .as_str()
                 .to_owned(),
@@ -15478,6 +15511,7 @@ mod tests {
             dimensions: Default::default(),
             labels: Labels::default(),
             payload: serde_json::to_value(oneagentgraph::event::MemberDied {
+                domain: None,
                 rule: rule.to_owned(),
                 cause,
                 detail: "every candidate was attempted".into(),

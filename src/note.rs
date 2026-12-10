@@ -1474,9 +1474,10 @@ impl Presentations {
         // half is held by `a_referenced_prompt_that_cannot_be_read_confirms_no_note` below,
         // over this very `observe`, the real resolver and history files oneharness's own
         // writer wrote; the resolved half by `tests/note`'s past-the-bound journey.
-        let resolved = crate::views::transcript::of_record(&envelope.kind.0, &envelope.payload);
+        let resolved =
+            crate::views::transcript::entry_of_record(&envelope.kind.0, &envelope.payload);
         let instruction = match &resolved {
-            Some(Ok(crate::views::transcript::Resolved {
+            Some(Ok(crate::views::transcript::Entry {
                 text: crate::views::transcript::Text::Instruction(instruction),
                 ..
             })) => Some(instruction.as_str()),

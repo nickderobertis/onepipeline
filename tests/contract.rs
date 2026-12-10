@@ -285,6 +285,8 @@ fn the_dispatch_request_carries_every_field_the_contract_declares() {
             skills: vec!["run-e2e".into()],
         },
         workspace: WorkspaceSpec::VcsSession(SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "nickderobertis/some-service".into(),
             branch: None,
             branch_name: None,
@@ -1038,7 +1040,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("181.")["bundle_versions"]["events"],
+        divergence_block("182.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -1248,7 +1250,7 @@ fn the_contract_states_the_planner_channel_documents_path_version_and_source() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), DOCUMENT_VERSION);
     assert_eq!(
-        divergence_block("176.")["bundle_versions"]["planner_channel"],
+        divergence_block("182.")["bundle_versions"]["planner_channel"],
         DOCUMENT_VERSION,
         "the planner-channel version must be the one the newest entry raising it records"
     );
@@ -2882,6 +2884,7 @@ fn the_release_adoption_surface_is_what_the_divergence_record_names() {
     assert!(kinds.contains(&"release-wait".to_string()));
     assert_eq!(wait["epoch"].as_str(), Some("queued_at"));
     let queued = serde_json::to_value(Surface {
+        domain: None,
         id: 1,
         kind: "release-wait".into(),
         message: "held".into(),
@@ -3692,6 +3695,8 @@ fn the_branch_name_template_is_what_the_contract_names() {
     assert_eq!(record.key.as_deref(), variables["task"]["key"].as_str());
     assert_eq!(record.id, variables["task"]["id"].as_str().expect("an id"));
     let request = serde_json::to_value(SessionRequest {
+        placement: Default::default(),
+        resume_bundle: None,
         repo: "owner/repo".into(),
         branch: None,
         branch_name: Some("ENG-123/build".into()),
@@ -10379,6 +10384,7 @@ fn the_planner_channel_layout_is_this_crates_and_is_what_the_contract_states() {
         std::sync::Arc::new(LocalTransport::open(&dir).expect("the transport opens"));
     let channel = Channel::open(&transport).expect("the channel opens");
     let surface = |message: &str, from: &str| Surface {
+        domain: None,
         id: 0,
         kind: "check-in".to_owned(),
         message: message.to_owned(),
@@ -11119,10 +11125,14 @@ fn the_run_reading_is_the_committed_schema_and_what_the_contract_names() {
     // uses is one the schema allows.
     let example: Value = serde_json::from_str(&fenced_block_naming("json", "\"liveness\""))
         .expect("the contract's run reading example is JSON");
+    assert_eq!(
+        example["schema_version"], committed["properties"]["schema_version"]["const"],
+        "the contract's example states a schema version the committed schema does not"
+    );
     let reading = RunReading {
         labels: Default::default(),
         group: None,
-        schema_version: 4,
+        schema_version: 5,
         run_id: "demo-1".into(),
         public_id: "demo-1".into(),
         word: "ENDED failed",
@@ -11139,6 +11149,7 @@ fn the_run_reading_is_the_committed_schema_and_what_the_contract_names() {
         paused: None,
         nodes: vec![
             ReadingNode {
+                domain: None,
                 id: "build".into(),
                 status: "done",
                 outcome: Some("merged".into()),
@@ -11151,6 +11162,7 @@ fn the_run_reading_is_the_committed_schema_and_what_the_contract_names() {
                 changed_dependencies: Vec::new(),
             },
             ReadingNode {
+                domain: None,
                 id: "sign-off".into(),
                 status: "failed",
                 outcome: Some("settled-from-evidence".into()),
@@ -11178,6 +11190,7 @@ fn the_run_reading_is_the_committed_schema_and_what_the_contract_names() {
     assert_eq!(
         held,
         serde_json::to_value(ReadingNode {
+            domain: None,
             id: "consumer".into(),
             status: "complete-but-held",
             outcome: Some("held-for-release".into()),
@@ -11210,6 +11223,7 @@ fn the_run_reading_is_the_committed_schema_and_what_the_contract_names() {
         provenance,
         json!([
             serde_json::to_value(ReadingNode {
+                domain: None,
                 id: "spike-b".into(),
                 status: "done",
                 outcome: Some("preserved".into()),
@@ -11223,6 +11237,7 @@ fn the_run_reading_is_the_committed_schema_and_what_the_contract_names() {
             })
             .expect("a node serialises"),
             serde_json::to_value(ReadingNode {
+                domain: None,
                 id: "finalize".into(),
                 status: "running",
                 outcome: None,
@@ -14607,4 +14622,168 @@ fn drives_task_forms_are_the_contracts_grammar() {
     assert_eq!((task, task_file), (None, Some(PathBuf::from("task.md"))));
     parse(&[forms[0], "Do it.", forms[1], "task.md"]).expect_err("both forms at once");
     parse(&[]).expect_err("neither form");
+}
+
+/// The sealed-node section's blocks are the public types' own documents, each
+/// round-tripping unchanged and refusing a field the type does not have.
+#[test]
+fn the_sealed_node_documents_are_the_public_types() {
+    use onepipeline::sealed::{BranchExport, RelayRequest, RelayResponse};
+    fn holds<T: serde::de::DeserializeOwned + serde::Serialize>(block: &str) {
+        let written: Value = serde_json::from_str(block).expect("the block is JSON");
+        let read: T = serde_json::from_value(written.clone()).expect("the type reads the block");
+        assert_eq!(serde_json::to_value(read).expect("it writes back"), written);
+        let mut extra = written;
+        extra["unknown"] = json!(true);
+        assert!(
+            serde_json::from_value::<T>(extra).is_err(),
+            "an unknown field was read"
+        );
+    }
+    holds::<BranchExport>(&fenced_blocks("json sealed-branch-export")[0]);
+    holds::<RelayRequest>(&fenced_blocks("json sealed-relay-request")[0]);
+    holds::<RelayResponse>(&fenced_blocks("json sealed-relay-response")[0]);
+    // The two optional halves of the other exports are omitted when absent.
+    let question = onepipeline::sealed::QuestionExport {
+        text: "which table?".into(),
+        about: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&question).unwrap(),
+        json!({"text": "which table?"})
+    );
+    let proposal = onepipeline::sealed::ProposalExport {
+        title: None,
+        text: "split it".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&proposal).unwrap(),
+        json!({"text": "split it"})
+    );
+}
+
+/// The text-free item's title and body are the ones the section states, the body
+/// naming only the node, its domain, the kind, the verdict and the history ids.
+#[test]
+fn the_sealed_item_is_the_one_the_contract_states() {
+    use onepipeline::sealed::export::{Kind, Refusal, Verdict};
+    use onepipeline::sealed::item;
+    assert!(CONTRACT.contains(&format!("title `{}`", item::TITLE)));
+    let body = item::body(
+        "vaulted",
+        "vault",
+        Kind::Branch,
+        &Verdict::Fail(Some(Refusal::BinaryUnscreened)),
+        &["01a25de9-1cb9-7423-8124-a2a4d03fd21b".to_owned()],
+    );
+    // The verdict words the contract states, and the types that are all of them.
+    assert_eq!(Verdict::Pass.word(), "pass");
+    assert_eq!(Verdict::Fail(None).word(), "fail");
+    let named = backticked();
+    for name in [
+        "sealed::export::Kind",
+        "sealed::export::Verdict",
+        "sealed::export::Refusal",
+    ] {
+        assert!(named.contains(name), "the contract never names `{name}`");
+    }
+    assert_eq!(
+        format!("{body}\n"),
+        fenced_blocks("text sealed-item-body")[0]
+    );
+}
+
+/// Every word and name the section gives the engine's sealed surface is the code's.
+#[test]
+fn the_sealed_vocabulary_is_the_codes() {
+    use onepipeline::sealed;
+    let named = backticked();
+    for word in [
+        sealed::DOMAIN_CHANGE,
+        sealed::EXPORT_HELD,
+        sealed::export::BINARY_UNSCREENED,
+        sealed::RELAY_SPOOL_ENV,
+    ] {
+        assert!(named.contains(word), "the contract never names `{word}`");
+    }
+    assert_eq!(
+        sealed::EXPORT_KINDS,
+        ["branch", "question", "proposal", "reply"]
+    );
+    for kind in sealed::EXPORT_KINDS {
+        assert!(
+            named.contains(kind),
+            "the contract never names export kind `{kind}`"
+        );
+    }
+    assert_eq!(
+        sealed::RELAY_VERBS,
+        ["ask", "surface", "decline-ruling", "reply"]
+    );
+    // A live area's id: the first 16 lowercase hex characters of its key's sha256.
+    let key = sealed::live_key("run", "node", 1);
+    assert_eq!(key, "run/node/1");
+    assert_eq!(sealed::live_id(&key), "d866ef4f97e6ecca");
+    assert!(CONTRACT.contains("`domain-change: <node> <old|none> -> <new|none>`"));
+    // A sealed send's refusals are the words the section states.
+    for word in [
+        sealed::send::REPLY_EXPORT_UNAVAILABLE,
+        sealed::send::SURFACE_KIND_UNKNOWN,
+    ] {
+        assert!(named.contains(word), "the contract never names `{word}`");
+    }
+    assert_eq!(
+        sealed::send::REPLY_EXPORT_UNAVAILABLE,
+        "reply-export-unavailable"
+    );
+    assert_eq!(sealed::send::SURFACE_KIND_UNKNOWN, "surface-kind-unknown");
+    // The relay admits exactly the verbs it names, and the human-item verbs.
+    for verb in sealed::RELAY_VERBS.iter().copied().chain(["human-items"]) {
+        assert!(sealed::relay::admits(verb), "the relay refuses `{verb}`");
+        assert_eq!(
+            sealed::RelayVerb::named(verb).map(sealed::RelayVerb::as_str),
+            Some(verb),
+            "`sealed::RelayVerb` does not spell `{verb}` as the contract does"
+        );
+    }
+    assert_eq!(sealed::relay::MAX_REQUEST_BYTES, 4 * 1024 * 1024);
+    assert_eq!(sealed::relay::MAX_IN_FLIGHT, 8);
+    for name in [
+        "sealed::relay::MAX_REQUEST_BYTES",
+        "sealed::relay::MAX_IN_FLIGHT",
+        "human-items watch",
+    ] {
+        assert!(named.contains(name), "the contract never names `{name}`");
+    }
+    assert!(
+        named.contains("sealed::RelayVerb"),
+        "the contract never names `sealed::RelayVerb`"
+    );
+    for verb in [
+        "start",
+        "status",
+        "transcript",
+        "agents",
+        "relay",
+        "follow-up-draft",
+    ] {
+        assert!(!sealed::relay::admits(verb), "the relay admits `{verb}`");
+    }
+    // The spool layout: requests under `in/`, answers under `out/`, each by rename,
+    // the engine's own spool under `<live area>/relay`.
+    for spelling in [
+        "`<dir>/in/<id>.json`",
+        "`<dir>/out/<id>.json`",
+        "`<live area>/relay`",
+        "`onepipeline relay --spool <dir> -- <command...>`",
+    ] {
+        assert!(
+            CONTRACT.contains(spelling),
+            "the contract never spells {spelling}"
+        );
+    }
+    // A held branch waits on its item, and its completion requeues it as this word.
+    for word in ["waiting", "node-requeued", "export-released"] {
+        assert!(named.contains(word), "the contract never names `{word}`");
+    }
 }

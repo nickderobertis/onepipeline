@@ -2633,6 +2633,7 @@ mod tests {
                     cause: oneagentgraph::event::Cause,
                     detail: &str,
                     truncated: bool| oneagentgraph::event::MemberDied {
+            domain: None,
             rule: rule.as_str().to_owned(),
             cause,
             detail: detail.to_owned(),

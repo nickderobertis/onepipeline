@@ -107,6 +107,125 @@ fn quote_published(
     Ok(())
 }
 
+/// Raise the text-free item a sealed node's failed export waits on: `kind`, priority
+/// `high`, the fixed title and `body`, blocking that node's work. Its key is the
+/// node's `sealed:` key with `stamp`, so each failed export raises an item of its own.
+///
+/// # Errors
+///
+/// Why it could not be raised: the run's launch record or its human-item store.
+pub(crate) fn raise_sealed(
+    paths: &RunPaths,
+    node: &str,
+    kind: super::HumanItemKind,
+    title: &str,
+    body: String,
+    stamp: u64,
+) -> Result<String, String> {
+    let launch =
+        crate::ledger::read_json::<LaunchRecord>(&paths.launch()).map_err(|why| why.to_string())?;
+    let store =
+        store_for(paths, &launch).ok_or_else(|| "this run reads no human items".to_owned())?;
+    store
+        .raise_engine(HumanItemInput {
+            schema_version: 1,
+            dedup_key: format!("sealed:{}#{node}#{stamp}", paths.run),
+            kind,
+            title: title.to_owned(),
+            body,
+            choices: Vec::new(),
+            priority: super::Priority::High,
+            owner: HumanItemOwner {
+                session: launch.session.clone(),
+                run: Some(paths.run.clone()),
+                plan: Some(launch.project.clone()),
+            },
+            block: HumanItemBlock::Work {
+                run: paths.run.clone(),
+                node: node.to_owned(),
+            },
+            approval: None,
+            approval_action: None,
+            expiry: Vec::new(),
+        })
+        .map(|receipt| receipt.item.item.id)
+        .map_err(|why| why.to_string())
+}
+
+/// Whether the latest text-free item a sealed node `node` of `paths`' run raised
+/// has been completed or answered.
+pub(crate) fn sealed_item_resolved(paths: &RunPaths, node: &str) -> bool {
+    let Ok(launch) = crate::ledger::read_json::<LaunchRecord>(&paths.launch()) else {
+        return false;
+    };
+    let Some(store) = store_for(paths, &launch) else {
+        return false;
+    };
+    let Ok(items) = store.items() else {
+        return false;
+    };
+    let prefix = format!("sealed:{}#{node}#", paths.run);
+    items
+        .values()
+        .filter_map(|item| {
+            let stamp = item.dedup_key.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+            Some((stamp, item))
+        })
+        .max_by_key(|(stamp, _)| *stamp)
+        .is_some_and(|(_, item)| {
+            matches!(
+                item.state,
+                HumanItemState::Completed | HumanItemState::Answered
+            )
+        })
+}
+
+/// Wait for item `id` of `paths`' run to be answered or completed, and answer the
+/// words its resolution carries: what a held sealed question delivers to its asker.
+///
+/// # Errors
+///
+/// The store that cannot be read, an item dismissed or expired, and no answer
+/// within `patience`.
+pub(crate) fn await_answer(
+    paths: &RunPaths,
+    id: &str,
+    patience: Duration,
+) -> crate::error::Result<String> {
+    let launch = crate::ledger::read_json::<LaunchRecord>(&paths.launch())?;
+    let store = store_for(paths, &launch)
+        .ok_or_else(|| crate::error::Error::Refused("this run reads no human items".to_owned()))?;
+    let started = Instant::now();
+    loop {
+        let items = store
+            .items()
+            .map_err(|why| crate::error::Error::Refused(why.to_string()))?;
+        if let Some(item) = items.get(id) {
+            match item.state {
+                HumanItemState::Answered | HumanItemState::Completed => {
+                    return Ok(item
+                        .resolution
+                        .as_ref()
+                        .and_then(|resolution| resolution.text.clone())
+                        .unwrap_or_default());
+                }
+                HumanItemState::Dismissed | HumanItemState::Expired => {
+                    return Err(crate::error::Error::Refused(format!(
+                        "human item {id} was closed without an answer"
+                    )));
+                }
+                HumanItemState::Open => {}
+            }
+        }
+        if started.elapsed() >= patience {
+            return Err(crate::error::Error::Refused(format!(
+                "human item {id} was not answered in time"
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 /// The dedup key of the item a run's human node gets: its run/node identity.
 pub(crate) fn node_key(run: &str, node: &str) -> String {
     format!("run:{run}#{node}")
@@ -721,6 +840,7 @@ impl Gate {
         });
         if !told {
             let surface = crate::channel::Surface {
+                domain: None,
                 id: 0,
                 kind: UNRAISED_KIND.to_owned(),
                 message,

@@ -393,6 +393,15 @@ pub struct AgentSession {
     pub labels: HistoryLabels,
     /// The harness runs the session recorded, in file order.
     pub runs: Vec<AgentRun>,
+    /// The confidentiality domain a sealed node's session is sealed in: such a
+    /// session is listed by its domain and its sealed history id alone, every other
+    /// field empty. Omitted when `None`.
+    // llmlint: ignore[invalid_states_unrepresentable] the read API's shape this node's task
+    // fixes verbatim, `AgentSession.domain: Option<String>`, added to a public struct
+    // consumers already construct and match; the one sealed constructor empties every
+    // content-bearing field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 /// One harness run within a session, as its pointer line names it.
@@ -428,6 +437,27 @@ impl Agents {
     pub fn of_run(paths: &RunPaths, scope: AgentScope<'_>) -> Result<Self> {
         let mut agents = Self::default();
         agents.absorb(&paths.oneharness_sessions(), scope)?;
+        // A sealed node's sessions are in its domain, named by the run's record of
+        // their ids and nothing more.
+        for (node, sessions) in crate::sealed::all_sessions(paths) {
+            if matches!(scope, AgentScope::Node(only) if only != node) {
+                continue;
+            }
+            for id in sessions.history_ids {
+                agents.sessions.push(AgentSession {
+                    history_session: id,
+                    name: String::new(),
+                    history_dir: String::new(),
+                    history_project: String::new(),
+                    history_file: String::new(),
+                    project: String::new(),
+                    started: UtcInstant::from_epoch(0),
+                    labels: HistoryLabels::default(),
+                    runs: Vec::new(),
+                    domain: Some(sessions.domain.clone()),
+                });
+            }
+        }
         Ok(agents)
     }
 
@@ -481,6 +511,7 @@ impl Agents {
             started: run.started.clone(),
             labels: pointer.labels().clone(),
             runs: vec![run],
+            domain: None,
         });
     }
 }
@@ -508,6 +539,13 @@ pub fn render(agents: &Agents) -> String {
         out.push_str("no sessions recorded\n");
     }
     for session in &agents.sessions {
+        if let Some(domain) = &session.domain {
+            out.push_str(&format!(
+                "{}  sealed in {domain}\n",
+                session.history_session
+            ));
+            continue;
+        }
         out.push_str(&format!(
             "{}  {}  started {}\n",
             session.history_session, session.name, session.started

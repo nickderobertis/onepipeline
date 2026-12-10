@@ -120,6 +120,9 @@ pub struct DispatchRequest {
 }
 
 /// The workspace a dispatch runs in.
+// `onevcs::SessionRequest` grew its sealed placement fields upstream; the variant's shape is
+// the approved executor seam's, so it is carried by value rather than boxed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceSpec {
     /// A directory that already exists on the machine running the dispatch.
@@ -251,6 +254,9 @@ impl Executor for LocalExecutor {
         let launched = launched_with(&req.labels)?;
         // Relayed: this dispatch is read turn by turn into the merged store.
         let node_sets = node_sets(launched.as_ref(), &req.labels, &req.controls)?;
+        // A node whose dispatch graph is sealed in a domain runs inside a live area of
+        // that domain, opened here before anything of the launch begins.
+        let sealed = sealed_live(&req, &node_sets)?;
         // The dispatch-env hook, **before** anything of the launch begins — the
         // session below included, so a launch the hook refuses cuts nothing —
         // and never for a dispatch built outside a run, which has no launch to
@@ -282,10 +288,13 @@ impl Executor for LocalExecutor {
         let (dir, session) = match &req.workspace {
             WorkspaceSpec::Path(path) => (path.clone(), None),
             WorkspaceSpec::VcsSession(request) => {
-                let request = SessionRequest {
+                let mut request = SessionRequest {
                     labels: session_labels(&request.labels, &req.labels, launched.as_ref()),
                     ..request.clone()
                 };
+                if let Some(live) = &sealed {
+                    crate::sealed::place(&mut request, live, &req.labels)?;
+                }
                 let session = crate::vcs::session_open(&request)?;
                 remember_worktree(&session);
                 (session.worktree.clone(), Some(session))
@@ -354,6 +363,9 @@ impl Executor for LocalExecutor {
         // belongs to: a later pair of the same name is the one the child gets.
         let mut env = added;
         env.extend(prepare_dispatch_env(&req.labels, token.as_deref())?);
+        if let Some(live) = &sealed {
+            env.extend(live.child_env());
+        }
         // And the run's history stamp after both, composed **from** them: the
         // hook's document is overlaid before the engine's own pairs, so a label
         // set it wrote is the inherited value the merge keeps every repository
@@ -407,7 +419,21 @@ impl Executor for LocalExecutor {
         }
         // The conversation a redone draft's worker continues, where its lifecycle found one to
         // continue: see [`continue_conversation`]. A drafting or reply graph continues none.
-        let continues = continued_by(&req.labels);
+        // A sealed dispatch's sends leave through its relay, which submits each with this
+        // dispatch's own environment — its run, its node, its asker — outside the sandbox.
+        let relay = match &sealed {
+            Some(live) => Some(crate::sealed::relay::Relay::serve(
+                live.spool(),
+                env.clone(),
+                std::env::current_exe().map_err(|source| Error::Ledger {
+                    path: PathBuf::from("onepipeline"),
+                    source,
+                })?,
+            )),
+            None => None,
+        };
+        // A sealed node's redo starts a fresh conversation on its restored branch.
+        let continues = continued_by(&req.labels).filter(|_| sealed.is_none());
         let mut run = GraphRun::start(&Launch {
             continues: continues.as_ref(),
             graph: &req.graph.0,
@@ -459,6 +485,7 @@ impl Executor for LocalExecutor {
             }
         };
         Ok(Box::new(LocalDispatch {
+            _relay: relay,
             run,
             cancel: req.cancel,
             labels: req.labels,
@@ -842,6 +869,36 @@ fn node_sets(
     crate::graph::dispatch_sets(&run_sets, labels.persona.as_deref(), controls, &own_sets)
 }
 
+/// The live area a dispatch whose graph is sealed in a domain runs in, or `None` for
+/// every other dispatch — the drafting and reply dispatches, which compose their own
+/// graphs, among them.
+fn sealed_live(
+    req: &DispatchRequest,
+    node_sets: &[String],
+) -> Result<Option<std::sync::Arc<crate::sealed::Live>>> {
+    let (Some(run), Some(node)) = (req.labels.run_id.as_deref(), req.labels.node.as_deref()) else {
+        return Ok(None);
+    };
+    if req.labels.persona.as_deref() == Some(crate::lifecycle::PR_AUTHOR_PERSONA)
+        || req.labels.persona.as_deref() == Some(crate::reply::PERSONA)
+    {
+        return Ok(None);
+    }
+    let context = format!("node '{node}'");
+    // A graph that cannot be resolved is the graph as shipped, which oneagentgraph
+    // refuses in its own words when it is launched.
+    let Ok(graph) = crate::graph::validate_graph_sets(&req.graph.0, node_sets, &context) else {
+        return Ok(None);
+    };
+    let Some(name) = crate::sealed::graph_domain(&graph, &req.graph.0, &context)? else {
+        return Ok(None);
+    };
+    crate::sealed::enter(run, node, u64::from(req.attempt.get()), &name, || {
+        crate::sealed::domain_for(&req.graph.0, &graph, &name)
+    })
+    .map(Some)
+}
+
 /// The launch record of the run this dispatch belongs to, when it belongs to one.
 ///
 /// A dispatch built outside a run — the contract's own example, and the seam's
@@ -912,6 +969,9 @@ fn session_labels(
 /// One dispatch running on this machine.
 #[derive(Debug)]
 struct LocalDispatch {
+    /// A sealed dispatch's relay, serving its spool for exactly as long as the
+    /// dispatch is held: nothing spooled after it is dropped is ever submitted.
+    _relay: Option<crate::sealed::relay::Relay>,
     run: GraphRun,
     cancel: CancellationToken,
     labels: Labels,
@@ -1147,6 +1207,8 @@ mod tests {
             labels: Labels::default(),
             controls: NodeControls::default(),
             workspace: WorkspaceSpec::VcsSession(SessionRequest {
+                placement: Default::default(),
+                resume_bundle: None,
                 repo: "owner/repo".into(),
                 branch: None,
                 branch_name: None,

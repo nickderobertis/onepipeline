@@ -1305,6 +1305,7 @@ fn publish_deaths(
             .to_owned();
         let (bounded, truncated) = oneagentgraph::event::bound_text(&detail);
         let payload = oneagentgraph::event::MemberDied {
+            domain: None,
             rule: rule.as_str().to_owned(),
             cause,
             detail: bounded,
@@ -1423,6 +1424,7 @@ fn refuse_candidates_under(labels: &serde_json::Map<String, serde_json::Value>, 
                 ))
             });
         let advanced = oneagentgraph::event::FallbackAdvanced {
+            domain: None,
             identity: identity.to_string(),
             reason: reason.as_str().to_string(),
             // `-` is a single-sided member: one chain, so no side to name and no
@@ -1941,6 +1943,7 @@ fn session_records(args: &[String], script: &str) {
         // library builds from the same value. What the script names replaces a
         // field of it; what it names as `null` takes the field out.
         let session = onevcs::Session {
+            sealed_bundle: None,
             token: onevcs::SessionToken(named("token").unwrap_or(&token).to_owned()),
             worktree: worktree.clone(),
             branch: named("branch").unwrap_or("onevcs/scripted").to_owned(),
@@ -2229,6 +2232,7 @@ fn asked(dir: &std::path::Path, key: &str) -> Option<serde_json::Value> {
     // `instruction_truncated` is that library's statement about its own field,
     // and this double publishes what it really did.
     match serde_json::to_value(oneagentgraph::event::TurnStarted {
+        domain: None,
         transcript: None,
         turn: 1,
         role: oneagentgraph::event::Party::Assistant.as_str().to_string(),
@@ -2279,6 +2283,9 @@ fn referenced(dir: &std::path::Path, key: &str) -> Option<serde_json::Value> {
             Err(error) => fake::fail(&format!("not the sibling's reference shape: {error}")),
         };
     match serde_json::to_value(oneagentgraph::event::TurnActivity {
+        category: None,
+        chars: None,
+        domain: None,
         transcript: Some(reference),
         kind: "tool_call".into(),
         name: Some(name),
@@ -2782,6 +2789,8 @@ fn emit(
         // and a double that pre-cut it would answer that question for the code
         // under test.
         match serde_json::to_value(oneagentgraph::event::TurnMessage {
+            chars: None,
+            domain: None,
             transcript: None,
             turn: 1,
             role: oneagentgraph::event::Party::Assistant.as_str().to_string(),
@@ -2814,6 +2823,7 @@ fn emit(
         // the spelling the sibling declares, and reading them into its type is
         // what fails here rather than downstream if either moves.
         match serde_json::to_value(oneagentgraph::event::TurnCompleted {
+            domain: None,
             turn: 1,
             role: oneagentgraph::event::Party::Assistant.as_str().to_string(),
             usage: serde_json::from_value(report["usage"].clone()).unwrap_or_else(|error| {
@@ -3213,6 +3223,7 @@ fn scripted_decisions(dir: &std::path::Path, key: &str) -> Vec<oneagentgraph::ev
                 ));
             }
             oneagentgraph::event::JudgeDecided {
+                domain: None,
                 turn: 1,
                 judge: judge.to_string(),
                 kind: kind.to_string(),
@@ -3298,6 +3309,7 @@ fn publish_oneharness_session(
         fake::fail(&format!("cannot write {}: {error}", path.display()));
     }
     let session = oneagentgraph::event::OneharnessSession {
+        domain: None,
         role: *role,
         turn: *turn,
         identity: identity.clone(),

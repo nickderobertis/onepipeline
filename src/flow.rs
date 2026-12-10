@@ -1434,6 +1434,7 @@ pub(crate) fn surface(
         crate::channel::source::PROPOSAL
     };
     let offer = flow.channel().push(Surface {
+        domain: None,
         id: 0,
         kind: kind.as_str().to_string(),
         message,

@@ -266,6 +266,12 @@ pub struct Surface {
     /// the channel's hooks as well as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined_ruling: Option<DeclinedRuling>,
+    /// The confidentiality domain of the sealed node that raised it, whose domain's
+    /// export checks passed its text: present only on a surface a sealed process
+    /// raised, and omitted from the wire while absent, so every other surface
+    /// serializes exactly as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 /// Whether `surface`, as it is about to be appended, holds the invariant the
@@ -1595,6 +1601,7 @@ mod tests {
         let channel = Channel::open(&transport).expect("the channel opens");
         channel
             .push(&Surface {
+                domain: None,
                 id: 0,
                 kind: "planner-question".to_owned(),
                 message: "m".to_owned(),

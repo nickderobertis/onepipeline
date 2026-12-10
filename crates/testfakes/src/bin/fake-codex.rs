@@ -37,10 +37,23 @@ fn main() -> ExitCode {
         println!("codex-cli 1.0.0 (fake-codex)");
         return ExitCode::SUCCESS;
     }
+    // A sealed API-key home's login: the key on stdin, stored as Codex stores an
+    // API-key login, in the home oneharness ran it from.
+    if args == ["login", "--with-api-key"] {
+        return login();
+    }
     let dir = script_dir();
     // Recorded first, so an argv this double refuses is still readable by the
     // journey that has to explain why the candidate was stepped past.
     fake::record(&dir, "codex", &args);
+    // A turn run inside a confidentiality domain answers: it runs `codex.shell`
+    // in its worktree, as a real agent's tool call would, and ends on a turn
+    // that completed.
+    if std::env::var_os("ONEHARNESS_DOMAIN").is_some()
+        && args.first().map(String::as_str) == Some("exec")
+    {
+        return sealed_turn(&dir);
+    }
     if args.first().map(String::as_str) == Some("app-server") {
         return app_server(&args[1..], dir);
     }
@@ -192,4 +205,52 @@ fn declared(args: &[String]) -> Result<(), String> {
     prompt
         .map(|_| ())
         .ok_or_else(|| "codex exec was sent no prompt".to_owned())
+}
+
+/// `codex login --with-api-key`: store the key read on stdin as Codex stores an
+/// API-key login, in `CODEX_HOME` (else the working directory).
+fn login() -> ExitCode {
+    use std::io::Read;
+    let mut key = String::new();
+    if std::io::stdin().read_to_string(&mut key).is_err() || key.trim().is_empty() {
+        return fake::refuse("codex login --with-api-key read no key on stdin");
+    }
+    let home = std::env::var_os("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let auth = serde_json::json!({
+        "auth_mode": "apikey",
+        "OPENAI_API_KEY": key.trim(),
+        "tokens": null,
+    });
+    match std::fs::write(home.join("auth.json"), auth.to_string()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fake::refuse(&format!("codex login could not store its key: {error}")),
+    }
+}
+
+/// A sealed turn: `codex.shell` run in the worktree once, then Codex's own `--json`
+/// events for a turn that completed.
+fn sealed_turn(dir: &std::path::Path) -> ExitCode {
+    if let Some(command) =
+        fake::node_script(dir, "codex", "shell").filter(|_| !dir.join("codex.shell.ran").exists())
+    {
+        let _ = std::fs::write(dir.join("codex.shell.ran"), "");
+        let ran = std::process::Command::new("sh")
+            .args(["-c", &command])
+            .status();
+        if !ran.as_ref().is_ok_and(|status| status.success()) {
+            return fake::refuse(&format!("codex.shell did not succeed: {ran:?}"));
+        }
+    }
+    for event in [
+        serde_json::json!({"type": "thread.started", "thread_id": "fake-codex-thread"}),
+        serde_json::json!({"type": "turn.started"}),
+        serde_json::json!({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Ran what the task asked for."}}),
+        serde_json::json!({"type": "turn.completed", "usage": {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1}}),
+    ] {
+        println!("{event}");
+    }
+    ExitCode::SUCCESS
 }

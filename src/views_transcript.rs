@@ -25,7 +25,7 @@ use oneagentgraph::event::{ActivityTranscript, Transcript};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// The widest a [`Resolved::description`] is, in characters.
+/// The widest a [`Entry::description`] is, in characters.
 pub const DESCRIPTION_MAX_CHARS: usize = 120;
 
 /// What one turn record says its content is: a reference into a history file,
@@ -106,7 +106,7 @@ impl ToolKind {
 
 /// One entry's content, whole, and one line describing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Resolved {
+pub struct Entry {
     /// The entry's whole text — or, for a bounded copy, the copy.
     pub text: Text,
     /// One line of at most [`DESCRIPTION_MAX_CHARS`] characters: a shell tool's
@@ -117,6 +117,219 @@ pub struct Resolved {
     /// Whether the text is a copy its producer cut short. Never set for text
     /// read out of a history file, which holds it whole.
     pub cut: bool,
+}
+
+/// One record's content, as a view reads it: the whole [`Entry`] of an unsealed
+/// record, or only the shape of a sealed node's — its domain, its kind, its tool
+/// category and how many characters it carried — and never a word of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Resolved {
+    /// An unsealed record's content, whole.
+    Entry(Entry),
+    /// A sealed node's record: its shape alone.
+    Sealed {
+        /// The domain it is sealed in.
+        domain: String,
+        /// The record's kind.
+        kind: String,
+        /// The tool category its producer classified it under, where it named one.
+        category: Option<String>,
+        /// How many characters it carried, where its producer counted them.
+        chars: Option<u64>,
+    },
+}
+
+impl Resolved {
+    /// The whole entry, where the record is not sealed.
+    #[must_use]
+    pub fn entry(&self) -> Option<&Entry> {
+        match self {
+            Self::Entry(entry) => Some(entry),
+            Self::Sealed { .. } => None,
+        }
+    }
+
+    /// One line describing it: an entry's description, or a sealed record's shape.
+    #[must_use]
+    pub fn description(&self) -> String {
+        match self {
+            Self::Entry(entry) => entry.description.clone(),
+            Self::Sealed {
+                domain,
+                kind,
+                category,
+                chars,
+            } => sealed_line(domain, kind, category.as_deref(), *chars),
+        }
+    }
+}
+
+/// The one line a sealed record renders as: `sealed in <domain>: <kind>`, its
+/// category and its count where it carried them.
+#[must_use]
+pub fn sealed_line(domain: &str, kind: &str, category: Option<&str>, chars: Option<u64>) -> String {
+    let mut line = format!("sealed in {domain}: {kind}");
+    if let Some(category) = category {
+        line.push_str(&format!(" [{category}]"));
+    }
+    if let Some(chars) = chars {
+        line.push_str(&format!(", {chars} char(s)"));
+    }
+    line
+}
+
+/// A sealed node's record as its shape: `Some` for any record carrying a `domain`.
+#[must_use]
+pub fn sealed_of(kind: &str, payload: &Map<String, Value>) -> Option<Resolved> {
+    let domain = payload.get("domain").and_then(Value::as_str)?;
+    Some(Resolved::Sealed {
+        domain: domain.to_owned(),
+        kind: kind.to_owned(),
+        category: payload
+            .get("category")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        chars: payload.get("chars").and_then(Value::as_u64),
+    })
+}
+
+/// Resolve one reference to the whole of its content.
+///
+/// # Errors
+///
+/// The reference that names nothing readable, and why.
+pub fn resolve(reference: &TranscriptRef) -> Result<Resolved, Unresolved> {
+    resolve_entry(reference).map(Resolved::Entry)
+}
+
+/// A relayed record's content: a sealed node's record as its shape alone, and any
+/// other's reference or copy resolved whole — `None` for a record carrying neither.
+#[must_use]
+pub fn of_record(kind: &str, payload: &Map<String, Value>) -> Option<Result<Resolved, Unresolved>> {
+    if let Some(sealed) = sealed_of(kind, payload) {
+        return Some(Ok(sealed));
+    }
+    entry_of_record(kind, payload).map(|resolved| resolved.map(Resolved::Entry))
+}
+
+/// One line of a sealed session's history, as [`unseal`] reads it: the opening
+/// line carrying the instruction, an event, or a line it resolves nothing from.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum SealedLine {
+    /// The opening line, with the instruction the run was given.
+    RunStarted {
+        /// The instruction.
+        prompt: String,
+    },
+    /// One event of the run.
+    Event {
+        /// The event.
+        event: SealedEvent,
+    },
+    /// Any other line (a run's closing line among them): nothing to resolve.
+    #[serde(other)]
+    Other,
+}
+
+/// The event a sealed history line carries.
+#[derive(Deserialize)]
+struct SealedEvent {
+    /// `message`, `reasoning`, or a tool call's kind.
+    kind: String,
+    /// The tool's name, for a call.
+    #[serde(default)]
+    name: Option<String>,
+    /// The tool's input, for a call.
+    #[serde(default)]
+    input: Option<Value>,
+    /// What it said or returned.
+    #[serde(default)]
+    output: Option<Value>,
+}
+
+impl SealedEvent {
+    /// Its output, where that is text.
+    fn text(&self) -> Option<String> {
+        self.output
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }
+}
+
+/// Every record of sealed node `node` of `view`'s run, resolved in full from the
+/// node's sealed sessions with `key` — a key the caller supplies, never the domain's
+/// configured key backend — each read audited under `reader`. Only a view a person
+/// unlocks calls it.
+///
+/// # Errors
+///
+/// A node that is not sealed, a domain that cannot be opened, and a key the
+/// domain's store does not authenticate.
+pub fn unseal(
+    view: &crate::views::RunView,
+    node: &str,
+    key: &oneharness_core::io::confidentiality::DomainKey,
+    reader: &str,
+) -> crate::Result<Vec<Resolved>> {
+    let sessions = crate::sealed::sessions_of(&view.paths, node).ok_or_else(|| {
+        crate::Error::Invalid(format!(
+            "node '{node}' of run '{}' is not sealed",
+            view.paths.run
+        ))
+    })?;
+    let domain = crate::sealed::send::domain_at(&sessions.domain, &sessions.config)?;
+    let mut resolved = Vec::new();
+    for id in &sessions.history_ids {
+        // oneharness publishes no constructor for a session's reference; its store
+        // refuses one that is not `<domain>:history/<id>`, so a change to that
+        // spelling fails this read loudly rather than reading something else.
+        let reference = oneharness_core::io::confidentiality::SealedRef::try_from(format!(
+            "{}:history/{id}",
+            sessions.domain
+        ))
+        .map_err(|why| crate::Error::Invalid(format!("sealed session {id}: {why}")))?;
+        let bytes = oneharness_core::io::history::read_sealed_session(
+            &domain,
+            &reference,
+            key.clone(),
+            reader,
+        )
+        .map_err(|why| crate::Error::Refused(format!("sealed session {id}: {why}")))?;
+        let text = String::from_utf8(bytes).map_err(|_| {
+            crate::Error::Refused(format!("sealed session {id}: its history is not text"))
+        })?;
+        for (at, line) in text.lines().enumerate() {
+            // Each line is a history record or the session is refused: a record
+            // that does not parse is never quietly left out of what a person reads.
+            let record: SealedLine = serde_json::from_str(line).map_err(|why| {
+                crate::Error::Refused(format!(
+                    "sealed session {id}: line {} is no history record: {why}",
+                    at + 1
+                ))
+            })?;
+            let entry = match record {
+                SealedLine::RunStarted { prompt } => Some(Text::Instruction(prompt)),
+                SealedLine::Event { event } => match event.kind.as_str() {
+                    "message" => event.text().map(Text::Message),
+                    "reasoning" => event.text().map(Text::Reasoning),
+                    kind => Some(Text::Tool {
+                        kind: ToolKind::of(kind),
+                        name: event.name.clone(),
+                        output: event.text(),
+                        input: event.input.filter(|input| !input.is_null()),
+                    }),
+                },
+                SealedLine::Other => None,
+            };
+            if let Some(entry) = entry {
+                resolved.push(Resolved::Entry(described(entry)));
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 /// Why a reference resolved to nothing.
@@ -306,10 +519,10 @@ impl TranscriptRef {
 /// is at the address, [`Why::MissingEntry`] where the file holds no entry the
 /// reference names, and [`Why::Unreadable`] where the address or the file could
 /// not be read.
-pub fn resolve(reference: &TranscriptRef) -> Result<Resolved, Unresolved> {
+pub fn resolve_entry(reference: &TranscriptRef) -> Result<Entry, Unresolved> {
     let (location, index) = match reference {
         TranscriptRef::Copy { text, cut } => {
-            return Ok(Resolved {
+            return Ok(Entry {
                 description: describe(text),
                 text: text.clone(),
                 cut: *cut,
@@ -438,8 +651,15 @@ pub fn resolve(reference: &TranscriptRef) -> Result<Resolved, Unresolved> {
 /// Read a record's content straight off its payload: [`TranscriptRef::of`]
 /// then [`resolve`], with a malformed reference answered as unresolved.
 #[must_use]
-pub fn of_record(kind: &str, payload: &Map<String, Value>) -> Option<Result<Resolved, Unresolved>> {
-    TranscriptRef::of(kind, payload).map(|reference| reference.and_then(|r| resolve(&r)))
+pub fn entry_of_record(
+    kind: &str,
+    payload: &Map<String, Value>,
+) -> Option<Result<Entry, Unresolved>> {
+    // A sealed node's record carries no content to resolve: its shape is `of_record`'s.
+    if payload.contains_key("domain") {
+        return None;
+    }
+    TranscriptRef::of(kind, payload).map(|reference| reference.and_then(|r| resolve_entry(&r)))
 }
 
 /// Each session file's activity entries, from one parse of the file.
@@ -462,7 +682,7 @@ mod session_index {
 
     use serde_json::Value;
 
-    use super::{described, ActivityTranscript, Resolved, Text, ToolKind, Unresolved, Why};
+    use super::{described, ActivityTranscript, Entry, Text, ToolKind, Unresolved, Why};
     use crate::appendstamp::Stamp;
 
     /// How many session files are held.
@@ -556,7 +776,7 @@ mod session_index {
             history_id: &str,
             wanted: &ActivityTranscript,
             unresolved: &dyn Fn(Why) -> Unresolved,
-        ) -> Result<Resolved, Unresolved> {
+        ) -> Result<Entry, Unresolved> {
             let lines = self
                 .entries
                 .get(&(history_id.to_owned(), wanted.index))
@@ -652,8 +872,8 @@ mod session_index {
     }
 }
 
-fn described(text: Text) -> Resolved {
-    Resolved {
+fn described(text: Text) -> Entry {
+    Entry {
         description: describe(&text),
         text,
         cut: false,
@@ -927,8 +1147,8 @@ mod tests {
         record(reference, &[("index", json!(index))])
     }
 
-    fn resolved(kind: &str, payload: &Map<String, Value>) -> Resolved {
-        match of_record(kind, payload) {
+    fn resolved(kind: &str, payload: &Map<String, Value>) -> Entry {
+        match entry_of_record(kind, payload) {
             Some(Ok(resolved)) => resolved,
             other => panic!("{kind} did not resolve: {other:?}"),
         }
@@ -968,7 +1188,7 @@ mod tests {
         );
     }
 
-    fn tool(resolved: &Resolved) -> (Option<String>, Option<String>) {
+    fn tool(resolved: &Entry) -> (Option<String>, Option<String>) {
         match &resolved.text {
             Text::Tool { output, .. } => (resolved.text.input_text(), output.clone()),
             other => panic!("not a tool's entry: {other:?}"),
@@ -1194,6 +1414,8 @@ mod tests {
                     self.run_id,
                     "claude-code",
                     ActionEvent {
+                        category: None,
+                        chars: None,
                         kind: kind.into(),
                         name: name.map(str::to_string),
                         input,

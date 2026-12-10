@@ -67,6 +67,8 @@ fn a_pooled_identity_holds_the_second_node_until_the_first_hands_its_slot_back()
         let vcs = onevcs::Providers::real().vcs;
         let session = vcs
             .open_session(onevcs::SessionRequest {
+                placement: Default::default(),
+                resume_bundle: None,
                 repo: unread.checkout.to_string_lossy().into_owned(),
                 branch: None,
                 branch_name: None,

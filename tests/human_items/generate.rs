@@ -146,8 +146,44 @@ fn body(plan: usize) -> String {
     )
 }
 
+/// A copy of the binary under test that one [`generate`] call owns, removed when it ends.
+///
+/// Each launch hands its paused run to a driver it spawns from its own executable, which
+/// must still be on disk at that moment. The shared `target/debug/onepipeline` is not
+/// this workload's to hold: another build writing that target directory relinks it
+/// underneath a launch, and the hand-off then finds no executable at all. A copy kept
+/// beside the world, never inside it, is out of any build's reach and out of the
+/// archived fixture.
+struct OwnedBinary(std::path::PathBuf);
+
+impl OwnedBinary {
+    fn beside(world: &World) -> Self {
+        let source = crate::harness::binary();
+        let dir = world.root.with_extension("binary");
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join(source.file_name().expect("the binary has a file name"));
+        std::fs::copy(&source, &copy).unwrap_or_else(|error| {
+            panic!(
+                "cannot copy {} to {}: {error}",
+                source.display(),
+                copy.display()
+            )
+        });
+        Self(copy)
+    }
+}
+
+impl Drop for OwnedBinary {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// Enable human items, launch every run and grow its journal; answers the run ids.
 pub fn generate(world: &World, scale: Scale) -> Vec<String> {
+    let launcher = OwnedBinary::beside(world);
     let config = world.root.join("xdg/onepipeline");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
@@ -185,7 +221,7 @@ pub fn generate(world: &World, scale: Scale) -> Vec<String> {
         for launch in 0..scale.launches {
             let before: std::collections::BTreeSet<_> = run_ids(world);
             let output = world
-                .cmd(&["start", &project, "--attach"])
+                .cmd_on(&launcher.0, &["start", &project, "--attach"])
                 .env("ONEPIPELINE_LAUNCHER_SESSION", &manager)
                 .output()
                 .unwrap();
