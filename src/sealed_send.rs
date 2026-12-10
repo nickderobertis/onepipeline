@@ -38,14 +38,27 @@ pub(crate) fn stamped() -> Option<String> {
 
 /// Domain `name`, opened from the sealed member's configuration [`CONFIG_ENV`] names.
 fn domain(name: &str) -> Result<Domain> {
-    let refused = |kind: &str| Error::Invalid(format!("domain '{name}' cannot be used: {kind}"));
     let path = std::env::var_os(CONFIG_ENV)
         .map(PathBuf::from)
-        .ok_or_else(|| refused("this process was given no sealed configuration"))?;
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "domain '{name}' cannot be used: this process was given no sealed configuration"
+            ))
+        })?;
+    domain_at(name, &path)
+}
+
+/// Domain `name`, opened from the sealed member's configuration at `path`.
+///
+/// # Errors
+///
+/// The configuration that cannot be read or does not declare the domain.
+pub(crate) fn domain_at(name: &str, path: &std::path::Path) -> Result<Domain> {
+    let refused = |kind: &str| Error::Invalid(format!("domain '{name}' cannot be used: {kind}"));
     let start = path
         .parent()
         .map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf);
-    let mut config = oneharness_core::io::config::load(&[path], false, &start)
+    let mut config = oneharness_core::io::config::load(&[path.to_path_buf()], false, &start)
         .map_err(|why| refused(&why.to_string()))?
         .config;
     config.domain = Some(name.to_owned());

@@ -796,6 +796,22 @@ fn a_sealed_nodes_content_reaches_no_journal_store_or_view() {
         activity.doing
     );
     assert!(view.state.activity["open"].sealed.is_none());
+    // `transcript` prints a shape line per sealed record; `agents` names a sealed
+    // session by its domain and history id alone.
+    let transcript = world.run(&["transcript", run, "vaulted"]);
+    assert!(
+        transcript
+            .stdout
+            .contains(&format!("sealed in {DOMAIN}: turn-activity")),
+        "{}",
+        transcript.stdout
+    );
+    let agents = world.run(&["agents", run]);
+    assert!(
+        agents.stdout.contains(&format!("sealed in {DOMAIN}")),
+        "{}",
+        agents.stdout
+    );
     let open = world.run(&["transcript", run, "open"]);
     assert!(
         open.stdout.contains("Ran what the task asked for."),
@@ -1200,4 +1216,70 @@ fn a_domain_with_no_proposal_check_holds_even_a_clean_proposal() {
         "a proposal no check passed was queued"
     );
     one_text_free_item(&world, "proposal", "task", "fail (no-check)");
+}
+
+/// `views::transcript::unseal` resolves a sealed node's records whole, with the
+/// domain's key, and leaves an audit entry naming its reader; a wrong key fails;
+/// every other read of the sealed worker's records answers its shape alone.
+#[cfg(unix)]
+#[test]
+fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
+    use oneharness_core::io::confidentiality::DomainKey;
+    use onepipeline::views::transcript::{of_record, unseal, Resolved};
+    let world = sealed_world("sealed-unseal");
+    world.script("harness.says", &format!("reading {CANARY} now"));
+    let run = "sealed-unseal";
+    run_sealed(&world, run, "printf 'public\\n' > public.md");
+    let paths = onepipeline::views::RunPaths::under(&world.runs, run);
+    let view = onepipeline::views::RunView::open(&paths).expect("the run folds");
+    let key: [u8; 32] = std::fs::read(world.root.join("vault.key"))
+        .expect("the domain's key")
+        .try_into()
+        .expect("a 32-byte key");
+    let unsealed = unseal(
+        &view,
+        "vaulted",
+        &DomainKey::from_bytes(key),
+        "a cleared person",
+    )
+    .expect("the right key unseals the node");
+    assert!(
+        unsealed
+            .iter()
+            .filter_map(Resolved::entry)
+            .any(|entry| format!("{:?}", entry.text).contains(CANARY)),
+        "the unsealed records do not hold what the turn said: {unsealed:?}"
+    );
+    let audit = std::fs::read_to_string(world.root.join("vault-root").join("audit.jsonl"))
+        .expect("the domain audits its reads");
+    assert!(audit.contains("a cleared person"), "{audit}");
+    assert!(
+        unseal(
+            &view,
+            "vaulted",
+            &DomainKey::from_bytes([7; 32]),
+            "a cleared person"
+        )
+        .is_err(),
+        "a wrong key unsealed the node"
+    );
+    let records: Vec<_> = view
+        .events
+        .iter()
+        .filter(|event| event.labels.node.as_deref() == Some("vaulted"))
+        // The drafter's turns are not the sealed node's: they read the exported
+        // branch alone, outside the domain.
+        .filter(|event| event.labels.persona.as_deref() != Some("pr-author"))
+        .filter_map(|event| of_record(&event.kind.0, &event.payload))
+        .collect();
+    assert!(
+        !records.is_empty(),
+        "the sealed node relayed no turn record"
+    );
+    for record in records {
+        assert!(
+            matches!(record, Ok(Resolved::Sealed { ref domain, .. }) if domain == DOMAIN),
+            "a read of a sealed record answered more than its shape: {record:?}"
+        );
+    }
 }

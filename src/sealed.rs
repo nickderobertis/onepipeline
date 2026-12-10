@@ -600,6 +600,73 @@ pub(crate) fn stamp_dispatch(
     );
 }
 
+/// What a run records of one sealed node's sessions: its domain, the sealed
+/// configuration the domain is opened from, and every sealed history id its
+/// attempts wrote — references and ids, never content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sessions {
+    pub(crate) domain: String,
+    pub(crate) config: std::path::PathBuf,
+    pub(crate) history_ids: Vec<String>,
+}
+
+fn sessions_file(paths: &crate::ledger::RunPaths, node: &str) -> std::path::PathBuf {
+    paths
+        .dir
+        .join("sealed")
+        .join(format!("{node}.sessions.json"))
+}
+
+/// The sealed sessions node `node` of the run at `paths` recorded, if it is sealed.
+pub(crate) fn sessions_of(paths: &crate::ledger::RunPaths, node: &str) -> Option<Sessions> {
+    let text = std::fs::read_to_string(sessions_file(paths, node)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Every sealed node of the run at `paths` and its sessions, by node.
+pub(crate) fn all_sessions(
+    paths: &crate::ledger::RunPaths,
+) -> std::collections::BTreeMap<String, Sessions> {
+    std::fs::read_dir(paths.dir.join("sealed"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let node = name.strip_suffix(".sessions.json")?.to_owned();
+                    let sessions = sessions_of(paths, &node)?;
+                    Some((node, sessions))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Add the sessions node `node`'s open live area wrote to its run's record.
+pub(crate) fn record_sessions(paths: &crate::ledger::RunPaths, node: &str) {
+    let Some(live) = current(&paths.run, node) else {
+        return;
+    };
+    let mut sessions = sessions_of(paths, node).unwrap_or_else(|| Sessions {
+        domain: live.name.clone(),
+        config: live.config.clone(),
+        history_ids: Vec::new(),
+    });
+    for id in live.history_ids() {
+        if !sessions.history_ids.contains(&id) {
+            sessions.history_ids.push(id);
+        }
+    }
+    let path = sessions_file(paths, node);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string(&sessions) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
 /// The live area node `node` of run `run` holds open, if it holds one.
 pub(crate) fn current(run: &str, node: &str) -> Option<std::sync::Arc<Live>> {
     registry().get(&(run.to_owned(), node.to_owned())).cloned()

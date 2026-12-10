@@ -1673,15 +1673,15 @@ impl ResolvedRecord {
         if !referenced(event) {
             return None;
         }
-        views::transcript::of_record(&event.kind.0, &event.payload).map(Self::from)
+        views::transcript::entry_of_record(&event.kind.0, &event.payload).map(Self::from)
     }
 }
 
-impl From<std::result::Result<views::transcript::Resolved, views::transcript::Unresolved>>
+impl From<std::result::Result<views::transcript::Entry, views::transcript::Unresolved>>
     for ResolvedRecord
 {
     fn from(
-        resolution: std::result::Result<views::transcript::Resolved, views::transcript::Unresolved>,
+        resolution: std::result::Result<views::transcript::Entry, views::transcript::Unresolved>,
     ) -> Self {
         use views::transcript::Text;
         match resolution {
@@ -1903,7 +1903,7 @@ mod tests {
     /// rather than leaving the document describing a record nobody writes.
     #[test]
     fn the_contracts_watch_transcript_example_is_what_the_machine_record_writes() {
-        use views::transcript::{Resolved, Text, ToolKind, Unresolved, Why};
+        use views::transcript::{Entry as Resolved, Text, ToolKind, Unresolved, Why};
         let contract = include_str!("../docs/contract.md");
         let (_, after) = contract
             .split_once("```json watch-transcript\n")

@@ -409,8 +409,9 @@ fn execute_placed(
             executor, paths, launch, &node, references, stack, course, &notes, cancel, tx, ended,
             attempt, placed,
         );
-        // A sealed attempt's live area outlives none of it: its plaintext is removed
-        // however the attempt ended.
+        // A sealed attempt's live area outlives none of it: its sessions are recorded
+        // and its plaintext removed, however the attempt ended.
+        crate::sealed::record_sessions(paths, &node.id);
         crate::sealed::leave(&paths.run, &node.id);
         crate::sealed::published(&paths.run, &node.id);
         let preserved = match attempted {
@@ -1196,6 +1197,7 @@ fn attempt_once(
             SealedCloseout::Released(released) => {
                 end_session(stream.take(), tx, Some(&token), &whose, vcs_filter);
                 drop(live);
+                crate::sealed::record_sessions(paths, &node.id);
                 crate::sealed::leave(run, &node.id);
                 crate::sealed::held::forget(run, &node.id);
                 let reopened = crate::executor::open_session(

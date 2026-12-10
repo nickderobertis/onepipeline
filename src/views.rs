@@ -4980,7 +4980,7 @@ fn working(activity: &crate::projection::NodeActivity) -> String {
     let doing = activity.doing.as_ref().map(|doing| match doing {
         crate::projection::Doing::Said(said) => said.clone(),
         crate::projection::Doing::Referenced(reference) => {
-            match transcript::resolve(&reference.transcript()) {
+            match transcript::resolve_entry(&reference.transcript()) {
                 Ok(resolved) => one_line(&voiced(&resolved)),
                 Err(unresolved) => one_line(&unresolved.to_string()),
             }
@@ -5441,7 +5441,7 @@ pub(crate) fn described(event: &Envelope) -> Option<String> {
     if event.source != Source::Agentgraph || !event.payload.contains_key("transcript") {
         return None;
     }
-    transcript::of_record(&event.kind.0, &event.payload).map(|resolved| match resolved {
+    transcript::entry_of_record(&event.kind.0, &event.payload).map(|resolved| match resolved {
         Ok(resolved) if event.kind.0 == "turn-activity" => voiced(&resolved),
         Ok(resolved) => resolved.description,
         Err(unresolved) => unresolved.to_string(),
@@ -5451,7 +5451,7 @@ pub(crate) fn described(event: &Envelope) -> Option<String> {
 /// An activity's description as a readout draws it: the agent's own words and
 /// reasoning under the marks oneharness's text view draws them with — the same
 /// line a copy of them reads as — and a tool's description as it is.
-fn voiced(resolved: &transcript::Resolved) -> String {
+fn voiced(resolved: &transcript::Entry) -> String {
     let voice = match resolved.text {
         transcript::Text::Message(_) => Some(Voice::Message),
         transcript::Text::Reasoning(_) => Some(Voice::Reasoning),
@@ -6463,6 +6463,11 @@ pub fn transcript(view: &RunView, only: Option<&str>) -> String {
             .filter(|event| event.source == Source::Agentgraph)
             .filter(|event| event.labels.node.as_deref() == Some(node.as_str()))
         {
+            // A sealed node's record is one shape line, and never anything it carried.
+            if let Some(sealed) = transcript::sealed_of(&event.kind.0, &event.payload) {
+                out.push_str(&format!("  {}\n", one_line(&sealed.description())));
+                continue;
+            }
             let field = |key: &str| {
                 event
                     .payload
@@ -6704,7 +6709,7 @@ fn referenced_text(event: &Envelope, label: &str) -> String {
         return String::new();
     }
     let label = one_line(label);
-    match transcript::of_record(&event.kind.0, &event.payload) {
+    match transcript::entry_of_record(&event.kind.0, &event.payload) {
         Some(Ok(resolved)) => {
             let (transcript::Text::Instruction(text)
             | transcript::Text::Message(text)

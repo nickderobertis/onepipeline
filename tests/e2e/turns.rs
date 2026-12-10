@@ -21,7 +21,7 @@ use oneagentgraph::event::{
     EventKind, JudgeDecided, Party, TurnActivity, TurnCompleted, TurnMessage, TurnStarted,
     MAX_PAYLOAD_TEXT_BYTES,
 };
-use onepipeline::views::transcript::{Resolved, Text};
+use onepipeline::views::transcript::{Entry as Resolved, Text};
 use serde_json::Value;
 
 const NODE: &str = "work";
@@ -63,7 +63,7 @@ fn content(event: &Value) -> Resolved {
     let payload = event["payload"]
         .as_object()
         .expect("an envelope carries a payload");
-    match onepipeline::views::transcript::of_record(kind, payload) {
+    match onepipeline::views::transcript::entry_of_record(kind, payload) {
         Some(Ok(resolved)) => resolved,
         Some(Err(unresolved)) => panic!("a relayed {kind} did not resolve: {unresolved}: {event}"),
         None => panic!("a relayed {kind} is no turn record: {event}"),
