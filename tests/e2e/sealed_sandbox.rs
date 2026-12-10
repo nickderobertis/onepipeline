@@ -157,17 +157,41 @@ impl Harness {
     }
 }
 
+/// Each of `bodies` as an executable script of its own under the world, named
+/// `<name>-<n>.sh`, and the absolute path that runs it: what a sealed turn runs, so
+/// each command is granted exactly rather than by an executable taking any argument.
+fn scripts(world: &World, name: &str, bodies: &[String]) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    bodies
+        .iter()
+        .enumerate()
+        .map(|(at, body)| {
+            let path = world.root.join(format!("{name}-{at}.sh"));
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("the script is written");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("the script is executable");
+            path.display().to_string()
+        })
+        .collect()
+}
+
 /// Point the world's worker configuration at `server`, in the mode and with the
-/// grants a sealed turn of `harness` runs its shell commands under.
-fn configure(world: &World, harness: Harness, server: &ModelServer) {
+/// grants a sealed turn of `harness` runs its shell `commands` under.
+fn configure(world: &World, harness: Harness, server: &ModelServer, commands: &[String]) {
     let path = world.graphs().join("oneharness-worker.toml");
     let config = std::fs::read_to_string(&path).expect("the worker's config");
-    let one = crate::harness::binary().display().to_string();
-    // The executables a sealed turn may run, granted by absolute path; Claude Code
-    // runs them in `edit` mode inside its sandbox, and Codex on a model whose tools
-    // are its shell.
+    // Each command the scripted turn runs is one script of its own that takes no
+    // arguments, granted by its absolute path in the per-executable form oneharness
+    // hands both harnesses — never a shell or a tool that would run anything else:
+    // Claude Code runs them in `edit` mode inside its sandbox, and Codex on a model
+    // whose tools are its shell. A JSON string array is a TOML one.
+    let granted: Vec<String> = commands
+        .iter()
+        .map(|command| format!("Bash({command}:*)"))
+        .collect();
     let grants = format!(
-        "allowed_tools = [\"Bash({one}:*)\", \"Bash(/bin/sh:*)\", \"Bash(/usr/bin/touch:*)\"]\n"
+        "allowed_tools = {}\n",
+        serde_json::to_string(&granted).expect("the grants serialize")
     );
     let top = match harness {
         Harness::ClaudeCode => format!("mode = \"edit\"\n{grants}"),
@@ -313,53 +337,57 @@ fn sends_through_the_sandbox(harness: Harness) {
     let world = real_world(&run, harness, true);
     let one = harness.onepipeline();
     let channel = world.run_file(&run, "channel").join("sealed-write.txt");
-    // A command that sets its own environment is a script run by path: each
-    // harness holds a sealed command to one granted executable.
-    let with_env = |name: &str, assignment: &str, rest: String| {
-        let path = world.root.join(format!("{name}.sh"));
-        let body = match assignment.strip_prefix("env -u ") {
-            Some(unset) => format!("unset {unset}; exec {rest}\n"),
-            None => format!("{assignment} exec {rest}\n"),
-        };
-        std::fs::write(&path, body).expect("the script is written");
-        format!("/bin/sh {}", path.display())
+    // Every command is a script run by its path, `with_env` setting its own
+    // environment first: each harness holds a sealed command to one granted script.
+    let with_env = |assignment: &str, rest: String| match assignment.strip_prefix("env -u ") {
+        Some(unset) => format!("unset {unset}; exec {rest}"),
+        None => format!("{assignment} exec {rest}"),
     };
-    let commands: Vec<String> = vec![
+    let plain = |rest: String| format!("exec {rest}");
+    let bodies: Vec<String> = vec![
         // A direct write to the run's channel directory: refused in the sandbox.
-        format!("/usr/bin/touch {}", channel.display()),
+        plain(format!("/usr/bin/touch {}", channel.display())),
         // A clean question, asked through the relay as the dispatch whatever its
         // environment names, and answered on the channel.
         with_env(
-            "asker",
             &format!("ONEPIPELINE_CHANNEL_ASKER=asker-{CANARY}"),
             format!("{one} ask which-table-holds-it"),
         ),
         // A question carrying the canary in its words, then only in `--about`.
-        format!("{one} ask is-{CANARY}-the-key"),
-        format!("{one} ask --about about-{CANARY} which-index"),
+        plain(format!("{one} ask is-{CANARY}-the-key")),
+        plain(format!("{one} ask --about about-{CANARY} which-index")),
         // The same question past the relay, from inside the sandbox.
         with_env(
-            "direct-ask",
             "env -u ONEPIPELINE_RELAY_SPOOL",
             format!("{one} ask --about direct-{CANARY} which-column"),
         ),
         // Proposals: clean, carrying the canary, a declined ruling's reason, and a
         // canary only in `--kind`, through the relay and directly.
-        format!("{one} surface {run} --kind finding --message split-the-parser"),
-        format!("{one} surface {run} --kind finding --message the-{CANARY}-is-here"),
-        format!("{one} decline-ruling {run} --ruling r-1 --reason because-{CANARY}"),
-        format!("{one} surface {run} --kind kind-{KIND_CANARY} --message words"),
+        plain(format!(
+            "{one} surface {run} --kind finding --message split-the-parser"
+        )),
+        plain(format!(
+            "{one} surface {run} --kind finding --message the-{CANARY}-is-here"
+        )),
+        plain(format!(
+            "{one} decline-ruling {run} --ruling r-1 --reason because-{CANARY}"
+        )),
+        plain(format!(
+            "{one} surface {run} --kind kind-{KIND_CANARY} --message words"
+        )),
         with_env(
-            "direct-kind",
             "env -u ONEPIPELINE_RELAY_SPOOL",
             format!("{one} surface {run} --kind kind-{KIND_CANARY} --message words"),
         ),
         // A clean declined ruling: the answer to the clean question above is the
         // run's first ruling, `a0`, addressed to this node.
-        format!("{one} decline-ruling {run} --ruling a0 --reason {CLEAN_REASON}"),
+        plain(format!(
+            "{one} decline-ruling {run} --ruling a0 --reason {CLEAN_REASON}"
+        )),
     ];
+    let commands = scripts(&world, "send", &bodies);
     let server = ModelServer::start(&world, &commands, "All done.");
-    configure(&world, harness, &server);
+    configure(&world, harness, &server, &commands);
     launch(&world, harness, &server, &run);
     let asked = answer_until_ended(&world, &run, "the-fixtures-table", "ask-the-cleared-person");
 
@@ -484,11 +512,15 @@ fn a_clean_proposal_without_a_check(harness: Harness) {
     let run = format!("sandbox-no-check-{}", harness.cli());
     let world = real_world(&run, harness, false);
     let one = harness.onepipeline();
-    let commands = vec![format!(
-        "{one} surface {run} --kind finding --message split-the-parser"
-    )];
+    let commands = scripts(
+        &world,
+        "propose",
+        &[format!(
+            "exec {one} surface {run} --kind finding --message split-the-parser"
+        )],
+    );
     let server = ModelServer::start(&world, &commands, "All done.");
-    configure(&world, harness, &server);
+    configure(&world, harness, &server, &commands);
     launch(&world, harness, &server, &run);
     answer_until_ended(&world, &run, "-", "-");
     let outputs = server.tool_outputs();

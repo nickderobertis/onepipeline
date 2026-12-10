@@ -153,18 +153,7 @@ pub(crate) fn asker() -> Result<Option<crate::channel::Asker>> {
 
 /// Whether `kind` is one of the engine's own surface kinds.
 pub(crate) fn engine_kind(kind: &str) -> bool {
-    use crate::channel::SurfaceKind;
-    [
-        SurfaceKind::CHECK_IN,
-        SurfaceKind::FINDING,
-        SurfaceKind::EDIT_APPLIED,
-        SurfaceKind::TITLE_UNVERIFIED,
-        SurfaceKind::REVIEW_REPLY_PENDING,
-        SurfaceKind::PROVISIONING_FAILED,
-        SurfaceKind::ADOPTION_NEVER_COMPLETES,
-        SurfaceKind::DECLINED_RULING,
-    ]
-    .contains(&kind)
+    crate::channel::SurfaceKind::ENGINE.contains(&kind)
 }
 
 /// The refusal of a reply or human-item answer from a sealed process.
