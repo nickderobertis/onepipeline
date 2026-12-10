@@ -22,6 +22,13 @@ use crate::harness::{git, lifecycle, plan_of, World};
 // relay and its export path together, so they sit behind the crate's edge as these do.
 #[path = "sealed_sandbox.rs"]
 mod sandbox;
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the reply-export journeys drive
+// `driver`'s reply arm, `human_items`' writes, the sealed relay and `executor`'s dispatch relay
+// against the linked `oneharness-core` domain, so the crate is the narrowest edge they can
+// honestly sit behind — the grounds `mod sealed` states in `tests/e2e/main.rs`.
+#[path = "sealed_reply.rs"]
+mod reply;
 use serde_json::{json, Value};
 
 /// The synthetic value only a sealed node's work carries.
@@ -242,7 +249,7 @@ fn one_text_free_item(world: &World, kind: &str, item_kind: &str, verdict: &str)
 }
 
 /// Every check call's input, in call order.
-fn check_calls(world: &World) -> Vec<Value> {
+pub(super) fn check_calls(world: &World) -> Vec<Value> {
     let dir = world.root.join("checks");
     let mut calls: Vec<(usize, Value)> = std::fs::read_dir(&dir)
         .map(|entries| {
@@ -1154,9 +1161,10 @@ fn sent(world: &World, name: &str) -> String {
 /// raises only the text-free question item, whose answer is the ask's output, and
 /// one sent directly, past the relay, fails its export and is refused; a canary-free proposal is raised with `domain`, a canary
 /// proposal and a canary declined-ruling reason raise only the text-free task item;
-/// a canary only in `--kind` is refused as `surface-kind-unknown`; a reply is
-/// refused as `reply-export-unavailable`; and no canary reaches any journal,
-/// channel, workstream or human-item record.
+/// a canary only in `--kind` is refused as `surface-kind-unknown`; a reply, in a
+/// domain declaring no `reply` check, fails its export closed and is refused with
+/// nothing appended; and no canary reaches any journal, channel, workstream or
+/// human-item record.
 #[cfg(unix)]
 #[test]
 fn a_sealed_workers_sends_leave_only_through_their_export() {
@@ -1279,7 +1287,8 @@ fn a_sealed_workers_sends_leave_only_through_their_export() {
     }
     let reply = sent(&world, "reply");
     assert!(
-        reply.contains("reply-export-unavailable") && reply.contains("exit 2"),
+        reply.contains("reply export fail (no-check): nothing was appended")
+            && reply.contains("exit 2"),
         "{reply}"
     );
     let findings: Vec<Value> = world

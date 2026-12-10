@@ -14954,3 +14954,37 @@ who owns the contract.
   "bundle_versions": {"events": "2.13.0", "planner_channel": "3.2.0"}
 }
 ```
+
+## 183. A sealed process's reply leaves through its `reply` export, and its follow-up draft through the relay — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *the `reply`
+kind's content* and *a sealed process's follow-up draft*, which the task of node
+`engine-domain-reply-export` states as its contract, replacing entry 182's interim
+`reply-export-unavailable` refusal.
+
+- **The public surface moves.** `sealed::ReplyExport` is added — `{envelope}`, `{action}` or
+  `{actions}`, the value a reply or human-item write appends, exported whole — with
+  `sealed::send::reply_refusal`, `sealed::RELAY_FOLLOW_UP_DRAFT_ENV`, `sealed::RELAYED_ENV`,
+  `sealed::FOLLOW_UP_DRAFT_UNCONFIGURED` and `sealed::RelayVerb::FollowUpDraft`;
+  `sealed::send::REPLY_EXPORT_UNAVAILABLE` is removed, its refusal no longer made.
+- **An `answer-batch` is exported as its entries' `answer` actions**, `{ "actions": [...] }` as
+  the task states, rather than as one `answer-batch` action: the CLI applies a batch through
+  `apply_batch`, entry by entry, so each entry is exported as the action it is applied as.
+- **A sealed `human-items raise --input` is a `reply` write too**, exported as its whole
+  `raise` action; a sealed `raise --phase` is refused, its context being no value the export
+  could carry. The task lists the six answering verbs and names no raise; the interim refusal
+  covered both.
+- **A relayed human-item `--input` reaches the relay as `-`**, which `raise` and `answer-batch`
+  read as their standard input: entry 182's spooling half dropped that required argument with
+  its file, so no relayed `answer-batch` or `raise` could parse.
+- **A dispatched sealed process replies only to its own run**, as entry 182 holds every other
+  sealed send; a process whose environment names no `ONEPIPELINE_RUN_ID` — a cleared manager —
+  replies to any run, which the task's steering requires.
+- **`onepipeline relay`, serving no dispatch, runs a `follow-up-draft` under its own
+  environment** in its own working directory: it has no dispatch record to take a run, node
+  and domain from, and its environment is the host's, never the sandbox's.
+
+**Ruling:** rulings `c0.0` of runs
+`Confidentiality-domains-that-hide-node-history-from-other-agents-planning-19` (the reply
+contract) and `-23` (the `follow-up-draft` request) direct it; it awaits the planner who owns
+the contract.

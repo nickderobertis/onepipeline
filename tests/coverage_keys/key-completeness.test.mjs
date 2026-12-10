@@ -39,9 +39,11 @@ const EXCEPTIONS = {
   "onepipeline-version-e2e": VARIABLE_ONLY,
   "onepipeline-note-journeys": VARIABLE_ONLY,
   "onepipeline-contract": {
+    ...VARIABLE_ONLY,
     "tests/parity.rs": "named as a word in an expected list, never opened",
   },
   "onepipeline-version-contract": {
+    ...VARIABLE_ONLY,
     "docs/ci-e2e-profile.md": VERSION_ONE_TEST,
     "docs/contract-divergences.md": VERSION_ONE_TEST,
     "docs/gate-profile.md": VERSION_ONE_TEST,

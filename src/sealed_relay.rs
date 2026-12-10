@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{RelayRequest, RelayResponse, RelayVerb, RELAY_SPOOL_ENV};
+use super::{
+    RelayRequest, RelayResponse, RelayVerb, FOLLOW_UP_DRAFT_UNCONFIGURED, RELAYED_ENV,
+    RELAY_FOLLOW_UP_DRAFT_ENV, RELAY_SPOOL_ENV,
+};
 
 /// How often either half looks at the spool.
 const POLL: Duration = Duration::from_millis(100);
@@ -23,7 +26,8 @@ pub const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 /// sandbox spooling many starts no more processes outside it than this.
 pub const MAX_IN_FLIGHT: usize = 8;
 
-/// The verbs the relay admits: [`super::RELAY_VERBS`] and the human-item verbs.
+/// The verbs the relay admits: [`super::RELAY_VERBS`], the human-item verbs and
+/// `follow-up-draft`.
 pub fn admits(verb: &str) -> bool {
     RelayVerb::named(verb).is_some()
 }
@@ -145,8 +149,12 @@ fn parsed(verb: RelayVerb, args: &[String]) -> Result<crate::cli::Command, clap:
     .map(|cli| cli.command)
 }
 
+/// The path a human-item write's `--input` names for its standard input.
+const STDIN_PATH: &str = crate::human_items::STDIN_INPUT;
+
 /// The path a parsed relay verb would read, and whether it names a flow: what the
 /// serving half, outside the sandbox, must never do on a sandboxed process's behalf.
+/// A human-item write's `--input -` is its standard input, and reads no path.
 fn reaches(command: &crate::cli::Command) -> (Option<&Path>, bool) {
     use crate::cli::Command;
     use crate::human_items::HumanItemsCommand;
@@ -162,7 +170,8 @@ fn reaches(command: &crate::cli::Command) -> (Option<&Path>, bool) {
                 }
                 HumanItemsCommand::AnswerBatch { input, .. } => Some(input.as_path()),
                 _ => None,
-            };
+            }
+            .filter(|path| *path != Path::new(STDIN_PATH));
             (args.sample.as_deref().or(path), false)
         }
         _ => (None, false),
@@ -191,7 +200,19 @@ fn inlined(verb: RelayVerb, args: &[String]) -> std::result::Result<(Vec<String>
         std::fs::read_to_string(&file).map_err(|why| format!("cannot read {path}: {why}"))?;
     let mut kept = args.to_vec();
     let flag = format!("--file={path}");
-    if let Some(at) = kept.iter().position(|arg| *arg == flag) {
+    // A human-item write's `--input` is required, so its file is named `-`, read
+    // from standard input on the relay's side.
+    if let Some(at) = kept
+        .iter()
+        .position(|arg| *arg == format!("--input={path}"))
+    {
+        kept[at] = format!("--input={STDIN_PATH}");
+    } else if let Some(at) = kept
+        .windows(2)
+        .position(|pair| pair[0] == "--input" && pair[1] == path)
+    {
+        kept[at + 1] = STDIN_PATH.to_owned();
+    } else if let Some(at) = kept.iter().position(|arg| *arg == flag) {
         kept.remove(at);
     } else if let Some(at) = kept
         .windows(2)
@@ -207,7 +228,7 @@ fn inlined(verb: RelayVerb, args: &[String]) -> std::result::Result<(Vec<String>
 /// Why the serving half refuses `request`, where it does: arguments this binary
 /// would not parse, or a request that would have it read a path or reach a flow
 /// on a sandboxed process's behalf. A verb it does not admit never parses as a
-/// request at all.
+/// request at all, and a `follow-up-draft`'s arguments are never parsed here.
 fn refusal(request: &RelayRequest) -> Option<String> {
     match parsed(request.verb, &request.args) {
         Err(why) => Some(format!("the relayed arguments do not parse: {why}")),
@@ -237,7 +258,7 @@ pub fn client_from_env() -> Option<i32> {
     let spool = std::env::var_os(RELAY_SPOOL_ENV).map(PathBuf::from)?;
     super::send::ambient()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let verb = RelayVerb::named(args.first()?)?;
+    let verb = RelayVerb::named(args.first()?).filter(|verb| *verb != RelayVerb::FollowUpDraft)?;
     let (args, stdin) = match inlined(verb, &args[1..]) {
         Ok(inlined) => inlined,
         Err(why) => {
@@ -265,6 +286,83 @@ pub fn client_from_env() -> Option<i32> {
     }
 }
 
+/// What a `follow-up-draft` request's command is run with, besides the relay's own
+/// environment: the values the dispatch record names, laid over it whatever the
+/// sandbox's environment held, and the working directory.
+#[derive(Debug, Clone)]
+pub(crate) struct FollowUp {
+    /// `ONEHARNESS_DOMAIN`, the live area's variables, the run and the node.
+    pub(crate) env: Vec<(String, String)>,
+    /// The run's launch checkout.
+    pub(crate) dir: PathBuf,
+}
+
+/// Run a `follow-up-draft` request: the command the relay's own
+/// [`RELAY_FOLLOW_UP_DRAFT_ENV`] names — an absolute path, never one the request
+/// names — with the request's arguments as its argv and no shell, its input on
+/// standard input, in `follow_up.dir`, under the relay's environment with the
+/// spool removed and `follow_up.env` and [`RELAYED_ENV`] set. Answered with the
+/// command's exit and standard error, and none of its standard output.
+fn follow_up_draft(follow_up: &FollowUp, request: &RelayRequest) -> RelayResponse {
+    let refused = |why: String| RelayResponse {
+        exit: crate::error::EXIT_REFUSED,
+        stdout: String::new(),
+        stderr: format!("onepipeline: refused: {why}\n"),
+    };
+    let Some(program) = std::env::var_os(RELAY_FOLLOW_UP_DRAFT_ENV)
+        .map(PathBuf::from)
+        .filter(|program| program.is_absolute())
+    else {
+        return refused(format!(
+            "{FOLLOW_UP_DRAFT_UNCONFIGURED}: this relay's {RELAY_FOLLOW_UP_DRAFT_ENV} names no \
+             absolute command, so nothing ran"
+        ));
+    };
+    let child = std::process::Command::new(&program)
+        .args(&request.args)
+        .current_dir(&follow_up.dir)
+        .env_remove(RELAY_SPOOL_ENV)
+        .envs(
+            follow_up
+                .env
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        )
+        .env(RELAYED_ENV, "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(why) => {
+            return refused(format!(
+                "the follow-up-draft command could not start: {why}"
+            ))
+        }
+    };
+    // Written beside the wait, so a command that writes its standard error before it
+    // reads all of its input never blocks the relay on a full pipe.
+    let input = child.stdin.take().map(|mut stdin| {
+        let text = request.stdin.clone();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(text.as_bytes());
+        })
+    });
+    let output = child.wait_with_output();
+    if let Some(input) = input {
+        let _ = input.join();
+    }
+    match output {
+        Ok(output) => RelayResponse {
+            exit: output.status.code().unwrap_or(crate::error::EXIT_REFUSED),
+            stdout: String::new(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        },
+        Err(why) => refused(format!("the follow-up-draft command did not finish: {why}")),
+    }
+}
+
 /// The serving half of one spool, held for as long as the dispatch it serves runs.
 /// Dropping it stops it: nothing spooled after that is ever submitted.
 #[derive(Debug)]
@@ -276,8 +374,14 @@ pub(crate) struct Relay {
 impl Relay {
     /// Serve `spool`: each admitted request is run as `program <verb> <args…>` with
     /// `env` laid over this process's environment and the spool variable removed —
-    /// the direct path, outside the sandbox — and answered in `out/`.
-    pub(crate) fn serve(spool: PathBuf, env: Vec<(String, String)>, program: PathBuf) -> Self {
+    /// the direct path, outside the sandbox — or, for a `follow-up-draft`, as
+    /// [`follow_up_draft`] runs it under `follow_up`, and answered in `out/`.
+    pub(crate) fn serve(
+        spool: PathBuf,
+        env: Vec<(String, String)>,
+        program: PathBuf,
+        follow_up: FollowUp,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         // Anchored before the command it serves starts, so what it reads and writes
@@ -322,7 +426,8 @@ impl Relay {
                         continue;
                     }
                     let answer = outbox.path.join(format!("{id}.json"));
-                    let (env, program) = (env.clone(), program.clone());
+                    let (env, program, follow_up) =
+                        (env.clone(), program.clone(), follow_up.clone());
                     let held = Arc::clone(&in_flight);
                     held.fetch_add(1, Ordering::SeqCst);
                     std::thread::spawn(move || {
@@ -334,14 +439,17 @@ impl Relay {
                         let response = match read {
                             Err(why) => refused(&format!("the spooled request: {why}")),
                             Ok(text) => match serde_json::from_str::<RelayRequest>(&text) {
+                                Ok(request) if request.verb == RelayVerb::FollowUpDraft => {
+                                    follow_up_draft(&follow_up, &request)
+                                }
                                 Ok(request) => match refusal(&request) {
                                     Some(why) => refused(&why),
                                     None => submit(&program, &env, &request),
                                 },
                                 Err(_) => refused(
                                     "the relay request is not a {verb, args, stdin} document \
-                                     naming ask, surface, decline-ruling, reply or the \
-                                     human-item verbs",
+                                     naming ask, surface, decline-ruling, reply, the \
+                                     human-item verbs or follow-up-draft",
                                 ),
                             },
                         };
@@ -423,7 +531,22 @@ pub fn run(spool: &Path, command: &[String]) -> crate::Result<i32> {
         path: PathBuf::from("onepipeline"),
         source,
     })?;
-    let relay = Relay::serve(spool.to_path_buf(), Vec::new(), me);
+    // No dispatch record stands behind this relay: a `follow-up-draft` runs under
+    // the relay's own environment, which whoever started it set, in its own
+    // working directory.
+    let dir = std::env::current_dir().map_err(|source| crate::Error::Ledger {
+        path: PathBuf::from("."),
+        source,
+    })?;
+    let relay = Relay::serve(
+        spool.to_path_buf(),
+        Vec::new(),
+        me,
+        FollowUp {
+            env: Vec::new(),
+            dir,
+        },
+    );
     let status = std::process::Command::new(program)
         .args(args)
         .env(RELAY_SPOOL_ENV, spool)

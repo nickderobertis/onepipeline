@@ -1,6 +1,7 @@
 //! A sealed process's sends: every surface, question, declined ruling and reply a
 //! process carrying `ONEHARNESS_DOMAIN` raises goes through its domain's export
-//! checks first, and only a `pass` is raised; a `fail` raises the text-free item.
+//! checks first, and only a `pass` is raised; a `fail` raises the text-free item,
+//! or, for a reply or human-item write, refuses it with nothing appended.
 
 use std::path::PathBuf;
 
@@ -15,9 +16,6 @@ pub const CONFIG_ENV: &str = "ONEPIPELINE_SEALED_CONFIG";
 
 /// The variable oneharness names a process's domain by.
 const DOMAIN_ENV: &str = "ONEHARNESS_DOMAIN";
-
-/// The refusal word of a reply a sealed process sends before its export is stated.
-pub const REPLY_EXPORT_UNAVAILABLE: &str = "reply-export-unavailable";
 
 /// The refusal word of a sealed surface whose kind is no engine constant.
 pub const SURFACE_KIND_UNKNOWN: &str = "surface-kind-unknown";
@@ -150,6 +148,27 @@ pub(crate) fn own_run(paths: &crate::ledger::RunPaths) -> Result<()> {
     }
 }
 
+/// Refuse a reply from a dispatched process naming any run but its dispatch's own,
+/// which [`crate::agentgraph::RUN_ID_ENV`] names; a process that names none is no
+/// dispatch, and its reply may name any run.
+///
+/// # Errors
+///
+/// A run other than the dispatch's own.
+pub(crate) fn dispatch_run_only(run: &str) -> Result<()> {
+    let refused = || {
+        Error::Refused(format!(
+            "a sealed process sends only to its own dispatch's run, which {} names",
+            crate::agentgraph::RUN_ID_ENV
+        ))
+    };
+    match std::env::var(crate::agentgraph::RUN_ID_ENV) {
+        Ok(own) if own.trim().is_empty() || own == run => Ok(()),
+        Ok(_) | Err(std::env::VarError::NotUnicode(_)) => Err(refused()),
+        Err(std::env::VarError::NotPresent) => Ok(()),
+    }
+}
+
 /// The asker a sealed question is recorded with: the dispatch's own scratch
 /// directory, the word its engine names it by, never `ONEPIPELINE_CHANNEL_ASKER`.
 pub(crate) fn asker() -> Result<Option<crate::channel::Asker>> {
@@ -166,12 +185,40 @@ pub(crate) fn engine_kind(kind: &str) -> bool {
     crate::channel::SurfaceKind::ENGINE.contains(&kind)
 }
 
-/// The refusal of a reply or human-item answer from a sealed process.
-pub(crate) fn refuse_reply() -> Error {
-    Error::Refused(format!(
-        "{REPLY_EXPORT_UNAVAILABLE}: a sealed process's reply has no export yet, so nothing was \
-         sent"
-    ))
+/// What a refused `reply` export says: its kind and verdict, and nothing of what it
+/// carried, which is a caller's and is never echoed.
+#[must_use]
+pub fn reply_refusal(verdict: &crate::sealed::export::Verdict) -> String {
+    format!(
+        "{} export {}: nothing was appended",
+        crate::sealed::export::REPLY,
+        verdict.word()
+    )
+}
+
+/// Screen `content`, a reply or human-item write from a process in domain `name`,
+/// under kind `reply`, reading the sender's own live area's history: `Ok` on a
+/// pass, and on a fail or any error the refusal [`reply_refusal`] states, before
+/// anything is appended. The domain is opened from [`CONFIG_ENV`].
+///
+/// # Errors
+///
+/// [`Error::Refused`] for every outcome but a pass.
+pub(crate) fn screen_reply(name: &str, content: &crate::sealed::ReplyExport) -> Result<()> {
+    use crate::sealed::export::{check, Kind, Refusal, Verdict};
+    let refused = |verdict: &Verdict| Error::Refused(reply_refusal(verdict));
+    let errored = || refused(&Verdict::Fail(Some(Refusal::DomainError)));
+    let domain = domain(name).map_err(|_| errored())?;
+    let history_ids = match domain.inherited_live() {
+        Ok(None) => Vec::new(),
+        Ok(Some(live)) => live.history_ids().map_err(|_| errored())?,
+        Err(_) => return Err(errored()),
+    };
+    let content = serde_json::to_value(content).map_err(|_| errored())?;
+    match check(&domain, Kind::Reply, content, history_ids) {
+        Verdict::Pass => Ok(()),
+        verdict => Err(refused(&verdict)),
+    }
 }
 
 /// The refusal of a sealed surface whose kind is no engine constant. The kind is

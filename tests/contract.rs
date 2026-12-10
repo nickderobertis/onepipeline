@@ -9,6 +9,14 @@
 //! below builds the real value with the compiler proving the fields exist, then
 //! asserts the document still names them.
 
+// The e2e harness's world, shared through `#[path]` as the note and smoke binaries
+// share it: the reply-export property drives a real run through the binary, and its
+// own self-tests stay with the e2e binary that owns the file.
+#[path = "e2e/harness.rs"]
+mod harness;
+#[path = "contract/reply_export.rs"]
+mod reply_export;
+
 use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
@@ -14643,6 +14651,26 @@ fn the_sealed_node_documents_are_the_public_types() {
     holds::<BranchExport>(&fenced_blocks("json sealed-branch-export")[0]);
     holds::<RelayRequest>(&fenced_blocks("json sealed-relay-request")[0]);
     holds::<RelayResponse>(&fenced_blocks("json sealed-relay-response")[0]);
+    holds::<RelayRequest>(&fenced_blocks("json sealed-relay-follow-up-draft")[0]);
+    let exports = fenced_blocks("json sealed-reply-export");
+    assert_eq!(exports.len(), 2, "an envelope's export and an action's");
+    for block in &exports {
+        holds::<onepipeline::sealed::ReplyExport>(block);
+    }
+    // Each shape is the type it names: the envelope a reply parses into, the
+    // action a human-item write applies, and an `answer-batch`'s answers.
+    let envelope: Value = serde_json::from_str(&exports[0]).expect("JSON");
+    let parsed: onepipeline::channel::Reply =
+        serde_json::from_value(envelope["envelope"].clone()).expect("a reply envelope");
+    assert_eq!(serde_json::to_value(parsed).unwrap(), envelope["envelope"]);
+    let action: Value = serde_json::from_str(&exports[1]).expect("JSON");
+    let parsed: onepipeline::human_items::HumanItemAction =
+        serde_json::from_value(action["action"].clone()).expect("a human-item action");
+    assert_eq!(serde_json::to_value(parsed).unwrap(), action["action"]);
+    let batch = json!({"actions": [action["action"].clone()]});
+    let read: onepipeline::sealed::ReplyExport =
+        serde_json::from_value(batch.clone()).expect("an answer-batch's export");
+    assert_eq!(serde_json::to_value(read).unwrap(), batch);
     // The two optional halves of the other exports are omitted when absent.
     let question = onepipeline::sealed::QuestionExport {
         text: "which table?".into(),
@@ -14726,17 +14754,57 @@ fn the_sealed_vocabulary_is_the_codes() {
     assert_eq!(sealed::live_id(&key), "d866ef4f97e6ecca");
     assert!(CONTRACT.contains("`domain-change: <node> <old|none> -> <new|none>`"));
     // A sealed send's refusals are the words the section states.
-    for word in [
-        sealed::send::REPLY_EXPORT_UNAVAILABLE,
-        sealed::send::SURFACE_KIND_UNKNOWN,
+    assert!(named.contains(sealed::send::SURFACE_KIND_UNKNOWN));
+    assert_eq!(sealed::send::SURFACE_KIND_UNKNOWN, "surface-kind-unknown");
+    // A refused `reply` export names its kind and verdict and nothing it carried.
+    use sealed::export::{Refusal, Verdict};
+    assert!(named.contains("reply export <verdict>: nothing was appended"));
+    assert!(named.contains("sealed::send::reply_refusal"));
+    for (verdict, word) in [
+        (Verdict::Fail(None), "fail"),
+        (Verdict::Fail(Some(Refusal::NoCheck)), "fail (no-check)"),
+        (
+            Verdict::Fail(Some(Refusal::DomainError)),
+            "fail (domain-error)",
+        ),
     ] {
         assert!(named.contains(word), "the contract never names `{word}`");
+        assert_eq!(
+            sealed::send::reply_refusal(&verdict),
+            format!("reply export {word}: nothing was appended")
+        );
+    }
+    // The follow-up draft the relay runs, and the words it is configured and
+    // refused by.
+    for (word, spelled) in [
+        (
+            sealed::RELAY_FOLLOW_UP_DRAFT_ENV,
+            "ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT",
+        ),
+        (
+            sealed::FOLLOW_UP_DRAFT_UNCONFIGURED,
+            "follow-up-draft-unconfigured",
+        ),
+    ] {
+        assert_eq!(word, spelled);
+        assert!(named.contains(word), "the contract never names `{word}`");
+    }
+    assert_eq!(sealed::RELAYED_ENV, "ONEPIPELINE_RELAYED");
+    assert!(named.contains(&format!("{}=1", sealed::RELAYED_ENV)));
+    for name in [
+        "sealed::RELAY_FOLLOW_UP_DRAFT_ENV",
+        "sealed::RELAYED_ENV",
+        "sealed::FOLLOW_UP_DRAFT_UNCONFIGURED",
+        "sealed::RelayVerb::FollowUpDraft",
+        "sealed::ReplyExport",
+    ] {
+        assert!(named.contains(name), "the contract never names `{name}`");
     }
     assert_eq!(
-        sealed::send::REPLY_EXPORT_UNAVAILABLE,
-        "reply-export-unavailable"
+        sealed::RelayVerb::named("follow-up-draft"),
+        Some(sealed::RelayVerb::FollowUpDraft)
     );
-    assert_eq!(sealed::send::SURFACE_KIND_UNKNOWN, "surface-kind-unknown");
+    assert!(sealed::relay::admits("follow-up-draft"));
     // The relay admits exactly the verbs it names, and the human-item verbs.
     for verb in sealed::RELAY_VERBS.iter().copied().chain(["human-items"]) {
         assert!(sealed::relay::admits(verb), "the relay refuses `{verb}`");
@@ -14759,14 +14827,7 @@ fn the_sealed_vocabulary_is_the_codes() {
         named.contains("sealed::RelayVerb"),
         "the contract never names `sealed::RelayVerb`"
     );
-    for verb in [
-        "start",
-        "status",
-        "transcript",
-        "agents",
-        "relay",
-        "follow-up-draft",
-    ] {
+    for verb in ["start", "status", "transcript", "agents", "relay"] {
         assert!(!sealed::relay::admits(verb), "the relay admits `{verb}`");
     }
     // The spool layout: requests under `in/`, answers under `out/`, each by rename,
@@ -14786,4 +14847,218 @@ fn the_sealed_vocabulary_is_the_codes() {
     for word in ["waiting", "node-requeued", "export-released"] {
         assert!(named.contains(word), "the contract never names `{word}`");
     }
+}
+
+/// What a domain-carrying human-item write appends is what its `reply` export
+/// carried, driven through the binary: a check that records every export it is
+/// given passes each write, and every caller-supplied string of the write — each
+/// value its arguments name, each key and value of its input file, and the session
+/// and login its environment carries — that a record the write appended holds is
+/// one its exported content holds; the content is `{action}` or, for an
+/// `answer-batch`, `{actions}`.
+#[test]
+fn a_domain_carrying_write_appends_nothing_its_reply_export_did_not_carry() {
+    let root = std::env::temp_dir().join(format!("contract-reply-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (runs, checks) = (root.join("runs"), root.join("checks"));
+    std::fs::create_dir_all(root.join("xdg/onepipeline")).expect("a configuration directory");
+    std::fs::create_dir_all(&checks).expect("a checks directory");
+    std::fs::write(
+        root.join("xdg/onepipeline/config.yaml"),
+        "human_items:\n  enabled: true\n",
+    )
+    .expect("human items are enabled");
+    let check = root.join("check.py");
+    std::fs::write(
+        &check,
+        "import os, sys\nd = sys.argv[1]\nopen(os.path.join(d, '%d.json' % len(os.listdir(d))), 'w').write(sys.stdin.read())\n",
+    )
+    .expect("the check");
+    let config = root.join("oneharness.toml");
+    let declared = format!(
+        "[domains.vault]\nroot = {:?}\nkey = {{ file = {:?} }}\nbilling = \"api-key\"\n\n\
+         [[domains.vault.export.reply]]\nname = \"recorded\"\ncommand = [\"python3\", {:?}, {:?}]\n",
+        root.join("vault").display().to_string(),
+        root.join("vault.key").display().to_string(),
+        check.display().to_string(),
+        checks.display().to_string(),
+    );
+    std::fs::write(&config, &declared).expect("the domain");
+    let mut parsed = oneharness_core::domain::config::parse(&declared).expect("it parses");
+    parsed.domain = Some("vault".to_owned());
+    oneharness_core::io::confidentiality::Domain::from_config(&parsed)
+        .expect("declared")
+        .expect("named")
+        .init()
+        .expect("initialised");
+    // The session and login every write runs as, which the engine records as its
+    // actor and on whose behalf it acted.
+    let identity = ["sent-session", "sent-login"];
+    let run = |args: &[&str], domain: bool| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_onepipeline"));
+        command
+            .args(args)
+            .current_dir(&root)
+            .env("ONEPIPELINE_RUNS_DIR", &runs)
+            .env("XDG_CONFIG_HOME", root.join("xdg"))
+            .env("ONEPIPELINE_LAUNCHER_SESSION", identity[0])
+            .env("USER", identity[1])
+            .env_remove("ONEHARNESS_DOMAIN")
+            .env_remove("ONEPIPELINE_RELAY_SPOOL");
+        if domain {
+            command
+                .env("ONEHARNESS_DOMAIN", "vault")
+                .env("ONEPIPELINE_SEALED_CONFIG", &config);
+        }
+        let output = command.output().expect("the binary runs");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    // A raise's input, every string in it the caller's.
+    let input_of = |dedup: &str, kind: &str| {
+        let mut input = json!({"schema_version": 1, "dedup_key": dedup, "kind": kind,
+            "title": format!("{dedup}-title"), "body": format!("{dedup}-body"),
+            "priority": "low",
+            "owner": {"session": format!("{dedup}-owner"), "run": null, "plan": null},
+            "block": {"scope": "nothing"}, "approval": null});
+        if kind == "question" {
+            input["choices"] = json!([{"id": format!("{dedup}-choice"),
+                "title": format!("{dedup}-choice-title"),
+                "description": format!("{dedup}-choice-description")}]);
+        }
+        let path = root.join(format!("{dedup}.json"));
+        std::fs::write(&path, input.to_string()).expect("the input");
+        (path.display().to_string(), input)
+    };
+    let raise = |dedup: &str, kind: &str| {
+        let (input, _) = input_of(dedup, kind);
+        let said: Value =
+            serde_json::from_str(&run(&["human-items", "raise", "--input", &input], false))
+                .expect("the receipt");
+        said["item"]["item"]["id"]
+            .as_str()
+            .expect("its id")
+            .to_owned()
+    };
+    let (answered, chosen, batched, dismissed, completed) = (
+        raise("sent-asked", "question"),
+        raise("sent-chosen", "question"),
+        raise("sent-batched", "question"),
+        raise("sent-dismissed", "question"),
+        raise("sent-completed", "task"),
+    );
+    let batch = root.join("batch.json");
+    let batched_input = json!({"answers": [{"id": batched, "text": "sent-batch-text"}]});
+    std::fs::write(&batch, batched_input.to_string()).expect("the batch");
+    let batch = batch.display().to_string();
+    let (raised, raised_input) = input_of("sent-raised", "question");
+    let null = Value::Null;
+    // Each write, and the input file it reads, whose every key and value is the
+    // caller's too.
+    let writes: Vec<(Vec<&str>, &Value)> = vec![
+        (
+            vec!["human-items", "raise", "--input", &raised],
+            &raised_input,
+        ),
+        (
+            vec![
+                "human-items",
+                "answer",
+                &answered,
+                "--text",
+                "sent-answer-text",
+            ],
+            &null,
+        ),
+        (
+            vec![
+                "human-items",
+                "answer",
+                &chosen,
+                "--choice",
+                "sent-chosen-choice",
+            ],
+            &null,
+        ),
+        (
+            vec!["human-items", "answer-batch", "--input", &batch],
+            &batched_input,
+        ),
+        (
+            vec![
+                "human-items",
+                "dismiss",
+                &dismissed,
+                "--reason",
+                "sent-dismiss-reason",
+            ],
+            &null,
+        ),
+        (
+            vec![
+                "human-items",
+                "note",
+                &dismissed,
+                "--text",
+                "sent-note-text",
+            ],
+            &null,
+        ),
+        (vec!["human-items", "complete", &completed], &null),
+        (vec!["human-items", "reopen", &completed], &null),
+    ];
+    for (n, (args, input)) in writes.iter().enumerate() {
+        let before = reply_export::stores(std::slice::from_ref(&runs));
+        run(args, true);
+        let after = reply_export::stores(std::slice::from_ref(&runs));
+        let exported: Value = serde_json::from_str(
+            &std::fs::read_to_string(checks.join(format!("{n}.json")))
+                .expect("the write was checked"),
+        )
+        .expect("the export request");
+        assert_eq!(exported["kind"], "reply", "{exported}");
+        let content = &exported["content"];
+        let shape = if args[1] == "answer-batch" {
+            "actions"
+        } else {
+            "action"
+        };
+        assert!(content.get(shape).is_some(), "{args:?} exported {content}");
+        // Every caller-supplied string: the values its arguments name (the verb
+        // and the flags' own names are the command line's grammar, which no
+        // value carries), its input file's keys and values, and its identity.
+        let mut caller = reply_export::strings(input);
+        caller.extend(
+            args[2..]
+                .iter()
+                .filter(|arg| !arg.starts_with("--"))
+                .map(|arg| (*arg).to_owned()),
+        );
+        caller.extend(identity.map(str::to_owned));
+        // The input file's path is where the caller's value was read from, not a
+        // value of it.
+        if !input.is_null() {
+            caller.remove(args[3]);
+        }
+        let written = reply_export::written(&before, &after);
+        assert!(!written.is_empty(), "{args:?} appended nothing");
+        let escaped = reply_export::uncarried(&caller, content, &written);
+        assert!(
+            escaped.is_empty(),
+            "{args:?} appended caller-supplied strings its export never carried: {escaped:?}"
+        );
+        // And by its marked tokens, which a value split across a stored record's
+        // lines still shows: every one the write brought into the store, its
+        // export carried.
+        let carried = reply_export::tokens(&content.to_string());
+        let held: BTreeSet<String> = reply_export::appended(&before, &after)
+            .into_keys()
+            .collect();
+        assert!(
+            held.is_subset(&carried),
+            "{args:?} appended {:?}, which its export never carried",
+            held.difference(&carried).collect::<Vec<_>>()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }

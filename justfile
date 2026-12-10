@@ -408,11 +408,11 @@ _crate-lint:
 # `rest-tier` is spelled as the complement of every other binary, so a test
 # binary added later lands in the crate's tier rather than in none.
 #
-# `note-tier` drops `harness::`. The note binary shares `tests/e2e/harness.rs`
-# through `#[path]`, exactly as the smoke binary does, so the harness's own
-# twelve self-tests compile into it too — and they belong to the binary that
-# owns the file, which `e2e-tier` runs. Selecting them here would run one set of
-# tests twice for 4.8s and print every name twice.
+# `note-tier` and `contract-tier` drop `harness::`. The note and contract binaries
+# share `tests/e2e/harness.rs` through `#[path]`, exactly as the smoke binary
+# does, so the harness's own self-tests compile into each of them too — and they
+# belong to the binary that owns the file, which `e2e-tier` runs. Selecting them
+# here would run one set of tests twice and print every name twice.
 #
 # `adoption` stays inside `e2e-tier` although it is that binary's most expensive
 # module: a tier of its own would compile the same binary from the same inputs,
@@ -425,7 +425,7 @@ stop-verdict-budgets := "--id stop-guard-unpublished-latency --id stop-guard-unp
 rest-tier := "not (binary(package_bundle) and test(=the_packaged_crate_carries_the_committed_events_bundle)) and not binary(pooled_slot) and not binary(narrow_write) and not binary(codex_server) and not binary(smoke) and not binary(release_channel) and not binary(note) and not binary(e2e) and not binary(contract) and not binary(stop_verdict) and not binary(pool_workload) and not binary(scratch_workload) and not binary(journal_workload) and not binary(human_items_workload) and not binary(status_read_workload)"
 codex-server-tier := "binary(codex_server)"
 e2e-tier := "binary(e2e) and not test(=surface::version_reports_the_crate_version)"
-contract-tier := "binary(contract) and not test(=the_contract_names_the_retention_path_and_the_release_it_ships_in)"
+contract-tier := "binary(contract) and not test(=the_contract_names_the_retention_path_and_the_release_it_ships_in) and not test(/^harness::/)"
 pooled-slot-tier := "binary(pooled_slot) and not test(/^harness::/)"
 narrow-write-tier := "binary(narrow_write) and not test(/^harness::/)"
 note-tier := "binary(note) and not test(/^harness::/)"
