@@ -651,6 +651,30 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
         println!("{}", login_refusal());
         return ExitCode::from(1);
     }
+    // `harness.says` is what a sealed worker's turn — one run inside a domain —
+    // reasons, runs and says beyond its fixed words: a journey's synthetic canary,
+    // carried by every kind of record a turn streams. Never a drafter's, nor an
+    // observer's.
+    // Said first, before any tool call the turn makes, so what it runs afterwards
+    // happens in a session whose history already holds it.
+    if streaming
+        && std::env::var_os("ONEHARNESS_DOMAIN").is_some()
+        && !prompt.contains("Observe this run")
+        && !prompt.contains("Read this branch's diff")
+    {
+        if let Some(says) = fake::node_script(dir, "harness", "says") {
+            fake::record(dir, "claude-says", std::slice::from_ref(&says));
+            activity(&says);
+            tool_call(7, &format!("echo {says}"));
+            println!(
+                "{}",
+                serde_json::json!({
+                    "type": "assistant",
+                    "message": {"content": [{"type": "text", "text": says}]},
+                })
+            );
+        }
+    }
     if !observing {
         if let Some(body) = fake::node_script(dir, "harness", "work") {
             // `harness.work-file` names another file, for a turn that must change something
@@ -850,28 +874,6 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
         // is taken: a readout that only advances as the dispatch ends proves
         // nothing about supervising a live one.
         fake::wait_for(&dir.join("turn.settle"));
-    }
-    // `harness.says` is what a sealed worker's turn — one run inside a domain —
-    // reasons, runs and says beyond its fixed words: a journey's synthetic canary,
-    // carried by every kind of record a turn streams. Never a drafter's, nor an
-    // observer's.
-    if streaming
-        && std::env::var_os("ONEHARNESS_DOMAIN").is_some()
-        && !prompt.contains("Observe this run")
-        && !prompt.contains("Read this branch's diff")
-    {
-        if let Some(says) = fake::node_script(dir, "harness", "says") {
-            fake::record(dir, "claude-says", std::slice::from_ref(&says));
-            activity(&says);
-            tool_call(7, &format!("echo {says}"));
-            println!(
-                "{}",
-                serde_json::json!({
-                    "type": "assistant",
-                    "message": {"content": [{"type": "text", "text": says}]},
-                })
-            );
-        }
     }
     if streaming {
         assistant_text();

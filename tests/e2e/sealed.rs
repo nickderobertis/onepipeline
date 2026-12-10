@@ -1309,7 +1309,9 @@ fn settled_times(world: &World, run: &str, times: usize) {
 
 /// A held branch waits on its item, the run open and the node blocked. Completing
 /// the item with the domain's checks unchanged restores the bundle and exports it
-/// again under the saved history ids, which fails and raises the item again; once
+/// again under the saved history ids — its content a value only those sealed
+/// sessions hold, which a fresh live area's own ids would never find — which fails
+/// and raises the item again; once
 /// the domain's `branch` check is changed to pass it, completing that item publishes
 /// the screened tree as one commit on the base.
 #[cfg(unix)]
@@ -1317,7 +1319,9 @@ fn settled_times(world: &World, run: &str, times: usize) {
 fn a_held_branch_is_exported_again_when_its_item_is_completed() {
     let world = sealed_world("sealed-held-again");
     world.script("harness.says", &format!("noted {HIDDEN}"));
-    world.script("harness.work", &format!("secret {CANARY}"));
+    // The branch carries a value only the sealed turn's history holds: the first
+    // export and the re-export each fail only by reading the sessions they name.
+    world.script("harness.work", &format!("noted {HIDDEN}"));
     let drafting = world.pr_author_graph();
     let run = "sealed-held-again";
     let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
@@ -1361,7 +1365,7 @@ fn a_held_branch_is_exported_again_when_its_item_is_completed() {
     );
     assert!(calls[1]["content"]["diff"]
         .as_str()
-        .is_some_and(|diff| diff.contains(CANARY)));
+        .is_some_and(|diff| diff.contains(HIDDEN)));
     assert_eq!(
         sealed_items(&world).len(),
         2,
@@ -1435,4 +1439,136 @@ fn a_held_binary_change_is_refused_unscreened_again_on_completion() {
         "{items:?}"
     );
     nothing_crossed(&world, &base);
+}
+
+/// A sealed worker's `question` and `proposal` exports carry the sealed history ids
+/// their content came from: a question and a proposal carrying a value only the
+/// sealed turn's history holds each fail and raise only the text-free item, while
+/// the same sends carrying a value of that shape the history never held pass.
+#[cfg(unix)]
+#[test]
+fn question_and_proposal_exports_carry_the_history_their_content_came_from() {
+    let world = sealed_world("sealed-send-history");
+    for kind in ["question", "proposal"] {
+        checks_kind(&world, kind);
+    }
+    world.script("harness.says", &format!("the value is {HIDDEN}"));
+    world.script("harness.work", "public work");
+    let one = crate::harness::binary().display().to_string();
+    let out = |name: &str| {
+        world
+            .root
+            .join(format!("sent-{name}"))
+            .display()
+            .to_string()
+    };
+    world.script(
+        "harness.shell",
+        &format!(
+            "{one} ask 'is it {HIDDEN}?' > {a} 2>&1; \
+             {one} ask 'is it HIDDEN-000000?' > {b} 2>&1; \
+             {one} surface \"$ONEPIPELINE_RUN_ID\" --kind finding --message 'use {HIDDEN}' > {c} 2>&1; \
+             {one} surface \"$ONEPIPELINE_RUN_ID\" --kind finding --message 'use HIDDEN-000000' > {d} 2>&1; \
+             true",
+            a = out("ask-hidden"),
+            b = out("ask-clean"),
+            c = out("proposal-hidden"),
+            d = out("proposal-clean"),
+        ),
+    );
+    let drafting = world.pr_author_graph();
+    let run = "sealed-send-history";
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    world
+        .run_on(
+            world.agentgraph_cmd(&["start", &path, "--detach", "--pr-author-graph", &drafting]),
+            "start the sealed sender",
+        )
+        .exited(0);
+    let mut answered: Vec<String> = Vec::new();
+    let mut replied = false;
+    world.until("the sealed sender's run to end", |world| {
+        for surface in world.queued_surfaces(run) {
+            if surface["kind"] == "planner-question" && !replied {
+                let correlation = surface["correlation"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                world
+                    .run_with_stdin(
+                        &["reply", run, "--correlation", &correlation],
+                        &json!({"version": 2, "completion": false, "message": "no"}).to_string(),
+                    )
+                    .exited(0);
+                replied = true;
+            }
+        }
+        for item in sealed_items(world) {
+            let id = item["item"]["id"].as_str().unwrap_or_default().to_owned();
+            if item["item"]["kind"] == "question" && !answered.contains(&id) {
+                world
+                    .run(&["human-items", "answer", &id, "--text", "cleared answer"])
+                    .exited(0);
+                answered.push(id);
+            }
+        }
+        world.run_file(run, "result.json").is_file()
+    });
+    // Each send's export named the sealed sessions it came from.
+    let sends: Vec<Value> = check_calls(&world)
+        .into_iter()
+        .filter(|call| call["kind"] != "branch")
+        .collect();
+    assert_eq!(sends.len(), 4, "{sends:?}");
+    for call in &sends {
+        assert!(
+            call["history_ids"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty()),
+            "a send named no sealed history: {call}"
+        );
+    }
+    assert!(
+        sent(&world, "ask-hidden").contains("cleared answer"),
+        "{}",
+        sent(&world, "ask-hidden")
+    );
+    assert!(
+        sent(&world, "ask-clean").contains("no"),
+        "{}",
+        sent(&world, "ask-clean")
+    );
+    assert!(replied, "the clean question never reached the channel");
+    assert!(
+        sent(&world, "proposal-hidden").contains("held"),
+        "{}",
+        sent(&world, "proposal-hidden")
+    );
+    let findings: Vec<Value> = world
+        .queued_surfaces(run)
+        .into_iter()
+        .filter(|surface| surface["kind"] == "finding")
+        .collect();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0]["message"], "use HIDDEN-000000");
+    let kinds: Vec<String> = sealed_items(&world)
+        .iter()
+        .map(|item| {
+            item["item"]["body"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .nth(2)
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(kinds, ["kind: question", "kind: proposal"], "{kinds:?}");
+    let runs_root = world.run_file(run, ".").join("..");
+    assert_eq!(
+        holding(&runs_root, HIDDEN),
+        Vec::<PathBuf>::new(),
+        "{}",
+        world.dump()
+    );
 }
