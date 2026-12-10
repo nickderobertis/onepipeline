@@ -129,6 +129,8 @@ fn held_session(world: &World, repository: &Repository, branch: &str) -> onevcs:
         onevcs::Providers::real()
             .vcs
             .open_session(onevcs::SessionRequest {
+                placement: Default::default(),
+                resume_bundle: None,
                 repo: repository.checkout.to_string_lossy().into_owned(),
                 branch: Some(branch.to_owned()),
                 branch_name: None,
@@ -1755,6 +1757,8 @@ fn a_printed_landing_command_runs_this_hosts_drafter() {
         let vcs = onevcs::Providers::real().vcs;
         let session = vcs
             .open_session(onevcs::SessionRequest {
+                placement: Default::default(),
+                resume_bundle: None,
                 repo: repository.checkout.to_string_lossy().into_owned(),
                 branch: Some("work/third".to_owned()),
                 branch_name: None,

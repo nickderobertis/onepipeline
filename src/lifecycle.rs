@@ -4837,6 +4837,7 @@ mod tests {
             },
         };
         let session = |reuse: Option<onevcs::WorktreeReuse>| onevcs::Session {
+            sealed_bundle: None,
             token: onevcs::SessionToken("s-now".into()),
             worktree: "/work".into(),
             branch: "me/a".into(),

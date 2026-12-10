@@ -485,6 +485,7 @@ fn a_panels_decisions_are_relayed_whole_and_the_report_recording_them_still_read
     assert_eq!(
         lint,
         &JudgeDecided {
+            domain: None,
             turn: 1,
             judge: "lint".into(),
             kind: "llmlint".into(),
@@ -497,6 +498,7 @@ fn a_panels_decisions_are_relayed_whole_and_the_report_recording_them_still_read
     assert_eq!(
         reviewer,
         &JudgeDecided {
+            domain: None,
             turn: 1,
             judge: "reviewer".into(),
             kind: "oneharness".into(),

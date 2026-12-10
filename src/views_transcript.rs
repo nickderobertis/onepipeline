@@ -1194,6 +1194,8 @@ mod tests {
                     self.run_id,
                     "claude-code",
                     ActionEvent {
+                        category: None,
+                        chars: None,
                         kind: kind.into(),
                         name: name.map(str::to_string),
                         input,

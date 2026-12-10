@@ -80,6 +80,8 @@ fn cut_slots(world: &World, checkout: &Path, n: usize) {
         let tokens: Vec<_> = (0..n)
             .map(|_| {
                 vcs.open_session(onevcs::SessionRequest {
+                    placement: Default::default(),
+                    resume_bundle: None,
                     repo: checkout.to_string_lossy().into_owned(),
                     branch: None,
                     branch_name: None,

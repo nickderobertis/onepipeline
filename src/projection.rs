@@ -4273,6 +4273,7 @@ mod tests {
     /// changed and prove nothing about what arrives.
     fn opened(seq: u64, node: &str, token: &str, branch: &str) -> Envelope {
         let session = onevcs::Session {
+            sealed_bundle: None,
             token: onevcs::SessionToken(token.into()),
             worktree: std::path::PathBuf::from("/tmp/worktree"),
             branch: branch.into(),

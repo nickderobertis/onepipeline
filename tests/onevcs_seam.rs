@@ -78,6 +78,8 @@ fn every_operation_this_crate_performs_is_served_by_the_provider_seam() {
     // 1. `src/vcs.rs::session_open`. Every field that function hands on is here.
     let session = vcs
         .open_session(SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "owner/repo".to_owned(),
             branch: Some("feature".to_owned()),
             branch_name: None,
@@ -209,6 +211,8 @@ fn every_operation_this_crate_performs_is_served_by_the_provider_seam() {
     //    would otherwise have armed the host's own merge on it.
     let drafting = vcs
         .open_session(SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "owner/repo".to_owned(),
             branch: Some("adopts-early".to_owned()),
             branch_name: None,
@@ -302,6 +306,8 @@ fn every_operation_this_crate_performs_is_served_by_the_provider_seam() {
     //    `tests/e2e/branch_template.rs` drives it over real git.
     let cut = vcs
         .open_session(SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "owner/repo".to_owned(),
             branch: None,
             branch_name: Some("ENG-123/build".to_owned()),
@@ -319,6 +325,8 @@ fn every_operation_this_crate_performs_is_served_by_the_provider_seam() {
     assert_eq!(cut.branch, "ENG-123/build");
     let refused = vcs
         .open_session(SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "owner/repo".to_owned(),
             branch: Some("feature".to_owned()),
             branch_name: Some("ENG-123/build".to_owned()),
@@ -469,6 +477,8 @@ fn published_under_the_rules_default(
     };
     let session = onevcs::Git
         .open_session(SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "service".to_owned(),
             branch: Some(name.to_owned()),
             branch_name: None,
@@ -518,6 +528,8 @@ fn published_through_the_lifecycle(
     let providers = Providers { vcs, hosting: host };
     let session = vcs
         .open_session(SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "owner/repo".to_owned(),
             branch: Some(name.to_owned()),
             branch_name: None,

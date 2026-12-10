@@ -144,6 +144,8 @@ pub(crate) fn cut_a_slot(world: &World, checkout: &Path) {
         let vcs = onevcs::Providers::real().vcs;
         let session = vcs
             .open_session(onevcs::SessionRequest {
+                placement: Default::default(),
+                resume_bundle: None,
                 repo: checkout.to_string_lossy().into_owned(),
                 branch: None,
                 branch_name: None,
@@ -1526,6 +1528,8 @@ fn a_sweep_answered_in_use_no_slots_and_no_command_journals_nothing() {
         onevcs::Providers::real()
             .vcs
             .open_session(onevcs::SessionRequest {
+                placement: Default::default(),
+                resume_bundle: None,
                 repo: service.checkout.to_string_lossy().into_owned(),
                 branch: None,
                 branch_name: None,
@@ -1833,6 +1837,8 @@ fn cut_slots(world: &World, checkout: &Path, n: usize) {
         let tokens: Vec<_> = (0..n)
             .map(|_| {
                 vcs.open_session(onevcs::SessionRequest {
+                    placement: Default::default(),
+                    resume_bundle: None,
                     repo: checkout.to_string_lossy().into_owned(),
                     branch: None,
                     branch_name: None,

@@ -3556,6 +3556,8 @@ pub fn landing_commit_of(event: &crate::event::Envelope) -> Option<String> {
 /// The session a lifecycle node asks for.
 pub fn request_for(node: &crate::plan::Node) -> Option<SessionRequest> {
     Some(SessionRequest {
+        placement: Default::default(),
+        resume_bundle: None,
         repo: node.repo.clone()?,
         // A `resume` names the branch its continuation lives on, and the
         // reconciler has already pinned `branch` to it, so there is one answer
@@ -3766,6 +3768,7 @@ mod tests {
         git_out(&at, &["commit", "--quiet", "-am", "base"]);
         git_out(&at, &["checkout", "--quiet", "draft"]);
         Session {
+            sealed_bundle: None,
             token: SessionToken("s-test".into()),
             worktree: at,
             branch: "draft".into(),
@@ -4119,6 +4122,7 @@ mod tests {
     fn ours(token: &str, branch: &str) -> Envelope {
         session_opened_event(
             &Session {
+                sealed_bundle: None,
                 token: SessionToken(token.to_owned()),
                 worktree: std::path::PathBuf::from("/tmp/worktree"),
                 branch: branch.to_owned(),
@@ -4210,6 +4214,7 @@ mod tests {
             &Session {
                 conflict: Some(conflict.clone()),
                 ..Session {
+                    sealed_bundle: None,
                     token: SessionToken("s-abc".to_owned()),
                     worktree: std::path::PathBuf::from("/tmp/worktree"),
                     branch: "feature".to_owned(),
@@ -4916,6 +4921,7 @@ mod tests {
         commit_in(&repo, "b.md");
         let base_commit = head(&repo);
         let session = |worktree: std::path::PathBuf, paths: &[&str]| Session {
+            sealed_bundle: None,
             token: SessionToken("s-merge".to_owned()),
             worktree,
             branch: "feature".to_owned(),

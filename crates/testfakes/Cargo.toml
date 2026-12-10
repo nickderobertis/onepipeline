@@ -64,7 +64,7 @@ oneharness-core = { workspace = true }
 # A normal dependency rather than a dev-dependency, because a `[[bin]]` cannot link
 # a dev-dependency; this package is test-support and publishes nothing, so the
 # dependency reaches no artifact either way.
-oneharness = "0.34.0"
+oneharness = "0.37.0"
 # The graph document's own reader, so the observer double runs the judge-side
 # provider the graph *declares* rather than one it remembered: a graph that named
 # a different provider would otherwise still be supervised by this copy.

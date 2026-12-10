@@ -831,6 +831,8 @@ impl Voice {
     pub(crate) fn block(self, text: &str) -> Option<String> {
         oneharness_core::domain::render::render_event(
             &oneharness_core::domain::events::ActionEvent {
+                category: None,
+                chars: None,
                 kind: self.kind().to_string(),
                 name: None,
                 input: None,

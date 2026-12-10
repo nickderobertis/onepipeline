@@ -8708,6 +8708,7 @@ mod tests {
         identity: &str,
     ) -> Envelope {
         let session = oneagentgraph::event::OneharnessSession {
+            domain: None,
             role,
             turn,
             identity: identity.to_string(),
@@ -9001,6 +9002,7 @@ mod tests {
     #[test]
     fn an_unattributed_refusal_is_never_given_a_side_it_did_not_carry() {
         let advance = |reason: &str| oneagentgraph::event::FallbackAdvanced {
+            domain: None,
             identity: "codex".into(),
             reason: reason.into(),
             role: None,
@@ -9346,6 +9348,7 @@ mod tests {
     fn a_relayed_value_never_carries_a_control_character_onto_a_line() {
         let refusal = Refusal {
             advanced: oneagentgraph::event::FallbackAdvanced {
+                domain: None,
                 identity: "codex".into(),
                 reason: "quota".into(),
                 role: Some(oneagentgraph::event::Role::Agent),

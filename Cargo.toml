@@ -963,7 +963,7 @@ rust-version = "1.97"
 # why `graphs/node-scope.yaml` declares schema 13. It requires `onejudge ^0.27.0`
 # and `oneharness-core ^0.37.0`, so the three move as one.
 # `tests/e2e/node_skills.rs` holds it.
-oneagentgraph = "0.18.0"
+oneagentgraph = "0.19.1"
 # 0.60.0 carries full-file exports, accepted opaque content and Git LFS objects;
 # it also carries term replacements and screened sanitizer locators.
 # 0.62 records each `post-checkout` run as `worktree-provisioned` or
@@ -1055,7 +1055,7 @@ oneagentgraph = "0.18.0"
 # outlast the watch fails and strands the finished change, at every publication
 # the engine makes through the onevcs it links. A requirement because `^0.70`
 # admits no 0.71.x; onevcs-testing 0.22.3 pins it exactly.
-onevcs = "0.71.2"
+onevcs = "0.73.0"
 # The wire core, and the only bus package in this graph. The agent stack's
 # vocabulary — the envelope, its labels, the three sources, the four phases, the
 # filter grammar, the reader, the merge and the event schema families — is
@@ -1247,7 +1247,7 @@ onemessagebus = "0.11.2"
 # in its worktree, delivered into every worker turn by oneharness, and named to
 # the judge side, protocol v9. Taken with `oneagentgraph` 0.18.0, which requires
 # it. The engine names none itself: a node's list arrives through the graph.
-onejudge = "0.27.0"
+onejudge = "0.29.0"
 # **Test-support only**, and named for one reason: `crates/testfakes`'s
 # `oneharness` double writes the report onejudge reads back, and that report is
 # oneharness's own typed contract. Written by hand it would be fifty fields of
@@ -1395,7 +1395,7 @@ onejudge = "0.27.0"
 # empty. A **requirement**: `^0.36.0` admits no 0.37.x pre-1.0. `oneagentgraph`
 # 0.18.0, `onejudge` 0.27.0 and `crates/testfakes`'s `oneharness` 0.34.0 each
 # require `^0.37.0`, so they move together and the core resolves once.
-oneharness-core = "0.37.0"
+oneharness-core = "0.40.0"
 # The sibling's own test-support crate, from the **same** revision as the library
 # it implements — here by resolving both from the registry at the releases cut
 # from one commit, each release of this crate requiring the exact `onevcs` it was
@@ -1406,7 +1406,7 @@ oneharness-core = "0.37.0"
 # pair to the newest each requirement permits and refuses a lock carrying either
 # twice, so the versions stay on the line below and in the lock rather than being
 # restated here.
-onevcs-testing = "0.22.3"
+onevcs-testing = "0.23.1"
 # The store, linked: `src/taskgraph.rs` says how the engine calls it. `-plugin-api` is
 # named for the values the store answers with, and `-local-md` for the plugin
 # `crates/testfakes` hosts in process.

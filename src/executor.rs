@@ -1147,6 +1147,8 @@ mod tests {
             labels: Labels::default(),
             controls: NodeControls::default(),
             workspace: WorkspaceSpec::VcsSession(SessionRequest {
+                placement: Default::default(),
+                resume_bundle: None,
                 repo: "owner/repo".into(),
                 branch: None,
                 branch_name: None,

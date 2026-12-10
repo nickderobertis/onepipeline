@@ -285,6 +285,8 @@ fn the_dispatch_request_carries_every_field_the_contract_declares() {
             skills: vec!["run-e2e".into()],
         },
         workspace: WorkspaceSpec::VcsSession(SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "nickderobertis/some-service".into(),
             branch: None,
             branch_name: None,
@@ -3692,6 +3694,8 @@ fn the_branch_name_template_is_what_the_contract_names() {
     assert_eq!(record.key.as_deref(), variables["task"]["key"].as_str());
     assert_eq!(record.id, variables["task"]["id"].as_str().expect("an id"));
     let request = serde_json::to_value(SessionRequest {
+        placement: Default::default(),
+        resume_bundle: None,
         repo: "owner/repo".into(),
         branch: None,
         branch_name: Some("ENG-123/build".into()),

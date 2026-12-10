@@ -15195,6 +15195,7 @@ mod tests {
                 oneagentgraph::event::EventKind::OneharnessSession,
                 member,
                 serde_json::to_value(oneagentgraph::event::OneharnessSession {
+                    domain: None,
                     role,
                     turn,
                     identity: identity.into(),
@@ -15214,6 +15215,7 @@ mod tests {
                     oneagentgraph::event::EventKind::FallbackAdvanced,
                     member,
                     serde_json::to_value(oneagentgraph::event::FallbackAdvanced {
+                        domain: None,
                         identity: identity.into(),
                         reason: reason.into(),
                         role: side.map(|(role, _)| role),
@@ -15417,6 +15419,7 @@ mod tests {
         let (detail, truncated) =
             oneagentgraph::event::bound_text("no usable result; see `raw_response`");
         let written = serde_json::to_value(oneagentgraph::event::MemberDied {
+            domain: None,
             rule: oneagentgraph::member::Rule::ProviderFailure
                 .as_str()
                 .to_owned(),
@@ -15478,6 +15481,7 @@ mod tests {
             dimensions: Default::default(),
             labels: Labels::default(),
             payload: serde_json::to_value(oneagentgraph::event::MemberDied {
+                domain: None,
                 rule: rule.to_owned(),
                 cause,
                 detail: "every candidate was attempted".into(),

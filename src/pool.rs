@@ -818,6 +818,8 @@ mod tests {
             None,
         );
         let request = SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "nowhere".into(),
             branch: None,
             branch_name: None,
@@ -855,6 +857,8 @@ mod tests {
         std::fs::create_dir_all(&root).expect("a scratch state root");
         std::env::set_var("ONEVCS_HOME", &root);
         let request = |token: &str| SessionRequest {
+            placement: Default::default(),
+            resume_bundle: None,
             repo: "nowhere".into(),
             branch: None,
             branch_name: None,
