@@ -106,6 +106,12 @@ fn main() -> ExitCode {
     // that probe is not a turn — a double that refused it would report every
     // member's only candidate as `not-installed`.
     if args.iter().any(|arg| arg == "--version") {
+        // Inside a confidentiality domain, a release oneharness knows holds a sealed
+        // turn's file tools to its live area; everywhere else the double's own.
+        if std::env::var_os("ONEHARNESS_DOMAIN").is_some() {
+            println!("2.1.337 (Claude Code)");
+            return ExitCode::SUCCESS;
+        }
         println!("1.0.0 (fake-claude)");
         return ExitCode::SUCCESS;
     }
@@ -366,7 +372,7 @@ enum Takes {
 /// The flags the headless surface above is made of, and what follows each.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the same gate as
 // `MODES` below, and for the same reason.
-const FLAGS: [(&str, Takes); 12] = [
+const FLAGS: [(&str, Takes); 15] = [
     ("-p", Takes::ThePromptIfItIsHere),
     ("--input-format", Takes::AValue),
     ("--permission-mode", Takes::AValue),
@@ -397,6 +403,13 @@ const FLAGS: [(&str, Takes); 12] = [
     // narrows Claude Code's built-in set to the read-only tools, as one list of
     // names. This double calls no tool, so the names are taken and not read.
     ("--tools", Takes::ItsValues),
+    // A sealed run: oneharness withholds the network tools, reads no MCP
+    // configuration but the run's own, and hands Claude Code the settings file
+    // that holds its file tools and its sandbox to the live area. This double
+    // calls no tool, so each is taken and not read.
+    ("--disallowedTools", Takes::AValue),
+    ("--strict-mcp-config", Takes::Nothing),
+    ("--settings", Takes::AValue),
 ];
 
 /// Refuses an argv the real `claude` would not take.
@@ -946,6 +959,29 @@ fn streamed_prompt() -> Option<String> {
                 "a stream-json line is not a frame object naming its type: {frame}"
             ));
         };
+        // The account handshake oneharness opens a sealed API-key run with: answered
+        // as Claude Code answers it under an `ANTHROPIC_API_KEY`, and only when the
+        // process holds one — a key-less process is a subscription login.
+        if kind == "control_request" && frame["request"]["subtype"] == "initialize" {
+            let keyed = std::env::var("ANTHROPIC_API_KEY").is_ok_and(|key| !key.is_empty());
+            let account = if keyed {
+                serde_json::json!({"apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty", "tokenSource": "none"})
+            } else {
+                serde_json::json!({"apiProvider": "firstParty", "tokenSource": "claude.ai"})
+            };
+            println!(
+                "{}",
+                serde_json::json!({
+                    "type": "control_response",
+                    "response": {
+                        "request_id": frame["request_id"],
+                        "subtype": "success",
+                        "response": {"account": account},
+                    },
+                })
+            );
+            continue;
+        }
         if kind != "user" {
             continue;
         }

@@ -481,6 +481,22 @@ pub(crate) struct NodeDispatched {
     /// The notes a re-dispatch carried forward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) notes_carried: Option<Vec<Object>>,
+    /// The confidentiality domain a sealed node's dispatch runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) domain: Option<String>,
+    /// The live area a sealed node's dispatch opens: its key and its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) live_area: Option<LiveAreaRecord>,
+}
+
+/// The live area a sealed dispatch opens, as its `node-dispatched` records it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LiveAreaRecord {
+    /// `<run>/<node>/<attempt>`.
+    pub(crate) key: String,
+    /// The first 16 hex characters of the key's sha256.
+    pub(crate) id: String,
 }
 
 /// The reason a dispatched node was handed back to the queue.

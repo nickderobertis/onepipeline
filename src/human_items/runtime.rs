@@ -107,6 +107,51 @@ fn quote_published(
     Ok(())
 }
 
+/// Raise the text-free item a sealed node's failed export waits on: `kind`, priority
+/// `high`, the fixed title and `body`, blocking that node's work. Its key is the
+/// node's `sealed:` key with `stamp`, so each failed export raises an item of its own.
+///
+/// # Errors
+///
+/// Why it could not be raised: the run's launch record or its human-item store.
+pub(crate) fn raise_sealed(
+    paths: &RunPaths,
+    node: &str,
+    kind: super::HumanItemKind,
+    title: &str,
+    body: String,
+    stamp: u64,
+) -> Result<String, String> {
+    let launch =
+        crate::ledger::read_json::<LaunchRecord>(&paths.launch()).map_err(|why| why.to_string())?;
+    let store =
+        store_for(paths, &launch).ok_or_else(|| "this run reads no human items".to_owned())?;
+    store
+        .raise_engine(HumanItemInput {
+            schema_version: 1,
+            dedup_key: format!("sealed:{}#{node}#{stamp}", paths.run),
+            kind,
+            title: title.to_owned(),
+            body,
+            choices: Vec::new(),
+            priority: super::Priority::High,
+            owner: HumanItemOwner {
+                session: launch.session.clone(),
+                run: Some(paths.run.clone()),
+                plan: Some(launch.project.clone()),
+            },
+            block: HumanItemBlock::Work {
+                run: paths.run.clone(),
+                node: node.to_owned(),
+            },
+            approval: None,
+            approval_action: None,
+            expiry: Vec::new(),
+        })
+        .map(|receipt| receipt.item.item.id)
+        .map_err(|why| why.to_string())
+}
+
 /// The dedup key of the item a run's human node gets: its run/node identity.
 pub(crate) fn node_key(run: &str, node: &str) -> String {
     format!("run:{run}#{node}")

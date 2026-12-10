@@ -1824,6 +1824,34 @@ pub fn session_close(token: &SessionToken) -> Result<Session> {
     .map_err(refusal)
 }
 
+/// Commit a sealed session's pending work in its own clone and answer the complete
+/// tree to screen before it is released.
+pub(crate) fn prepare_release(token: &SessionToken) -> Result<onevcs::Candidate> {
+    crate::spans::within("onevcs:prepare_release", || {
+        onevcs::prepare_release(&providers(), token)
+    })
+    .map_err(refusal)
+}
+
+/// Hand only the screened `tree` across a sealed session's boundary, as one new
+/// commit on its base carrying `message`. `Ok(None)` is onevcs's `candidate-changed`:
+/// the worktree changed after `tree` was prepared, and nothing was released.
+pub(crate) fn release_session(
+    token: &SessionToken,
+    tree: &str,
+    message: &onevcs::ReleaseMessage,
+) -> Result<Option<onevcs::Released>> {
+    match moving_branches(|| {
+        crate::spans::within("onevcs:release_session", || {
+            onevcs::release_session(&providers(), token, tree, message)
+        })
+    }) {
+        Ok(released) => Ok(Some(released)),
+        Err(error) if error.to_string().contains("candidate-changed") => Ok(None),
+        Err(error) => Err(refusal(error)),
+    }
+}
+
 /// The commit one session's branch was last recorded at, when `onevcs` recorded
 /// one.
 ///

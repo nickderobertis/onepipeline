@@ -1,0 +1,294 @@
+//! Sealed nodes: a node whose dispatch graph is sealed in a oneharness
+//! confidentiality domain, run through the real `oneagentgraph`, the real linked
+//! `oneharness-core` and `onevcs`, with only the paid model turn replaced by
+//! `fake-claude`.
+//!
+//! Each journey declares its domain in its own oneharness configuration under the
+//! world's temporary directory, with a fixture `branch` export check that fails on a
+//! synthetic canary string and records every call it gets.
+
+// llmlint: ignore-file[e2e_not_mocked] the layer under test is the engine's sealed
+// dispatch and closeout, and every layer of it is real: the sibling's compiled binary
+// runs the sealed member, the linked `oneharness-core` opens the domain and runs its
+// export checks, and the linked `onevcs` places, prepares and releases the sealed
+// session against a real bare origin. The paid model turn is the only stand-in.
+
+use std::path::{Path, PathBuf};
+
+use crate::harness::{git, lifecycle, plan_of, World};
+use serde_json::{json, Value};
+
+/// The synthetic value only a sealed node's work carries.
+const CANARY: &str = "CANARY-7f3a9c";
+
+/// The domain every journey here seals its node in.
+const DOMAIN: &str = "vault";
+
+/// A world whose node-scope worker can be sealed in [`DOMAIN`]: the domain declared
+/// in the worker's own oneharness configuration — its root and key under the world —
+/// with a fixture `branch` check that records each call's input under
+/// `checks/` and fails one carrying [`CANARY`]. The domain is initialised.
+fn sealed_world(name: &str) -> World {
+    let world = World::new(name);
+    world.write_graphs();
+    world.repository("local-direct", &[]);
+    let checks = world.root.join("checks");
+    std::fs::create_dir_all(&checks).expect("the checks directory");
+    let check = world.root.join("branch-check.sh");
+    std::fs::write(
+        &check,
+        format!(
+            "#!/bin/sh\nset -e\nn=$(ls {dir} | wc -l)\ncat > {dir}/call-$n.json\n\
+             if grep -q {CANARY} {dir}/call-$n.json; then exit 1; fi\nexit 0\n",
+            dir = checks.display()
+        ),
+    )
+    .expect("the check is written");
+    let root = world.root.join("vault-root");
+    let key = world.root.join("vault.key");
+    // The worker's own configuration, written whole: an API-key-billed domain and
+    // the cleared Claude Code variant a sealed run selects, with a synthetic key the
+    // double's account handshake answers to.
+    let config = format!(
+        "run_mode = \"fallback\"\nharnesses = [\"claude-code:cleared\"]\n\n\
+         [env]\nANTHROPIC_API_KEY = \"synthetic-key\"\n\n\
+         [domains.{DOMAIN}]\nroot = {root:?}\nkey = {{ file = {key:?} }}\nbilling = \"api-key\"\n\n\
+         [[domains.{DOMAIN}.export.branch]]\nname = \"canary\"\ncommand = [\"sh\", {check:?}]\n\n\
+         [harness.claude-code.variant.cleared]\nbilling = \"api-key\"\ncleared_domains = [\"{DOMAIN}\"]\n",
+        root = root.display().to_string(),
+        key = key.display().to_string(),
+        check = check.display().to_string(),
+    );
+    std::fs::write(world.graphs().join("oneharness-worker.toml"), &config)
+        .expect("the domain is declared");
+    let mut parsed =
+        oneharness_core::domain::config::parse(&config).expect("the declaration parses");
+    parsed.domain = Some(DOMAIN.to_owned());
+    oneharness_core::io::confidentiality::Domain::from_config(&parsed)
+        .expect("the domain is declared")
+        .expect("the domain is named")
+        .init()
+        .expect("the domain initialises");
+    // The node-scope graph at the runner's own schema, which is the one a member's
+    // `domain` is read at.
+    std::fs::write(
+        world.graphs().join("node-scope.yaml"),
+        format!(
+            "version: {}\nname: node-scope\nmembers:\n  worker:\n    kind: oneharness\n    \
+             oneharness_config: ./oneharness-worker.toml\n",
+            oneagentgraph::config::SCHEMA_VERSION
+        ),
+    )
+    .expect("the node-scope graph is written");
+    world
+}
+
+/// A lifecycle node sealed in [`DOMAIN`] by its one `onepipeline.sets` entry.
+fn sealed(id: &str) -> Value {
+    let mut node = lifecycle(id, &[]);
+    node["sets"] = json!([format!("members.worker.domain={DOMAIN}")]);
+    node
+}
+
+/// Every check call's input, in call order.
+fn check_calls(world: &World) -> Vec<Value> {
+    let dir = world.root.join("checks");
+    let mut calls: Vec<(usize, Value)> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let n = name
+                        .strip_prefix("call-")?
+                        .strip_suffix(".json")?
+                        .parse()
+                        .ok()?;
+                    let text = std::fs::read_to_string(entry.path()).ok()?;
+                    Some((n, serde_json::from_str(&text).ok()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    calls.sort_by_key(|(n, _)| *n);
+    calls.into_iter().map(|(_, call)| call).collect()
+}
+
+/// Every file under `dir`, read as bytes, that holds `needle`.
+fn holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => stack.push(path),
+                Ok(kind)
+                    if kind.is_file()
+                        && std::fs::read(&path).is_ok_and(|bytes| {
+                            bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+                        }) =>
+                {
+                    found.push(path);
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Whether any object `repo` holds — loose or packed, reachable or not — carries
+/// `needle` once decompressed.
+fn objects_holding(world: &World, repo: &Path, needle: &str) -> Vec<String> {
+    let listed = git(
+        world,
+        repo,
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objectname)",
+        ],
+    );
+    listed
+        .lines()
+        .filter(|id| git(world, repo, &["cat-file", "-p", id]).contains(needle))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A sealed node whose worktree is canary-free passes its `branch` check and is
+/// published to the bare origin as one commit on the base carrying the node's
+/// title; the check received the branch's diff, its paths and the base checkout and
+/// commit; the node's dispatch is journalled with its domain; no live area is left.
+#[cfg(unix)]
+#[test]
+fn a_sealed_nodes_clean_branch_is_released_as_one_commit_on_the_base() {
+    let world = sealed_world("sealed-release");
+    world.script("harness.work", "public work");
+    let drafting = world.pr_author_graph();
+    let run = "sealed-release";
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    let base = git(
+        &world,
+        &world.root.join("origin.git"),
+        &["rev-parse", "main"],
+    );
+    world
+        .run_on_agentgraph(&["start", &path, "--attach", "--pr-author-graph", &drafting])
+        .exited(0)
+        .settled();
+
+    let origin = world.root.join("origin.git");
+    let log = git(&world, &origin, &["log", "--format=%P %s", "main"]);
+    let first = log.lines().next().expect("main has a commit");
+    assert_eq!(
+        first,
+        format!("{} feat: ship vaulted", base.trim()),
+        "main's tip is not one commit on the base carrying the title: {log}\n{}",
+        world.dump()
+    );
+    let calls = check_calls(&world);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let content = &calls[0]["content"];
+    assert_eq!(calls[0]["kind"], "branch");
+    assert_eq!(content["title"], "feat: ship vaulted");
+    assert_eq!(content["paths"], json!(["work.md"]));
+    assert!(
+        content["diff"]
+            .as_str()
+            .is_some_and(|diff| diff.contains("+public work")),
+        "{content}"
+    );
+    assert_eq!(content["base"]["commit"], json!(base.trim()));
+    assert!(
+        Path::new(content["base"]["checkout"].as_str().unwrap_or_default()).is_absolute(),
+        "{content}"
+    );
+    let dispatched: Vec<Value> = world
+        .events_of(run, "node-dispatched")
+        .into_iter()
+        .filter(|event| event["labels"]["node"] == "vaulted")
+        .collect();
+    assert_eq!(dispatched[0]["payload"]["domain"], DOMAIN, "{dispatched:?}");
+    let live = world.root.join("vault-root").join("live");
+    assert_eq!(
+        std::fs::read_dir(&live).map(Iterator::count).unwrap_or(0),
+        0,
+        "a live area outlived the run"
+    );
+}
+
+/// A sealed node whose work carries the canary fails its `branch` check: nothing is
+/// published, the node settles `export-held`, the bundle is kept only in the domain
+/// store, no live area is left, the text-free item is raised, and the canary is in
+/// no object of the shared execution checkout or the bare origin, and nowhere in
+/// the run's directory.
+#[cfg(unix)]
+#[test]
+fn a_sealed_nodes_failing_branch_is_held_and_nothing_crosses() {
+    let world = sealed_world("sealed-held");
+    world.script("harness.work", &format!("secret {CANARY}"));
+    let drafting = world.pr_author_graph();
+    let run = "sealed-held";
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    let origin = world.root.join("origin.git");
+    let base = git(&world, &origin, &["rev-parse", "main"]);
+    world
+        .run_on_agentgraph(&["start", &path, "--attach", "--pr-author-graph", &drafting])
+        .settled();
+
+    assert_eq!(
+        git(&world, &origin, &["rev-parse", "main"]),
+        base,
+        "a held branch was published"
+    );
+    let settled: Vec<Value> = world
+        .events_of(run, "node-settled")
+        .into_iter()
+        .filter(|event| event["labels"]["node"] == "vaulted")
+        .collect();
+    assert_eq!(
+        settled.last().map(|e| &e["payload"]["outcome"]),
+        Some(&json!("export-held"))
+    );
+    assert!(
+        settled
+            .last()
+            .is_some_and(|e| e["payload"].get("detail").is_none()),
+        "{settled:?}"
+    );
+    for repo in [origin.clone(), world.root.join("service")] {
+        assert_eq!(
+            objects_holding(&world, &repo, CANARY),
+            Vec::<String>::new(),
+            "{}",
+            repo.display()
+        );
+    }
+    assert_eq!(
+        holding(&world.run_file(run, "."), CANARY),
+        Vec::<PathBuf>::new()
+    );
+    let live = world.root.join("vault-root").join("live");
+    assert_eq!(
+        std::fs::read_dir(&live).map(Iterator::count).unwrap_or(0),
+        0
+    );
+    let held = std::fs::read_to_string(
+        world
+            .run_file(run, ".")
+            .join("sealed")
+            .join("vaulted.held.json"),
+    )
+    .expect("the held branch is recorded");
+    assert!(held.contains("vault:onepipeline-held/"), "{held}");
+    assert_eq!(
+        holding(&world.root.join("vault-root"), CANARY),
+        Vec::<PathBuf>::new(),
+        "the domain store holds plaintext"
+    );
+}

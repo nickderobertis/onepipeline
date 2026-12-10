@@ -405,10 +405,15 @@ fn execute_placed(
         // one line. `tests::a_subject_fixed_by_a_publication_is_opened_again_for_the_next_
         // attempt` holds the reopening, and `tests/e2e/rework.rs` drives the fix it undoes.
         launch.subject.reopen();
-        let preserved = match attempt_once(
+        let attempted = attempt_once(
             executor, paths, launch, &node, references, stack, course, &notes, cancel, tx, ended,
             attempt, placed,
-        ) {
+        );
+        // A sealed attempt's live area outlives none of it: its plaintext is removed
+        // however the attempt ended.
+        crate::sealed::leave(&paths.run, &node.id);
+        crate::sealed::published(&paths.run, &node.id);
+        let preserved = match attempted {
             Attempt::Settled(settlement) => return engine::Ending::Settled(settlement),
             Attempt::Preserving(mut preserved) => {
                 // An attempt that armed nothing carries the latest one before it
@@ -1167,7 +1172,7 @@ fn attempt_once(
         }
     }
 
-    let Some(token) = session else {
+    let Some(mut token) = session else {
         // Every step declared no diff, so there is nothing to publish and the
         // node settles on the existing no-changes outcome.
         return Attempt::settled(Settlement {
@@ -1175,6 +1180,66 @@ fn attempt_once(
             ..Settlement::plain(&node.id, NodeStatus::Done, Some(engine::NO_CHANGES))
         });
     };
+
+    // A sealed node's work leaves only through its domain's `branch` export: what
+    // crosses is the screened tree as one commit on the base, published from a shared
+    // session on that branch; a failed export holds the branch in the domain store.
+    if let Some(live) = crate::sealed::current(run, &node.id) {
+        match sealed_closeout(paths, node, &live, &token, worktree.as_deref()) {
+            SealedCloseout::Released(released) => {
+                end_session(stream.take(), tx, Some(&token), &whose, vcs_filter);
+                drop(live);
+                crate::sealed::leave(run, &node.id);
+                crate::sealed::held::forget(run, &node.id);
+                let reopened = crate::executor::open_session(
+                    &SessionRequest {
+                        branch: Some(released.branch.clone()),
+                        branch_name: None,
+                        ..request.clone()
+                    },
+                    &whose,
+                );
+                match reopened {
+                    Ok(opened) => {
+                        stream = crate::vcs::follow(
+                            &opened.token,
+                            vcs_filter,
+                            relay_into(tx, whose.clone()),
+                        );
+                        worktree = Some(opened.worktree.clone());
+                        base = Some(opened.base.clone());
+                        placed.base = base.clone();
+                        branch = Some(opened.branch.clone());
+                        token = opened.token;
+                        crate::sealed::released(run, &node.id, &released.commit);
+                    }
+                    Err(why) => {
+                        return Attempt::settled(Settlement {
+                            branch: Some(released.branch),
+                            detail: Some(format!(
+                                "the released branch could not be opened to publish: {why}"
+                            )),
+                            ..Settlement::plain(
+                                &node.id,
+                                NodeStatus::Failed,
+                                Some(engine::INFRASTRUCTURE_FAILURE),
+                            )
+                        });
+                    }
+                }
+            }
+            SealedCloseout::Settled(settlement) => {
+                // Closed by the closeout itself, which kept its bundle.
+                if let Some(stream) = stream.take() {
+                    let _ = stream.finish();
+                }
+                return Attempt::settled(Settlement {
+                    branch,
+                    ..*settlement
+                });
+            }
+        }
+    }
 
     // A node whose work is kept rather than landed has a closeout of its own,
     // which spends no drafter and no publication and ends its session itself.
@@ -1316,6 +1381,49 @@ fn attempt_once(
     placed.change_url = crate::vcs::change_opened_in(&token).or_else(|| placed.change_url.take());
     end_session(stream, tx, Some(&token), &whose, vcs_filter);
     attempted
+}
+
+/// How a sealed node's closeout came out.
+pub(crate) enum SealedCloseout {
+    /// Its screened tree crossed: published from here as any branch is.
+    Released(onevcs::Released),
+    /// It settles now, its session closed.
+    Settled(Box<Settlement>),
+}
+
+/// A sealed node's `branch` export at closeout: released on a pass; on a fail its
+/// session closed unreleased, the bundle kept in the domain store and its plaintext
+/// removed, the node settled `export-held` with the text-free item raised. Every
+/// settlement here carries outcome words and no prose of the node's.
+fn sealed_closeout(
+    paths: &RunPaths,
+    node: &Node,
+    live: &crate::sealed::Live,
+    token: &onevcs::SessionToken,
+    worktree: Option<&std::path::Path>,
+) -> SealedCloseout {
+    let failed = |outcome: &str| {
+        let _ = crate::vcs::session_close(token);
+        SealedCloseout::Settled(Box::new(Settlement::plain(
+            &node.id,
+            NodeStatus::Failed,
+            Some(outcome),
+        )))
+    };
+    let Some(worktree) = worktree else {
+        return failed(engine::INFRASTRUCTURE_FAILURE);
+    };
+    let title = node.title.clone().unwrap_or_else(|| node.id.clone());
+    let history_ids = live.history_ids();
+    let verdict =
+        match crate::sealed::export::branch(&live.domain, token, worktree, &title, &history_ids) {
+            Ok(crate::sealed::export::Branch::Released(released)) => {
+                return SealedCloseout::Released(released)
+            }
+            Ok(crate::sealed::export::Branch::Held(verdict)) => verdict,
+            Err(_) => return failed(engine::INFRASTRUCTURE_FAILURE),
+        };
+    crate::sealed::hold(paths, node, live, token, &verdict, history_ids)
 }
 
 /// What a lifecycle node's execution is, beyond its own task.
@@ -4384,7 +4492,11 @@ fn drafted(
             // the node itself: its run is named by the variable its environment carries
             // rather than spelled out, and it reads the same boundary section its worker
             // did, since what it drafts is public.
-            task: if launch.boundary.is_public() {
+            task: if let Some(commit) = crate::sealed::released_commit(&paths.run, &node.id) {
+                // A sealed node's change request is drafted from the exported branch
+                // alone: never its task's transcript, which is its domain's.
+                crate::sealed::drafting_task(worktree, &commit, node)
+            } else if launch.boundary.is_public() {
                 crate::boundary::with_section(
                     drafting_task(
                         node,

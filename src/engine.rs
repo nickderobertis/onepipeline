@@ -9846,6 +9846,10 @@ fn start_ready(
                 (payload, carried_in)
             }
         }; // llmlint: ignore-end[changed_behavior_has_e2e]
+           // A sealed node's dispatch names its domain and the live area it opens, keyed
+           // `<run>/<node>/<attempt>` with the area's id: shape, never content.
+        let mut payload = payload;
+        crate::sealed::stamp_dispatch(&mut payload, paths, launch, state, &node);
         journal.emit(
             journal::PipelineKind::NodeDispatched,
             journal::labels(&paths.run, Some(&node.id)),

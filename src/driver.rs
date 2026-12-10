@@ -1928,6 +1928,7 @@ fn start(args: &StartArgs) -> Result<i32> {
         resolve_plan_graphs(&mut plan, &launch_dir)?;
         for node in &plan.tasks {
             graph::validate_dispatch_sets(node, &node_graph_ref, &node_sets)?;
+            crate::sealed::node_domain(node, &node_graph_ref, &node_sets)?;
         }
         let authored = authored_values(&as_authored, &plan)?;
         Ok((plan, authored))

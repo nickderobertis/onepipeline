@@ -344,7 +344,12 @@ mod review;
 mod review_reply;
 mod review_round;
 mod review_stop;
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] a sealed node is resolved in
+// `graph` and `edits`, dispatched by `executor`, closed out by `lifecycle` against the linked
+// `onevcs` and `oneharness-core`, journalled by `engine` and read by `views`, so the crate is the
+// narrowest edge these journeys can honestly sit behind.
 mod rework;
+mod sealed;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the reason is at the
 // head of `tests/e2e/redo.rs` and is not restated here; it belongs to this binary for the

@@ -133,6 +133,7 @@ mod rendercost;
 mod reply;
 mod review;
 mod ruling;
+mod sealed;
 mod shutdown;
 mod skills;
 mod spans;
