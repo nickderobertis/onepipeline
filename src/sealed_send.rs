@@ -102,7 +102,7 @@ pub(crate) fn screen(
     let content: Value =
         serde_json::to_value(content).map_err(|why| Error::Invalid(why.to_string()))?;
     let verdict = crate::sealed::export::check(&domain, kind, content, history_ids.clone());
-    if verdict.passed {
+    if verdict == crate::sealed::export::Verdict::Pass {
         let _ = STAMPED.set(name.to_owned());
         return Ok(Screened::Pass);
     }

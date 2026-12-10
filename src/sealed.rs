@@ -912,30 +912,28 @@ pub mod export {
     /// check runs: a diff carries no binary bytes, so no check could screen it.
     pub const BINARY_UNSCREENED: &str = "binary-unscreened";
 
-    /// How one export came out: `pass` or `fail`, and the reason a failure that is
-    /// not a check's own carries.
+    /// How one export came out: `pass`, or `fail` with the reason a failure that is
+    /// not a check's own carries. A pass cannot carry a reason.
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(crate) struct Verdict {
-        /// Whether it may leave.
-        pub(crate) passed: bool,
-        /// Why it failed, where that is the engine's own word rather than a check's.
-        pub(crate) reason: Option<String>,
+    pub(crate) enum Verdict {
+        /// It may leave.
+        Pass,
+        /// It may not, and why, where that is the engine's own word rather than a
+        /// check's.
+        Fail(Option<String>),
     }
 
     impl Verdict {
         fn fail(reason: &str) -> Self {
-            Self {
-                passed: false,
-                reason: Some(reason.to_owned()),
-            }
+            Self::Fail(Some(reason.to_owned()))
         }
 
         /// The verdict word a text-free item names.
         pub(crate) fn word(&self) -> String {
-            match (&self.passed, &self.reason) {
-                (true, _) => "pass".to_owned(),
-                (false, Some(reason)) => format!("fail ({reason})"),
-                (false, None) => "fail".to_owned(),
+            match self {
+                Self::Pass => "pass".to_owned(),
+                Self::Fail(Some(reason)) => format!("fail ({reason})"),
+                Self::Fail(None) => "fail".to_owned(),
             }
         }
     }
@@ -953,15 +951,9 @@ pub mod export {
             content,
             history_ids,
         }) {
-            Ok(verdict) if verdict.verdict == ExportOutcome::Pass => Verdict {
-                passed: true,
-                reason: None,
-            },
+            Ok(verdict) if verdict.verdict == ExportOutcome::Pass => Verdict::Pass,
             Ok(verdict) if verdict.checks.is_empty() => Verdict::fail("no-check"),
-            Ok(_) => Verdict {
-                passed: false,
-                reason: None,
-            },
+            Ok(_) => Verdict::Fail(None),
             Err(_) => Verdict::fail("domain-error"),
         }
     }
@@ -1094,7 +1086,7 @@ pub mod export {
                 Err(reason) => return Ok(Branch::Held(Verdict::fail(reason))),
             };
             let verdict = check(domain, BRANCH, content, history_ids.to_vec());
-            if !verdict.passed {
+            if verdict != Verdict::Pass {
                 return Ok(Branch::Held(verdict));
             }
             let message = onevcs::ReleaseMessage {
