@@ -1283,3 +1283,156 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
         );
     }
 }
+
+/// Complete the newest open text-free item, as a cleared person does once they have
+/// acted on it, and answer its id.
+fn complete_newest_item(world: &World) -> String {
+    let id = sealed_items(world)
+        .last()
+        .and_then(|item| item["item"]["id"].as_str().map(str::to_owned))
+        .expect("a text-free item was raised");
+    world.run(&["human-items", "complete", &id]).exited(0);
+    id
+}
+
+/// Wait until node `vaulted` of `run` has settled `times` times in all.
+fn settled_times(world: &World, run: &str, times: usize) {
+    world.until("the held node to settle again", |world| {
+        world
+            .events_of(run, "node-settled")
+            .iter()
+            .filter(|event| event["labels"]["node"] == "vaulted")
+            .count()
+            >= times
+    });
+}
+
+/// A held branch waits on its item, the run open and the node blocked. Completing
+/// the item with the domain's checks unchanged restores the bundle and exports it
+/// again under the saved history ids, which fails and raises the item again; once
+/// the domain's `branch` check is changed to pass it, completing that item publishes
+/// the screened tree as one commit on the base.
+#[cfg(unix)]
+#[test]
+fn a_held_branch_is_exported_again_when_its_item_is_completed() {
+    let world = sealed_world("sealed-held-again");
+    world.script("harness.says", &format!("noted {HIDDEN}"));
+    world.script("harness.work", &format!("secret {CANARY}"));
+    let drafting = world.pr_author_graph();
+    let run = "sealed-held-again";
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    let origin = world.root.join("origin.git");
+    let base = git(&world, &origin, &["rev-parse", "main"])
+        .trim()
+        .to_owned();
+    world
+        .run_on_agentgraph(&["start", &path, "--attach", "--pr-author-graph", &drafting])
+        .exited(0);
+    assert_eq!(
+        outcome(&world, run),
+        json!("export-held"),
+        "{}",
+        world.dump()
+    );
+    let statuses = world.run(&["status", run, "--json"]).json();
+    assert!(
+        statuses["nodes"].as_array().is_some_and(|nodes| nodes
+            .iter()
+            .any(|node| node["id"] == "vaulted" && node["status"] == "waiting")),
+        "a held node is not waiting on its item: {statuses}"
+    );
+    assert_eq!(sealed_items(&world).len(), 1);
+    one_text_free_item(&world, "branch", "task", "fail");
+
+    // The checks unchanged: exported again, held again, a second item.
+    complete_newest_item(&world);
+    settled_times(&world, run, 2);
+    assert_eq!(
+        outcome(&world, run),
+        json!("export-held"),
+        "{}",
+        world.dump()
+    );
+    let calls = check_calls(&world);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(
+        calls[1]["history_ids"], calls[0]["history_ids"],
+        "the re-export did not read the sessions its held content came from"
+    );
+    assert!(calls[1]["content"]["diff"]
+        .as_str()
+        .is_some_and(|diff| diff.contains(CANARY)));
+    assert_eq!(
+        sealed_items(&world).len(),
+        2,
+        "the item was not raised again"
+    );
+    assert_eq!(git(&world, &origin, &["rev-parse", "main"]).trim(), base);
+
+    // The domain's check changed to pass: the next completion publishes.
+    std::fs::write(world.root.join("check.pass"), "").expect("the check is changed");
+    complete_newest_item(&world);
+    world.until("the released branch to publish", |world| {
+        outcome(world, run) == json!("merged")
+    });
+    assert_eq!(
+        git(&world, &origin, &["log", "--format=%P %s", "-1", "main"]).trim(),
+        format!("{base} feat: ship vaulted")
+    );
+    let calls = check_calls(&world);
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(
+        git(
+            &world,
+            &origin,
+            &["show", "--format=", "--name-only", "main"]
+        )
+        .trim(),
+        calls[2]["content"]["paths"][0].as_str().unwrap_or_default()
+    );
+    assert!(!world.run_file(run, "sealed/vaulted.held.json").exists());
+}
+
+/// A held binary change fails as `binary-unscreened` again each time its item is
+/// completed, no check ever called, a new item raised, and nothing crossing.
+#[cfg(unix)]
+#[test]
+fn a_held_binary_change_is_refused_unscreened_again_on_completion() {
+    let world = sealed_world("sealed-binary-again");
+    let run = "sealed-binary-again";
+    let base = run_sealed(
+        &world,
+        run,
+        &format!(
+            "printf 'x\\000{CANARY}\\000' > blob.bin && git add blob.bin && {COMMIT} -m bytes"
+        ),
+    );
+    assert_eq!(
+        outcome(&world, run),
+        json!("export-held"),
+        "{}",
+        world.dump()
+    );
+    complete_newest_item(&world);
+    settled_times(&world, run, 2);
+    assert_eq!(
+        outcome(&world, run),
+        json!("export-held"),
+        "{}",
+        world.dump()
+    );
+    assert_eq!(
+        check_calls(&world),
+        Vec::<Value>::new(),
+        "a check screened a binary"
+    );
+    let items = sealed_items(&world);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(
+        items[1]["item"]["body"]
+            .as_str()
+            .is_some_and(|body| body.contains("verdict: fail (binary-unscreened)")),
+        "{items:?}"
+    );
+    nothing_crossed(&world, &base);
+}

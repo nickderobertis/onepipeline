@@ -14709,4 +14709,8 @@ fn the_sealed_vocabulary_is_the_codes() {
     assert_eq!(key, "run/node/1");
     assert_eq!(sealed::live_id(&key), "d866ef4f97e6ecca");
     assert!(CONTRACT.contains("`domain-change: <node> <old|none> -> <new|none>`"));
+    // A held branch waits on its item, and its completion requeues it as this word.
+    for word in ["waiting", "node-requeued", "export-released"] {
+        assert!(named.contains(word), "the contract never names `{word}`");
+    }
 }

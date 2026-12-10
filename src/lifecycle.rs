@@ -884,7 +884,38 @@ fn attempt_once(
             Err(ended) => return *ended,
         }
     }
-    let steps_now: &[(Step, NodeControls)] = if restacking { &[] } else { &steps };
+    // A held sealed branch released by its item: the bundle the domain store keeps is
+    // reopened in a fresh live area and exported again, and no step is dispatched.
+    let held = crate::sealed::held::read(run, &node.id).filter(|_| !restacking);
+    if let Some(held) = &held {
+        match reopen_held(paths, node, &request, held, &whose, attempt) {
+            Ok(opened) => {
+                worktree = Some(opened.worktree.clone());
+                base = Some(opened.base.clone());
+                placed.base = base.clone();
+                branch = Some(opened.branch.clone());
+                stream =
+                    crate::vcs::follow(&opened.token, vcs_filter, relay_into(tx, whose.clone()));
+                session = Some(opened.token.clone());
+            }
+            Err(why) => {
+                eprintln!(
+                    "onepipeline: node '{}': its held branch could not be reopened: {why}",
+                    node.id
+                );
+                return Attempt::settled(Settlement::plain(
+                    &node.id,
+                    NodeStatus::Failed,
+                    Some(engine::INFRASTRUCTURE_FAILURE),
+                ));
+            }
+        }
+    }
+    let steps_now: &[(Step, NodeControls)] = if restacking || held.is_some() {
+        &[]
+    } else {
+        &steps
+    };
 
     // A node its launch redid because its task changed carries the `## Task change` section on
     // its task. A draft reworked in place opens its session here, before its first step, so the
@@ -1193,7 +1224,8 @@ fn attempt_once(
     // crosses is the screened tree as one commit on the base, published from a shared
     // session on that branch; a failed export holds the branch in the domain store.
     if let Some(live) = crate::sealed::current(run, &node.id) {
-        match sealed_closeout(paths, node, &live, &token, worktree.as_deref()) {
+        let saved = held.as_ref().map(|held| held.history_ids.clone());
+        match sealed_closeout(paths, node, &live, &token, worktree.as_deref(), saved) {
             SealedCloseout::Released(released) => {
                 end_session(stream.take(), tx, Some(&token), &whose, vcs_filter);
                 drop(live);
@@ -1392,6 +1424,38 @@ fn attempt_once(
     attempted
 }
 
+/// Reopen node `node`'s held sealed branch: a live area of its domain for this
+/// attempt, and a sealed session there resumed from the bundle its store keeps.
+fn reopen_held(
+    paths: &RunPaths,
+    node: &Node,
+    request: &SessionRequest,
+    held: &crate::sealed::held::Held,
+    whose: &Labels,
+    attempt: std::num::NonZeroU32,
+) -> crate::error::Result<onevcs::Session> {
+    let sessions = crate::sealed::sessions_of(paths, &node.id).ok_or_else(|| {
+        crate::error::Error::Invalid("the held branch names no sealed configuration".into())
+    })?;
+    let live = crate::sealed::enter(
+        &paths.run,
+        &node.id,
+        u64::from(attempt.get()),
+        &held.domain,
+        || {
+            crate::sealed::send::domain_at(&held.domain, &sessions.config)
+                .map(|domain| (domain, sessions.config.clone()))
+        },
+    )?;
+    let mut request = SessionRequest {
+        branch: None,
+        branch_name: None,
+        ..request.clone()
+    };
+    crate::sealed::place(&mut request, &live, whose)?;
+    crate::executor::open_session(&request, whose)
+}
+
 /// How a sealed node's closeout came out.
 pub(crate) enum SealedCloseout {
     /// Its screened tree crossed: published from here as any branch is.
@@ -1410,6 +1474,7 @@ fn sealed_closeout(
     live: &crate::sealed::Live,
     token: &onevcs::SessionToken,
     worktree: Option<&std::path::Path>,
+    saved: Option<Vec<String>>,
 ) -> SealedCloseout {
     let failed = |outcome: &str| {
         let _ = crate::vcs::session_close(token);
@@ -1423,7 +1488,8 @@ fn sealed_closeout(
         return failed(engine::INFRASTRUCTURE_FAILURE);
     };
     let title = node.title.clone().unwrap_or_else(|| node.id.clone());
-    let history_ids = live.history_ids();
+    // A re-export reads the sessions its held content came from.
+    let history_ids = saved.unwrap_or_else(|| live.history_ids());
     let verdict =
         match crate::sealed::export::branch(&live.domain, token, worktree, &title, &history_ids) {
             Ok(crate::sealed::export::Branch::Released(released)) => {

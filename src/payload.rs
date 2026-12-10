@@ -505,6 +505,9 @@ pub(crate) struct LiveAreaRecord {
 pub(crate) enum RequeueReasonWord {
     /// `workspace-exhausted`: its repository identity admitted no session.
     WorkspaceExhausted,
+    /// `export-released`: a sealed node's held branch, whose text-free item a
+    /// cleared person completed, goes back to the queue to be exported again.
+    ExportReleased,
 }
 
 /// `node-requeued`: a dispatched node handed back to the queue, unsettled.

@@ -490,6 +490,15 @@ pub(crate) fn hold(
             Some(outcome),
         )))
     };
+    // Held, the node waits on its item: blocked, its run open, until a cleared
+    // person completes it and the branch is exported again.
+    let held = || {
+        SealedCloseout::Settled(Box::new(crate::engine::Settlement::plain(
+            &node.id,
+            NodeStatus::Waiting,
+            Some(EXPORT_HELD),
+        )))
+    };
     let bundle = match crate::vcs::session_close(token) {
         Ok(closed) => closed.sealed_bundle,
         Err(_) => None,
@@ -515,7 +524,68 @@ pub(crate) fn hold(
             node.id, live.name
         );
     }
-    settle(EXPORT_HELD)
+    held()
+}
+
+/// Whether node `node`, at `status`, is held `export-held` and its latest
+/// text-free item has been completed or answered.
+fn owed(
+    paths: &crate::ledger::RunPaths,
+    state: &crate::projection::RunState,
+    node: &str,
+    status: crate::graph::NodeStatus,
+) -> bool {
+    status == crate::graph::NodeStatus::Waiting
+        && state.outcomes.get(node).map(String::as_str) == Some(EXPORT_HELD)
+        && held::read(&paths.run, node).is_some()
+        && crate::human_items::runtime::sealed_item_resolved(paths, node)
+}
+
+/// Whether any held sealed branch of the run is owed its re-export.
+pub(crate) fn release_owed(
+    paths: &crate::ledger::RunPaths,
+    state: &crate::checkpoint::Projected,
+) -> bool {
+    state
+        .statuses()
+        .iter()
+        .any(|(node, status)| owed(paths, state, node, *status))
+}
+
+/// Hand back to the queue every node held `export-held` whose latest text-free
+/// item a cleared person has completed or answered: journalled `node-requeued` with
+/// the reason `export-released`, so its next attempt restores the held bundle and
+/// exports it again. Answers whether any was.
+///
+/// # Errors
+///
+/// The journal that could not be written.
+pub(crate) fn release_held(
+    paths: &crate::ledger::RunPaths,
+    journal: &mut crate::journal::Journal,
+    state: &mut crate::checkpoint::Projected,
+    statuses: &std::collections::BTreeMap<String, crate::graph::NodeStatus>,
+) -> Result<bool> {
+    let mut released = false;
+    for (node, status) in statuses {
+        if !owed(paths, state, node, *status) {
+            continue;
+        }
+        journal.emit(
+            crate::journal::PipelineKind::NodeRequeued,
+            crate::journal::labels(&paths.run, Some(node)),
+            crate::journal::payload(&[
+                ("reason", serde_json::json!("export-released")),
+                (
+                    "detail",
+                    serde_json::json!("its held branch is exported again"),
+                ),
+            ]),
+        )?;
+        state.recorded.remove(node);
+        released = true;
+    }
+    Ok(released)
 }
 
 /// The sealed nodes whose released branch this process is publishing, by run and
@@ -762,7 +832,11 @@ pub(crate) mod held {
             .store()
             .map_err(|why| Error::Invalid(format!("node '{node}': {why}")))?;
         let reference = store
-            .put(KIND, &live.id, &bytes)
+            .put(
+                KIND,
+                &format!("{}-{}", live.id, crate::sys::now_millis()),
+                &bytes,
+            )
             .map_err(|why| Error::Invalid(format!("node '{node}': {why}")))?;
         let held = Held {
             domain: live.name.clone(),

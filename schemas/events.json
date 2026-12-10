@@ -1730,6 +1730,11 @@
                 "type": "string",
                 "const": "workspace-exhausted",
                 "description": "`workspace-exhausted`: its repository identity admitted no session."
+              },
+              {
+                "type": "string",
+                "const": "export-released",
+                "description": "`export-released`: a sealed node's held branch, whose text-free item a\ncleared person completed, goes back to the queue to be exported again."
               }
             ],
             "description": "The reason a dispatched node was handed back to the queue."

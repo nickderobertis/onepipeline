@@ -152,6 +152,34 @@ pub(crate) fn raise_sealed(
         .map_err(|why| why.to_string())
 }
 
+/// Whether the latest text-free item a sealed node `node` of `paths`' run raised
+/// has been completed or answered.
+pub(crate) fn sealed_item_resolved(paths: &RunPaths, node: &str) -> bool {
+    let Ok(launch) = crate::ledger::read_json::<LaunchRecord>(&paths.launch()) else {
+        return false;
+    };
+    let Some(store) = store_for(paths, &launch) else {
+        return false;
+    };
+    let Ok(items) = store.items() else {
+        return false;
+    };
+    let prefix = format!("sealed:{}#{node}#", paths.run);
+    items
+        .values()
+        .filter_map(|item| {
+            let stamp = item.dedup_key.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+            Some((stamp, item))
+        })
+        .max_by_key(|(stamp, _)| *stamp)
+        .is_some_and(|(_, item)| {
+            matches!(
+                item.state,
+                HumanItemState::Completed | HumanItemState::Answered
+            )
+        })
+}
+
 /// Wait for item `id` of `paths`' run to be answered or completed, and answer the
 /// words its resolution carries: what a held sealed question delivers to its asker.
 ///

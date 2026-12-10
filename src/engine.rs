@@ -1333,6 +1333,12 @@ fn driving(
         )? {
             moved = true;
         }
+        // A held sealed branch whose item a cleared person completed is work this driver
+        // owes: the item store moved, not the channel, so it is driven again from here.
+        if !moved && crate::sealed::release_owed(paths, &state) {
+            outcome = drive(&mut journal, &mut state)?;
+            continue;
+        }
         if moved {
             // Whatever the edit did, this driver drives again before it looks at letting go.
             // One that readied a node — a `retry`, an `add` — is work it still owes, which
@@ -2254,6 +2260,12 @@ fn converge(
                     state,
                     crate::payload::ReadjustTrigger::Placement,
                 )?;
+                derived = None;
+            }
+            // A held sealed branch whose item a cleared person completed goes back to
+            // the queue, to be exported again under its domain's checks as they stand.
+            let statuses = statuses_of(&mut derived, state);
+            if crate::sealed::release_held(paths, journal, state, &statuses)? {
                 derived = None;
             }
             let statuses = statuses_of(&mut derived, state);

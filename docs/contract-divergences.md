@@ -14943,6 +14943,9 @@ the task of node `engine-confidentiality-domains` states as its contract.
 **Ruling:** the task of node `engine-confidentiality-domains` directs it; it awaits the planner
 who owns the contract.
 
+- **A held branch waits, and is released by its item.** `export-held` settles `waiting`; the
+  completion of its text-free item journals `node-requeued` with a new reason word,
+  `export-released`, which moves that document within the events bundle above.
 - **The planner-channel layout moves.** A surface a sealed process raised carries `domain`,
   omitted on every other, so `schemas/planner-channel.json` moves to `3.2.0`.
 
