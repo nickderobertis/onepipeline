@@ -746,6 +746,8 @@ fn a_cleared_managers_sends_leave_only_as_their_reply_export_passed_them() {
 /// made through `onepipeline relay` is held to the same checks as a direct one, the
 /// child exiting as a direct send would; a request spooled after the relay exits is
 /// never appended.
+// Its child is sandboxed by `bwrap`, which is Linux's.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_sandboxed_cleared_managers_sends_take_the_same_path_through_the_relay() {
     let world = steered("reply-relayed");
@@ -1180,6 +1182,8 @@ fn a_send_the_reply_export_cannot_screen_is_refused() {
 /// anything; a configured one runs with the relay's variables, `ONEPIPELINE_RELAYED=1`
 /// and no spool; and `onepipeline follow-up-draft`, which no command line of this
 /// binary spells, spools nothing.
+// Its child is sandboxed by `bwrap`, which is Linux's.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_relay_serving_no_dispatch_runs_a_follow_up_draft_under_its_own_environment() {
     let world = sealed_world("follow-up-draft-relay");
