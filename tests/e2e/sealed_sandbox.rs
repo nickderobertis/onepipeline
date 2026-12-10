@@ -640,7 +640,8 @@ fn a_request_spooled_after_the_relay_exits_is_never_appended() {
 /// carries `--file` or `--flow` is refused with exit 2 and nothing appended; a
 /// sealed send naming another run is refused, relayed or direct; a file `ask`,
 /// `surface` or `decline-ruling` would read on the relay's side is refused; and a
-/// file the sandboxed client names is read on its side and arrives as the text.
+/// file the sandboxed client names is read on its side and arrives as the text; and
+/// a send whose live area cannot be opened is refused, not screened without history.
 #[cfg(unix)]
 #[test]
 fn the_relay_refuses_what_would_reach_past_its_own_run() {
@@ -698,7 +699,8 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
     script.push_str(&format!(
         "'{one}' surface {run} --kind check-in '{file}' > '{answers}/inlined.out' 2>&1; echo \"exit $?\" >> '{answers}/inlined.out'\n\
          '{one}' surface {other} --kind check-in --message other-run-relayed > '{answers}/other.out' 2>&1; echo \"exit $?\" >> '{answers}/other.out'\n\
-         env -u ONEPIPELINE_RELAY_SPOOL '{one}' surface {other} --kind check-in --message other-run-direct > '{answers}/other-direct.out' 2>&1; echo \"exit $?\" >> '{answers}/other-direct.out'\n",
+         env -u ONEPIPELINE_RELAY_SPOOL '{one}' surface {other} --kind check-in --message other-run-direct > '{answers}/other-direct.out' 2>&1; echo \"exit $?\" >> '{answers}/other-direct.out'\n\
+         env -u ONEPIPELINE_RELAY_SPOOL _ONEHARNESS_DOMAIN_LIVE='{answers}' '{one}' surface {run} --kind check-in --message no-provenance > '{answers}/no-area.out' 2>&1; echo \"exit $?\" >> '{answers}/no-area.out'\n",
         file = client_file.display(),
         answers = answers.display(),
     ));
@@ -740,6 +742,13 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
             "a sealed send to another run was not refused: {out}"
         );
     }
+    // A live area named but not one of the domain's refuses the send rather than
+    // screening it with no sealed history to read.
+    let no_area = read("no-area.out");
+    assert!(
+        no_area.ends_with("exit 2\n") && no_area.contains("live area could not be opened"),
+        "a send whose live area could not be opened was not refused: {no_area}"
+    );
     let messages = |of: &str| -> Vec<String> {
         world
             .queued_surfaces(of)
@@ -751,6 +760,10 @@ fn the_relay_refuses_what_would_reach_past_its_own_run() {
     assert!(
         own.iter().any(|m| m == "read-on-the-client-side"),
         "the client's --file did not arrive as the text: {own:?}"
+    );
+    assert!(
+        !own.iter().any(|m| m == "no-provenance"),
+        "a send with no readable provenance was appended: {own:?}"
     );
     assert!(
         !own.iter().any(|m| m.contains("host-file-secret")),

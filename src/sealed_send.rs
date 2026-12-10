@@ -94,12 +94,22 @@ pub(crate) fn screen(
 ) -> Result<Screened> {
     own_run(paths)?;
     let domain = domain(name)?;
-    let history_ids = domain
-        .inherited_live()
-        .ok()
-        .flatten()
-        .and_then(|live| live.history_ids().ok())
-        .unwrap_or_default();
+    // The sessions this send's content came from: its live area's, which a sealed
+    // dispatch always names. An area named but unreadable refuses the send rather
+    // than screening it with no provenance; a process given no area has none.
+    let history_ids = match domain.inherited_live() {
+        Ok(None) => Vec::new(),
+        Ok(Some(live)) => live.history_ids().map_err(|why| {
+            Error::Refused(format!(
+                "the sealed send's history ids could not be read, so nothing was sent: {why}"
+            ))
+        })?,
+        Err(why) => {
+            return Err(Error::Refused(format!(
+                "the sealed send's live area could not be opened, so nothing was sent: {why}"
+            )))
+        }
+    };
     let content: Value =
         serde_json::to_value(content).map_err(|why| Error::Invalid(why.to_string()))?;
     let verdict = crate::sealed::export::check(&domain, kind, content, history_ids.clone());
