@@ -310,7 +310,11 @@ fn a_node_whose_members_resolve_to_different_domains_is_refused_at_load() {
     )
     .expect("the two-member graph is written");
     let mut node = sealed("mixed");
-    node["agent_graph"] = json!(world.graphs().join("two-members.yaml").display().to_string());
+    node["agent_graph"] = json!(world
+        .graphs()
+        .join("two-members.yaml")
+        .display()
+        .to_string());
     let run = "sealed-mixed";
     let path = world.plan(run, &plan_of(run, vec![node]));
     world
@@ -325,8 +329,9 @@ fn a_node_whose_members_resolve_to_different_domains_is_refused_at_load() {
     );
 }
 
-/// An edit that would change a node's domain — into one, out of one, or for every
-/// unsettled node at once — is rejected as `domain-change`, naming the node and both
+/// An edit that would change a node's domain — a `set-node-sets` into one or out of
+/// one, a `set-run-node-sets` for every unsettled node at once, a `retry` and a
+/// `requeue`'s `amend` — is rejected as `domain-change`, naming the node and both
 /// domains, and commits nothing; an edit that keeps every node's domain commits.
 #[cfg(unix)]
 #[test]
@@ -344,11 +349,20 @@ fn an_edit_changing_a_nodes_domain_is_rejected_and_changes_nothing() {
     };
     let mut vaulted = node("vaulted", &["held"]);
     vaulted["sets"] = json!([format!("members.worker.domain={DOMAIN}")]);
+    world.script("flaky.fail", "1");
+    let mut parked = node("parked", &[]);
+    parked["parked"] = json!(true);
     let path = world.plan(
         run,
         &plan_of(
             run,
-            vec![node("held", &[]), node("plain", &["held"]), vaulted],
+            vec![
+                node("held", &[]),
+                node("plain", &["held"]),
+                vaulted,
+                node("flaky", &[]),
+                parked,
+            ],
         ),
     );
     world.run(&["start", &path, "--detach"]).exited(0);
@@ -367,10 +381,30 @@ fn an_edit_changing_a_nodes_domain_is_rejected_and_changes_nothing() {
     reply(json!([{"op": "set-node-sets", "id": "vaulted", "sets": []}]))
         .exited(crate::harness::REFUSED)
         .err_has(&format!("domain-change: vaulted {DOMAIN} -> none"));
-    reply(json!([{"op": "set-run-node-sets", "sets": [format!("members.worker.domain={DOMAIN}")]}]))
+    reply(
+        json!([{"op": "set-run-node-sets", "sets": [format!("members.worker.domain={DOMAIN}")]}]),
+    )
+    .exited(crate::harness::REFUSED)
+    .err_has("domain-change: ")
+    .err_has(&format!("none -> {DOMAIN}"));
+    world.until("the node to retry to fail", |world| {
+        world.events_of(run, "node-settled").iter().any(|event| {
+            event["labels"]["node"] == "flaky" && event["payload"]["status"] == "failed"
+        })
+    });
+    let mut retried = node("flaky-again", &[]);
+    retried["sets"] = json!([format!("members.worker.domain={DOMAIN}")]);
+    reply(json!([{"op": "retry", "id": "flaky", "node": retried}]))
         .exited(crate::harness::REFUSED)
-        .err_has("domain-change: ")
-        .err_has(&format!("none -> {DOMAIN}"));
+        .err_has(&format!("domain-change: flaky none -> {DOMAIN}"));
+    reply(json!([{"op": "requeue", "id": "parked", "amend": {"sets": [format!("members.worker.domain={DOMAIN}")]}}]))
+        .exited(crate::harness::REFUSED)
+        .err_has(&format!("domain-change: parked none -> {DOMAIN}"));
+    assert!(
+        world.events_of(run, "edit-committed").is_empty(),
+        "a rejected edit committed: {}",
+        world.dump()
+    );
     let committed_sets = || {
         world
             .events_of(run, "edit-committed")
@@ -382,6 +416,8 @@ fn an_edit_changing_a_nodes_domain_is_rejected_and_changes_nothing() {
     // The same sealed node's sets, its domain kept: committed.
     reply(json!([{"op": "set-node-sets", "id": "vaulted", "sets": [format!("members.worker.domain={DOMAIN}"), "members.worker.oneharness_config=./oneharness-worker.toml"]}]))
         .exited(0);
-    world.until("the domain-keeping edit to commit", |_| committed_sets() == 1);
+    world.until("the domain-keeping edit to commit", |_| {
+        committed_sets() == 1
+    });
     world.release("held.go");
 }
