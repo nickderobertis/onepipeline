@@ -1650,9 +1650,10 @@ fn a_node_another_node_consumes_is_retried_and_its_target_follows_the_edge() {
     // same stable id its stored dependency names, while the live graph above
     // follows the replacement: a stored `engine-2` key beside an `engine`
     // dependency is a plan the loader refuses.
-    world.until_store("the target to reach the project at the lineage root", |world| {
-        consumes_on_the_board(world, &run, "adopt") == Some(json!({"engine": "crate"}))
-    });
+    world.until_store(
+        "the target to reach the project at the lineage root",
+        |world| consumes_on_the_board(world, &run, "adopt") == Some(json!({"engine": "crate"})),
+    );
 
     world.release("engine.go");
     world.until("the run to settle", |world| {
