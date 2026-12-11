@@ -266,12 +266,16 @@ budgets:
       visibility a host rule declares public; then one write by a running plan raising a new
       task naming 3 of those repositories, whose copy the board accepts, and one answer of an
       open question. Read from the record `tests/e2e/human_board_projection.rs`'s workload
-      journey writes. Basis: arithmetic from main at 4afdcc1d and onetaskgraph-github-projects
-      0.18.5 — the raise reads the board's fields once and makes the 3 writes GitHub needs to
-      add an item (create the issue, add it to the board, set its fields), 4; the plan and the
-      repositories' visibility are already held on the host, 0; the answer, 0. Before this
-      change one write on this host retried about 100 earlier-failed tasks, each reading its
-      whole plan and its repositories' visibility again.
+      journey writes. Basis: arithmetic from onetaskgraph-github-projects 0.18.5's deferred
+      create, what an add actually needs — one read of the board's fields; one `createIssue`
+      naming the board (`projectV2Ids`) and the project (`parentIssueId`); and, at
+      `finish_writes`, one field write and one read of the filed board item: 4. The plan and
+      the repositories' visibility are already held on the host, 0; the answer, 0. The store's
+      `Engine::project_human` does not yet take that path (0.18.5 and 0.19.1 defer only a
+      copy's writes), so an add measures 6 until it does — a read of the project's node,
+      `addProjectV2ItemById` and `addSubIssue` beyond those four — and the threshold stays at
+      what an add needs. Before this change one write on this host retried about 100
+      earlier-failed tasks, each reading its whole plan and its repositories' visibility again.
   - id: human-item-retry-pass-github-requests
     measure: reported
     command: [node, scripts/human-item-write-quota-budget.mjs, target/budget-records/human-item-write-quota.json, retry]
