@@ -189,7 +189,7 @@ pub(crate) struct Sources {
     /// The directory the run's plan store is discovered from; `None` declares nothing private.
     pub store: Option<std::path::PathBuf>,
     /// The source of the launch's home project, where the launch names a qualified one.
-    pub home: Option<String>,
+    pub home: Option<onetaskgraph_plugin_api::SourceName>,
 }
 
 impl Sources {
@@ -202,7 +202,9 @@ impl Sources {
                 .project
                 .parse::<crate::taskgraph::QualifiedId>()
                 .ok()
-                .map(|project| project.source().to_owned()),
+                .and_then(|project| {
+                    onetaskgraph_plugin_api::SourceName::new(project.source()).ok()
+                }),
         }
     }
 
@@ -295,9 +297,8 @@ impl Naming {
                 record
                     .source
                     .as_ref()
-                    .map(|source| source.as_str())
-                    .or(self.sources.home.as_deref())
-                    .is_some_and(&private)
+                    .or(self.sources.home.as_ref())
+                    .is_some_and(|source| private(source.as_str()))
             });
         let delivers_private = task_private
             || (public
@@ -539,7 +540,7 @@ mod tests {
         Naming {
             sources: Sources {
                 store: None,
-                home: Some(home.to_owned()),
+                home: Some(onetaskgraph_plugin_api::SourceName::new(home).expect("a source name")),
             },
             ..naming(template)
         }

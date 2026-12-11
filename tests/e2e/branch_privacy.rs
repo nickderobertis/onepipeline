@@ -22,7 +22,7 @@
 // which adds the one field a local source cannot carry. `harness.rs` carries the same
 // suppression and the full rationale.
 
-// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] eight journeys, each
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] nine journeys, each
 // cutting — or refusing to cut — a real branch through the linked `onevcs` over real git.
 // What they exercise is `branchname`, the boundary's repository read, the store's source
 // declaration in `taskgraph`, `vcs::opening_for` and the lifecycle's session open together,
@@ -376,4 +376,51 @@ fn a_task_of_a_private_member_source_is_withheld_on_a_public_branch_though_its_h
         branches[0]
     );
     no_branch_beyond_the_base(&world, &engine);
+}
+
+/// A task of a public source that delivers a ticket held in a source declared private: its own
+/// key, id and title stay on a public branch as they always were, but the delivered ticket is
+/// the private source's, so a template printing `task.delivers` is refused naming the variable
+/// and never the ticket.
+#[test]
+fn a_public_tasks_delivered_ticket_of_a_private_source_is_refused_on_a_public_branch() {
+    let name = "branch-public-delivers-private";
+    let world = World::new(name);
+    let secret = world.root.join("secret-store");
+    let world = world
+        .with_env(
+            &format!(
+                "ONETASKGRAPH_SOURCES__{}__VISIBILITY",
+                STORE_SOURCE.to_uppercase()
+            ),
+            "public",
+        )
+        .with_env("ONETASKGRAPH_SOURCES__SECRET__PLUGIN", "local-md")
+        .with_env(
+            "ONETASKGRAPH_SOURCES__SECRET__CONFIG__ROOT",
+            &secret.to_string_lossy(),
+        )
+        .with_env("ONETASKGRAPH_SOURCES__SECRET__VISIBILITY", "private")
+        .through_scripted_source();
+    let repo = world.repository("local-direct", &[]);
+    declare_visibility(&world, &[("service", "public")]);
+    world.script("service.work", "the worker wrote this\n");
+    world.store_keys_tasks(TASK_KEY);
+    for (relative, document) in [
+        (
+            "projects/synthetic-tickets.md",
+            "---\ntitle: \"Synthetic tickets\"\n---\n",
+        ),
+        (
+            "tasks/synthetic-tickets/platypus.md",
+            "---\ntitle: \"A synthetic ticket\"\nproject: synthetic-tickets\nstatus: todo\n---\n",
+        ),
+    ] {
+        let path = secret.join(relative);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("a source folder");
+        std::fs::write(path, document).expect("the ticket is written");
+    }
+    let mut node = lifecycle("service", &[]);
+    node["delivers"] = json!(["secret:synthetic-tickets/platypus"]);
+    refused_in(&world, &repo, name, "delivers", node, &["platypus"]);
 }
