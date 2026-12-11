@@ -179,19 +179,73 @@ pub enum InboxDelivery {
 ///
 /// Every field is optional on the wire and absent from an entry a driver built
 /// before them wrote, which named one entry per envelope and receiver and said
-/// nothing of a note's mode or stage.
+/// nothing of a note's mode or stage. On the wire a held note's blocker is the
+/// flat `behind_envelope` beside `stage: held`; read back, the two are one
+/// [`NoteStage`], so an entry naming a blocker without being held, or held without
+/// one, is refused where it is read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "WrittenStanding", into = "WrittenStanding")]
 pub struct NoteStanding {
     /// The note's 0-based position among its envelope's commands — what a
     /// `withdraw-note` names it by.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<u32>,
     /// How it reaches the running turn.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<NoteMode>,
+    /// Whether it is offered to the receiver's turn or held in onepipeline, and
+    /// behind what.
+    pub stage: Option<NoteStage>,
+    /// Why the receiver's running turn cannot be interrupted, in the words
+    /// `oneagentgraph` recorded for it (its turn control `unavailable`): present on
+    /// an offered `live` note whose turn was opened without interrupt control,
+    /// which then waits for that turn's end and is delivered there.
+    // llmlint: ignore[invalid_states_unrepresentable] the sibling's own free-text reason, carried through untouched as `oneagentgraph::control::Turn::Unavailable` carries it.
+    pub cannot_interrupt: Option<String>,
+}
+
+/// Where one note waiting in an inbox is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteStage {
+    /// In the receiver's conversation inbox, for its running turn to take.
+    Offered,
+    /// Held by the driver, unoffered, behind the note of channel envelope
+    /// `behind_envelope` to the same receiver: of the same delivery mode in an
+    /// earlier envelope, or earlier in its own envelope.
+    Held {
+        /// The envelope whose note it waits behind.
+        behind_envelope: u64,
+    },
+}
+
+/// Where one note waiting in an inbox is, as the sidecar writes it: offered to
+/// its receiver's running turn, or held in onepipeline, unoffered, behind an
+/// earlier note — the wire word of a [`NoteStage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+#[schemars(rename = "NoteStage")]
+enum StageWord {
+    /// In the receiver's conversation inbox, for its running turn to take.
+    Offered,
+    /// Held by the driver behind an earlier note to the same receiver: of the
+    /// same delivery mode in an earlier envelope, or earlier in its own
+    /// envelope.
+    Held,
+}
+
+/// [`NoteStanding`] as the sidecar writes it.
+// llmlint: ignore[invalid_states_unrepresentable] the wire shape the contract states, flat as it is written; `NoteStanding`'s `try_from` is what refuses a blocker without `held` or `held` without one, so no value of this type outlives the read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "NoteStanding")]
+struct WrittenStanding {
+    /// The note's 0-based position among its envelope's commands — what a
+    /// `withdraw-note` names it by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index: Option<u32>,
+    /// How it reaches the running turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<NoteMode>,
     /// Whether it is offered to the receiver's turn or held in onepipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage: Option<NoteStage>,
+    stage: Option<StageWord>,
     /// The channel envelope id of the note a `held` note waits behind — a
     /// decimal string on the wire, present exactly where `stage` is `held`.
     #[serde(
@@ -200,27 +254,64 @@ pub struct NoteStanding {
         with = "optional_envelope_id"
     )]
     #[schemars(with = "Option<String>")]
-    pub behind_envelope: Option<u64>,
+    behind_envelope: Option<u64>,
     /// Why the receiver's running turn cannot be interrupted, in the words
     /// `oneagentgraph` recorded for it (its turn control `unavailable`): present on
     /// an offered `live` note whose turn was opened without interrupt control,
     /// which then waits for that turn's end and is delivered there.
-    // llmlint: ignore[invalid_states_unrepresentable] the sibling's own free-text reason, carried through untouched as `oneagentgraph::control::Turn::Unavailable` carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cannot_interrupt: Option<String>,
+    cannot_interrupt: Option<String>,
 }
 
-/// Where one note waiting in an inbox is: offered to its receiver's running
-/// turn, or held in onepipeline, unoffered, behind an earlier note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum NoteStage {
-    /// In the receiver's conversation inbox, for its running turn to take.
-    Offered,
-    /// Held by the driver behind an earlier note to the same receiver: of the
-    /// same delivery mode in an earlier envelope, or earlier in its own
-    /// envelope.
-    Held,
+impl TryFrom<WrittenStanding> for NoteStanding {
+    type Error = String;
+
+    fn try_from(written: WrittenStanding) -> Result<Self, Self::Error> {
+        let stage = match (written.stage, written.behind_envelope) {
+            (None, None) => None,
+            (Some(StageWord::Offered), None) => Some(NoteStage::Offered),
+            (Some(StageWord::Held), Some(behind_envelope)) => {
+                Some(NoteStage::Held { behind_envelope })
+            }
+            (Some(StageWord::Held), None) => {
+                return Err("a `held` note names no `behind_envelope`".to_owned())
+            }
+            (_, Some(_)) => return Err("only a `held` note names a `behind_envelope`".to_owned()),
+        };
+        // Only a live note offered to a turn waits on that turn's control.
+        if written.cannot_interrupt.is_some()
+            && (written.mode != Some(NoteMode::Live) || stage != Some(NoteStage::Offered))
+        {
+            return Err(
+                "only an offered `live` note names why its turn cannot be interrupted".to_owned(),
+            );
+        }
+        Ok(Self {
+            index: written.index,
+            mode: written.mode,
+            stage,
+            cannot_interrupt: written.cannot_interrupt,
+        })
+    }
+}
+
+impl From<NoteStanding> for WrittenStanding {
+    fn from(standing: NoteStanding) -> Self {
+        let (stage, behind_envelope) = match standing.stage {
+            None => (None, None),
+            Some(NoteStage::Offered) => (Some(StageWord::Offered), None),
+            Some(NoteStage::Held { behind_envelope }) => {
+                (Some(StageWord::Held), Some(behind_envelope))
+            }
+        };
+        Self {
+            index: standing.index,
+            mode: standing.mode,
+            stage,
+            behind_envelope,
+            cannot_interrupt: standing.cannot_interrupt,
+        }
+    }
 }
 
 impl Delivery {
@@ -490,7 +581,6 @@ mod tests {
                             index: Some(1),
                             mode: Some(NoteMode::Live),
                             stage: Some(NoteStage::Offered),
-                            behind_envelope: None,
                             cannot_interrupt: Some(
                                 "this harness offers no out-of-band control".into(),
                             ),
@@ -506,8 +596,7 @@ mod tests {
                         note: NoteStanding {
                             index: Some(0),
                             mode: Some(NoteMode::TurnEnd),
-                            stage: Some(NoteStage::Held),
-                            behind_envelope: Some(6),
+                            stage: Some(NoteStage::Held { behind_envelope: 6 }),
                             cannot_interrupt: None,
                         },
                     },
@@ -590,8 +679,7 @@ mod tests {
                     note: NoteStanding {
                         index: Some(0),
                         mode: Some(NoteMode::TurnEnd),
-                        stage: Some(NoteStage::Held),
-                        behind_envelope: Some(1),
+                        stage: Some(NoteStage::Held { behind_envelope: 1 }),
                         cannot_interrupt: Some("no lever".into()),
                     },
                 },
@@ -656,6 +744,17 @@ mod tests {
             json!({"envelope": "1", "state": "queued", "node": "build",
                    "since": "2026-10-18T09:00:00.000Z", "stage": "held",
                    "behind_envelope": "first"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "stage": "held"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "stage": "offered",
+                   "behind_envelope": "1"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "mode": "turn-end",
+                   "stage": "offered", "cannot_interrupt": "no lever"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "mode": "live", "stage": "held",
+                   "behind_envelope": "0", "cannot_interrupt": "no lever"}),
         ] {
             std::fs::write(
                 paths.channel(DELIVERIES_FILE),
@@ -686,7 +785,6 @@ mod tests {
             index: Some(2),
             mode: Some(NoteMode::Live),
             stage: Some(NoteStage::Offered),
-            behind_envelope: None,
             cannot_interrupt: Some("no lever".into()),
         };
         for (deadline, note) in [

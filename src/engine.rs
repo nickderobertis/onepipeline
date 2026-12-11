@@ -8166,10 +8166,12 @@ impl NoteDeliveries {
                             || offering
                                 .as_ref()
                                 .map_or(position == answered, |at| at.position == position));
-                    let (stage, behind) = if offered {
-                        (NoteStage::Offered, None)
+                    let stage = if offered {
+                        NoteStage::Offered
                     } else {
-                        (NoteStage::Held, Some(ahead.unwrap_or(*id)))
+                        NoteStage::Held {
+                            behind_envelope: ahead.unwrap_or(*id),
+                        }
                     };
                     let cannot_interrupt = (offered && *mode == NoteMode::Live)
                         .then(|| {
@@ -8191,7 +8193,6 @@ impl NoteDeliveries {
                                 index: u32::try_from(*index).ok(),
                                 mode: Some(*mode),
                                 stage: Some(stage),
-                                behind_envelope: behind,
                                 cannot_interrupt,
                             },
                         },
@@ -8447,7 +8448,7 @@ fn validate_command(
             match validated {
                 crate::withdrawal::Validated::Carried(operations) => Staged::Compiled(operations),
                 crate::withdrawal::Validated::Live(operation) => {
-                    Staged::TakeBack(Box::new(TakeBack::new(operation)))
+                    Staged::TakeBack(Box::new(TakeBack::new(*operation)))
                 }
             }
         });
@@ -9100,6 +9101,7 @@ fn note_record(
         index: None,
         provenance: crate::provenance::Provenance::Manager,
         offer: None,
+        undelivered: None,
     }]
 }
 
@@ -9223,15 +9225,24 @@ fn answer_manager_note(
         Some(until) => offer.wait_until(until),
         None => offer.wait(),
     };
+    let undelivered_as = match &answered {
+        Ok(oneagentgraph::note::NoteDelivery::Undelivered(why)) => Some(why.to_string()),
+        _ => None,
+    };
     // Every record the answer commits names the offer it answers, which the
     // relayed `note-admitted` and `turn-interrupted` name too: so the journal
-    // says which turn took the note.
+    // says which turn took the note — and, where the conversation answered it
+    // undelivered, its own reason.
     let named = |operations: Vec<edits::Operation>| {
         operations
             .into_iter()
             .map(|mut operation| {
-                if let edits::Operation::NoteDelivered { offer, .. } = &mut operation {
+                if let edits::Operation::NoteDelivered {
+                    offer, undelivered, ..
+                } = &mut operation
+                {
                     *offer = Some(offered_as.clone());
+                    undelivered.clone_from(&undelivered_as);
                 }
                 operation
             })
@@ -9255,10 +9266,10 @@ fn answered_note(
             validated,
             crate::note::Reached::from(&accepted),
         ))),
-        // Offered, and answered undelivered: the conversation's reason is the
-        // record's, marked as an undelivered answer so `status` can name it.
+        // Offered, and answered undelivered: a carried note names the
+        // conversation's reason as why no turn took it.
         Ok(oneagentgraph::note::NoteDelivery::Undelivered(why)) => {
-            let why = format!("{}{why}", crate::note::UNDELIVERED);
+            let why = why.to_string();
             untaken_note(validated, &why, Some(why.clone())).map(Some)
         }
         // The deadline passed with no turn having taken it, and the conversation
@@ -16572,6 +16583,7 @@ mod tests {
                 index: None,
                 provenance: crate::provenance::Provenance::Manager,
                 offer: None,
+                undelivered: None,
             };
         let commit = |journal: &mut Journal, operations: &[edits::Operation]| {
             journal
@@ -16789,6 +16801,7 @@ mod tests {
                 index: None,
                 provenance: crate::provenance::Provenance::Manager,
                 offer: None,
+                undelivered: None,
             },
             edits::Operation::NoteWithdrawn {
                 node: node(),
@@ -17451,6 +17464,7 @@ mod tests {
             index: None,
             provenance: crate::provenance::Provenance::Manager,
             offer: None,
+            undelivered: None,
         }];
         let opened = |node: &str, at: u64, turn: u64| Envelope {
             v: 1,
@@ -18611,16 +18625,28 @@ mod tests {
                 with(2, lane_waiting(&in_flight, "build", vec![0]), live),
                 with(3, lane_waiting(&in_flight, "build", vec![0]), turn_end),
                 with(4, lane_waiting(&in_flight, "build", vec![0]), live),
+                with(
+                    5,
+                    lane_waiting(&in_flight, "build", vec![0]),
+                    Modes {
+                        live: true,
+                        turn_end: true,
+                    },
+                ),
+                with(6, lane_waiting(&in_flight, "build", vec![0]), turn_end),
             ],
         );
         deliveries.answering = answering;
+        // Envelope 5 carries notes of both modes, so it keeps its place in both
+        // orders: behind envelope 4's live note, and envelope 6's turn-end note
+        // behind it.
         assert_eq!(
-            [2, 3, 4].map(|id| deliveries.ahead_of(
+            [2, 3, 4, 5, 6].map(|id| deliveries.ahead_of(
                 "build",
                 deliveries.outstanding[&id].lanes["build"].modes,
                 id
             )),
-            [None, Some(1), Some(2)],
+            [None, Some(1), Some(2), Some(4), Some(5)],
             "a note waits behind a note of the other mode, or not behind its own"
         );
         deliveries.start_next("build");
@@ -18662,6 +18688,64 @@ mod tests {
             "a turn-end note was offered while an earlier turn-end note was still being offered"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Each note of one envelope to one receiver is read on its own: the note
+    /// being offered is offered, the one after it is held behind its own
+    /// envelope, and a note its conversation answered stays offered until its
+    /// record is journalled — never neither waiting nor recorded. A waiting lane's
+    /// notes are held behind the earlier envelope of their mode.
+    #[test]
+    fn each_note_of_a_lane_is_read_offered_or_held_behind_what_comes_first() {
+        use crate::channel::deliveries::{Delivery as Live, NoteStage};
+        let in_flight = DeliveriesInFlight::default();
+        let stages = |deliveries: &NoteDeliveries| {
+            deliveries
+                .snapshot()
+                .deliveries
+                .into_iter()
+                .map(|entry| match entry.delivery {
+                    Live::Queued { note, .. } => (entry.envelope, note.index, note.stage),
+                    other => panic!("a waiting note read as {other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut first = outstanding_note(&in_flight, 1, "build");
+        first
+            .lanes
+            .insert("build".into(), lane_offering(&in_flight, "build", vec![0, 1]));
+        let mut second = outstanding_note(&in_flight, 2, "build");
+        second
+            .lanes
+            .insert("build".into(), lane_waiting(&in_flight, "build", vec![0]));
+        let deliveries = deliveries_holding(&in_flight, [(1, first), (2, second)]);
+        assert_eq!(
+            stages(&deliveries),
+            [
+                (1, Some(0), Some(NoteStage::Offered)),
+                (1, Some(1), Some(NoteStage::Held { behind_envelope: 1 })),
+                (2, Some(0), Some(NoteStage::Held { behind_envelope: 1 })),
+            ],
+            "the lane's notes were not read one by one"
+        );
+        {
+            let lane = &deliveries.outstanding[&1].lanes["build"];
+            let mut progress = lane.progress.lock().expect("the progress");
+            progress.answered = 1;
+            progress.offering = Some(Offering {
+                node: "build".into(),
+                deadline: None,
+                position: 1,
+            });
+        }
+        assert_eq!(
+            stages(&deliveries)[..2],
+            [
+                (1, Some(0), Some(NoteStage::Offered)),
+                (1, Some(1), Some(NoteStage::Offered)),
+            ],
+            "an answered note left the inbox before its record, or the next was not offered"
+        );
     }
 
     /// The placement read a restack is claimed for defers the verdict on the head that

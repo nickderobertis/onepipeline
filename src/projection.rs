@@ -4029,6 +4029,7 @@ mod tests {
                         index: None,
                         provenance: crate::provenance::Provenance::Manager,
                         offer: None,
+                        undelivered: None,
                     }]),
                 )],
             )
@@ -4093,6 +4094,7 @@ mod tests {
                         index: Some(0),
                         provenance: crate::provenance::Provenance::Manager,
                         offer: None,
+                        undelivered: None,
                     }]),
                 )],
             )

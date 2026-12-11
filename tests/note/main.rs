@@ -6488,7 +6488,9 @@ fn a_held_note_names_what_it_waits_behind_and_withdrawn_and_expired_notes_leave_
         sidecar_of(&world, run).iter().any(|(envelope, delivery)| {
             *envelope == held
                 && matches!(delivery, onepipeline::channel::deliveries::Delivery::Queued { note, .. }
-                    if note.behind_envelope == Some(expiring))
+                    if note.stage == Some(onepipeline::channel::deliveries::NoteStage::Held {
+                        behind_envelope: expiring,
+                    }))
         }),
         "deliveries.json does not name the envelope the held note waits behind"
     );
@@ -6549,7 +6551,7 @@ const UNDELIVERED_NOTE: &str = "once you are next asked, also update the changel
 /// undelivered.
 /// `status` and `status --json` show it listed until then and afterwards say it
 /// was undelivered, with the conversation's own reason, and the journal records
-/// it carried to the node's next dispatch with that reason.
+/// it carried to the node's next dispatch, `undelivered` with that reason.
 #[test]
 fn a_note_answered_undelivered_is_shown_undelivered_with_the_conversations_reason() {
     let world = World::new("note-status-undelivered");
@@ -6579,11 +6581,15 @@ fn a_note_answered_undelivered_is_shown_undelivered_with_the_conversations_reaso
     let record = note_recorded(&world, run, id, 0);
     let operation = &record["payload"]["operations"][0];
     assert_eq!(operation["reached"], json!("carried"), "{record}");
-    let reason = operation["reason"]
+    let reason = operation["undelivered"]
         .as_str()
-        .and_then(|reason| reason.strip_prefix("undelivered: "))
         .unwrap_or_else(|| panic!("the record does not say the note was undelivered: {record}"))
         .to_owned();
+    assert_eq!(
+        operation["reason"],
+        json!(reason),
+        "the carried note does not name why no turn took it: {record}"
+    );
     assert!(reason.contains("was not delivered"), "{reason}");
     world.until("status to show the note undelivered", |world| {
         let status = world.run(&["status", run]).stdout;

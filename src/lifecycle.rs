@@ -5096,6 +5096,7 @@ mod tests {
                         index: None,
                         provenance: crate::provenance::Provenance::Manager,
                         offer: None,
+                        undelivered: None,
                     }]),
                 )]),
             )

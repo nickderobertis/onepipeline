@@ -445,9 +445,10 @@ pub struct AnsweredNote {
     /// What its own record says became of it, as `status` prints it.
     pub answer: String,
     /// The reason its offer was answered undelivered, in the words the
-    /// conversation answered with: present exactly where a note offered to the
-    /// receiver's turn was answered undelivered rather than taken, withdrawn or
-    /// expired.
+    /// conversation answered with: present exactly where its record — the note
+    /// offered to the receiver's turn and carried to the node's next dispatch
+    /// because the conversation answered it undelivered — says so. A note such an
+    /// answer left nowhere to go is refused, and its `answer` gives the reason.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undelivered: Option<String>,
 }
@@ -5802,14 +5803,12 @@ fn inbox_phrase(note: &InboxNote) -> String {
         waited_words(note.waited_seconds)
     );
     use crate::channel::deliveries::NoteStage;
-    let stands = match (standing.stage, standing.behind_envelope) {
-        (Some(NoteStage::Held), Some(behind)) => format!(
-            "held in onepipeline, not yet offered, behind envelope {behind}'s note to {node}"
+    let stands = match standing.stage {
+        Some(NoteStage::Held { behind_envelope }) => format!(
+            "held in onepipeline, not yet offered, behind envelope {behind_envelope}'s note to \
+             {node}"
         ),
-        (Some(NoteStage::Held), None) => {
-            format!("held in onepipeline, not yet offered, behind another note to {node}")
-        }
-        (Some(NoteStage::Offered), _) => match &standing.cannot_interrupt {
+        Some(NoteStage::Offered) => match &standing.cannot_interrupt {
             Some(reason) => format!(
                 "offered to {node}'s turn, which cannot be interrupted ({}), so it waits for \
                  that turn to end and is delivered then",
@@ -5818,7 +5817,7 @@ fn inbox_phrase(note: &InboxNote) -> String {
             None => format!("offered to {node}'s turn, not yet taken"),
         },
         // Written by a driver that named one entry per envelope and receiver.
-        (None, _) => format!(
+        None => format!(
             "queued in {node}'s inbox — the envelope is answered, and {node}'s turn takes the \
              note when it takes notes"
         ),
@@ -5905,29 +5904,27 @@ fn answered_notes(view: &RunView, inbox: &[InboxNote]) -> (usize, Vec<AnsweredNo
                 u32::try_from(index).unwrap_or(u32::MAX),
             );
             let refused = refused_note(recalled, id, index, &command);
-            let undelivered = match (&reached, &refused) {
-                (
-                    Some(crate::note::Reached::Carried {
-                        reason: Some(reason),
-                    }),
-                    _,
-                ) => crate::note::undelivered_reason(reason),
-                (None, Some(refusal)) => crate::note::undelivered_reason(refusal),
-                _ => None,
-            };
+            let undelivered = crate::withdrawal::undelivered(
+                &delivered,
+                id,
+                u32::try_from(index).unwrap_or(u32::MAX),
+            );
             let answer = reached
                 .map(|reached| {
-                    let mut said = format!(
+                    let said = format!(
                         "note-delivered {}",
                         crate::withdrawal::disposition(&reached)
                     );
-                    if let crate::note::Reached::Carried {
-                        reason: Some(reason),
-                    } = &reached
-                    {
-                        said.push_str(&format!(" ({})", one_line(reason)));
+                    match (&undelivered, &reached) {
+                        (Some(why), _) => format!("{said} — undelivered: {}", one_line(why)),
+                        (
+                            None,
+                            crate::note::Reached::Carried {
+                                reason: Some(reason),
+                            },
+                        ) => format!("{said} ({})", one_line(reason)),
+                        _ => said,
                     }
-                    said
                 })
                 .or(refused)
                 .unwrap_or_else(|| {

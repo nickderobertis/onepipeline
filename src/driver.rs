@@ -5898,7 +5898,7 @@ fn validate_here(
             paths, envelope, *index, reason,
         )? {
             crate::withdrawal::Validated::Carried(operations) => operations,
-            crate::withdrawal::Validated::Live(operation) => vec![operation],
+            crate::withdrawal::Validated::Live(operation) => vec![*operation],
         }));
     }
     let Command::Note {

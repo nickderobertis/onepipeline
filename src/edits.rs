@@ -338,6 +338,13 @@ pub enum Operation {
         // llmlint: ignore[invalid_states_unrepresentable] the sibling's own opaque offer id, `NoteOffer::id`, carried through untouched so it matches the relayed events that name it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offer: Option<String>,
+        /// The conversation's own reason, where the note was offered and its
+        /// conversation answered it **undelivered** rather than taking it: the
+        /// record is then `carried` to the node's next dispatch. Absent otherwise,
+        /// and from every record written before the field existed.
+        // llmlint: ignore[invalid_states_unrepresentable] the conversation's own `Undelivered` sentence, carried verbatim as the run's record of why no turn took the note; the disposition beside it is the typed `reached`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undelivered: Option<String>,
     },
     // llmlint: ignore-end[invalid_states_unrepresentable]
     /// A note no turn had read, taken back by a `withdraw-note`: it is composed
@@ -5512,6 +5519,7 @@ mod tests {
             index: None,
             provenance: crate::provenance::Provenance::Manager,
             offer: None,
+            undelivered: None,
         };
         let mut graph = graph_of(vec![agent("build", &[])]);
         apply(&mut graph, &carried);
@@ -5536,6 +5544,7 @@ mod tests {
             index: None,
             provenance: crate::provenance::Provenance::Manager,
             offer: None,
+            undelivered: None,
         };
         let mut untouched = graph_of(vec![agent("build", &[])]);
         apply(&mut untouched, &taken);

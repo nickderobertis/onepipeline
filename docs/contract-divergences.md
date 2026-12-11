@@ -9353,9 +9353,7 @@ taking it back failed and the refusal was written anyway. A note a turn already 
 recorded by its delivery, delivered, and the lane's later notes are refused as preempted —
 `tests/note/main.rs`'s
 `a_cancel_racing_a_delivery_a_turn_already_took_leaves_the_note_recorded_delivered` holds
-the delivery in that window with a failpoint. What `status` and the sidecar read of each note
-waiting is stated in `docs/contract.md` (*Every note admitted and not yet taken is read with
-its mode, its wait and what holds it*).
+the delivery in that window with a failpoint.
 
 ### A `cancel` preempts the note its node never answers — proposal, open
 

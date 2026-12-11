@@ -598,7 +598,7 @@
           "description": "Held by the driver behind an earlier note to the same receiver: of the\nsame delivery mode in an earlier envelope, or earlier in its own\nenvelope."
         }
       ],
-      "description": "Where one note waiting in an inbox is: offered to its receiver's running\nturn, or held in onepipeline, unoffered, behind an earlier note."
+      "description": "Where one note waiting in an inbox is, as the sidecar writes it: offered to\nits receiver's running turn, or held in onepipeline, unoffered, behind an\nearlier note — the wire word of a [`NoteStage`]."
     },
     "InboxNote": {
       "type": "object",
@@ -731,7 +731,7 @@
             "string",
             "null"
           ],
-          "description": "The reason its offer was answered undelivered, in the words the\nconversation answered with: present exactly where a note offered to the\nreceiver's turn was answered undelivered rather than taken, withdrawn or\nexpired."
+          "description": "The reason its offer was answered undelivered, in the words the\nconversation answered with: present exactly where its record — the note\noffered to the receiver's turn and carried to the node's next dispatch\nbecause the conversation answered it undelivered — says so. A note such an\nanswer left nowhere to go is refused, and its `answer` gives the reason."
         }
       },
       "required": [
