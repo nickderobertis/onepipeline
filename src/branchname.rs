@@ -209,9 +209,9 @@ impl Sources {
     /// Whether the store declares `source` private. Read afresh at each ask, as every other
     /// reader of the declaration reads it; a store that cannot be read declares nothing.
     fn declared_private(&self, source: &str) -> bool {
-        self.store.as_ref().is_some_and(|store| {
-            crate::taskgraph::Store::at(store).source_declared_private(source)
-        })
+        self.store
+            .as_ref()
+            .is_some_and(|store| crate::taskgraph::Store::at(store).source_declared_private(source))
     }
 }
 
@@ -508,7 +508,9 @@ mod tests {
             ))
         );
         assert_eq!(
-            withheld.render_with(&on("service"), public, |_| false).as_deref(),
+            withheld
+                .render_with(&on("service"), public, |_| false)
+                .as_deref(),
             Ok("demo/build"),
             "a private repository's branch was renamed"
         );
