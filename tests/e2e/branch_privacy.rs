@@ -22,7 +22,7 @@
 // which adds the one field a local source cannot carry. `harness.rs` carries the same
 // suppression and the full rationale.
 
-// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] nine journeys, each
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] ten journeys, each
 // cutting — or refusing to cut — a real branch through the linked `onevcs` over real git.
 // What they exercise is `branchname`, the boundary's repository read, the store's source
 // declaration in `taskgraph`, `vcs::opening_for` and the lifecycle's session open together,
@@ -306,73 +306,90 @@ fn a_template_printing_a_private_tasks_delivered_ticket_on_a_public_branch_is_re
     refused_in(&world, &repo, name, "delivers", node, &["numbat"]);
 }
 
-/// A task whose record names a source of its own is held to that source's declaration, not its
-/// home's: with the plans source public and the member source declared private, the member
-/// task printing its title onto a public branch is refused while the home task beside it, on
-/// a public branch too, is named by its title as it always was.
+/// A plan of a home task `core` on [`HOME`] titled with "echidna" and a member task `adopt` on
+/// [`ROUTED`] titled with "dugong", launched with a template printing `task.title` under the
+/// plans source declared `plans` and the member source `members`, both repositories public:
+/// the world, once each node has settled or cut its branch.
 ///
 /// The plan is filed before either source declares a visibility — a store whose plan source is
-/// public homes a plan holding a private source's task in that private source instead — and the
-/// launch is made under both declarations.
-#[test]
-fn a_task_of_a_private_member_source_is_withheld_on_a_public_branch_though_its_home_is_public() {
-    let world = a_routed_world("branch-private-member");
+/// public homes a plan holding a private source's task in that private source instead.
+fn membered(name: &str, plans: &str, members: &str) -> (World, Repository) {
+    let world = a_routed_world(name);
     world.repository("local-direct", &[]);
     let engine = world.extra_repository("engine");
     declare_visibility(&world, &[("service", "public"), ("engine", "public")]);
     for node in ["core", "adopt"] {
         world.script(&format!("{node}.work"), &format!("{node} wrote this\n"));
     }
-    let name = "membered";
     let mut core = on(HOME, "core", &[]);
     core["title"] = json!("feat: synthetic title echidna");
     let mut adopt = on(ROUTED, "adopt", &[]);
     adopt["title"] = json!("feat: synthetic title dugong");
-    let plan = plan_of(name, vec![core, adopt]);
-    let home = filed(&world, name, &plan);
+    let home = filed(&world, name, &plan_of(name, vec![core, adopt]));
     let world = world
         .with_env(
             &format!(
                 "ONETASKGRAPH_SOURCES__{}__VISIBILITY",
                 STORE_SOURCE.to_uppercase()
             ),
-            "public",
+            plans,
         )
         .with_env(
             &format!(
                 "ONETASKGRAPH_SOURCES__{}__VISIBILITY",
                 MEMBERS.to_uppercase()
             ),
-            "private",
+            members,
         );
     world
         .run(&["start", &home, "--detach", FLAG, &printing("title")])
         .exited(0);
-    world.until(
-        "the member task to settle and the home task to cut its branch",
-        |world| {
-            world
-                .events_of(name, "node-settled")
-                .iter()
-                .any(|event| event["labels"]["node"] == "adopt")
-                && !opened_branches(world, name).is_empty()
-        },
-    );
+    // Each node either settles or cuts its branch; a regression in either direction then
+    // reaches the assertions at once.
+    world.until("each node to settle or cut its branch", |world| {
+        world.events_of(name, "node-settled").len() + opened_branches(world, name).len() >= 2
+    });
+    (world, engine)
+}
 
-    let settled = settlement(&world, name, "adopt");
+/// Hold `refused` to a failure naming `task.title` without `title`, and the run's one branch
+/// to carry `kept`.
+fn held_one_kept(world: &World, run: &str, refused: &str, title: &str, kept: &str) {
+    let settled = settlement(world, run, refused);
     assert_eq!(settled["status"], "failed", "{settled}");
     let detail = settled["detail"].as_str().expect("a detail");
     assert!(detail.contains("`task.title`"), "{detail}");
-    assert!(!detail.contains("dugong"), "{detail}");
-    // The home task, of the public plans source, is named by its title on its public branch.
-    let branches = opened_branches(&world, name);
+    assert!(!detail.contains(title), "{detail}");
+    let branches = opened_branches(world, run);
     assert_eq!(branches.len(), 1, "{branches:?}\n{}", world.dump());
     assert!(
-        branches[0].contains("echidna"),
-        "the home task's public branch lost its title: {}",
+        branches[0].contains(kept),
+        "a public source's task lost its title on its public branch: {}",
         branches[0]
     );
+}
+
+/// A task whose record names a source of its own is held to that source's declaration, not its
+/// home's: with the plans source public and the member source declared private, the member
+/// task printing its title onto a public branch is refused while the home task beside it is
+/// named by its title as it always was.
+#[test]
+fn a_task_of_a_private_member_source_is_withheld_on_a_public_branch_though_its_home_is_public() {
+    let name = "membered";
+    let (world, engine) = membered(name, "public", "private");
+    held_one_kept(&world, name, "adopt", "dugong", "echidna");
     no_branch_beyond_the_base(&world, &engine);
+}
+
+/// The other way round: with the home's source declared private and the member source public,
+/// the home task is refused and the member task — whose record names its own, public, source —
+/// keeps its title on its public branch.
+#[test]
+fn a_task_of_a_public_member_source_keeps_its_title_on_a_public_branch_though_its_home_is_private()
+{
+    let name = "homed";
+    let (world, _engine) = membered(name, "private", "public");
+    held_one_kept(&world, name, "core", "echidna", "dugong");
 }
 
 /// A task of a public source that delivers a ticket held in a source declared private: its own

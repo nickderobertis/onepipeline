@@ -206,18 +206,13 @@ impl Sources {
         }
     }
 
-    /// Whether the store declares `source` private. Read afresh at each ask, as every other
-    /// reader of the declaration reads it; a store that cannot be read declares nothing.
+    /// Whether the store declares `source` private, by `Store::source_declared_private`.
     fn declared_private(&self, source: &str) -> bool {
         self.store
             .as_ref()
             .is_some_and(|store| crate::taskgraph::Store::at(store).source_declared_private(source))
     }
 }
-
-/// The `task.*` variables a branch of a public repository is rendered without where they
-/// come from a source declared private, in the order a refusal names them.
-const TASK_IDENTITIES: [&str; 4] = ["key", "id", "title", "delivers"];
 
 /// What a run names its branches with, or why it cannot name one: the sentence a
 /// node that would cut a branch settles on.
@@ -287,7 +282,7 @@ impl Naming {
         node: &crate::plan::Node,
         public: impl FnOnce(&str) -> bool,
         private: impl Fn(&str) -> bool,
-    ) -> (Value, Vec<&'static str>) {
+    ) -> (Value, Vec<String>) {
         let record = node.task_record.as_ref();
         let public = node.repo.as_deref().is_some_and(public);
         let task_private = public
@@ -318,17 +313,20 @@ impl Naming {
             json!(record.map_or("", |record| record.title.as_str())),
         );
         task.insert("delivers".to_owned(), json!(node.delivers));
-        let mut withheld = Vec::new();
-        for variable in TASK_IDENTITIES {
-            let leaves = if variable == "delivers" {
-                delivers_private
-            } else {
-                task_private
-            };
-            if leaves && task.remove(variable).is_some() {
-                withheld.push(variable);
-            }
-        }
+        // Every `task.*` variable is the task's identity, so a private task leaves them all.
+        let withheld: Vec<String> = if task_private {
+            std::mem::take(&mut task)
+                .into_iter()
+                .map(|(variable, _)| variable)
+                .collect()
+        } else if delivers_private {
+            task.remove_entry("delivers")
+                .map(|(variable, _)| variable)
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let plan_name = match (&self.public_name, public) {
             (Some(public_name), true) => public_name.as_str(),
             _ => self.plan_name.as_str(),
@@ -397,7 +395,7 @@ impl Naming {
 
 /// Which of `withheld` `template` looks up — `task.<variable>`, or anything under it — read
 /// off the template itself, so a refusal names a variable without rendering a value.
-fn withheld_named(template: &str, withheld: &[&'static str]) -> Vec<&'static str> {
+fn withheld_named<'a>(template: &str, withheld: &'a [String]) -> Vec<&'a str> {
     if withheld.is_empty() {
         return Vec::new();
     }
@@ -408,7 +406,7 @@ fn withheld_named(template: &str, withheld: &[&'static str]) -> Vec<&'static str
     let looked_up = parsed.undeclared_variables(true);
     withheld
         .iter()
-        .copied()
+        .map(String::as_str)
         .filter(|variable| {
             let path = format!("task.{variable}");
             looked_up
