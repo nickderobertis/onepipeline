@@ -6602,6 +6602,97 @@ fn a_note_answered_undelivered_is_shown_undelivered_with_the_conversations_reaso
     });
 }
 
+/// A note a cancel races.
+const RACED_NOTE: &str = "stop: the reviewer withdrew the request for src/old.rs";
+
+/// A `cancel` of a node that arrives once a turn has already taken the node's
+/// live note — the conversation answered, the delivery not yet journalled — does
+/// not record that note as undelivered: the worker read it, so the journal
+/// records it delivered, as the turn that took it took it, and holds no refusal
+/// of it. Before, the cancel's preemption answered the note `refused … not
+/// delivered` in its conversation's place even when taking it back had failed.
+///
+/// The delivery is held at that point by a failpoint, so the cancel lands in
+/// that window on any host. Unix only, like every journey here that interrupts a
+/// turn.
+#[cfg(unix)]
+#[test]
+fn a_cancel_racing_a_delivery_a_turn_already_took_leaves_the_note_recorded_delivered() {
+    // llmlint: ignore-block[tests_mirror_real_usage] where the delivery is held is the
+    // property, and no user-facing input can place it. The failpoint only orders the
+    // real binary; the run, the conversation, the reply, the cancel and the journal are its own.
+    let taken = harness::Rendezvous::failpoint();
+    let world = World::new("note-cancel-races-delivery")
+        .with_env("ONEPIPELINE_TEST_NOTE_TAKEN_GATE", &taken.address());
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    let run = "cancelracesdelivery";
+    world.script("harness.control", "serve");
+    // The supervisor asks again, so the node is still running a turn when the
+    // cancel arrives.
+    world.script(
+        "judge.asks-again",
+        "Run the check again and report what it said.",
+    );
+    held_cancellable_conversation(&world, run, vec![agent("build", &[])]);
+    let held = held_worker_prompt(&world);
+
+    let note = submitted(
+        &world,
+        run,
+        &envelope(note_op("build", "worker", RACED_NOTE, None)),
+    );
+    let holding = taken.arrived_within_a_step(&world, "the delivery of the note a turn took");
+    assert_eq!(receipt(note)["notes"], json!({"build": "queued"}));
+    let id = queued_id_of(&world, run, RACED_NOTE);
+    assert_eq!(
+        aborted(&world),
+        std::slice::from_ref(&held),
+        "the note did not interrupt the held turn, so no turn took it"
+    );
+
+    let cancel = submitted(
+        &world,
+        run,
+        &envelope(json!({"op": "cancel", "id": "build", "reason": "racing the delivery"})),
+    );
+    assert!(
+        answered(cancel).contains("\"state\":\"applied\""),
+        "the cancel was not applied"
+    );
+    assert!(
+        note_record_of(&world, run, id, 0).is_none(),
+        "the cancel recorded the note the turn took: {:?}",
+        note_record_of(&world, run, id, 0)
+    );
+
+    holding.release();
+    let record = note_recorded(&world, run, id, 0);
+    assert_eq!(
+        record["kind"],
+        json!("edit-committed"),
+        "the note a turn took was recorded as not delivered: {record}"
+    );
+    let operation = &record["payload"]["operations"][0];
+    assert_eq!(
+        [&operation["reached"], &operation["turn"]],
+        [&json!("worker"), &json!("interrupted")],
+        "{operation}"
+    );
+    world.until("build to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+    assert_eq!(
+        note_records_of(&world, run, id, 0),
+        1,
+        "the note has a record beside its delivery"
+    );
+    assert_eq!(
+        rejected_reading(&world, run, RACED_NOTE),
+        0,
+        "the journal holds a refusal of the note the turn took"
+    );
+}
+
 /// A binding note to the **supervisor**, sent while the judge's turn is held,
 /// interrupts that turn: the double records it aborted and never ending, and the
 /// decision is re-taken on a replacement turn that opens on the note — once — and

@@ -7200,6 +7200,19 @@ fn deliver_seated(
         Ok(admitted) => answer_manager_note(note, admitted),
         Err(untaken) => untaken.map(Some),
     };
+    // Test failpoint only, and nothing at all where its variable is unset: a
+    // journey holds the first delivery its conversation answered with a note
+    // taken here — the note read, its record not yet written — to race a
+    // `cancel` of the node against it.
+    static NOTE_TAKEN_GATE_MET: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if matches!(answered, Ok(Some(_)))
+        && !NOTE_TAKEN_GATE_MET.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        if let Err(error) = crate::ordering::meet("ONEPIPELINE_TEST_NOTE_TAKEN_GATE") {
+            eprintln!("onepipeline: {error}");
+        }
+    }
     let mut now = lock();
     now.offering = None;
     now.withdrawer = None;
@@ -7981,7 +7994,7 @@ impl NoteDeliveries {
         by: u64,
     ) -> Result<()> {
         let mut preempted: Vec<(u64, String)> = Vec::new();
-        let mut taken_back = Vec::new();
+        let mut taken_back: Vec<(u64, String, oneagentgraph::note::NoteWithdrawer)> = Vec::new();
         for (id, outstanding) in &self.outstanding {
             for (node, lane) in &outstanding.lanes {
                 if !cancelled.contains(node) {
@@ -8000,20 +8013,40 @@ impl NoteDeliveries {
                     .as_ref()
                     .is_some_and(|offering| offering.node == *node)
                 {
-                    preempted.push((*id, node.clone()));
-                    // Taken back from its conversation too, so no turn presents
-                    // a note the run answers refused.
-                    taken_back.extend(progress.withdrawer.clone());
+                    // Taken back from its conversation, so no turn presents a
+                    // note the run answers refused — and preempted only once that
+                    // succeeds. An offer with nothing to take back was never
+                    // admitted, so no turn read it either.
+                    match progress.withdrawer.clone() {
+                        Some(withdrawer) => taken_back.push((*id, node.clone(), withdrawer)),
+                        None => preempted.push((*id, node.clone())),
+                    }
                 } else {
                     progress.cancelled.entry(node.clone()).or_insert(by);
                 }
             }
         }
-        // llmlint: ignore[changed_behavior_has_e2e] a withdrawer that refuses here is one a
-        // turn took the note from first, which the cancel answers refused as it always has:
-        // the conversation has no undo, and the thread's later answer finds nothing to record.
-        for withdrawer in taken_back {
-            let _ = withdrawer.withdraw();
+        // A withdrawal the conversation refuses is a note a turn took first: the
+        // worker has read it, so it is not answered refused here. Its delivery
+        // thread records what the conversation answered, and refuses as preempted
+        // every later note of its lane, which the node's cancel parks.
+        for (id, node, withdrawer) in taken_back {
+            if withdrawer.withdraw().is_ok() {
+                preempted.push((id, node));
+                continue;
+            }
+            if let Some(lane) = self
+                .outstanding
+                .get(&id)
+                .and_then(|outstanding| outstanding.lanes.get(&node))
+            {
+                lane.progress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .cancelled
+                    .entry(node.clone())
+                    .or_insert(by);
+            }
         }
         for (id, node) in preempted {
             let Some(lane) = self.take_lane(id, &node) else {
