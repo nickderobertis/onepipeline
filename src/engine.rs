@@ -7465,6 +7465,12 @@ struct Lane {
     notes: Vec<usize>,
     /// The delivery modes its notes carry, which decide what it waits behind.
     modes: Modes,
+    /// Each of its notes' delivery mode and addressee, in command order beside
+    /// `notes`: what the sidecar states of each.
+    kinds: Vec<(crate::channel::deliveries::NoteMode, crate::note::Addressee)>,
+    /// The conversation its notes are offered to, whose turn control says
+    /// whether a live note can interrupt it.
+    address: Option<TurnAddress>,
     /// Its notes, while an earlier envelope's note of a mode it carries to the
     /// same receiver is still outstanding: no thread is offering them yet, and
     /// one is started for them once no such note is — see
@@ -7729,6 +7735,11 @@ impl NoteDeliveries {
             let pending = self.in_flight.begin(&BTreeSet::from([node.clone()]));
             // llmlint: ignore-end[changed_behavior_has_e2e]
             let indices = notes.iter().map(|(index, _)| *index).collect();
+            let kinds = notes
+                .iter()
+                .map(|(_, note)| (note.mode(), note.addressee))
+                .collect();
+            let address = notes.first().map(|(_, note)| note.address.clone());
             let waiting = if behind_another {
                 Some(notes)
             } else {
@@ -7746,6 +7757,8 @@ impl NoteDeliveries {
                     since,
                     notes: indices,
                     modes,
+                    kinds,
+                    address,
                     waiting,
                 },
             );
@@ -8074,29 +8087,83 @@ impl NoteDeliveries {
         }
     }
 
-    /// Every receiver outstanding, as the sidecar states it: each note handed
-    /// to a receiver's inbox and not yet answered is `queued` there, whether its
-    /// receiver's thread is offering it or it waits behind an earlier note.
+    /// Every note outstanding, as the sidecar states it: one `queued` entry per
+    /// note handed to a receiver's inbox and not yet taken, withdrawn, expired or
+    /// answered, naming its index, its mode, and whether it is **offered** to its
+    /// receiver's turn or **held** here behind an earlier note — of the same mode
+    /// in an earlier envelope, or earlier in its own — with that note's envelope.
+    /// An offered live note whose receiver's turn was opened without interrupt
+    /// control carries the sibling's reason it cannot interrupt that turn.
     fn snapshot(&self) -> crate::channel::deliveries::LiveDeliveries {
-        use crate::channel::deliveries::{Delivery as Live, LiveDeliveries, LiveDelivery};
+        use crate::channel::deliveries::{
+            Delivery as Live, LiveDeliveries, LiveDelivery, NoteMode, NoteStage, NoteStanding,
+        };
         let mut entries = Vec::new();
         for (id, outstanding) in &self.outstanding {
             for (node, lane) in &outstanding.lanes {
-                let deadline = lane
-                    .progress
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .offering
-                    .as_ref()
-                    .and_then(|offering| offering.deadline);
-                entries.push(LiveDelivery {
-                    envelope: *id,
-                    delivery: Live::Queued {
-                        node: node.clone(),
-                        since: lane.since,
-                        deadline,
-                    },
-                });
+                let (offering, answered, withdrawn) = {
+                    let progress = lane
+                        .progress
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (
+                        progress.offering.clone(),
+                        progress.answered,
+                        progress.withdrawn.clone(),
+                    )
+                };
+                let ahead = lane
+                    .waiting
+                    .is_some()
+                    .then(|| self.ahead_of(node, lane.modes, *id))
+                    .flatten();
+                for (position, (index, (mode, addressee))) in
+                    lane.notes.iter().zip(&lane.kinds).enumerate()
+                {
+                    // Taken back by a committed `withdraw-note`, whose record it is.
+                    if withdrawn.contains(&position) {
+                        continue;
+                    }
+                    // One its conversation has answered stays offered until the
+                    // lane's answer is journalled, so no reader finds it neither
+                    // waiting nor recorded; `status` drops it once the journal
+                    // holds its record.
+                    let offered = lane.waiting.is_none()
+                        && (position < answered
+                            || offering
+                                .as_ref()
+                                .map_or(position == answered, |at| at.position == position));
+                    let (stage, behind) = if offered {
+                        (NoteStage::Offered, None)
+                    } else {
+                        (NoteStage::Held, Some(ahead.unwrap_or(*id)))
+                    };
+                    let cannot_interrupt = (offered && *mode == NoteMode::Live)
+                        .then(|| {
+                            lane.address
+                                .as_ref()
+                                .and_then(|at| agentgraph::uninterruptible(at, *addressee))
+                        })
+                        .flatten();
+                    entries.push(LiveDelivery {
+                        envelope: *id,
+                        delivery: Live::Queued {
+                            node: node.clone(),
+                            since: lane.since,
+                            deadline: offering
+                                .as_ref()
+                                .filter(|at| offered && at.position == position)
+                                .and_then(|at| at.deadline),
+                            note: NoteStanding {
+                                index: u32::try_from(*index).ok(),
+                                mode: Some(*mode),
+                                stage: Some(stage),
+                                behind_envelope: behind,
+                                cannot_interrupt,
+                            },
+                        },
+                    });
+                }
             }
         }
         LiveDeliveries::of(entries)
@@ -8999,6 +9066,7 @@ fn note_record(
         envelope: None,
         index: None,
         provenance: crate::provenance::Provenance::Manager,
+        offer: None,
     }]
 }
 
@@ -9117,10 +9185,34 @@ fn answer_manager_note(
     admitted: Admitted,
 ) -> Result<Option<Vec<edits::Operation>>> {
     let Admitted { offer, until } = admitted;
+    let offered_as = offer.id().to_owned();
     let answered = match until {
         Some(until) => offer.wait_until(until),
         None => offer.wait(),
     };
+    // Every record the answer commits names the offer it answers, which the
+    // relayed `note-admitted` and `turn-interrupted` name too: so the journal
+    // says which turn took the note.
+    let named = |operations: Vec<edits::Operation>| {
+        operations
+            .into_iter()
+            .map(|mut operation| {
+                if let edits::Operation::NoteDelivered { offer, .. } = &mut operation {
+                    *offer = Some(offered_as.clone());
+                }
+                operation
+            })
+            .collect::<Vec<_>>()
+    };
+    answered_note(validated, answered).map(|answered| answered.map(named))
+}
+
+/// What a conversation's answer to one admitted note commits: `None` where a
+/// withdrawer took it back first.
+fn answered_note(
+    validated: &ValidatedNote,
+    answered: std::result::Result<oneagentgraph::note::NoteDelivery, oneagentgraph::error::Error>,
+) -> Result<Option<Vec<edits::Operation>>> {
     match answered {
         // A turn of the running dispatch's conversation took it — including the
         // one that queues it for the next turn *of that conversation* to open,
@@ -9130,8 +9222,11 @@ fn answer_manager_note(
             validated,
             crate::note::Reached::from(&accepted),
         ))),
+        // Offered, and answered undelivered: the conversation's reason is the
+        // record's, marked as an undelivered answer so `status` can name it.
         Ok(oneagentgraph::note::NoteDelivery::Undelivered(why)) => {
-            untaken_note(validated, &why.to_string(), None).map(Some)
+            let why = format!("{}{why}", crate::note::UNDELIVERED);
+            untaken_note(validated, &why, Some(why.clone())).map(Some)
         }
         // The deadline passed with no turn having taken it, and the conversation
         // took it back whole: it was never presented, and never will be.
@@ -16443,6 +16538,7 @@ mod tests {
                 envelope: None,
                 index: None,
                 provenance: crate::provenance::Provenance::Manager,
+                offer: None,
             };
         let commit = |journal: &mut Journal, operations: &[edits::Operation]| {
             journal
@@ -16659,6 +16755,7 @@ mod tests {
                 envelope: None,
                 index: None,
                 provenance: crate::provenance::Provenance::Manager,
+                offer: None,
             },
             edits::Operation::NoteWithdrawn {
                 node: node(),
@@ -17320,6 +17417,7 @@ mod tests {
             envelope: None,
             index: None,
             provenance: crate::provenance::Provenance::Manager,
+            offer: None,
         }];
         let opened = |node: &str, at: u64, turn: u64| Envelope {
             v: 1,
@@ -17538,6 +17636,16 @@ mod tests {
             witnessed: Vec::new(),
             pending: in_flight.begin(&BTreeSet::from([node.to_owned()])),
             since: 0,
+            kinds: notes
+                .iter()
+                .map(|_| {
+                    (
+                        crate::channel::deliveries::NoteMode::Live,
+                        crate::note::Addressee::Worker,
+                    )
+                })
+                .collect(),
+            address: None,
             notes,
             modes: Modes {
                 live: true,
@@ -17556,6 +17664,16 @@ mod tests {
             witnessed: Vec::new(),
             pending: in_flight.begin(&BTreeSet::from([node.to_owned()])),
             since: 0,
+            kinds: notes
+                .iter()
+                .map(|_| {
+                    (
+                        crate::channel::deliveries::NoteMode::Live,
+                        crate::note::Addressee::Worker,
+                    )
+                })
+                .collect(),
+            address: None,
             notes,
             modes: Modes {
                 live: true,

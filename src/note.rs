@@ -353,6 +353,23 @@ pub fn deliver_with(
     crate::driver::deliver_note_envelope(run, &envelope)
 }
 
+/// What the run's record says before the conversation's own reason, where a note
+/// offered to a receiver's turn was answered **undelivered** rather than taken:
+/// a carried note's `reason` starts with it, and a refused one's reason carries
+/// it before what left the note nowhere to go.
+pub(crate) const UNDELIVERED: &str = "undelivered: ";
+
+/// The conversation's reason a note offered to it was answered undelivered,
+/// read back out of what the run recorded for it — a carried note's `reason`, or
+/// its refusal — or `None` where that record says nothing of an undelivered
+/// answer.
+pub(crate) fn undelivered_reason(recorded: &str) -> Option<String> {
+    let (_, reason) = recorded.split_once(UNDELIVERED)?;
+    // A refusal goes on to name what left the note nowhere to go.
+    let reason = reason.rfind("; and ").map_or(reason, |at| &reason[..at]);
+    Some(reason.trim().to_string())
+}
+
 /// Where one note may land: its two axes as a pair, minus the combination that
 /// lands nowhere.
 ///
@@ -1664,6 +1681,7 @@ mod tests {
                     envelope: None,
                     index: None,
                     provenance: crate::provenance::Provenance::Manager,
+                    offer: None,
                 }]),
             )],
         )
@@ -1845,6 +1863,7 @@ mod tests {
             envelope: None,
             index: None,
             provenance: crate::provenance::Provenance::Manager,
+            offer: None,
         };
         let wire =
             serde_json::to_value(record(Reached::Carried { reason: None })).expect("it serializes");
@@ -2324,6 +2343,7 @@ mod tests {
             envelope: None,
             index: None,
             provenance: crate::provenance::Provenance::Manager,
+            offer: None,
         })
         .expect("it serializes");
         let fields: Vec<String> = serde_json::from_value(block["note_delivered_fields"].clone())
@@ -2382,6 +2402,7 @@ mod tests {
             envelope: None,
             index: None,
             provenance: crate::provenance::Provenance::Manager,
+            offer: None,
         };
         let note = RecordedNote::of_delivery(&delivery).expect("a delivery carries a note");
         let mut written = serde_json::to_value(&delivery).expect("it serializes");

@@ -2755,6 +2755,16 @@ fn sidecar_of(world: &World, run: &str) -> Vec<(u64, onepipeline::channel::deliv
         .collect()
 }
 
+/// Whether `status` names a note of envelope `id` to `node` as waiting in an
+/// inbox: one `inbox:` line per admitted note not yet taken.
+fn inbox_names(status: &str, id: u64, node: &str) -> bool {
+    status.lines().any(|line| {
+        line.trim_start()
+            .starts_with(&format!("inbox: envelope {id}'s note "))
+            && line.contains(&format!(" to {node} ("))
+    })
+}
+
 /// The queued notes `status --json`'s delivery reading names, as `(envelope,
 /// state, node)`.
 fn inbox_reading(world: &World, run: &str) -> Vec<(String, String, String)> {
@@ -2844,12 +2854,8 @@ fn an_envelope_is_answered_as_its_note_is_queued_and_the_receiver_takes_its_note
 
     // While the turn is held, every reading names the note queued in build's
     // inbox.
-    let inbox_line = |id: u64| format!("inbox: build holds envelope {id}'s note, queued since ");
     world.until("status to name the note in build's inbox", |world| {
-        world
-            .run(&["status", run])
-            .stdout
-            .contains(&inbox_line(first_id))
+        inbox_names(&world.run(&["status", run]).stdout, first_id, "build")
     });
     assert_eq!(
         inbox_reading(&world, run),
@@ -2919,7 +2925,7 @@ fn an_envelope_is_answered_as_its_note_is_queued_and_the_receiver_takes_its_note
     );
     world.until("status to name both notes in build's inbox", |world| {
         let status = world.run(&["status", run]).stdout;
-        status.contains(&inbox_line(first_id)) && status.contains(&inbox_line(second_id))
+        inbox_names(&status, first_id, "build") && inbox_names(&status, second_id, "build")
     });
     assert_eq!(
         inbox_reading(&world, run),
@@ -3061,10 +3067,9 @@ fn status_names_each_receivers_inbox_and_drops_each_as_it_answers() {
     });
     assert_eq!(receipt(both)["state"], json!("applied"));
     let id = queued_id_of(&world, run, BUILD_NOTE);
-    let held_by = |node: &str| format!("inbox: {node} holds envelope {id}'s note, queued since ");
     world.until("status to name both receivers' inboxes", |world| {
         let status = world.run(&["status", run]).stdout;
-        status.contains(&held_by("build")) && status.contains(&held_by("lint"))
+        inbox_names(&status, id, "build") && inbox_names(&status, id, "lint")
     });
     let named = |nodes: &[&str]| -> Vec<(String, String, String)> {
         nodes
@@ -3078,7 +3083,7 @@ fn status_names_each_receivers_inbox_and_drops_each_as_it_answers() {
     note_recorded(&world, run, id, 0);
     world.until("status to drop build and keep lint", |world| {
         let status = world.run(&["status", run]).stdout;
-        !status.contains(&held_by("build")) && status.contains(&held_by("lint"))
+        !inbox_names(&status, id, "build") && inbox_names(&status, id, "lint")
     });
     assert_eq!(inbox_reading(&world, run), named(&["lint"]));
     let status = world.run(&["status", run]);
@@ -3630,7 +3635,7 @@ fn a_queued_notes_refusal_journalled_before_its_sidecar_is_rewritten_is_shown_re
         );
     }
     assert!(
-        !status.stdout.contains("inbox: build holds envelope"),
+        !inbox_names(&status.stdout, id, "build"),
         "status names a note the run has refused as waiting in build's inbox:\n{}",
         status.stdout
     );
@@ -3701,11 +3706,10 @@ fn a_delivered_notes_record_journalled_before_its_sidecar_is_rewritten_drops_onl
         "the sidecar no longer holds build's note, so there is no window to read"
     );
 
-    let held_by = |node: &str| format!("inbox: {node} holds envelope {id}'s note, queued since ");
     let status = world.run(&["status", run]);
     status.exited(0);
     assert!(
-        !status.stdout.contains(&held_by("build")) && status.stdout.contains(&held_by("lint")),
+        !inbox_names(&status.stdout, id, "build") && inbox_names(&status.stdout, id, "lint"),
         "status does not drop build's delivered note and keep lint's waiting one:\n{}",
         status.stdout
     );
@@ -6102,6 +6106,185 @@ fn a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note() {
     );
 }
 
+/// The `inbox:` line `status` prints for the note at `index` of envelope `id`.
+fn inbox_line(status: &str, id: u64, index: usize) -> Option<String> {
+    status
+        .lines()
+        .map(str::trim_start)
+        .find(|line| line.starts_with(&format!("inbox: envelope {id}'s note {index} to ")))
+        .map(str::to_owned)
+}
+
+/// The `status --json` reading's `inbox` entry for the note at `index` of
+/// envelope `id`.
+fn inbox_entry(reading: &Value, id: u64, index: usize) -> Option<Value> {
+    reading["inbox"].as_array().and_then(|inbox| {
+        inbox
+            .iter()
+            .find(|note| {
+                note["envelope"] == json!(id.to_string())
+                    && note["delivery"]["index"] == json!(index)
+            })
+            .cloned()
+    })
+}
+
+/// The `status --json` reading's `answered_notes` entry for the note at `index`
+/// of envelope `id`.
+fn answered_entry(reading: &Value, id: u64, index: usize) -> Option<Value> {
+    reading["answered_notes"].as_array().and_then(|notes| {
+        notes
+            .iter()
+            .find(|note| note["envelope"] == json!(id.to_string()) && note["index"] == json!(index))
+            .cloned()
+    })
+}
+
+/// The run's `status --json` reading.
+fn reading_of(world: &World, run: &str) -> Value {
+    let reading = world.run(&["status", run, "--json"]);
+    reading.exited(0);
+    reading.json()
+}
+
+/// A `live` note offered to a held worker turn that has not taken it yet is
+/// listed by `status`, `status --json` and the sidecar as offered to that turn,
+/// `live`, with when it was admitted and how long it has waited. The turn here
+/// has no lever to redirect, so the note waits for its end and is delivered then;
+/// once it is, `status` no longer lists it, and the journal's record of it names
+/// the offer the relayed `note-admitted` and `turn-interrupted` name — the turn
+/// that took it.
+#[test]
+fn status_lists_an_offered_live_note_until_a_turn_takes_it_and_the_journal_names_that_turn() {
+    let world = World::new("note-status-no-lever");
+    let run = "statusnolever";
+    without_a_lever(&world);
+    held_conversation(&world, run, vec![agent("build", &[])]);
+    held_worker_prompt(&world);
+
+    let before = admitted(&world, run);
+    let note = submitted(
+        &world,
+        run,
+        &envelope(note_op("build", "worker", NOTE, None)),
+    );
+    world.until("the note to be admitted to the conversation", |world| {
+        admitted(world, run) > before
+    });
+    assert_eq!(receipt(note)["notes"], json!({"build": "queued"}));
+    let id = queued_id_of(&world, run, NOTE);
+
+    world.until(
+        "status to name the note offered to the held turn",
+        |world| {
+            inbox_line(&world.run(&["status", run]).stdout, id, 0)
+                .is_some_and(|line| line.contains("offered to build's turn"))
+        },
+    );
+    let status = world.run(&["status", run]);
+    status.exited(0);
+    let line = inbox_line(&status.stdout, id, 0).expect("the note's inbox line");
+    for said in [
+        " to build (live), admitted ",
+        ", waiting ",
+        "offered to build's turn, not yet taken",
+    ] {
+        assert!(
+            line.contains(said),
+            "the inbox line does not say {said:?}: {line}"
+        );
+    }
+    let reading = reading_of(&world, run);
+    let entry = inbox_entry(&reading, id, 0)
+        .unwrap_or_else(|| panic!("status --json names no inbox entry for the note: {reading}"));
+    let delivery = &entry["delivery"];
+    assert_eq!(
+        [
+            &delivery["state"],
+            &delivery["node"],
+            &delivery["mode"],
+            &delivery["stage"]
+        ],
+        [
+            &json!("queued"),
+            &json!("build"),
+            &json!("live"),
+            &json!("offered")
+        ],
+        "{entry}"
+    );
+    assert!(delivery.get("behind_envelope").is_none(), "{entry}");
+    assert!(
+        delivery["since"]
+            .as_str()
+            .is_some_and(|since| line.contains(since)),
+        "the reading's admission time is not the one status prints: {entry}\n{line}"
+    );
+    assert!(entry["waited_seconds"].is_u64(), "no elapsed wait: {entry}");
+    let sidecar = sidecar_of(&world, run);
+    assert!(
+        sidecar.iter().any(|(envelope, delivery)| {
+            *envelope == id
+                && matches!(delivery, onepipeline::channel::deliveries::Delivery::Queued { note, .. }
+                    if note.index == Some(0)
+                        && note.mode == Some(onepipeline::channel::deliveries::NoteMode::Live)
+                        && note.stage == Some(onepipeline::channel::deliveries::NoteStage::Offered))
+        }),
+        "deliveries.json does not list the note offered and live: {sidecar:?}"
+    );
+    assert!(
+        note_record_of(&world, run, id, 0).is_none(),
+        "the note was taken while the turn it cannot interrupt was held"
+    );
+
+    release(&world.fakes, "turn.go");
+    release(&world.fakes, "turn.settle");
+    let record = note_recorded(&world, run, id, 0);
+    let operation = &record["payload"]["operations"][0];
+    assert_eq!(
+        [&operation["reached"], &operation["turn"]],
+        [&json!("worker"), &json!("turn-end")],
+        "the note was not delivered at the turn's end: {operation}"
+    );
+    world.until("status to stop listing the taken note", |world| {
+        inbox_line(&world.run(&["status", run]).stdout, id, 0).is_none()
+    });
+    let reading = reading_of(&world, run);
+    assert!(inbox_entry(&reading, id, 0).is_none(), "{reading}");
+    let answered = answered_entry(&reading, id, 0)
+        .unwrap_or_else(|| panic!("status --json does not say what became of the note: {reading}"));
+    assert!(
+        answered["answer"]
+            .as_str()
+            .is_some_and(|answer| answer.contains("`worker` (turn: turn-end)")),
+        "{answered}"
+    );
+
+    // The turn that took it is named on the record: its offer is the one the
+    // member admitted the note under and answered as accepted.
+    let offer = operation["offer"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the note's record names no offer: {operation}"))
+        .to_owned();
+    assert!(
+        world
+            .events_of(run, "note-admitted")
+            .iter()
+            .any(|event| event["payload"]["offer"] == json!(offer)),
+        "no note-admitted names the record's offer {offer}"
+    );
+    let took = world
+        .events_of(run, "turn-interrupted")
+        .into_iter()
+        .find(|event| event["payload"]["offer"] == json!(offer))
+        .unwrap_or_else(|| panic!("no turn-interrupted names the record's offer {offer}"));
+    assert_eq!(took["payload"]["delivered"], json!(true), "{took}");
+    assert_eq!(took["labels"]["node"], json!("build"), "{took}");
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+}
+
 /// A binding note to the **supervisor**, sent while the judge's turn is held,
 /// interrupts that turn: the double records it aborted and never ending, and the
 /// decision is re-taken on a replacement turn that opens on the note — once — and
@@ -6650,7 +6833,7 @@ fn status_shows_a_pending_notes_deadline_beside_its_delivering_state() {
     );
     let timed_line = line(&status.stdout, timed_id).expect("the timed note's line");
     assert!(
-        timed_line.contains("inbox: build holds ")
+        timed_line.contains(" to build (")
             && timed_line.contains(&format!("until its deadline {deadline}")),
         "status does not show the pending note's deadline beside its queued state:\n{}",
         status.stdout
@@ -6662,7 +6845,7 @@ fn status_shows_a_pending_notes_deadline_beside_its_delivering_state() {
     );
     let untimed_line = line(&status.stdout, untimed_id).expect("the untimed note's line");
     assert!(
-        untimed_line.contains("inbox: lint holds ") && !untimed_line.contains("deadline"),
+        untimed_line.contains(" to lint (") && !untimed_line.contains("deadline"),
         "status shows a deadline for a note with none:\n{}",
         status.stdout
     );

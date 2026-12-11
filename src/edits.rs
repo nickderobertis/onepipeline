@@ -328,6 +328,16 @@ pub enum Operation {
             skip_serializing_if = "crate::provenance::Provenance::is_manager"
         )]
         provenance: crate::provenance::Provenance,
+        /// The id of the offer the note was admitted to its conversation's inbox
+        /// under — the `offer` the relayed `note-admitted`, and the
+        /// `turn-interrupted` or `note-withdrawn` that answered it, carry — so the
+        /// run's record names the turn that took the note. Present where the
+        /// note was offered to a conversation and that conversation answered it,
+        /// and absent otherwise and from every record written before the field
+        /// existed.
+        // llmlint: ignore[invalid_states_unrepresentable] the sibling's own opaque offer id, `NoteOffer::id`, carried through untouched so it matches the relayed events that name it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offer: Option<String>,
     },
     // llmlint: ignore-end[invalid_states_unrepresentable]
     /// A note no turn had read, taken back by a `withdraw-note`: it is composed
@@ -5501,6 +5511,7 @@ mod tests {
             envelope: None,
             index: None,
             provenance: crate::provenance::Provenance::Manager,
+            offer: None,
         };
         let mut graph = graph_of(vec![agent("build", &[])]);
         apply(&mut graph, &carried);
@@ -5524,6 +5535,7 @@ mod tests {
             envelope: None,
             index: None,
             provenance: crate::provenance::Provenance::Manager,
+            offer: None,
         };
         let mut untouched = graph_of(vec![agent("build", &[])]);
         apply(&mut untouched, &taken);

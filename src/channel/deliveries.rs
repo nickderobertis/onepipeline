@@ -113,6 +113,11 @@ pub enum Delivery {
         )]
         #[schemars(with = "Option<String>")]
         deadline: Option<u64>,
+        /// Which note of the envelope this is, how it reaches the turn, and what
+        /// it waits on — see [`NoteStanding`]. Every field is absent from an
+        /// entry a driver built before them wrote.
+        #[serde(flatten)]
+        note: NoteStanding,
     },
     /// The driver holds the envelope unjudged behind `behind_envelope`'s live
     /// note to `node`, so that no later edit to that node overtakes it.
@@ -162,7 +167,60 @@ pub enum InboxDelivery {
         #[serde(skip_serializing_if = "Option::is_none", with = "optional_instant")]
         #[schemars(with = "Option<String>")]
         deadline: Option<u64>,
+        /// As `Delivery::Queued`'s `note` says.
+        #[serde(flatten)]
+        note: NoteStanding,
     },
+}
+
+/// One note waiting in its receiver's inbox, as a driver that writes one entry
+/// per note states it: which note it is, how it reaches the running turn, and
+/// whether it is offered to that turn or held in onepipeline behind another note.
+///
+/// Every field is optional on the wire and absent from an entry a driver built
+/// before them wrote, which named one entry per envelope and receiver and said
+/// nothing of a note's mode or stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteStanding {
+    /// The note's 0-based position among its envelope's commands — what a
+    /// `withdraw-note` names it by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
+    /// How it reaches the running turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<NoteMode>,
+    /// Whether it is offered to the receiver's turn or held in onepipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<NoteStage>,
+    /// The channel envelope id of the note a `held` note waits behind — a
+    /// decimal string on the wire, present exactly where `stage` is `held`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "optional_envelope_id"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub behind_envelope: Option<u64>,
+    /// Why the receiver's running turn cannot be interrupted, in the words
+    /// `oneagentgraph` recorded for it (its turn control `unavailable`): present on
+    /// an offered `live` note whose turn was opened without interrupt control,
+    /// which then waits for that turn's end and is delivered there.
+    // llmlint: ignore[invalid_states_unrepresentable] the sibling's own free-text reason, carried through untouched as `oneagentgraph::control::Turn::Unavailable` carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cannot_interrupt: Option<String>,
+}
+
+/// Where one note waiting in an inbox is: offered to its receiver's running
+/// turn, or held in onepipeline, unoffered, behind an earlier note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoteStage {
+    /// In the receiver's conversation inbox, for its running turn to take.
+    Offered,
+    /// Held by the driver behind an earlier note to the same receiver: of the
+    /// same delivery mode in an earlier envelope, or earlier in its own
+    /// envelope.
+    Held,
 }
 
 impl Delivery {
@@ -174,10 +232,12 @@ impl Delivery {
                 node,
                 since,
                 deadline,
+                note,
             } => Some(InboxDelivery::Queued {
                 node,
                 since,
                 deadline,
+                note,
             }),
             Self::Delivering { .. } | Self::Held { .. } => None,
         }
@@ -219,6 +279,36 @@ pub(crate) mod envelope_id {
         let text = String::deserialize(deserializer)?;
         text.parse()
             .map_err(|_| serde::de::Error::custom(format!("{text:?} is not a channel envelope id")))
+    }
+}
+
+/// A channel envelope id that may be absent, as [`envelope_id`] writes one that
+/// is present.
+mod optional_envelope_id {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    // serde hands a `skip_serializing_if` field to its serializer only when it
+    // is present.
+    #[allow(clippy::ref_option, reason = "the signature serde's `with` requires")]
+    pub(crate) fn serialize<S: Serializer>(
+        id: &Option<u64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match id {
+            Some(id) => super::envelope_id::serialize(id, serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u64>, D::Error> {
+        match Option::<String>::deserialize(deserializer)? {
+            None => Ok(None),
+            Some(text) => text.parse().map(Some).map_err(|_| {
+                serde::de::Error::custom(format!("{text:?} is not a channel envelope id"))
+            }),
+        }
     }
 }
 
@@ -334,6 +424,13 @@ mod tests {
                  "since": "2026-10-18T09:00:03.000Z"},
                 {"envelope": "6", "state": "queued", "node": "docs",
                  "since": "2026-10-18T09:00:03.000Z", "deadline": "2026-10-18T09:00:05.000Z"},
+                {"envelope": "7", "state": "queued", "node": "build",
+                 "since": "2026-10-18T09:00:04.000Z", "index": 1, "mode": "live",
+                 "stage": "offered",
+                 "cannot_interrupt": "this harness offers no out-of-band control"},
+                {"envelope": "8", "state": "queued", "node": "build",
+                 "since": "2026-10-18T09:00:05.000Z", "index": 0, "mode": "turn-end",
+                 "stage": "held", "behind_envelope": "6"},
             ],
         });
         let read: LiveDeliveries = serde_json::from_value(wire.clone()).expect("it reads");
@@ -371,6 +468,7 @@ mod tests {
                         node: "build".into(),
                         since: at("2026-10-18T09:00:03.000Z"),
                         deadline: None,
+                        note: NoteStanding::default(),
                     },
                 },
                 LiveDelivery {
@@ -379,6 +477,39 @@ mod tests {
                         node: "docs".into(),
                         since: at("2026-10-18T09:00:03.000Z"),
                         deadline: Some(at("2026-10-18T09:00:05.000Z")),
+                        note: NoteStanding::default(),
+                    },
+                },
+                LiveDelivery {
+                    envelope: 7,
+                    delivery: Delivery::Queued {
+                        node: "build".into(),
+                        since: at("2026-10-18T09:00:04.000Z"),
+                        deadline: None,
+                        note: NoteStanding {
+                            index: Some(1),
+                            mode: Some(NoteMode::Live),
+                            stage: Some(NoteStage::Offered),
+                            behind_envelope: None,
+                            cannot_interrupt: Some(
+                                "this harness offers no out-of-band control".into(),
+                            ),
+                        },
+                    },
+                },
+                LiveDelivery {
+                    envelope: 8,
+                    delivery: Delivery::Queued {
+                        node: "build".into(),
+                        since: at("2026-10-18T09:00:05.000Z"),
+                        deadline: None,
+                        note: NoteStanding {
+                            index: Some(0),
+                            mode: Some(NoteMode::TurnEnd),
+                            stage: Some(NoteStage::Held),
+                            behind_envelope: Some(6),
+                            cannot_interrupt: None,
+                        },
                     },
                 },
             ])
@@ -413,6 +544,7 @@ mod tests {
             if let Some(schema) = schema.as_object_mut() {
                 schema.remove("$schema");
                 schema.remove("title");
+                schema.remove("$defs");
             }
             schema
         };
@@ -421,6 +553,13 @@ mod tests {
             body(&generated),
             "the run reading's `delivery` object is not the sidecar's `Delivery`"
         );
+        // What it refers to — a note's mode and stage — is the reading's too.
+        for (name, definition) in generated["$defs"].as_object().into_iter().flatten() {
+            assert_eq!(
+                &committed["$defs"][name], definition,
+                "the run reading's `{name}` is not the sidecar's"
+            );
+        }
         // Each variant the reading states, as the sidecar writes it, is the
         // envelope id beside that variant's own fields.
         for variant in generated["oneOf"].as_array().expect("one schema per state") {
@@ -448,6 +587,13 @@ mod tests {
                     node: "n".into(),
                     since: 0,
                     deadline: Some(2_000),
+                    note: NoteStanding {
+                        index: Some(0),
+                        mode: Some(NoteMode::TurnEnd),
+                        stage: Some(NoteStage::Held),
+                        behind_envelope: Some(1),
+                        cannot_interrupt: Some("no lever".into()),
+                    },
                 },
                 other => panic!("the reading states a state this type has not: {other}"),
             };
@@ -505,6 +651,11 @@ mod tests {
                    "since": "2026-10-18T09:00:00.000Z", "behind_envelope": "-1"}),
             json!({"envelope": "1", "state": "queued", "node": "",
                    "since": "2026-10-18T09:00:00.000Z"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "mode": "sometime"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "stage": "held",
+                   "behind_envelope": "first"}),
         ] {
             std::fs::write(
                 paths.channel(DELIVERIES_FILE),
@@ -531,11 +682,22 @@ mod tests {
     #[test]
     fn an_inbox_delivery_is_the_queued_delivery_and_no_other_state() {
         let since = 1_792_400_403_000;
-        for deadline in [None, Some(since + 2_000)] {
+        let standing = NoteStanding {
+            index: Some(2),
+            mode: Some(NoteMode::Live),
+            stage: Some(NoteStage::Offered),
+            behind_envelope: None,
+            cannot_interrupt: Some("no lever".into()),
+        };
+        for (deadline, note) in [
+            (None, NoteStanding::default()),
+            (Some(since + 2_000), standing),
+        ] {
             let queued = Delivery::Queued {
                 node: "build".into(),
                 since,
                 deadline,
+                note,
             };
             let inbox = queued
                 .clone()
