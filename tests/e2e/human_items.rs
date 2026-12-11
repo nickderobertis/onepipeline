@@ -1224,13 +1224,12 @@ fn tasks_project_once_into_the_task_source_and_questions_never_do() {
         "the hold stands while the projection is owed"
     );
 
-    // The tracker returns: the next write projects what was owed, once, and binds it
-    // — though the record that it did cannot be written, because the host refuses it
-    // (a directory stands where the record goes). That is said, and costs a replay.
+    // The tracker returns. A question written now touches no board, and tries nothing the
+    // task owes: only a write of the task itself, or a recovery pass, does.
     std::fs::write(repo.join("onetaskgraph.yaml"), store(&github.board(1))).unwrap();
     let record = world.runs.join("human-items/projected.json");
     std::fs::create_dir(&record).unwrap();
-    let resumed = raise_in_repo(
+    raise_in_repo(
         "question",
         &input(
             "asked",
@@ -1240,6 +1239,17 @@ fn tasks_project_once_into_the_task_source_and_questions_never_do() {
             None,
             json!({"scope": "nothing"}),
         ),
+    )
+    .exited(0)
+    .err_lacks("its projection into");
+    assert!(projected(&github.state()).is_empty());
+
+    // The task raised again is its own next write: it projects what was owed, once, and
+    // binds it — though the record that it did cannot be written, because the host refuses
+    // it (a directory stands where the record goes). That is said, and costs a replay.
+    let resumed = raise_in_repo(
+        "resumed",
+        &input("first", "task", "mgr", None, None, json!({"scope": "host"})),
     );
     resumed.exited(0);
     let state = github.state();
@@ -1377,8 +1387,8 @@ fn tasks_project_once_into_the_task_source_and_questions_never_do() {
         "Decide third",
         "the task keeps the content it was first projected with"
     );
-    // The record reads again: the next write replays what it owed, and the store
-    // answers it with the same task.
+    // The record reads again: a question written now replays nothing, and nothing is
+    // created for the dismissal.
     std::fs::remove_dir(&record).unwrap();
     raise_in_repo(
         "after",

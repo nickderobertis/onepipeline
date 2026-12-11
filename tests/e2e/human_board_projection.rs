@@ -54,6 +54,9 @@ const CASES: &[(&str, &[&str])] = &[
     ("org-plan", &[ORG_REPOSITORY]),
 ];
 
+/// The plan no run launches.
+const UNLAUNCHED: &str = "unlaunched-plan";
+
 fn title_of(name: &str) -> String {
     format!("Approve the {name}")
 }
@@ -106,6 +109,26 @@ fn seeded_issues() -> Vec<Value> {
             }));
         }
     }
+    // A plan no run launches, whose one task names the private repository: a human task it
+    // owns reads it, once, where no run on the host holds what it reached at launch.
+    issues.push(json!({
+        "id": UNLAUNCHED, "repository": PLANS_REPOSITORY, "title": UNLAUNCHED,
+        "board": PLANS_BOARD, "status": "Todo", "parent": null,
+        "body": described("## Plan\n- Nobody launched it.", &json!({
+            "onetaskgraph.classification": "private",
+            "onepipeline.schema_version": onepipeline::plan::PLAN_SCHEMA_VERSION,
+            "onepipeline.goal": {"text": "Stay unlaunched"},
+        })),
+    }));
+    issues.push(json!({
+        "id": format!("{UNLAUNCHED}-work"), "repository": PRIVATE_REPOSITORY,
+        "title": "chore: unlaunched work", "board": PLANS_BOARD, "status": "Todo",
+        "parent": UNLAUNCHED,
+        "body": described(
+            "## What\nDo it.\n\n## Why\nIt waits.\n\n## Acceptance criteria\n- it is done.",
+            &json!({"onepipeline.id": "work", "onepipeline.persona": "engineer",
+                    "onetaskgraph.classification": "private"})),
+    }));
     // Work the public plan withdrew names the private repository, and decides nothing.
     issues.push(json!({
         "id": "public-plan-withdrawn", "repository": PRIVATE_REPOSITORY,
@@ -457,9 +480,10 @@ fn a_plan_owned_human_item_is_filed_on_the_board_its_plan_repositories_route_it_
     let public_id = id_of(&public).clone();
     let filed_count = filed.len();
 
-    // With no record of what it was filed with, completing the public item rebuilds its content —
-    // its plan's link and repositories read again — which the store's intent accepts only when it
-    // is the content first filed, closing that issue rather than filing a second.
+    // With no record of what it was filed with, completing the public item projects the content
+    // its first try kept — its plan's link and repositories as its run read them at launch —
+    // which the store's intent accepts only when it is the content first filed, closing that
+    // issue rather than filing a second.
     let item = item_of(&world, &launch, "public-plan");
     let complete = from_the_launch_directory(
         &world,
@@ -480,8 +504,9 @@ fn a_plan_owned_human_item_is_filed_on_the_board_its_plan_repositories_route_it_
 
     std::fs::remove_dir(&record).expect("the directory where the record goes");
 
-    // A plan that cannot be read is a refusal: the item is held with nothing filed anywhere, and
-    // the next write, once the plan reads again, files it where its plan routes it.
+    // A plan no run on the host holds, which cannot be read, is a refusal: the item is held with
+    // nothing filed anywhere, and its next write, once the plan reads again, files it where its
+    // plan routes it.
     let raised = world.root.join("raised.json");
     std::fs::write(
         &raised,
@@ -489,7 +514,7 @@ fn a_plan_owned_human_item_is_filed_on_the_board_its_plan_repositories_route_it_
             "schema_version": 1, "dedup_key": "recovered", "kind": "task",
             "title": "Decide recovered", "body": "What recovered needs from a person.",
             "priority": "high",
-            "owner": {"session": "mgr", "run": null, "plan": "plans:private-plan"},
+            "owner": {"session": "mgr", "run": null, "plan": format!("plans:{UNLAUNCHED}")},
             "block": {"scope": "nothing"}, "approval": null,
         })
         .to_string(),
@@ -510,7 +535,7 @@ fn a_plan_owned_human_item_is_filed_on_the_board_its_plan_repositories_route_it_
     };
     raise(false)
         .exited(0)
-        .err_has("its plan plans:private-plan could not be read");
+        .err_has(&format!("its plan plans:{UNLAUNCHED} could not be read"));
     let state = github.state();
     assert_eq!(filed_on(&state).len(), filed_count, "{:#}", state["issues"]);
     assert!(
@@ -535,10 +560,10 @@ fn a_plan_owned_human_item_is_filed_on_the_board_its_plan_repositories_route_it_
         state["boards"]
     );
     assert_eq!(issue["repository"], PRIVATE_REPOSITORY, "{issue:#}");
-    let plan_number = state["issues"]["private-plan"]["number"].as_u64().unwrap();
+    let plan_number = state["issues"][UNLAUNCHED]["number"].as_u64().unwrap();
     assert!(
         issue["body"].as_str().unwrap().contains(&format!(
-            "[plans:private-plan](https://github.com/{PLANS_REPOSITORY}/issues/{plan_number})"
+            "[plans:{UNLAUNCHED}](https://github.com/{PLANS_REPOSITORY}/issues/{plan_number})"
         )),
         "{issue:#}"
     );

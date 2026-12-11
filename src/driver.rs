@@ -2309,6 +2309,13 @@ fn start(args: &StartArgs) -> Result<i32> {
     // launched it. It is written again below, once the pids and the observer's
     // graph run are known.
     ledger::write_json(&paths.launch(), &record)?;
+    // Where the plan reaches, off this same read: what a human task of the run is filed with,
+    // so projecting one reads the plan no more.
+    crate::human_items::projection::keep_reach(
+        &paths,
+        project.as_str(),
+        &crate::taskgraph::PlanReach::of_read(&read),
+    );
 
     let mut open = Journal::open(&paths);
     if !live.is_empty() && args.acknowledge_concurrent {

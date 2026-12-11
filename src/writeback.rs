@@ -2925,6 +2925,12 @@ pub(crate) fn engine_wait(error: &EngineError) -> Option<Duration> {
     cause_of(error).1.and_then(asked_to_wait)
 }
 
+/// Whether the source behind an engine failure refused it for a rate limit: the one failure
+/// the store reports as its own kind that says asking anything more of it now is wasted.
+pub(crate) fn engine_rate_limited(error: &EngineError) -> bool {
+    matches!(cause_of(error).1, Some(SourceError::RateLimited { .. }))
+}
+
 /// The longest wait any source of a partial answer asked for: asking sooner asks one that
 /// said not yet.
 pub(crate) fn failures_wait(errors: &[SourceFailure]) -> Option<Duration> {

@@ -7,7 +7,7 @@ mod expiry;
 mod live;
 pub mod phases;
 mod present;
-mod projection;
+pub(crate) mod projection;
 pub(crate) mod quote;
 pub(crate) mod runtime;
 pub use approval::REREAD;
@@ -2724,7 +2724,18 @@ fn reach(store: &HumanItems, query: &HumanItemsQuery) -> present::Reach {
 fn live_dispatch(command: HumanItemsCommand) -> crate::error::Result<i32> {
     let began = std::time::Instant::now();
     let mut rendered = 0.0;
+    // Every command but one reading the configuration, or one answering a question — which
+    // never touches the board — is where this host's recovery pass may run, after it.
+    let recovers = !matches!(
+        command,
+        HumanItemsCommand::Config { .. }
+            | HumanItemsCommand::Answer { .. }
+            | HumanItemsCommand::AnswerBatch { .. }
+    );
     let answered = live_command(command, &mut rendered);
+    if recovers && !live::wrote_a_question() {
+        recover();
+    }
     live::record_telemetry(&serde_json::json!({
         "pid": std::process::id(),
         "process": {
@@ -2733,6 +2744,18 @@ fn live_dispatch(command: HumanItemsCommand) -> crate::error::Result<i32> {
         }
     }));
     answered
+}
+
+/// Run this host's recovery pass of owed board projections, if one is due, outside every
+/// write: a store this checkout does not enable, or whose configuration does not read, has
+/// nothing it could project.
+fn recover() {
+    let Ok(dir) = std::env::current_dir() else {
+        return;
+    };
+    if let Ok(store) = HumanItems::open(crate::ledger::runs_root(), &dir) {
+        store.recover();
+    }
 }
 
 fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error::Result<i32> {
