@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.132.0](https://github.com/nickderobertis/onepipeline/compare/v0.131.0...v0.132.0) - 2026-12-11
+
+### Fixed
+
+- *(branch)* [**breaking**] keep a private task's identities out of a public repository's branch name ([#2040](https://github.com/nickderobertis/onepipeline/pull/2040))
+
 ## [0.131.0](https://github.com/nickderobertis/onepipeline/compare/v0.130.0...v0.131.0) - 2026-12-10
 
 ### Added
