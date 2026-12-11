@@ -4432,6 +4432,7 @@ mod tests {
             plan_id: "plans:demo".into(),
             run: "demo-1".into(),
             public_name: None,
+            sources: crate::branchname::Sources::default(),
         };
         let cut = Node {
             id: "service".into(),

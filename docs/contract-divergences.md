@@ -14988,3 +14988,27 @@ kind's content* and *a sealed process's follow-up draft*, which the task of node
 `Confidentiality-domains-that-hide-node-history-from-other-agents-planning-19` (the reply
 contract) and `-23` (the `follow-up-draft` request) direct it; it awaits the planner who owns
 the contract.
+
+## 184. A public repository's branch is named without a private source's task identity — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** the task of
+node `op-public-branch-names` states as its contract, beside the **Branch names** section.
+
+- **The namespace narrows for one case.** Where the boundary reads a node's repository as
+  `public` and the node's task is in a source the plan store declares `visibility: private` —
+  the source its record names, else the launch's home project's — `task.key`, `task.id`,
+  `task.title` and `task.delivers` are left out of the namespace; `task.delivers` is also left
+  out wherever a delivered task's source is declared private. Branch names are published
+  before review, so a private task's key as a public branch's first segment discloses private
+  work.
+- **The default falls back as for a keyless task**, to `<plan name>/<node id>`, the plan name
+  being the run's public id where the plan's own name is withheld.
+- **A template naming a withheld variable is refused** through the existing render refusal —
+  `failed`, `infrastructure-failure`, no session opened and no branch cut — its detail naming
+  the variable and never its value. No outcome word or event kind is added.
+- **This is breaking** (`fix(branch)!`): a custom template naming one of those four variables
+  is now refused for a public target when the task's source is private. Templates using only
+  `plan.*`, `node.id` and `run`, private targets, and public-source tasks are unaffected; the
+  template syntax and the launch-config schema are unchanged.
+
+**Ruling:** none yet; it awaits the planner who owns the contract.

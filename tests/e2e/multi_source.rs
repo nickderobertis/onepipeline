@@ -22,7 +22,7 @@ use crate::harness::{
 };
 
 /// The second source: where the plan source routes the engine repository's tasks.
-const MEMBERS: &str = "members";
+pub(super) const MEMBERS: &str = "members";
 /// The source a journey authors its plan in before the routed copy files it.
 const DRAFT: &str = "draft";
 /// The repository the plan source routes to [`MEMBERS`].
