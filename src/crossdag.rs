@@ -555,6 +555,7 @@ pub(crate) fn upstream(root: &Path, reference: &Reference) -> Upstream {
     if !crate::views::has_ended(&paths) {
         return Upstream::MayArrive;
     }
+    // llmlint: ignore[changed_behavior_has_e2e] this arm is a node that settled `done` after this driver's last paced read and whose run ended before this one: a three-process race no journey can place on purpose. Its read is the same `settled_status` the loop's own resolution makes, which every cross-DAG journey drives.
     if settled_status(root, reference) == Some(NodeStatus::Done) {
         return Upstream::MayArrive;
     }

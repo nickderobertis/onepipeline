@@ -3090,6 +3090,7 @@ pub(crate) fn has_ended(paths: &RunPaths) -> bool {
     });
     let standing = match &current {
         Some(summary) => Standing::of_row(&Row::of(&root, summary)),
+        // llmlint: ignore[changed_behavior_has_e2e] reached only where the document lags the journal — a read between an append and the summary rewrite that follows it, or a run predating the document — which no journey can place; it is `Standing::of`, the reading every `status` journey drives, and `crossdag::a_driver_gives_up_on_an_upstream_that_ended_or_never_existed_and_says_which` drives the row arm beside it.
         None => match RunView::open_current(paths) {
             Ok(view) => Standing::of(&view),
             Err(_) => return false,
