@@ -2029,7 +2029,6 @@ fn a_retried_producers_dependent_stores_its_consumes_by_lineage_root() {
                 .contains(producer_item.as_str().expect("an id")),
             "the dependent's stored edge does not name the producer's item: {edges:?}"
         );
-        // And the stored plan loads.
         world.run(&["plan", "check", &project]).exited(0);
     };
     retried("producer", "producer-r2");
