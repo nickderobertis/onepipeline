@@ -6106,6 +6106,136 @@ fn a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note() {
     );
 }
 
+/// The live note sent after [`NOTE`] in
+/// [`two_live_notes_to_one_running_node_interrupt_its_turns_in_admission_order`].
+const SECOND_LIVE_NOTE: &str = "also keep the public API of src/lib.rs unchanged";
+
+/// Two `live` notes to one running node, the second admitted while the first is
+/// still unanswered, are each taken by a turn they interrupt, in the order they
+/// were admitted: the journal records the first before the second, the relayed
+/// `turn-interrupted` answering the first's offer comes before the one answering
+/// the second's, and the double records the held turn aborted by the first and a
+/// later turn aborted by the second — each replacement running on its own note
+/// alone.
+///
+/// Every worker turn is held and never released, so each note's only way into a
+/// turn is to interrupt it: a note that waited for a turn's end could not pass.
+/// Unix only, like every journey here that interrupts a turn.
+#[cfg(unix)]
+#[test]
+fn two_live_notes_to_one_running_node_interrupt_its_turns_in_admission_order() {
+    let world = World::new("note-live-order");
+    let run = "liveorder";
+    world.script("harness.control", "serve");
+    held_conversation(&world, run, vec![agent("build", &[])]);
+    let held = held_worker_prompt(&world);
+
+    let queued = |world: &World, text: &str| {
+        std::fs::read_to_string(world.run_file(run, "channel/commands.jsonl"))
+            .is_ok_and(|queue| queue.contains(text))
+    };
+    let first_reply = submitted(
+        &world,
+        run,
+        &envelope(note_op("build", "worker", NOTE, None)),
+    );
+    world.until("the first live note to be queued", |world| {
+        queued(world, NOTE)
+    });
+    let second_reply = submitted(
+        &world,
+        run,
+        &envelope(note_op("build", "worker", SECOND_LIVE_NOTE, None)),
+    );
+    world.until("the second live note to be queued", |world| {
+        queued(world, SECOND_LIVE_NOTE)
+    });
+    let first = queued_id_of(&world, run, NOTE);
+    let second = queued_id_of(&world, run, SECOND_LIVE_NOTE);
+    assert!(first < second, "the notes were queued out of order");
+
+    let records = [first, second].map(|id| note_recorded(&world, run, id, 0));
+    let offers = records.clone().map(|record| {
+        let operation = &record["payload"]["operations"][0];
+        assert_eq!(
+            [&operation["reached"], &operation["turn"]],
+            [&json!("worker"), &json!("interrupted")],
+            "a live note did not interrupt a turn: {operation}"
+        );
+        operation["offer"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the note's record names no offer: {operation}"))
+            .to_owned()
+    });
+    assert_ne!(offers[0], offers[1], "both notes name one offer");
+    for reply in [first_reply, second_reply] {
+        assert_eq!(receipt(reply)["notes"], json!({"build": "queued"}));
+    }
+
+    let journal = world.journal(run);
+    let [recorded_first, recorded_second] = [first, second].map(|id| {
+        journal
+            .iter()
+            .position(|event| is_record_of(event, id, 0))
+            .expect("the note's record")
+    });
+    assert!(
+        recorded_first < recorded_second,
+        "the second live note was recorded before the first"
+    );
+    let interrupted = world.events_of(run, "turn-interrupted");
+    let [took_first, took_second] = offers.clone().map(|offer| {
+        interrupted
+            .iter()
+            .position(|event| event["payload"]["offer"] == json!(offer))
+            .unwrap_or_else(|| panic!("no turn-interrupted names the offer {offer}"))
+    });
+    assert!(
+        took_first < took_second,
+        "the turn taking the second live note was interrupted before the first's"
+    );
+    for at in [took_first, took_second] {
+        assert_eq!(
+            interrupted[at]["payload"]["delivered"],
+            json!(true),
+            "{}",
+            interrupted[at]
+        );
+    }
+
+    let aborted = aborted(&world);
+    assert_eq!(
+        aborted.len(),
+        2,
+        "the two notes did not each interrupt one turn:\n{aborted:#?}"
+    );
+    assert_eq!(
+        aborted[0], held,
+        "the first note did not interrupt the held turn"
+    );
+    let ended = ended(&world);
+    let ran_on = |text: &str, other: &str| {
+        ended
+            .iter()
+            .position(|prompt| prompt.contains(text))
+            .inspect(|&at| {
+                assert!(
+                    !ended[at].contains(other),
+                    "a replacement turn ran on both notes:\n{}",
+                    ended[at]
+                );
+            })
+            .unwrap_or_else(|| panic!("no replacement turn ran on {text:?}:\n{ended:#?}"))
+    };
+    assert!(
+        ran_on(NOTE, SECOND_LIVE_NOTE) < ran_on(SECOND_LIVE_NOTE, NOTE),
+        "the second live note's turn ran before the first's"
+    );
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+}
+
 /// The `inbox:` line `status` prints for the note at `index` of envelope `id`.
 fn inbox_line(status: &str, id: u64, index: usize) -> Option<String> {
     status
