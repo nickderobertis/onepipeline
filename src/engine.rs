@@ -18711,9 +18711,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let mut first = outstanding_note(&in_flight, 1, "build");
-        first
-            .lanes
-            .insert("build".into(), lane_offering(&in_flight, "build", vec![0, 1]));
+        first.lanes.insert(
+            "build".into(),
+            lane_offering(&in_flight, "build", vec![0, 1]),
+        );
         let mut second = outstanding_note(&in_flight, 2, "build");
         second
             .lanes
