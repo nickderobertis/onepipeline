@@ -2249,3 +2249,204 @@ fn the_check_visibility_reporter_charges_its_record_and_refuses_what_it_cannot_v
     assert_eq!(outside.status.code(), Some(2), "{}", stderr(&outside));
     assert!(stderr(&outside).contains("ONEBUDGETSPEC_RESULT is not set"));
 }
+
+/// Both human-item request budgets are registered as their task states them, run the one
+/// committed reporter over the record the e2e tier's workload journey writes, and that record is
+/// among the outputs of the target the root `budgets` target depends on.
+#[test]
+fn the_budgets_file_registers_the_human_item_request_budgets() {
+    let loaded = onebudgetspec_core::load(&[root().join("budgets.yaml")], false)
+        .unwrap_or_else(|error| panic!("budgets.yaml does not load: {error}"));
+    let record = "target/budget-records/human-item-write-quota.json";
+    for (id, figure, threshold) in [
+        ("human-item-add-github-requests", "add", 4.0),
+        ("human-item-retry-pass-github-requests", "retry", 3.0),
+    ] {
+        let budget = loaded
+            .files()
+            .iter()
+            .flat_map(|file| &file.contents.budgets)
+            .find(|budget| budget.id == id)
+            .unwrap_or_else(|| panic!("budgets.yaml registers {id}"));
+        assert_eq!(budget.measure, Measure::Reported, "{id}");
+        assert_eq!(budget.unit, "requests", "{id}");
+        assert_eq!(budget.direction, Direction::Max, "{id}");
+        assert!((budget.threshold - threshold).abs() < f64::EPSILON, "{id}");
+        assert_eq!(
+            budget.command,
+            [
+                "node",
+                "scripts/human-item-write-quota-budget.mjs",
+                record,
+                figure
+            ],
+            "{id}"
+        );
+        assert!(budget.labels.is_empty(), "{id}: {:?}", budget.labels);
+    }
+    let journeys = std::fs::read_to_string(root().join("tests/e2e/human_board_projection.rs"))
+        .expect("the journeys");
+    assert!(journeys.contains(&format!("pub(crate) const RECORD: &str = \"{record}\";")));
+    let project: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root().join("project.json")).expect("project.json"),
+    )
+    .expect("project.json parses");
+    assert!(project["targets"]["budgets"]["inputs"]
+        .as_array()
+        .expect("the budgets target names its inputs")
+        .contains(&serde_json::json!(
+            "{workspaceRoot}/scripts/human-item-write-quota-budget.mjs"
+        )));
+    let e2e: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root().join("tests/e2e/project.json"))
+            .expect("tests/e2e/project.json"),
+    )
+    .expect("tests/e2e/project.json parses");
+    assert!(e2e["targets"]["test"]["outputs"]
+        .as_array()
+        .expect("the e2e tier names its outputs")
+        .contains(&serde_json::json!(format!("{{workspaceRoot}}/{record}"))));
+}
+
+/// `scripts/human-item-write-quota-budget.mjs`, reporting `figure` from the record at `record`.
+#[cfg(unix)]
+fn human_item_report(
+    record: &std::path::Path,
+    figure: &str,
+    result: Option<&std::path::Path>,
+) -> std::process::Output {
+    let mut command = std::process::Command::new("node");
+    command
+        .arg(root().join("scripts/human-item-write-quota-budget.mjs"))
+        .arg(record)
+        .arg(figure)
+        .current_dir(root())
+        .env_remove("ONEBUDGETSPEC_RESULT");
+    if let Some(result) = result {
+        command.env("ONEBUDGETSPEC_RESULT", result);
+    }
+    command.output().expect("node runs the committed reporter")
+}
+
+/// A record shaped as the workload journey writes it.
+#[cfg(unix)]
+fn human_item_record() -> serde_json::Value {
+    let step = |step: &str, requests: u64, visibility: &[&str]| {
+        serde_json::json!({
+            "step": step, "loopback_requests": requests, "plan_reads": 0,
+            "board_field_reads": 0, "board_writes": requests, "lookups": 0,
+            "tasks_attempted": 1, "earlier_failed_attempts": 0, "boundary_processes": 0,
+            "visibility_reads": visibility,
+        })
+    };
+    serde_json::json!({
+        "schema_version": 1,
+        "workload": {"failed_tasks": 100, "repositories": 10, "declared": "public",
+                     "raised_repositories": 3},
+        "steps": [
+            step("raise", 4, &["repos/owner/r0"]),
+            step("question", 7, &[]),
+            step("answer", 1, &[]),
+            step("pass", 3, &[]),
+        ],
+    })
+}
+
+/// The human-item reporter sums the steps each figure names — the loopback's requests and
+/// `onevcs`'s visibility reads — and nothing else; it refuses a missing record, one that is not
+/// the stated workload, a step missing a count, an unknown figure, and a run outside the checker.
+#[cfg(unix)]
+#[test]
+fn the_human_item_reporter_sums_its_figures_steps_and_refuses_what_it_cannot_vouch_for() {
+    let dir = scratch("human-item-report");
+    let record = dir.join("human-item-write-quota.json");
+    let result = dir.join("result.json");
+    let stderr =
+        |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    let value = |figure: &str| -> serde_json::Value {
+        let _ = std::fs::remove_file(&result);
+        let reported = human_item_report(&record, figure, Some(&result));
+        assert_eq!(reported.status.code(), Some(0), "{}", stderr(&reported));
+        serde_json::from_str(&std::fs::read_to_string(&result).expect("the result is written"))
+            .expect("the result is JSON")
+    };
+
+    let missing = human_item_report(&record, "add", Some(&result));
+    assert_eq!(missing.status.code(), Some(1), "{}", stderr(&missing));
+    assert!(stderr(&missing).contains("missing"), "{}", stderr(&missing));
+
+    std::fs::write(&record, human_item_record().to_string()).expect("a record");
+    // The raise's 4 and its 1 visibility read, and the answer's 1; the question is context.
+    let add = value("add");
+    assert_eq!(add["value"].as_f64(), Some(6.0), "{add}");
+    let detail = add["detail"].as_str().expect("a detail");
+    assert!(
+        detail.contains("visibility reads repos/owner/r0")
+            && detail.contains("context, not charged — question: 7 requests"),
+        "{detail}"
+    );
+    let retry = value("retry");
+    assert_eq!(retry["value"].as_f64(), Some(3.0), "{retry}");
+
+    let staged = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut held = human_item_record();
+        change(&mut held);
+        held.to_string()
+    };
+    for (text, said) in [
+        ("{not json".to_owned(), "unreadable"),
+        (
+            staged(&|held| held["workload"]["failed_tasks"] = serde_json::json!(99)),
+            "workload.failed_tasks must be 100",
+        ),
+        (
+            staged(&|held| held["workload"]["extra"] = serde_json::json!(1)),
+            "workload names more",
+        ),
+        (
+            staged(&|held| {
+                held["steps"].as_array_mut().expect("steps").reverse();
+            }),
+            "steps must be raise, question, answer, pass",
+        ),
+        (
+            staged(&|held| {
+                held["steps"][0]
+                    .as_object_mut()
+                    .expect("a step")
+                    .remove("lookups");
+            }),
+            "steps[0].lookups",
+        ),
+        (
+            staged(&|held| held["steps"][3]["visibility_reads"] = serde_json::json!([""])),
+            "steps[3].visibility_reads",
+        ),
+    ] {
+        std::fs::write(&record, text).expect("a record");
+        let refused = human_item_report(&record, "add", Some(&result));
+        assert_eq!(refused.status.code(), Some(1), "{said}");
+        assert!(
+            stderr(&refused).contains(said),
+            "{said}: {}",
+            stderr(&refused)
+        );
+    }
+
+    std::fs::write(&record, human_item_record().to_string()).expect("a record");
+    let unknown = human_item_report(&record, "both", Some(&result));
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(
+        stderr(&unknown).contains("add or retry"),
+        "{}",
+        stderr(&unknown)
+    );
+    let outside = human_item_report(&record, "add", None);
+    assert_eq!(outside.status.code(), Some(1));
+    assert!(
+        stderr(&outside).contains("ONEBUDGETSPEC_RESULT is missing"),
+        "{}",
+        stderr(&outside)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

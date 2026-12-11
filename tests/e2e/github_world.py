@@ -20,11 +20,15 @@ before filing an issue on a board declared private. `GET /state` answers the who
 the request log.
 
 POST `/refusals` with `{"refusals": [{"match": M, "status": S, "times": N | null}]}` replaces
-what the loopback refuses: each request whose GraphQL document or REST path contains `M` is
+what the loopback refuses: each request whose REST path, or whose path, one space and GraphQL
+document — `/board/2/graphql query(...` — contains `M`, is
 answered with HTTP `S` and changes nothing — `429` as GitHub's primary rate limit answers it,
 asking for an hour's wait; any other status with a GraphQL `errors` body naming the refusal —
 for its next `N` matches, or for every one while `times` is null. An empty list refuses nothing.
 Each refused request is logged with `"refused": true`.
+
+POST `/status` with `{"issue": ID, "status": OPTION}` sets the status of every board item holding
+issue `ID`, as a person editing the board does: a plan edited behind a reader's back.
 
 POST `/drop-create` with `{"title": T}` runs the next `createIssue` whose title contains `T`, as
 GitHub does, and then closes the connection without answering it: the create a client sent and
@@ -1197,6 +1201,29 @@ class Handler(BaseHTTPRequestHandler):
                 refusals[:] = read
             self.reply({})
             return
+        if self.path == "/status":
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+                if not 0 < length <= 4096:
+                    raise ValueError("Content-Length must be between 1 and 4096")
+                request = json.loads(self.rfile.read(length))
+                if (not isinstance(request, dict) or set(request) != {"issue", "status"}
+                        or not isinstance(request["issue"], str)
+                        or request["status"] not in STATUS_OPTIONS):
+                    raise ValueError("a status edit names an issue and one of %s" % STATUS_OPTIONS)
+            except ValueError as error:
+                self.reply({"message": str(error)}, 400)
+                return
+            with lock:
+                held = [item for item in world.items.values()
+                        if item["content"] == request["issue"]]
+                for item in held:
+                    item["values"]["STATUS_%s" % item["board"]] = request["status"]
+            if not held:
+                self.reply({"message": "no board item holds %s" % request["issue"]}, 400)
+                return
+            self.reply({})
+            return
         if self.path == "/drop-create":
             try:
                 length = int(self.headers.get("Content-Length", ""))
@@ -1223,7 +1250,8 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length))
             with lock:
                 query = request.get("query") if isinstance(request, dict) else None
-                refusal = refusal_for(query) if isinstance(query, str) else None
+                refusal = (refusal_for("%s %s" % (self.path, query))
+                           if isinstance(query, str) else None)
                 if refusal is not None:
                     requests.append({"path": self.path, "query": query,
                                      "variables": request.get("variables", {}),
