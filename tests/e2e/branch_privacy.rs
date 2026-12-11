@@ -92,7 +92,6 @@ fn launched(world: &World, name: &str, node: Value) {
     });
 }
 
-/// The single branch `run` cut, refused unless it is exactly one.
 fn the_branch(world: &World, run: &str) -> String {
     let branches = opened_branches(world, run);
     assert_eq!(branches.len(), 1, "{branches:?}\n{}", world.dump());
@@ -113,7 +112,6 @@ fn public_plan_name(world: &World, run: &str) -> String {
     }
 }
 
-/// Hold `repo` to carrying no branch beside its base, on its origin and in its checkout.
 fn no_branch_beyond_the_base(world: &World, repo: &Repository) {
     for dir in [&repo.origin, &repo.checkout] {
         let branches = git(world, dir, &["branch", "--list"]);
@@ -153,7 +151,6 @@ fn held_refused(
     no_branch_beyond_the_base(world, repo);
 }
 
-/// The template printing `task.<variable>` and the node id.
 fn printing(variable: &str) -> String {
     format!("{{{{ task.{variable} }}}}/{{{{ node.id }}}}")
 }

@@ -193,8 +193,6 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    /// What `launch`'s run asks its sources of: the store it was launched against and the
-    /// source of the project it launched.
     fn of_launch(launch: &crate::ledger::LaunchRecord) -> Self {
         Self {
             store: Some(launch.dir.clone()),
