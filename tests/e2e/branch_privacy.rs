@@ -30,9 +30,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{
-    git, lifecycle, plan_of, Repository, Run, World, NOTHING_DRIVING, STORE_SOURCE,
-};
+use crate::harness::{git, lifecycle, plan_of, Repository, World, STORE_SOURCE};
 use crate::multi_source::{a_routed_world, filed, on, HOME, MEMBERS, ROUTED};
 use crate::publication_boundary::declare_visibility;
 use onepipeline::branchname::FLAG;
@@ -80,12 +78,18 @@ fn world_of(name: &str, key: &str, visibility: &str, repository: &str) -> (World
     (world, repo)
 }
 
-/// Launch `node` as the plan `name`, attached, with `extra` arguments.
-fn launch(world: &World, name: &str, node: Value, extra: &[&str]) -> Run {
+/// Launch `node` as the plan `name`, detached, and wait until its session has cut a branch.
+///
+/// Detached, because the scripted source that serves a keyed task answers its visibility the
+/// way any `subprocess` source does — `unknown` — so the store refuses this run's write-back to
+/// a source declared private and an attached run would wait on that finding. The branch is
+/// named when the session opens, before any write-back, and that is all these journeys read.
+fn launched(world: &World, name: &str, node: Value) {
     let path = world.plan(name, &plan_of(name, vec![node]));
-    let mut args = vec!["start", path.as_str(), "--attach"];
-    args.extend_from_slice(extra);
-    world.run(&args)
+    world.run(&["start", path.as_str(), "--detach"]).exited(0);
+    world.until("the node's session to cut its branch", |world| {
+        !opened_branches(world, name).is_empty()
+    });
 }
 
 /// The single branch `run` cut, refused unless it is exactly one.
@@ -127,6 +131,11 @@ fn held_refused(
     variable: &str,
     values: &[&str],
 ) {
+    let cut = opened_branches(world, run);
+    assert!(
+        cut.is_empty(),
+        "a template printing `task.{variable}` cut a public branch: {cut:?}"
+    );
     let settled = settlement(world, run, node);
     assert_eq!(settled["status"], "failed", "{settled}");
     assert_eq!(settled["outcome"], "infrastructure-failure", "{settled}");
@@ -141,7 +150,6 @@ fn held_refused(
             "the refusal carries the withheld value {value:?}: {detail}"
         );
     }
-    assert!(opened_branches(world, run).is_empty(), "{}", world.dump());
     no_branch_beyond_the_base(world, repo);
 }
 
@@ -157,7 +165,7 @@ fn a_public_branch_of_a_private_sources_keyed_task_names_the_plan_and_node_and_n
     let mut node = lifecycle("service", &[]);
     node["title"] = json!("feat: synthetic title quokka");
     let run = "withheld";
-    launch(&world, run, node, &[]).settled();
+    launched(&world, run, node);
 
     let branch = the_branch(&world, run);
     assert!(
@@ -174,14 +182,13 @@ fn a_public_branch_of_a_private_sources_keyed_task_names_the_plan_and_node_and_n
         "{}",
         world.dump()
     );
-    assert_eq!(settlement(&world, run, "service")["status"], "done");
 }
 
 #[test]
 fn a_private_branch_of_a_private_sources_keyed_task_is_named_by_its_key_as_before() {
     let (world, _repo) = world_of("branch-private-on-private", TASK_KEY, "private", "private");
     let run = "kept";
-    launch(&world, run, lifecycle("service", &[]), &[]).settled();
+    launched(&world, run, lifecycle("service", &[]));
     assert_eq!(the_branch(&world, run), format!("{TASK_KEY}/service"));
 }
 
@@ -189,7 +196,7 @@ fn a_private_branch_of_a_private_sources_keyed_task_is_named_by_its_key_as_befor
 fn a_public_branch_of_a_public_sources_keyed_task_is_named_by_its_key_as_before() {
     let (world, _repo) = world_of("branch-public-on-public", TASK_KEY, "public", "public");
     let run = "open";
-    launch(&world, run, lifecycle("service", &[]), &[]).settled();
+    launched(&world, run, lifecycle("service", &[]));
     assert_eq!(the_branch(&world, run), format!("{TASK_KEY}/service"));
 }
 
@@ -208,9 +215,25 @@ fn refused_in(
     node: Value,
     values: &[&str],
 ) {
-    launch(world, name, node, &[FLAG, &printing(variable)])
-        .exited(NOTHING_DRIVING)
-        .out_has("\"settlement\":\"unattended\"");
+    let path = world.plan(name, &plan_of(name, vec![node]));
+    world
+        .run(&[
+            "start",
+            path.as_str(),
+            "--detach",
+            FLAG,
+            &printing(variable),
+        ])
+        .exited(0);
+    // Either the node settles or — where the identity was not withheld — its branch is cut,
+    // which `held_refused` then refuses at once rather than waiting on a run that went on.
+    world.until("the node to settle or cut a branch", |world| {
+        !opened_branches(world, name).is_empty()
+            || world
+                .events_of(name, "node-settled")
+                .iter()
+                .any(|event| event["labels"]["node"] == "service")
+    });
     held_refused(world, repo, name, "service", variable, values);
 }
 
@@ -290,9 +313,27 @@ fn a_template_printing_a_private_tasks_delivered_ticket_on_a_public_branch_is_re
 /// home's: with the plans source public and the member source declared private, the member
 /// task printing its title onto a public branch is refused while the home task beside it, on
 /// a public branch too, is named by its title as it always was.
+///
+/// The plan is filed before either source declares a visibility — a store whose plan source is
+/// public homes a plan holding a private source's task in that private source instead — and the
+/// launch is made under both declarations.
 #[test]
 fn a_task_of_a_private_member_source_is_withheld_on_a_public_branch_though_its_home_is_public() {
-    let world = a_routed_world("branch-private-member")
+    let world = a_routed_world("branch-private-member");
+    world.repository("local-direct", &[]);
+    let engine = world.extra_repository("engine");
+    declare_visibility(&world, &[("service", "public"), ("engine", "public")]);
+    for node in ["core", "adopt"] {
+        world.script(&format!("{node}.work"), &format!("{node} wrote this\n"));
+    }
+    let name = "membered";
+    let mut core = on(HOME, "core", &[]);
+    core["title"] = json!("feat: synthetic title echidna");
+    let mut adopt = on(ROUTED, "adopt", &[]);
+    adopt["title"] = json!("feat: synthetic title dugong");
+    let plan = plan_of(name, vec![core, adopt]);
+    let home = filed(&world, name, &plan);
+    let world = world
         .with_env(
             &format!(
                 "ONETASKGRAPH_SOURCES__{}__VISIBILITY",
@@ -307,31 +348,32 @@ fn a_task_of_a_private_member_source_is_withheld_on_a_public_branch_though_its_h
             ),
             "private",
         );
-    world.repository("local-direct", &[]);
-    let engine = world.extra_repository("engine");
-    declare_visibility(&world, &[("service", "public"), ("engine", "public")]);
-    for node in ["core", "adopt"] {
-        world.script(&format!("{node}.work"), &format!("{node} wrote this\n"));
-    }
-    let name = "membered";
-    let mut adopt = on(ROUTED, "adopt", &[]);
-    adopt["title"] = json!("feat: synthetic title dugong");
-    let plan = plan_of(name, vec![on(HOME, "core", &[]), adopt]);
-    let home = filed(&world, name, &plan);
-    world.run(&["start", &home, "--attach", FLAG, &printing("title")]);
-
-    let core = settlement(&world, name, "core");
-    assert_eq!(core["status"], "done", "{core}\n{}", world.dump());
-    assert_eq!(
-        opened_branches(&world, name).len(),
-        1,
-        "only the home task's branch is cut\n{}",
-        world.dump()
+    world
+        .run(&["start", &home, "--detach", FLAG, &printing("title")])
+        .exited(0);
+    world.until(
+        "the member task to settle and the home task to cut its branch",
+        |world| {
+            world
+                .events_of(name, "node-settled")
+                .iter()
+                .any(|event| event["labels"]["node"] == "adopt")
+                && !opened_branches(world, name).is_empty()
+        },
     );
+
     let settled = settlement(&world, name, "adopt");
     assert_eq!(settled["status"], "failed", "{settled}");
     let detail = settled["detail"].as_str().expect("a detail");
     assert!(detail.contains("`task.title`"), "{detail}");
     assert!(!detail.contains("dugong"), "{detail}");
+    // The home task, of the public plans source, is named by its title on its public branch.
+    let branches = opened_branches(&world, name);
+    assert_eq!(branches.len(), 1, "{branches:?}\n{}", world.dump());
+    assert!(
+        branches[0].contains("echidna"),
+        "the home task's public branch lost its title: {}",
+        branches[0]
+    );
     no_branch_beyond_the_base(&world, &engine);
 }
