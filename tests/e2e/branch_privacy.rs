@@ -22,7 +22,7 @@
 // which adds the one field a local source cannot carry. `harness.rs` carries the same
 // suppression and the full rationale.
 
-// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] ten journeys, each
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] eleven journeys, each
 // cutting — or refusing to cut — a real branch through the linked `onevcs` over real git.
 // What they exercise is `branchname`, the boundary's repository read, the store's source
 // declaration in `taskgraph`, `vcs::opening_for` and the lifecycle's session open together,
@@ -212,15 +212,30 @@ fn refused_in(
     node: Value,
     values: &[&str],
 ) {
+    refused_under(
+        world,
+        repo,
+        name,
+        variable,
+        &printing(variable),
+        node,
+        values,
+    );
+}
+
+/// Launch `template` for `node` and hold it refused naming `task.<variable>` without `values`.
+fn refused_under(
+    world: &World,
+    repo: &Repository,
+    name: &str,
+    variable: &str,
+    template: &str,
+    node: Value,
+    values: &[&str],
+) {
     let path = world.plan(name, &plan_of(name, vec![node]));
     world
-        .run(&[
-            "start",
-            path.as_str(),
-            "--detach",
-            FLAG,
-            &printing(variable),
-        ])
+        .run(&["start", path.as_str(), "--detach", FLAG, template])
         .exited(0);
     // Either the node settles or — where the identity was not withheld — its branch is cut,
     // which `held_refused` then refuses at once rather than waiting on a run that went on.
@@ -257,6 +272,25 @@ fn a_template_printing_a_private_tasks_title_on_a_public_branch_is_refused_namin
         "title",
         node,
         &["synthetic title wombat"],
+    );
+}
+
+/// A template reaching *into* a withheld variable — a method on the title — is refused naming
+/// the variable it reaches into, not the renderer's own complaint about an undefined value.
+#[test]
+fn a_template_calling_a_method_on_a_private_tasks_title_is_refused_naming_the_title() {
+    let name = "branch-refused-title-method";
+    let (world, repo) = world_of(name, TASK_KEY, "private", "public");
+    let mut node = lifecycle("service", &[]);
+    node["title"] = json!("feat: synthetic title bilby");
+    refused_under(
+        &world,
+        &repo,
+        name,
+        "title",
+        "{{ task.title.upper() }}/{{ node.id }}",
+        node,
+        &["synthetic title bilby", "SYNTHETIC TITLE BILBY"],
     );
 }
 
