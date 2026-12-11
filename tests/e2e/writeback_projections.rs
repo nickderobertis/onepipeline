@@ -1939,6 +1939,107 @@ fn an_adoption_of_a_run_an_older_build_started_reads_the_furthest_along_item_by_
     no_record_is_whole_or_reads_a_page_of_tasks(&world, run);
 }
 
+/// `consumes` is keyed by dependency id, and the board names every dependency by its lineage
+/// root, so it names each consumed one the same way. A dependent consuming a producer at a
+/// target keeps storing the producer's root id in both its edge and its `consumes` across two
+/// retries of that producer, while the live graph rekeys it onto each replacement; the stored
+/// plan loads after each, and the second retry, which a key naming the first replacement used
+/// to block, is accepted. A board storing `<id>-r2` beside an edge naming `<id>` is one the
+/// loader refuses, which is what this journey fails on.
+#[test]
+fn a_retried_producers_dependent_stores_its_consumes_by_lineage_root() {
+    let run = "projections-retry-consumes";
+    let mut dependent = agent("dependent", &["producer"]);
+    dependent["consumes"] = json!({"producer": "crate"});
+    let (world, project) = a_run_projecting_through_a_recording_store(
+        "writeback-projections-retry-consumes",
+        run,
+        vec![agent("producer", &[]), dependent],
+        &["producer", "producer-r2", "producer-r3"],
+    );
+    projected_until(&world, run, &project, "the producer to run", |tasks| {
+        board_word(tasks, "producer").as_deref() == Some("in-progress")
+            && board_word(tasks, "dependent").is_some()
+    });
+    let tasks = world.store_tasks(&project);
+    let producer_item = board_task(&tasks, "producer")["id"].clone();
+    let dependent_item = board_task(&tasks, "dependent")["id"]
+        .as_str()
+        .expect("an item id")
+        .to_owned();
+
+    // A retry names the live head it supersedes: the root first, then the replacement.
+    let retried = |from: &str, head: &str| {
+        let before = world.events_of(run, "edit-committed").len();
+        edit(
+            &world,
+            run,
+            json!({"op": "retry", "id": from, "node": {
+                "id": head, "persona": "engineer",
+                "task": "## What\nAgain.\n\n## Acceptance criteria\n- It is done."
+            }}),
+        );
+        world.until(&format!("the retry onto {head} to commit"), |world| {
+            world.events_of(run, "edit-committed").len() > before
+        });
+        projected_until(
+            &world,
+            run,
+            &project,
+            &format!("the retry onto {head} to reach the board"),
+            |tasks| board_task(tasks, "producer")["item"]["metadata"]["onepipeline.node"] == head,
+        );
+        // The live graph rekeys the dependent's `consumes` onto the replacement: the edge the
+        // committed retry added carries the target, keyed on the head.
+        let committed = world.events_of(run, "edit-committed");
+        let operations = committed.last().expect("the retry committed")["payload"]["operations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            operations.iter().any(|op| op["kind"] == "edge-added"
+                && op["from"] == head
+                && op["to"] == "dependent"
+                && op["target"] == "crate"),
+            "the live graph did not rekey the dependent's target onto {head}: {operations:?}"
+        );
+        // The board names the producer by its root in both of the dependent's relations.
+        let tasks = world.store_tasks(&project);
+        let stored = &board_task(&tasks, "dependent")["item"]["metadata"];
+        assert_eq!(
+            stored["onepipeline.consumes"],
+            json!({"producer": "crate"}),
+            "the dependent's stored `consumes` is not keyed by the producer's root after the \
+             retry onto {head}: {stored}"
+        );
+        assert_eq!(
+            board_task(&tasks, "producer")["id"],
+            producer_item,
+            "the retry onto {head} moved the producer's item"
+        );
+        let edges = world.store_deps(&dependent_item);
+        assert_eq!(
+            edges.len(),
+            1,
+            "the dependent's stored edges after the retry onto {head}: {edges:?}"
+        );
+        assert!(
+            edges[0]
+                .to_string()
+                .contains(producer_item.as_str().expect("an id")),
+            "the dependent's stored edge does not name the producer's item: {edges:?}"
+        );
+        // And the stored plan loads.
+        world.run(&["plan", "check", &project]).exited(0);
+    };
+    retried("producer", "producer-r2");
+    retried("producer-r2", "producer-r3");
+
+    for node in ["producer", "producer-r2", "producer-r3"] {
+        world.release(&format!("{node}.go"));
+    }
+}
+
 /// How many nodes each run of the concurrency journey below adds, one at a time.
 ///
 /// A creation is the one write the shadow store takes, so each add is one rewrite of the

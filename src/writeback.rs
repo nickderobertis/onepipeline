@@ -5514,6 +5514,17 @@ fn task_document(
         .remove(DELIVERS_FIELD)
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
+    // `consumes` is keyed by dependency id, and the dependencies are written as their lineage
+    // roots below, so its keys are too: the live graph rekeys a retried producer's dependent
+    // onto the replacement, and a stored key naming `<id>-r2` beside a dependency naming `<id>`
+    // is one the loader refuses.
+    if let Some(Value::Object(consumes)) = wire.get("consumes") {
+        let rooted: Map<String, Value> = consumes
+            .iter()
+            .map(|(dep, target)| (lineages.root_of(dep).to_owned(), target.clone()))
+            .collect();
+        wire.insert("consumes".to_owned(), Value::Object(rooted));
+    }
     wire.remove("id");
     wire.remove("assets_from");
     // What the node was read out of rather than anything it says: the destination task's
