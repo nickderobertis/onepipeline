@@ -3603,7 +3603,16 @@ pub fn request_for(node: &crate::plan::Node) -> Option<SessionRequest> {
         overflow: node.overflow,
         // Stamped where the session opens, which is where the run, the node and
         // the launch that owns it are known: see `executor::SESSION_RUN_LABEL`.
-        labels: std::collections::BTreeMap::new(),
+        // The one key known here is whether the node keeps its work rather than
+        // landing it, which the launch interlock reads off a live holder: see
+        // `executor::SESSION_PUBLISH_LABEL`.
+        labels: match node.publish {
+            crate::plan::Publish::Preserve => std::collections::BTreeMap::from([(
+                crate::executor::SESSION_PUBLISH_LABEL.to_owned(),
+                crate::plan::Publish::Preserve.as_str().to_owned(),
+            )]),
+            crate::plan::Publish::Land => std::collections::BTreeMap::new(),
+        },
         // A continued branch that conflicts with its moved base opens with the
         // merge in progress, and the worker it is dispatched to concludes it:
         // see `lifecycle::merge_resolution`.
@@ -4418,6 +4427,17 @@ mod tests {
         let request = request_for(&overriding).expect("a lifecycle node asks for a session");
         assert_eq!(request.pool, Some(0));
         assert_eq!(request.overflow, Some(onevcs::Bound::Unlimited));
+        // A landing node asks for no label of its own; a preserve node says it keeps its work.
+        assert!(request.labels.is_empty());
+        let keeping = Node {
+            publish: crate::plan::Publish::Preserve,
+            ..overriding
+        };
+        let request = request_for(&keeping).expect("a lifecycle node asks for a session");
+        assert_eq!(
+            request.labels,
+            std::collections::BTreeMap::from([("publish".to_owned(), "preserve".to_owned())])
+        );
     }
 
     #[test]

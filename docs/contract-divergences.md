@@ -15012,3 +15012,36 @@ node `op-public-branch-names` states as its contract, beside the **Branch names*
   template syntax and the launch-config schema are unchanged.
 
 **Ruling:** none yet; it awaits the planner who owns the contract.
+
+## 185. Work that lands nothing runs beside a live holder, and a driver waits on a cross-run upstream that can still arrive — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** the task of
+node `engine-preserve-concurrency` states as its contract. That task directs `docs/contract.md`'s
+launch-interlock and cross-DAG paragraphs to carry both rules as their one authoritative
+statement, so those two paragraphs were edited in place; this entry records what else moved.
+
+- **A preserve node's session carries a fourth label.** `onepipeline::executor::SESSION_PUBLISH_LABEL`
+  (`publish`) is stamped `preserve` on every session opened for a `publish: "preserve"` node, beside
+  `run`, `node` and `launcher`; a landing node's session carries none, so the
+  `onevcs_session_labels` block's three keys and its examples stand as written.
+- **`--acknowledge-concurrent` acknowledges only holders in the interlock's scope.** A preserve
+  holder, and one on an identity where the plan lands nothing, is named neither on its stderr line
+  nor in `concurrent-acknowledged`; the record's shape is unchanged.
+- **`driver-exited` gains `gave_up_on`**, `[{dependency, cause, consumers}]` with `cause` one of
+  `upstream-ended` and `no-such-run`, omitted when empty — the record the driver writes as it lets
+  go names the cross-run dependency it gave up on and why (manager ruling `a0`). The published
+  events bundle moves to `2.14.0`: a stream an earlier build wrote still validates, and a reader
+  that predates the field skips it.
+- **An attached launch's settlement line carries the same `gave_up_on`**, omitted when empty, so
+  `{"run_id": ..., "settlement": ...}` is unchanged for every run that gives up on nothing. An
+  attached `adopt`'s line is unchanged.
+
+**Ruling:** the task of node `engine-preserve-concurrency` directs it; it awaits the planner who
+owns the contract.
+
+```json
+{
+  "driver_exited_fields": ["gave_up_on"],
+  "bundle_versions": {"events": "2.14.0"}
+}
+```

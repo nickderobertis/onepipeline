@@ -1179,6 +1179,7 @@ fn exiting_from(
             crate::payload::ExitSettlementWord::Error,
             Some(error.to_string()),
             answered_from,
+            Vec::new(),
         );
     }
     drop(held);
@@ -1197,6 +1198,7 @@ fn record_exit(
     settlement: crate::payload::ExitSettlementWord,
     reason: Option<String>,
     answered_from: usize,
+    gave_up_on: Vec<crate::payload::GaveUpOn>,
 ) {
     // Whatever the store reported since the loop's last pass goes first — the home's status
     // write is the last store call a settled run makes, and nothing follows it but this.
@@ -1216,6 +1218,7 @@ fn record_exit(
         last_answered_command: ChannelState::new(paths).highest_answered_after(answered_from),
         checks_running,
         checks_unfollowed,
+        gave_up_on,
     };
     let written = match serde_json::to_value(&exited) {
         Ok(Value::Object(payload)) => Journal::open(paths).emit(
@@ -1313,7 +1316,7 @@ fn driving(
     let mut items = (on_decision == OnDecision::Wait)
         .then(|| crate::human_items::runtime::Gate::watching(paths, &launch))
         .flatten();
-    let (settlement, departure) = loop {
+    let (settlement, departure, gave_up_on) = loop {
         // The channel as it stood before the queue is read: a driver that goes on to wait on a
         // decision waits for the channel to move from *this*, so a reply or an attestation
         // arriving after the read below found the queue empty still wakes it.
@@ -1350,6 +1353,19 @@ fn driving(
             continue;
         }
         let settlement = crate::driver::settled(&state, paths);
+        // Every cross-run dependency a blocked node is left waiting on that can no longer
+        // arrive, named on the driver's last word so a reader learns why without reading
+        // the other run. Asked only where something is blocked, so a run with no
+        // cross-run dependency reads nothing for it.
+        let gave_up_on = if state
+            .statuses()
+            .values()
+            .any(|status| *status == NodeStatus::Blocked)
+        {
+            crate::crossdag::waits_of(paths, &state).gone
+        } else {
+            Vec::new()
+        };
         // A retained driver waits on the decision rather than letting go: the reply or
         // attestation that makes it moves the channel, and the next turn of this loop applies
         // it and drives on.
@@ -1395,7 +1411,14 @@ fn driving(
         let exiting = || {
             letting_go();
             crate::scratch::at_writer_ending(paths, &state);
-            record_exit(paths, settlement.into(), None, answered_from);
+            say_given_up(paths, &gave_up_on);
+            record_exit(
+                paths,
+                settlement.into(),
+                None,
+                answered_from,
+                gave_up_on.clone(),
+            );
             // Test failpoint only, and nothing at all where its variable is
             // unset: a journey holds this driver with its last word written and
             // the run's lock not yet released, to read the run in that window.
@@ -1404,7 +1427,7 @@ fn driving(
             }
         };
         match let_go_of_saying(paths, lock, exiting) {
-            LettingGo::Released => break (settlement, Departure::Released),
+            LettingGo::Released => break (settlement, Departure::Released, gave_up_on),
             LettingGo::QueueMoved(back) => *held = Some(back),
             // Nothing was looked at and nothing released, so this driver does not
             // release the run either: it leaves the claim standing over a process
@@ -1417,9 +1440,16 @@ fn driving(
                      its queue is applied then",
                     paths.run, paths.run
                 );
-                record_exit(paths, settlement.into(), None, answered_from);
+                say_given_up(paths, &gave_up_on);
+                record_exit(
+                    paths,
+                    settlement.into(),
+                    None,
+                    answered_from,
+                    gave_up_on.clone(),
+                );
                 claim.abandon();
-                break (settlement, Departure::LeftClaimed);
+                break (settlement, Departure::LeftClaimed, gave_up_on);
             }
         }
     };
@@ -1435,7 +1465,30 @@ fn driving(
         state: outcome,
         settlement,
         departure,
+        gave_up_on,
     })
+}
+
+/// Say on stderr each cross-run dependency a driver is letting go without, and why —
+/// the same account its `driver-exited` carries, for the person reading the driver.
+fn say_given_up(paths: &RunPaths, gave_up_on: &[crate::payload::GaveUpOn]) {
+    for given_up in gave_up_on {
+        let why = crate::crossdag::parse(&given_up.dependency).map_or_else(
+            || given_up.dependency.clone(),
+            |reference| given_up.cause.said(&reference.run, &reference.node),
+        );
+        eprintln!(
+            "onepipeline: run '{}' stopped waiting on `{}` for node(s) {}: {why}",
+            paths.run,
+            given_up.dependency,
+            given_up
+                .consumers
+                .iter()
+                .map(|node| format!("'{node}'"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
 }
 
 /// How a driver's loop ended: the state the graph settled in, and how the driver
@@ -1448,6 +1501,9 @@ pub struct Driven {
     pub settlement: crate::driver::Settlement,
     /// Whether the driver let go of the run on its way out.
     pub departure: Departure,
+    /// Every cross-run dependency it let go without, and why: what its
+    /// `driver-exited` names and an attached launch's settlement line carries.
+    pub(crate) gave_up_on: Vec<crate::payload::GaveUpOn>,
 }
 
 /// How a driver left the run it drove.
@@ -1859,6 +1915,10 @@ fn converge(
     // When each piece of paced work was last done. `None` is due now, which is
     // what makes the first pass do all of it.
     let mut read_upstreams: Option<Instant> = None;
+    // Whether a blocked node waits only on runs that have not ended, as last asked:
+    // asked again only once the upstreams were read again or the statuses moved, so
+    // a driver kept driving by such a wait asks at the upstream pace and no faster.
+    let mut awaiting_upstreams: Option<AwaitedUpstreams> = None;
     // Assigned by every pass before the wait reads it: taking the release watch
     // up is part of what a pass *is*, so there is no "not yet" for it to be in.
     let mut took_up_releases;
@@ -2444,9 +2504,20 @@ fn converge(
             // recorded, and its decision raised, only by the next pass's start. Closing out
             // first would leave a decision nobody raised and nothing could answer, so that
             // pass runs before the close-out does.
+            //
+            // A node blocked only by cross-run dependencies whose runs have not ended is
+            // the one exception among settled statuses: its upstream can still arrive, and
+            // this loop's paced read of it is what starts the node when it does, so the
+            // driver keeps driving rather than letting go of a run that is merely early.
             if (superseded_by.is_some()
-                || graph::is_terminal(&statuses)
-                || !any_node_can_still_move(&statuses))
+                || ((graph::is_terminal(&statuses) || !any_node_can_still_move(&statuses))
+                    && !awaits_an_upstream(
+                        &mut awaiting_upstreams,
+                        paths,
+                        state,
+                        read_upstreams,
+                        &statuses,
+                    )))
                 && (superseded_by.is_some() || !human_action_unrecorded(state, &statuses, &paused))
             {
                 // The claimer stands down before the run's last claim, and anything
@@ -4407,6 +4478,41 @@ fn human_action_unrecorded(
             && !state.recorded.contains_key(node)
             && !paused.contains(node)
     })
+}
+
+/// The last answer [`awaits_an_upstream`] gave: when the upstreams it was asked over were
+/// read, the statuses it was asked of, and the answer.
+type AwaitedUpstreams = (Option<Instant>, BTreeMap<String, NodeStatus>, bool);
+
+/// Whether a blocked node of this run is held back only by cross-run dependencies whose
+/// runs have not ended — so the driver keeps driving, re-reading them at the upstream
+/// pace — answered again only once the upstreams were read again since the last answer
+/// or the run's statuses moved.
+fn awaits_an_upstream(
+    last: &mut Option<AwaitedUpstreams>,
+    paths: &RunPaths,
+    state: &RunState,
+    read_upstreams: Option<Instant>,
+    statuses: &BTreeMap<String, NodeStatus>,
+) -> bool {
+    if let Some((read, asked, answer)) = last.as_ref() {
+        if *read == read_upstreams && asked == statuses {
+            return *answer;
+        }
+    }
+    if crate::crossdag::edges(&state.graph).is_empty() {
+        return false;
+    }
+    let root = paths
+        .dir
+        .parent()
+        .map_or_else(ledger::runs_root, std::path::Path::to_path_buf);
+    let answer = crate::crossdag::waits(&state.graph, statuses, &state.cross_dag, |reference| {
+        crate::crossdag::upstream(&root, reference)
+    })
+    .arriving;
+    *last = Some((read_upstreams, statuses.clone(), answer));
+    answer
 }
 
 /// Whether any node could still change state without an edit or an attestation.

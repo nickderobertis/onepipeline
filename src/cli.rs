@@ -858,7 +858,9 @@ pub struct StartArgs {
     /// node's `oneagentgraph run`, in command-line order.
     #[arg(long = "node-set", value_name = "PATH=VALUE")]
     pub node_sets: Vec<String>,
-    /// Proceed even when another live session holds a targeted repository.
+    /// Proceed even when another live session holds a repository this plan lands
+    /// work on. Work that lands nothing needs no acknowledgement either way: a
+    /// node stating `publish: "preserve"`, and a live session such a node opened.
     /// Depend on the holding node (a cross-DAG `run:<run>#<node>` dep) when this
     /// work needs that work first; acknowledge when this work outranks the
     /// concurrent run or no conflict between the two runs' changes is expected.

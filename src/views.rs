@@ -3070,6 +3070,34 @@ pub(crate) fn has_settled(view: &RunView) -> bool {
     Standing::of(view).convergence == Convergence::Settled
 }
 
+/// Whether a run has **ended**: the reading `status` reports as its `ending` and
+/// `runs` as a `SETTLED` or `ENDED` word — nothing drives it, and it neither is
+/// paused on a decision nor holds work its driver went while it could still move.
+///
+/// Read off the run's bounded summary document where that is current for its
+/// journal, as `runs` reads one row, and off a fold resumed from its checkpoint
+/// where it is not. A run whose records cannot be read has not been shown to have
+/// ended, so it reads as not ended. Asked by a driver of *another* run waiting on a
+/// node of this one, which is why it costs a row rather than a fold.
+pub(crate) fn has_ended(paths: &RunPaths) -> bool {
+    let root = paths
+        .dir
+        .parent()
+        .map_or_else(ledger::runs_root, Path::to_path_buf);
+    let stamp = crate::summary::journal_stamp(paths);
+    let current = ledger::read_json_opt::<RunSummary>(&paths.summary()).filter(|summary| {
+        summary.run_id == paths.run && (summary.journal_len, summary.journal_mtime_ms) == stamp
+    });
+    let standing = match &current {
+        Some(summary) => Standing::of_row(&Row::of(&root, summary)),
+        None => match RunView::open_current(paths) {
+            Ok(view) => Standing::of(&view),
+            Err(_) => return false,
+        },
+    };
+    matches!(standing.reached, Reached::Ended(_))
+}
+
 /// Whether this run's driver tier leaves room to say anything about the graph
 /// **watching** it.
 ///

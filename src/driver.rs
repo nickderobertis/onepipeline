@@ -2146,10 +2146,17 @@ fn start(args: &StartArgs) -> Result<i32> {
         .iter()
         .filter(|holder| holder.state == State::Open && holder.liveness == Liveness::Live)
         .collect();
-    // A live holder every plan node on its identity waits for, through a
+    // A live holder every landing plan node on its identity waits for, through a
     // cross-DAG edge to that holder's own node, is not concurrent with this
-    // launch; every other one is, and refuses unless acknowledged.
+    // launch; neither is one that lands nothing, nor one on an identity where the
+    // plan lands nothing. Every other one is, and refuses unless acknowledged.
     let classified = concurrency::classify(&plan, &holdings.identities, &live);
+    // What the flag acknowledges: the holders the interlock judged, never one out
+    // of its scope, which nothing needed acknowledging.
+    let live: Vec<_> = live
+        .into_iter()
+        .filter(|holder| classified.in_scope(holder))
+        .collect();
     if !classified.conflicts.is_empty() && !args.acknowledge_concurrent {
         return Err(Error::Refused(concurrency::refusal(
             &run,
@@ -2597,9 +2604,9 @@ fn start(args: &StartArgs) -> Result<i32> {
         observer.as_mut(),
         &mut watch,
         lock,
-        &mut |settlement| {
+        &mut |settlement, gave_up_on| {
             // llmlint: ignore[no_panics_on_recoverable_errors] written the way every arm of `dispatch` writes, for the reason stated there: the exit codes are spent, and a closed pipe as an outcome of its own is the contract owner's decision.
-            println!("{}", settlement.line(&run));
+            println!("{}", settlement.line_giving_up(&run, gave_up_on));
         },
     )?;
     // Returned on a decision, as it always has: the run is handed to a retained driver that
@@ -3554,7 +3561,22 @@ impl Settlement {
 
     /// The line an attached launch or adoption prints once the run has settled.
     pub(crate) fn line(self, run: &str) -> String {
-        json!({"run_id": run, "settlement": self.as_str()}).to_string()
+        self.line_giving_up(run, &[])
+    }
+
+    /// That line, naming every cross-run dependency the driver let go of the run
+    /// without — `gave_up_on`, as its `driver-exited` carries it — and omitting the
+    /// key where there is none, so the line is otherwise exactly what it was.
+    pub(crate) fn line_giving_up(
+        self,
+        run: &str,
+        gave_up_on: &[crate::payload::GaveUpOn],
+    ) -> String {
+        let mut line = json!({"run_id": run, "settlement": self.as_str()});
+        if !gave_up_on.is_empty() {
+            line["gave_up_on"] = json!(gave_up_on);
+        }
+        line.to_string()
     }
 }
 
@@ -3623,7 +3645,7 @@ fn attach(
     observer: Option<&mut agentgraph::GraphRun>,
     watch: &mut ObserverWatch<'_>,
     lock: ledger::OwnershipLock,
-    said: &mut dyn FnMut(Settlement),
+    said: &mut dyn FnMut(Settlement, &[crate::payload::GaveUpOn]),
 ) -> Result<Settlement> {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watched = observer;
@@ -3841,7 +3863,7 @@ fn attach(
             // between two maintainers over one journal, which nothing can stage on purpose.
             crate::summary::seal(paths);
             let settlement = driven.settlement;
-            said(settlement);
+            said(settlement, &driven.gave_up_on);
             // After the settlement is decided and said, so nothing a hook does —
             // however it ends, and whatever it launches — can change either.
             if driven.departure == engine::Departure::Released {
@@ -3912,7 +3934,7 @@ pub(crate) fn adopt_detached(
 pub(crate) fn adopt_attached(
     paths: &RunPaths,
     budget: Option<u64>,
-    said: &mut dyn FnMut(Settlement),
+    said: &mut dyn FnMut(Settlement, &[crate::payload::GaveUpOn]),
 ) -> Result<Settlement> {
     let (mut record, view) = validate_and_displace_for_adoption(paths)?;
 

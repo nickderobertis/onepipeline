@@ -1443,7 +1443,48 @@ pub(crate) struct DriverExited {
     /// Every check a `checks-unfollowed` record named. Omitted when there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) checks_unfollowed: Vec<EndingCheck>,
+    /// Every cross-run `run:<run>#<node>` dependency this driver stopped waiting on
+    /// as it let go, and why. Omitted when there is none, so an older reader is
+    /// unaffected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) gave_up_on: Vec<GaveUpOn>,
 }
+
+/// Why a driver stopped waiting on a cross-run dependency: the referenced node can
+/// no longer settle `done` under it.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum GaveUpCause {
+    /// `upstream-ended`: the referenced run ended without the node `done`.
+    UpstreamEnded,
+    /// `no-such-run`: no run of that id exists.
+    NoSuchRun,
+}
+
+impl GaveUpCause {
+    /// The cause in the words a person reads.
+    pub(crate) fn said(self, run: &str, node: &str) -> String {
+        match self {
+            Self::UpstreamEnded => format!("run '{run}' ended without node '{node}' done"),
+            Self::NoSuchRun => format!("no run '{run}' exists"),
+        }
+    }
+}
+
+// llmlint: ignore-block[invalid_states_unrepresentable] a `run:<run>#<node>` dependency and a node id are the plain strings the plan schema spells and every payload of this module carries them as (`CrossDagSatisfied.dependency`, `EndingCheck.node`); `crossdag::waits` is the one writer, copying them off the run's own graph.
+/// One cross-run dependency a driver let go of its run without.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct GaveUpOn {
+    /// The dependency, `run:<run>#<node>`.
+    pub(crate) dependency: String,
+    /// Why it can no longer arrive.
+    pub(crate) cause: GaveUpCause,
+    /// The blocked nodes waiting on it, in plan order.
+    pub(crate) consumers: Vec<String>,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 // llmlint: ignore-block[invalid_states_unrepresentable] a runs-root record's payload document: the node id, change request URL, commit and check address are the plain strings every payload of this module spells them as (`ReleaseArrived.node`, `NodeSettled`'s `change_url` and `head`), each read off another process's record rather than built here, and the registered schema is the wire contract the browser view reads. `requirement` sits beside `required` because the plan's agreed contract with the browser view carries both — the boolean to decide on, the words to show — and the one writer derives the words from the boolean through `vocabulary::requirement_label` (`src/checkwatch.rs`).
 /// One check a run's ending names: still running, or no longer followed.
@@ -3396,6 +3437,7 @@ mod tests {
                 last_answered_command: Some(3),
                 checks_running: Vec::new(),
                 checks_unfollowed: Vec::new(),
+                gave_up_on: Vec::new(),
             },
             DriverExited {
                 pid: 7,
@@ -3418,6 +3460,18 @@ mod tests {
                     required: true,
                     requirement: crate::vocabulary::requirement_label(true).to_string(),
                 }],
+                gave_up_on: vec![
+                    GaveUpOn {
+                        dependency: "run:upstream#build".to_string(),
+                        cause: GaveUpCause::UpstreamEnded,
+                        consumers: vec!["ship".to_string()],
+                    },
+                    GaveUpOn {
+                        dependency: "run:nowhere#build".to_string(),
+                        cause: GaveUpCause::NoSuchRun,
+                        consumers: vec!["ship".to_string(), "test".to_string()],
+                    },
+                ],
             },
             DriverExited {
                 pid: 7,
@@ -3426,6 +3480,7 @@ mod tests {
                 last_answered_command: None,
                 checks_running: Vec::new(),
                 checks_unfollowed: Vec::new(),
+                gave_up_on: Vec::new(),
             },
         ] {
             let payload = serde_json::to_value(&written).expect("it serializes");
@@ -3507,6 +3562,23 @@ mod tests {
             proposed["driver_exited_fields"]
                 .as_array()
                 .expect("entry 146 names the driver-exited fields")
+                .iter()
+                .map(|key| key.as_str().expect("a key").to_string()),
+        );
+        // And the one entry 185 adds.
+        let gave_up: serde_json::Value = serde_json::from_str(
+            include_str!("../docs/contract-divergences.md")
+                .split("\n## 185.")
+                .nth(1)
+                .and_then(|entry| entry.split("```json").nth(1))
+                .and_then(|block| block.split("```").next())
+                .expect("entry 185 carries its block"),
+        )
+        .expect("JSON");
+        keys.extend(
+            gave_up["driver_exited_fields"]
+                .as_array()
+                .expect("entry 185 names the driver-exited fields")
                 .iter()
                 .map(|key| key.as_str().expect("a key").to_string()),
         );
