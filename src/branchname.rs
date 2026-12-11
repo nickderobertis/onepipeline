@@ -42,7 +42,8 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 11;
 
 /// The template a launch that names none at any layer renders with:
 /// `<task key>/<node id>`, falling back to `<plan name>/<node id>` where the
-/// node's task has no key.
+/// node's task has no key — or where its key is withheld, because the branch is
+/// for a public repository and the task is in a source declared private.
 pub const DEFAULT_TEMPLATE: &str =
     "{% if task.key %}{{ task.key }}{% else %}{{ plan.name }}{% endif %}/{{ node.id }}";
 
@@ -176,7 +177,47 @@ pub(crate) struct Naming {
     /// where the launch found the plan's name fails the public-output check, and `None`
     /// where it may be named there as it is.
     pub public_name: Option<crate::publicid::PublicId>,
+    /// Where a task's source is asked whether it is declared private.
+    pub sources: Sources,
 }
+
+/// Where a node's task is asked whether its source is one the run's plan store declares
+/// `visibility: private`: the store's own configuration, and the source the launch's home
+/// project is in, which a task record naming no source of its own is in too.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Sources {
+    /// The directory the run's plan store is discovered from; `None` declares nothing private.
+    pub store: Option<std::path::PathBuf>,
+    /// The source of the launch's home project, where the launch names a qualified one.
+    pub home: Option<String>,
+}
+
+impl Sources {
+    /// What `launch`'s run asks its sources of: the store it was launched against and the
+    /// source of the project it launched.
+    fn of_launch(launch: &crate::ledger::LaunchRecord) -> Self {
+        Self {
+            store: Some(launch.dir.clone()),
+            home: launch
+                .project
+                .parse::<crate::taskgraph::QualifiedId>()
+                .ok()
+                .map(|project| project.source().to_owned()),
+        }
+    }
+
+    /// Whether the store declares `source` private. Read afresh at each ask, as every other
+    /// reader of the declaration reads it; a store that cannot be read declares nothing.
+    fn declared_private(&self, source: &str) -> bool {
+        self.store.as_ref().is_some_and(|store| {
+            crate::taskgraph::Store::at(store).source_declared_private(source)
+        })
+    }
+}
+
+/// The `task.*` variables a branch of a public repository is rendered without where they
+/// come from a source declared private, in the order a refusal names them.
+const TASK_IDENTITIES: [&str; 4] = ["key", "id", "title", "delivers"];
 
 /// What a run names its branches with, or why it cannot name one: the sentence a
 /// node that would cut a branch settles on.
@@ -222,36 +263,86 @@ impl Naming {
             public_name: launch
                 .name_withheld
                 .then(|| crate::publicid::of_record(launch)),
+            sources: Sources::of_launch(launch),
         })
     }
 
     /// The namespace a node's branch is rendered over, `public` answering whether a
-    /// repository is one the linked `onevcs` reports public.
+    /// repository is one the linked `onevcs` reports public and `private` whether a task
+    /// source is one the run's store declares private — and the `task.*` variables left out
+    /// of it because they would carry a private source's identity onto a public branch.
     ///
     /// `task.key` is left out rather than written null where the node's task has
     /// none, so a template asks for it with `{% if task.key %}`. `plan.name` is the
     /// run's public id on a public repository's branch where the plan's own name may
     /// not be named there.
-    fn variables(&self, node: &crate::plan::Node, public: impl FnOnce(&str) -> bool) -> Value {
+    ///
+    /// On a public repository's branch, a task whose record names a source declared private
+    /// — or, naming none, whose home project's source is — has its key, id, title and
+    /// delivered tasks left out; so does `task.delivers` wherever a task it names is in a
+    /// source declared private. A private repository's branch, and a task of a source not
+    /// declared private, are rendered over everything, as they always were.
+    fn variables(
+        &self,
+        node: &crate::plan::Node,
+        public: impl FnOnce(&str) -> bool,
+        private: impl Fn(&str) -> bool,
+    ) -> (Value, Vec<&'static str>) {
         let record = node.task_record.as_ref();
-        let mut task = json!({
-            "id": record.map_or("", |record| record.id.as_str()),
-            "title": record.map_or("", |record| record.title.as_str()),
-            "delivers": node.delivers,
-        });
+        let public = node.repo.as_deref().is_some_and(public);
+        let task_private = public
+            && record.is_some_and(|record| {
+                record
+                    .source
+                    .as_ref()
+                    .map(|source| source.as_str())
+                    .or(self.sources.home.as_deref())
+                    .is_some_and(&private)
+            });
+        let delivers_private = task_private
+            || (public
+                && node.delivers.iter().any(|delivered| {
+                    delivered
+                        .parse::<crate::taskgraph::QualifiedId>()
+                        .is_ok_and(|id| private(id.source()))
+                }));
+        let mut task = serde_json::Map::new();
         if let Some(key) = record.and_then(|record| record.key.as_deref()) {
-            task["key"] = json!(key);
+            task.insert("key".to_owned(), json!(key));
         }
-        let plan_name = match (&self.public_name, node.repo.as_deref()) {
-            (Some(public_name), Some(repo)) if public(repo) => public_name.as_str(),
+        task.insert(
+            "id".to_owned(),
+            json!(record.map_or("", |record| record.id.as_str())),
+        );
+        task.insert(
+            "title".to_owned(),
+            json!(record.map_or("", |record| record.title.as_str())),
+        );
+        task.insert("delivers".to_owned(), json!(node.delivers));
+        let mut withheld = Vec::new();
+        for variable in TASK_IDENTITIES {
+            let leaves = if variable == "delivers" {
+                delivers_private
+            } else {
+                task_private
+            };
+            if leaves && task.remove(variable).is_some() {
+                withheld.push(variable);
+            }
+        }
+        let plan_name = match (&self.public_name, public) {
+            (Some(public_name), true) => public_name.as_str(),
             _ => self.plan_name.as_str(),
         };
-        json!({
-            "task": task,
-            "plan": {"name": plan_name, "id": self.plan_id},
-            "node": {"id": node.id},
-            "run": self.run,
-        })
+        (
+            json!({
+                "task": task,
+                "plan": {"name": plan_name, "id": self.plan_id},
+                "node": {"id": node.id},
+                "run": self.run,
+            }),
+            withheld,
+        )
     }
 
     /// The name `node`'s session proposes its branch at.
@@ -259,29 +350,73 @@ impl Naming {
     /// # Errors
     ///
     /// A sentence naming the node and the template, carrying the renderer's own
-    /// error — the settlement's detail as it stands.
+    /// error — the settlement's detail as it stands — or, where the template prints a
+    /// task identity withheld from this branch, naming that variable and never its value.
     pub fn render(&self, node: &crate::plan::Node) -> std::result::Result<String, String> {
-        self.render_with(node, |repo| {
-            use crate::boundary::Oracle;
-            crate::boundary::Onevcs::default()
-                .repository(repo)
-                .clearance
-                == crate::boundary::Clearance::Public
-        })
+        self.render_with(
+            node,
+            |repo| {
+                use crate::boundary::Oracle;
+                crate::boundary::Onevcs::default()
+                    .repository(repo)
+                    .clearance
+                    == crate::boundary::Clearance::Public
+            },
+            |source| self.sources.declared_private(source),
+        )
     }
 
     fn render_with(
         &self,
         node: &crate::plan::Node,
         public: impl FnOnce(&str) -> bool,
+        private: impl Fn(&str) -> bool,
     ) -> std::result::Result<String, String> {
-        render(self.template.as_str(), &self.variables(node, public)).map_err(|error| {
+        let (variables, withheld) = self.variables(node, public, private);
+        render(self.template.as_str(), &variables).map_err(|error| {
+            let named = withheld_named(self.template.as_str(), &withheld);
+            let why = if named.is_empty() {
+                error
+            } else {
+                format!(
+                    "it names {}, which a branch of a public repository does not carry for a \
+                     task whose source is declared private",
+                    named
+                        .iter()
+                        .map(|variable| format!("`task.{variable}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
             unnamed(
                 node,
-                &format!("{error} (template: {})", self.template.as_str()),
+                &format!("{why} (template: {})", self.template.as_str()),
             )
         })
     }
+}
+
+/// Which of `withheld` `template` looks up — `task.<variable>`, or anything under it — read
+/// off the template itself, so a refusal names a variable without rendering a value.
+fn withheld_named(template: &str, withheld: &[&'static str]) -> Vec<&'static str> {
+    if withheld.is_empty() {
+        return Vec::new();
+    }
+    let environment = environment();
+    let Ok(parsed) = environment.template_from_str(template) else {
+        return Vec::new();
+    };
+    let looked_up = parsed.undeclared_variables(true);
+    withheld
+        .iter()
+        .copied()
+        .filter(|variable| {
+            let path = format!("task.{variable}");
+            looked_up
+                .iter()
+                .any(|name| *name == path || name.starts_with(&format!("{path}.")))
+        })
+        .collect()
 }
 
 /// The name `node`'s session proposes its branch at, under what `naming` says.
@@ -320,6 +455,7 @@ mod tests {
             plan_id: "plans:demo".to_owned(),
             run: "demo-1".to_owned(),
             public_name: None,
+            sources: Sources::default(),
         }
     }
 
@@ -365,24 +501,116 @@ mod tests {
         };
         let public = |repo: &str| repo == "library";
         assert_eq!(
-            withheld.render_with(&on("library"), public),
+            withheld.render_with(&on("library"), public, |_| false),
             Ok(format!(
                 "{}/build",
                 crate::publicid::hashed("secret-plan").as_str()
             ))
         );
         assert_eq!(
-            withheld.render_with(&on("service"), public).as_deref(),
+            withheld.render_with(&on("service"), public, |_| false).as_deref(),
             Ok("demo/build"),
             "a private repository's branch was renamed"
         );
         // A name the check passes renders as it is, whatever the repository.
         assert_eq!(
             naming(DEFAULT_TEMPLATE)
-                .render_with(&on("library"), public)
+                .render_with(&on("library"), public, |_| false)
                 .as_deref(),
             Ok("demo/build")
         );
+    }
+
+    /// `node(key)` on `repo`, its record naming `source` as its own where one is given.
+    fn on_repo(key: Option<&str>, repo: &str, source: Option<&str>) -> Node {
+        let mut node = node(key);
+        node.repo = Some(repo.to_owned());
+        if let Some(record) = node.task_record.as_mut() {
+            record.source = source.map(|source| {
+                onetaskgraph_plugin_api::SourceName::new(source).expect("a source name")
+            });
+        }
+        node
+    }
+
+    fn homed_in(template: &str, home: &str) -> Naming {
+        Naming {
+            sources: Sources {
+                store: None,
+                home: Some(home.to_owned()),
+            },
+            ..naming(template)
+        }
+    }
+
+    #[test]
+    fn a_public_branch_of_a_private_sources_task_falls_back_to_the_plan_and_node() {
+        let public = |repo: &str| repo == "library";
+        let private = |source: &str| source == "secret";
+        let homed = homed_in(DEFAULT_TEMPLATE, "secret");
+        // The home's source, for a record naming none.
+        assert_eq!(
+            homed
+                .render_with(&on_repo(Some("SYN-7"), "library", None), public, private)
+                .as_deref(),
+            Ok("demo/build")
+        );
+        // The record's own source, over a home not declared private.
+        assert_eq!(
+            homed_in(DEFAULT_TEMPLATE, "open")
+                .render_with(
+                    &on_repo(Some("SYN-7"), "library", Some("secret")),
+                    public,
+                    private
+                )
+                .as_deref(),
+            Ok("demo/build")
+        );
+        // A private repository's branch, and a task of a source not declared private.
+        assert_eq!(
+            homed
+                .render_with(&on_repo(Some("SYN-7"), "service", None), public, private)
+                .as_deref(),
+            Ok("SYN-7/build")
+        );
+        assert_eq!(
+            homed
+                .render_with(
+                    &on_repo(Some("SYN-7"), "library", Some("open")),
+                    public,
+                    private
+                )
+                .as_deref(),
+            Ok("SYN-7/build")
+        );
+    }
+
+    #[test]
+    fn a_template_printing_a_withheld_identity_is_refused_naming_it_and_not_its_value() {
+        let public = |repo: &str| repo == "library";
+        let private = |source: &str| source == "secret";
+        let mut keyed = on_repo(Some("SYN-7"), "library", None);
+        keyed.delivers = vec!["secret:delivered-ticket".into()];
+        for (variable, value) in [
+            ("key", "SYN-7"),
+            ("id", "tasks/build.md"),
+            ("title", "Build it"),
+            ("delivers", "delivered-ticket"),
+        ] {
+            let template = format!("{{{{ task.{variable} }}}}/{{{{ node.id }}}}");
+            let why = homed_in(&template, "secret")
+                .render_with(&keyed, public, private)
+                .expect_err("a withheld identity is refused");
+            assert!(why.contains(&format!("`task.{variable}`")), "{why}");
+            assert!(why.contains("node 'build'"), "{why}");
+            assert!(!why.contains(value), "{why} carries {value:?}");
+        }
+        // A delivered task of a private source is withheld even where the task's own is not.
+        let why = homed_in("{{ task.delivers }}", "open")
+            .render_with(&keyed, public, private)
+            .expect_err("a private delivered task is withheld");
+        assert!(why.contains("`task.delivers`"), "{why}");
+        assert!(!why.contains("delivered-ticket"), "{why}");
     }
 
     #[test]
