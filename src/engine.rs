@@ -7368,9 +7368,13 @@ struct Handed {
 /// its notes were handed here, each note `queued`, and everything else it
 /// carries was committed before that — see [`hand_envelope`].
 ///
-/// A receiver's notes keep the order they were claimed in: a note handed while
-/// an earlier envelope's note to the same receiver is still outstanding waits
-/// here, unoffered, until that one is answered — see [`NoteDeliveries::hand`].
+/// A receiver's notes keep the order they were claimed in **within their
+/// delivery mode**: a live note handed while an earlier envelope's live note to
+/// the same receiver is still outstanding waits here, unoffered, until that one
+/// is answered, and a turn-end note likewise behind an earlier turn-end note —
+/// see [`NoteDeliveries::hand`]. A live note never waits behind a turn-end note:
+/// it is offered to the running turn at once, so a turn-end note pending for a
+/// turn of hours does not hold back the correction meant to interrupt it.
 /// Nothing else waits on a note.
 pub(crate) struct NoteDeliveries {
     /// The claimer answering envelopes beside this driver's passes, where it runs
@@ -7459,10 +7463,45 @@ struct Lane {
     since: u64,
     /// Its notes' indices among the envelope's commands, in command order.
     notes: Vec<usize>,
-    /// Its notes, while an earlier envelope's note to the same receiver is still
-    /// outstanding: no thread is offering them yet, and one is started for them
-    /// once that note is answered — see [`NoteDeliveries::start_next`].
+    /// The delivery modes its notes carry, which decide what it waits behind.
+    modes: Modes,
+    /// Its notes, while an earlier envelope's note of a mode it carries to the
+    /// same receiver is still outstanding: no thread is offering them yet, and
+    /// one is started for them once no such note is — see
+    /// [`NoteDeliveries::start_next`].
     waiting: Option<Vec<(usize, Box<ValidatedNote>)>>,
+}
+
+/// The delivery modes one receiver's notes of one envelope carry: a live note
+/// keeps its order behind earlier live notes to the same receiver, and a
+/// turn-end note behind earlier turn-end notes, and neither waits on the other.
+///
+/// One envelope's notes to one receiver are offered by one thread in command
+/// order whatever their modes, so a lane carrying both keeps its place in both
+/// orders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Modes {
+    live: bool,
+    turn_end: bool,
+}
+
+impl Modes {
+    /// The modes `notes` carry.
+    fn of<'a>(notes: impl IntoIterator<Item = &'a ValidatedNote>) -> Self {
+        notes.into_iter().fold(Self::default(), |modes, note| {
+            let turn_end = note.mode() == crate::channel::deliveries::NoteMode::TurnEnd;
+            Self {
+                live: modes.live || !turn_end,
+                turn_end: modes.turn_end || turn_end,
+            }
+        })
+    }
+
+    /// Whether a lane carrying `self` keeps its order behind one carrying
+    /// `earlier`.
+    fn waits_behind(self, earlier: Self) -> bool {
+        (self.live && earlier.live) || (self.turn_end && earlier.turn_end)
+    }
 }
 
 /// How long a re-dispatch waits for a note delivery to its node to reach the
@@ -7586,11 +7625,20 @@ impl NoteDeliveries {
         self.recovered.remove(&id)
     }
 
-    /// Whether a note to `node` is outstanding, offered or waiting.
-    fn receiving(&self, node: &str) -> bool {
+    /// The latest envelope before `before` with a note to `node` outstanding —
+    /// offered or waiting — of a mode `modes` keeps its order behind: what a lane
+    /// of envelope `before` carrying `modes` waits on, if anything.
+    fn ahead_of(&self, node: &str, modes: Modes, before: u64) -> Option<u64> {
         self.outstanding
-            .values()
-            .any(|outstanding| outstanding.lanes.contains_key(node))
+            .range(..before)
+            .rev()
+            .find(|(_, outstanding)| {
+                outstanding
+                    .lanes
+                    .get(node)
+                    .is_some_and(|lane| modes.waits_behind(lane.modes))
+            })
+            .map(|(id, _)| *id)
     }
 
     /// Seat a `withdraw-note` of a live note on the delivery holding that note.
@@ -7642,9 +7690,11 @@ impl NoteDeliveries {
     ///
     /// `answers` is what the envelope's other commands already came to — each
     /// was committed before this. A receiver with a note of an earlier envelope
-    /// still outstanding gets no thread yet: its notes wait here, in claim
-    /// order, until that note is answered, so no receiver is offered its notes
-    /// out of the order they were sent. A receiver whose thread the host refuses
+    /// still outstanding in a mode these notes carry gets no thread yet: its
+    /// notes wait here, in claim order, until that note is answered, so no
+    /// receiver is offered its live notes, or its turn-end notes, out of the
+    /// order they were sent. A live note pending turn-end notes alone is offered
+    /// at once. A receiver whose thread the host refuses
     /// is delivered to here instead, and its answer is sent over the loop's own
     /// channel exactly as a thread's would be, so nothing of it is lost.
     fn hand(
@@ -7667,7 +7717,8 @@ impl NoteDeliveries {
         let mut inline = Vec::new();
         for (node, notes) in by_receiver {
             let progress = std::sync::Arc::new(std::sync::Mutex::new(Progress::default()));
-            let behind_another = self.receiving(&node);
+            let modes = Modes::of(notes.iter().map(|(_, note)| &**note));
+            let behind_another = self.ahead_of(&node, modes, id).is_some();
             // llmlint: ignore-block[changed_behavior_has_e2e] what this closes is an ordering of two threads'
             // scheduling, which no CLI journey can force. `tests/note`'s
             // `a_note_a_dispatch_read_survives_the_engines_own_redispatch_of_the_node` drives this
@@ -7694,6 +7745,7 @@ impl NoteDeliveries {
                     pending,
                     since,
                     notes: indices,
+                    modes,
                     waiting,
                 },
             );
@@ -7724,35 +7776,43 @@ impl NoteDeliveries {
         // llmlint: ignore-end[changed_behavior_has_e2e]
     }
 
-    /// Start the delivery of the earliest-handed notes to `node` still waiting
-    /// behind another envelope's, now that no note to it is being offered.
+    /// Start the delivery of each lane of notes to `node` still waiting that no
+    /// earlier envelope's note to it now holds back — an earlier lane, offered
+    /// or waiting, of a mode it carries — now that one of them was answered.
     fn start_next(&mut self, node: &str) {
-        let offering = self.outstanding.values().any(|outstanding| {
-            outstanding
-                .lanes
-                .get(node)
-                .is_some_and(|lane| lane.waiting.is_none())
-        });
-        if offering {
-            return;
-        }
-        let Some((id, notes, progress)) =
-            self.outstanding.iter_mut().find_map(|(id, outstanding)| {
-                let lane = outstanding.lanes.get_mut(node)?;
-                let notes = lane.waiting.take()?;
-                Some((*id, notes, std::sync::Arc::clone(&lane.progress)))
+        let waiting: Vec<(u64, Modes)> = self
+            .outstanding
+            .iter()
+            .filter_map(|(id, outstanding)| {
+                let lane = outstanding.lanes.get(node)?;
+                lane.waiting.is_some().then_some((*id, lane.modes))
             })
-        else {
-            return;
-        };
-        // llmlint: ignore-block[changed_behavior_has_e2e] a host refusing this process one
-        // thread is resource exhaustion no CLI journey can arrange — see `hand`.
-        if let Err(notes) = self.start_lane(id, node, notes, &progress) {
-            let answer = lane_delivered(id, node.to_owned(), notes, &progress);
-            // A loop that has gone has nobody left to record the answer for.
-            let _ = self.answering.send(Message::NoteAnswered(Box::new(answer)));
+            .collect();
+        let free: Vec<u64> = waiting
+            .into_iter()
+            .filter(|(id, modes)| self.ahead_of(node, *modes, *id).is_none())
+            .map(|(id, _)| id)
+            .collect();
+        for id in free {
+            let Some((notes, progress)) = self
+                .outstanding
+                .get_mut(&id)
+                .and_then(|outstanding| outstanding.lanes.get_mut(node))
+                .and_then(|lane| {
+                    Some((lane.waiting.take()?, std::sync::Arc::clone(&lane.progress)))
+                })
+            else {
+                continue;
+            };
+            // llmlint: ignore-block[changed_behavior_has_e2e] a host refusing this process one
+            // thread is resource exhaustion no CLI journey can arrange — see `hand`.
+            if let Err(notes) = self.start_lane(id, node, notes, &progress) {
+                let answer = lane_delivered(id, node.to_owned(), notes, &progress);
+                // A loop that has gone has nobody left to record the answer for.
+                let _ = self.answering.send(Message::NoteAnswered(Box::new(answer)));
+            }
+            // llmlint: ignore-end[changed_behavior_has_e2e]
         }
-        // llmlint: ignore-end[changed_behavior_has_e2e]
     }
 
     /// Start one receiver's delivery thread, or hand its notes back where the
@@ -8808,6 +8868,14 @@ pub(crate) struct ValidatedNote {
 }
 
 impl ValidatedNote {
+    /// How it reaches the running turn: by interrupting it, or at its end.
+    fn mode(&self) -> crate::channel::deliveries::NoteMode {
+        match self.reach.live().map(|live| live.delivery) {
+            Some(crate::note::Delivery::TurnEnd) => crate::channel::deliveries::NoteMode::TurnEnd,
+            _ => crate::channel::deliveries::NoteMode::Live,
+        }
+    }
+
     /// When this note, offered at `offered_at` in epoch milliseconds, stops
     /// waiting for a turn to take it, where it carries a deadline.
     fn deadline_at(&self, offered_at: u64) -> Option<u64> {
@@ -17471,6 +17539,10 @@ mod tests {
             pending: in_flight.begin(&BTreeSet::from([node.to_owned()])),
             since: 0,
             notes,
+            modes: Modes {
+                live: true,
+                turn_end: false,
+            },
             waiting: None,
         }
     }
@@ -17485,6 +17557,10 @@ mod tests {
             pending: in_flight.begin(&BTreeSet::from([node.to_owned()])),
             since: 0,
             notes,
+            modes: Modes {
+                live: true,
+                turn_end: false,
+            },
             waiting: Some(Vec::new()),
         }
     }
@@ -18345,6 +18421,94 @@ mod tests {
         assert!(
             deliveries.outstanding[&3].lanes["build"].waiting.is_some(),
             "a note was offered while an earlier one to its receiver was still being offered"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A receiver's notes keep their order within their delivery mode and no
+    /// further: with a turn-end note of envelope 1 still being offered, a live
+    /// note of envelope 2 is not held behind it, while a turn-end note of
+    /// envelope 3 is — and a live note of envelope 4 waits behind envelope 2's
+    /// until that one is answered, whatever envelope 1's is still doing.
+    #[test]
+    fn a_live_note_waits_behind_live_notes_alone_and_a_turn_end_note_behind_turn_end_ones() {
+        let root = std::env::temp_dir().join(format!("onepipeline-modes-{}", sys::pid()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = RunPaths::under(&root, "demo");
+        paths.create().expect("the run directory");
+        let in_flight = DeliveriesInFlight::default();
+        let live = Modes {
+            live: true,
+            turn_end: false,
+        };
+        let turn_end = Modes {
+            live: false,
+            turn_end: true,
+        };
+        let with = |id: u64, lane: Lane, modes: Modes| {
+            let mut outstanding = outstanding_note(&in_flight, id, "build");
+            outstanding
+                .lanes
+                .insert("build".into(), Lane { modes, ..lane });
+            (id, outstanding)
+        };
+        let (answering, answers) = mpsc::channel();
+        let mut deliveries = deliveries_holding(
+            &in_flight,
+            [
+                with(1, lane_offering(&in_flight, "build", vec![0]), turn_end),
+                with(2, lane_waiting(&in_flight, "build", vec![0]), live),
+                with(3, lane_waiting(&in_flight, "build", vec![0]), turn_end),
+                with(4, lane_waiting(&in_flight, "build", vec![0]), live),
+            ],
+        );
+        deliveries.answering = answering;
+        assert_eq!(
+            [2, 3, 4].map(|id| deliveries.ahead_of(
+                "build",
+                deliveries.outstanding[&id].lanes["build"].modes,
+                id
+            )),
+            [None, Some(1), Some(2)],
+            "a note waits behind a note of the other mode, or not behind its own"
+        );
+        deliveries.start_next("build");
+        let Ok(Message::NoteAnswered(started)) = answers.recv_timeout(Duration::from_secs(30))
+        else {
+            panic!("the live note was held behind the turn-end note");
+        };
+        assert_eq!(started.envelope, 2, "the wrong waiting note was offered");
+        assert!(
+            answers.try_recv().is_err(),
+            "a note was offered ahead of an earlier one of its own mode"
+        );
+        assert!(
+            [3, 4].map(|id| deliveries.outstanding[&id].lanes["build"].waiting.is_some())
+                == [true, true],
+            "a note left its place behind an earlier one of its own mode"
+        );
+        let mut journal = Journal::open(&paths);
+        let mut state = Projected::open(&paths);
+        deliveries
+            .record_lane(
+                &paths,
+                &mut journal,
+                &mut state,
+                &mut BTreeMap::new(),
+                read_by(2, "build", 0),
+            )
+            .expect("recorded");
+        let Ok(Message::NoteAnswered(started)) = answers.recv_timeout(Duration::from_secs(30))
+        else {
+            panic!("the next live note was never offered");
+        };
+        assert_eq!(
+            started.envelope, 4,
+            "the live note behind the answered one was not the one offered"
+        );
+        assert!(
+            deliveries.outstanding[&3].lanes["build"].waiting.is_some(),
+            "a turn-end note was offered while an earlier turn-end note was still being offered"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

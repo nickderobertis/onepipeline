@@ -31,6 +31,29 @@ pub(crate) const DELIVERIES_FILE: &str = "deliveries.json";
 /// The version of the sidecar document.
 pub(crate) const DELIVERIES_SCHEMA_VERSION: u32 = 1;
 
+/// How a note waiting in an inbox reaches its receiver's running turn: the
+/// note's `deliver`, as the run's live driver offers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoteMode {
+    /// It interrupts the running turn, or reaches it at its end where that turn
+    /// cannot be interrupted.
+    Live,
+    /// It waits for the running turn to end, and never interrupts it.
+    TurnEnd,
+}
+
+impl NoteMode {
+    /// The word the sidecar and `status` carry it under.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::TurnEnd => "turn-end",
+        }
+    }
+}
+
 /// Where one claimed, unanswered envelope's live note stands, as the run's live
 /// driver last wrote it.
 ///

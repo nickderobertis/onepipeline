@@ -6015,6 +6015,93 @@ fn a_turn_end_note_waits_for_the_held_turn_to_end_and_never_interrupts_it() {
     );
 }
 
+/// A turn-end note pending for the held worker turn.
+const TURN_END_NOTE: &str = "when this turn ends, also summarise what you changed";
+
+/// A `live` note to a node whose held turn already has a `turn-end` note pending
+/// interrupts that turn at once: it is admitted, interrupts the held turn — the
+/// double records it aborted — and is recorded `turn: interrupted` while the
+/// turn-end note is still unanswered, and the turn-end note is delivered at the
+/// end of a turn afterwards, never interrupting one.
+///
+/// The held turn is never released before the live note is recorded, so a live
+/// note held back behind the turn-end note until that turn ended — the order a
+/// receiver's notes used to keep whatever their mode — fails the wait for its
+/// record. Unix only, like every journey here that interrupts a turn.
+#[cfg(unix)]
+#[test]
+fn a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note() {
+    let world = World::new("note-live-past-turn-end");
+    let run = "livepastturnend";
+    world.script("harness.control", "serve");
+    held_conversation(&world, run, vec![agent("build", &[])]);
+    let held = held_worker_prompt(&world);
+
+    let before = admitted(&world, run);
+    let pending = submitted(
+        &world,
+        run,
+        &envelope(note_op_with("build", TURN_END_NOTE, "turn-end", true)),
+    );
+    world.until("the turn-end note to be admitted", |world| {
+        admitted(world, run) > before
+    });
+    assert_eq!(receipt(pending)["notes"], json!({"build": "queued"}));
+    let turn_end = queued_id_of(&world, run, TURN_END_NOTE);
+
+    world
+        .run_with_stdin_on(
+            world.agentgraph_cmd(&["reply", run]),
+            &envelope(note_op("build", "worker", NOTE, None)),
+        )
+        .exited(0)
+        .out_has("\"notes\":{\"build\":\"queued\"}");
+    let live = queued_id_of(&world, run, NOTE);
+    let taken = note_recorded(&world, run, live, 0);
+    assert_eq!(
+        aborted(&world),
+        std::slice::from_ref(&held),
+        "the live note did not interrupt the held turn"
+    );
+    let operation = &taken["payload"]["operations"][0];
+    assert_eq!(
+        [&operation["reached"], &operation["turn"]],
+        [&json!("worker"), &json!("interrupted")],
+        "{operation}"
+    );
+    let first = world
+        .journal(run)
+        .iter()
+        .position(|event| is_record_of(event, live, 0))
+        .expect("the live note's record");
+    assert!(
+        world
+            .journal(run)
+            .iter()
+            .position(|event| is_record_of(event, turn_end, 0))
+            .is_none_or(|at| at > first),
+        "the turn-end note was answered before the live note behind it"
+    );
+
+    release(&world.fakes, "turn.go");
+    release(&world.fakes, "turn.settle");
+    let delivered = note_recorded(&world, run, turn_end, 0);
+    let operation = &delivered["payload"]["operations"][0];
+    assert_eq!(
+        [&operation["reached"], &operation["turn"]],
+        [&json!("worker"), &json!("turn-end")],
+        "the turn-end note was not delivered at a turn's end: {operation}"
+    );
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+    assert_eq!(
+        aborted(&world),
+        std::slice::from_ref(&held),
+        "a turn other than the one the live note interrupted was aborted"
+    );
+}
+
 /// A binding note to the **supervisor**, sent while the judge's turn is held,
 /// interrupts that turn: the double records it aborted and never ending, and the
 /// decision is re-taken on a replacement turn that opens on the note — once — and
