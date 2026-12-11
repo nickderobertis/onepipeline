@@ -4024,11 +4024,15 @@ fn a_run_with_no_dispatch_or_settlement_reports_no_last_progress() {
     let run = "watchwakenoprogress";
     let path = world.plan(run, &plan_of(run, vec![waiting]));
     world.run(&["start", &path, "--detach"]).exited(0);
-    // Its driver has nothing to dispatch while the upstream works, and lets the
-    // run go; the watch below is armed on it as it then stands.
-    world.until("the run to stop being driven", |world| {
+    // Its driver has nothing to dispatch while the upstream works, and keeps
+    // driving the run, waiting on that upstream; the watch below is armed on it
+    // once it has read the upstream and found the node blocked on it.
+    world.until("the run to be blocked on its upstream", |world| {
         world.run_file(run, "launch.json").is_file()
-            && !world.run(&["status", run]).stdout.contains("ACTIVE")
+            && world
+                .run(&["status", run, "--json"])
+                .stdout
+                .contains("\"blocked\"")
     });
 
     let watched = world.run(&["watch", run, "--timeout", "1", "--tick-interval", "0"]);
