@@ -9345,6 +9345,18 @@ the real reconciler's lanes across both modes, and
 `notes_to_one_conversation_are_delivered_and_recorded_in_the_order_they_were_claimed` still
 hold live notes in their claimed order.
 
+**Alongside it, on the same node.** The cancel exception below answers each note to the
+cancelled node outstanding in its conversation's place; it now does so only for a note it
+withdrew from the conversation, or one never offered. On this host a cancel's preempt
+recorded `edit-rejected … not delivered` 70 ms after the worker had received the note, because
+taking it back failed and the refusal was written anyway. A note a turn already took is
+recorded by its delivery, delivered, and the lane's later notes are refused as preempted —
+`tests/note/main.rs`'s
+`a_cancel_racing_a_delivery_a_turn_already_took_leaves_the_note_recorded_delivered` holds
+the delivery in that window with a failpoint. What `status` and the sidecar read of each note
+waiting is stated in `docs/contract.md` (*Every note admitted and not yet taken is read with
+its mode, its wait and what holds it*).
+
 ### A `cancel` preempts the note its node never answers — proposal, open
 
 **Proposal, for the planner who owns the contract: the hold above gains one exception,
