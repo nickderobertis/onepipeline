@@ -1646,12 +1646,14 @@ fn a_node_another_node_consumes_is_retried_and_its_target_follows_the_edge() {
         "the superseded node's edge was not recorded as removed"
     );
 
-    // And the graph the run projects out of that record says the same, which is
-    // where a reader meets it: the rekey survived the round trip through the
-    // journal rather than living only in the reconciler's own copy.
-    world.until_store("the rekeyed target to reach the project", |world| {
-        consumes_on_the_board(world, &run, "adopt") == Some(json!({"engine-2": "crate"}))
-    });
+    // The project stores the dependent keyed by the producer's lineage root, the
+    // same stable id its stored dependency names, while the live graph above
+    // follows the replacement: a stored `engine-2` key beside an `engine`
+    // dependency is a plan the loader refuses.
+    world.until_store(
+        "the target to reach the project at the lineage root",
+        |world| consumes_on_the_board(world, &run, "adopt") == Some(json!({"engine": "crate"})),
+    );
 
     world.release("engine.go");
     world.until("the run to settle", |world| {
