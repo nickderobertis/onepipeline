@@ -9,21 +9,25 @@
 //! An output's review is bound to the plan it was judged against: `plan review` records it under
 //! `<bar>@plan:<plan digest>`, the digest of every task's and the project's authored content, so a
 //! change to any of them leaves the review standing as `plan-changed`, and a write-back, a copy,
-//! a status move or another record's attestation leaves it valid. Every state is taken from the
-//! records one listing of the project's documents answered: the browser view serves this on
-//! demand, against a board whose request allowance every reader shares, so nothing here reads a
-//! document again.
+//! a status move or another record's attestation leaves it valid. Each state is the one the
+//! store's own document attestation check answers, so an approval a hosted document holds only
+//! as a comment is read as `onetaskgraph document attestation check` reads it: one check per
+//! output per kind, the kinds being those its metadata records and those the caller names. A
+//! kind held only in comments that no caller names is not seen: the store offers no read of every
+//! attestation on a document (`docs/contract-divergences.md`, entry 187).
 
 use std::collections::BTreeMap;
 
-use onetaskgraph_core::attestation::{content_digest, records, Attestation, Authored};
+use onetaskgraph_core::attestation::{
+    records, Attestation, AttestationCheck, AttestationKind, AttestationState, VoidReason,
+};
 use onetaskgraph_core::template::Sha256Digest;
 use onetaskgraph_core::Qualified;
 use onetaskgraph_plugin_api::{Document, Location, MetadataKey, StatusCategory};
 use serde_json::{json, Map, Value};
 
 use crate::error::{Error, Result};
-use crate::taskgraph::{QualifiedId, Read, Store};
+use crate::taskgraph::{Checking, QualifiedId, Read, Store};
 use crate::templates::{
     PlanOutput, PlanOutputAttestation, PlanOutputState, PlanOutputVoidReason, PlanOutputs,
     Registered, Registry, TemplateOptions,
@@ -184,23 +188,25 @@ fn binding(recorded: &str) -> Option<(&str, &str)> {
     Sha256Digest::parse(plan).ok().map(|_| (bar, plan))
 }
 
-/// Whether `record` on `document` holds: as `onetaskgraph document attestation check` answers it
-/// with no bar, except that a review bound to another plan digest than `plan` is `plan-changed`
-/// whatever that check answers — and, where `asked` names a review bar, held to that bar bound to
-/// `plan`: `bar-moved` when it was recorded under another review bar, `plan-changed` when only
-/// the plan digest differs.
+/// Whether `checked`, the store's own check of a record under no bar, holds for the plan: as that
+/// check answers it, except that a review bound to another plan digest than `plan` is
+/// `plan-changed` whatever the check answers — and, where `asked` names a bar, held to it:
+/// `bar-moved` when the record's bar is another. A review `plan review` recorded is held to the
+/// bar bound to `plan`, so it is `plan-changed` when only the plan digest differs; a record
+/// binding no plan — a host's own approval — is held to the bar as it was recorded, so one
+/// listing can hold a review and an approval to the same bar.
 pub(crate) fn standing(
-    document: &Document,
     record: &Attestation,
+    checked: (AttestationState, Option<VoidReason>),
     plan: Option<&Sha256Digest>,
     asked: Option<&str>,
 ) -> (PlanOutputState, Option<PlanOutputVoidReason>) {
     let void = |reason| (PlanOutputState::Void, Some(reason));
     let bound = binding(record.bar.as_str());
     if let Some(bar) = asked {
-        match bound {
-            Some((recorded, _)) if recorded == bar => {}
-            _ => return void(PlanOutputVoidReason::BarMoved),
+        let recorded = bound.map_or(record.bar.as_str(), |(recorded, _)| recorded);
+        if recorded != bar {
+            return void(PlanOutputVoidReason::BarMoved);
         }
     }
     if let (Some((_, judged)), Some(plan)) = (bound, plan) {
@@ -208,46 +214,41 @@ pub(crate) fn standing(
             return void(PlanOutputVoidReason::PlanChanged);
         }
     }
-    let authored = Authored {
-        title: &document.title,
-        content: document.content.as_deref(),
-        repositories: &document.repositories,
-        metadata: &document.metadata,
-        depends_on: Vec::new(),
-    };
-    if content_digest(&authored, &record.excludes) == record.content_digest {
-        (PlanOutputState::Valid, None)
-    } else {
-        void(PlanOutputVoidReason::ContentMoved)
+    match checked {
+        (AttestationState::Valid, _) => (PlanOutputState::Valid, None),
+        (_, Some(VoidReason::BarMoved)) => void(PlanOutputVoidReason::BarMoved),
+        _ => void(PlanOutputVoidReason::ContentMoved),
     }
 }
 
-/// Whether `output`'s `kind` attestation holds under the review bar `bar` bound to the plan digest
-/// `plan`: what `plan review` asks before offering it.
-pub(crate) fn holds(
-    output: &Output,
-    kind: &onetaskgraph_core::attestation::AttestationKind,
-    bar: &str,
-    plan: &Sha256Digest,
-) -> bool {
-    onetaskgraph_core::attestation::record_of(&output.document.metadata, kind).is_some_and(
-        |record| {
-            standing(&output.document, &record, Some(plan), Some(bar)).0 == PlanOutputState::Valid
-        },
-    )
+/// The kinds checked on `document`: each its metadata records an attestation under, and each of
+/// `asked`, once, in kind order. A kind the metadata files a record under that no attestation can
+/// carry is not one.
+fn kinds_of(document: &Document, asked: &[AttestationKind]) -> Vec<AttestationKind> {
+    let mut kinds: std::collections::BTreeSet<AttestationKind> = records(&document.metadata)
+        .into_keys()
+        .filter_map(|kind| AttestationKind::new(kind).ok())
+        .collect();
+    kinds.extend(asked.iter().cloned());
+    kinds.into_iter().collect()
 }
 
-/// Every attestation `document` records that this build can read, in kind order, beside the
-/// instant it was recorded at exactly as the store wrote it.
-fn recorded(document: &Document) -> Vec<(Attestation, String)> {
-    records(&document.metadata)
-        .into_iter()
-        .filter_map(|(kind, value)| {
-            let at = value.get("at")?.as_str()?.to_owned();
-            let record = serde_json::from_value::<Attestation>(value).ok()?;
-            (record.kind.as_str() == kind).then_some((record, at))
-        })
-        .collect()
+/// Each record of `kinds` the store holds for `output` — in its metadata, or as an approval
+/// comment its source keeps — with the check the store answered of it under no bar, in kind
+/// order. A kind it holds no record of is left out.
+fn checked(
+    checking: &Checking,
+    output: &Output,
+    asked: &[AttestationKind],
+) -> Result<Vec<(Attestation, AttestationCheck)>> {
+    let mut held = Vec::new();
+    for kind in kinds_of(&output.document, asked) {
+        let check = checking.document(&output.id, &kind)?;
+        if let Some(record) = check.record.clone() {
+            held.push((record, check));
+        }
+    }
+    Ok(held)
 }
 
 /// `plan outputs`: every output of `project` with each attestation's state, the `kind` record
@@ -261,15 +262,28 @@ fn recorded(document: &Document) -> Vec<(Attestation, String)> {
 pub(crate) fn list(
     project: &str,
     options: &TemplateOptions,
-    asked: Option<(&str, &str)>,
+    asked: Option<(&[&str], &str)>,
 ) -> Result<PlanOutputs> {
-    if let Some((kind, bar)) = asked {
-        let invalid = |error: onetaskgraph_core::attestation::AttestationInputError| {
-            Error::Invalid(format!("plan outputs: {error}"))
-        };
-        onetaskgraph_core::attestation::AttestationKind::new(kind).map_err(invalid)?;
-        onetaskgraph_core::attestation::AttestationLabel::new("--bar", bar).map_err(invalid)?;
-    }
+    let invalid = |error: onetaskgraph_core::attestation::AttestationInputError| {
+        Error::Invalid(format!("plan outputs: {error}"))
+    };
+    let (kinds, bar) = match asked {
+        Some(([], _)) => {
+            return Err(Error::Invalid(
+                "plan outputs: a review bar is held to at least one kind; name it with --kind"
+                    .to_owned(),
+            ))
+        }
+        Some((kinds, bar)) => {
+            let kinds = kinds
+                .iter()
+                .map(|kind| AttestationKind::new(*kind).map_err(invalid))
+                .collect::<Result<Vec<_>>>()?;
+            onetaskgraph_core::attestation::AttestationLabel::new("--bar", bar).map_err(invalid)?;
+            (kinds, Some(bar))
+        }
+        None => (Vec::new(), None),
+    };
     let registry = Registry::load(options.template_root.as_deref())?;
     let project: QualifiedId = project.parse()?;
     // A host registering no output has none to list, and the store is not asked.
@@ -282,13 +296,21 @@ pub(crate) fn list(
     let store = Store::discovered()?;
     let documents = store.documents(&project)?;
     let outputs = outputs_of(&registry, documents);
-    let recorded: Vec<Vec<(Attestation, String)>> = outputs
-        .iter()
-        .map(|output| recorded(&output.document))
-        .collect();
+    let checking = if outputs.is_empty() {
+        None
+    } else {
+        Some(Checking::of(&store)?)
+    };
+    let recorded: Vec<Vec<(Attestation, AttestationCheck)>> = match &checking {
+        Some(checking) => outputs
+            .iter()
+            .map(|output| checked(checking, output, &kinds))
+            .collect::<Result<_>>()?,
+        None => Vec::new(),
+    };
     // The plan is read only when a state turns on its digest: a review bar asked about, or a
     // review some output records.
-    let bound = asked.is_some()
+    let bound = bar.is_some()
         || recorded
             .iter()
             .flatten()
@@ -323,15 +345,17 @@ pub(crate) fn list(
         };
         let attestations = recorded
             .into_iter()
-            .map(|(record, at)| {
-                let held_to = asked
-                    .filter(|(kind, _)| *kind == record.kind.as_str())
-                    .map(|(_, bar)| bar);
-                let (state, reason) = standing(&output.document, &record, plan.as_ref(), held_to);
+            .map(|(record, check)| {
+                let held_to = bar.filter(|_| kinds.contains(&record.kind));
+                let (state, reason) =
+                    standing(&record, (check.state, check.reason), plan.as_ref(), held_to);
                 PlanOutputAttestation {
                     kind: record.kind.as_str().to_owned(),
                     by: record.by.as_str().to_owned(),
-                    at,
+                    at: record.to_value()["at"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
                     state,
                     reason,
                 }
@@ -402,21 +426,14 @@ mod tests {
     }
 
     fn plan(byte: char) -> Sha256Digest {
-        Sha256Digest::parse(&format!("sha256:{}", byte.to_string().repeat(64))).expect("a digest")
+        Sha256Digest::parse(format!("sha256:{}", byte.to_string().repeat(64))).expect("a digest")
     }
 
-    /// The record `bar` would be, attesting `document` as it stands.
-    fn record_of(document: &Document, bar: &str) -> Attestation {
-        let authored = Authored {
-            title: &document.title,
-            content: document.content.as_deref(),
-            repositories: &document.repositories,
-            metadata: &document.metadata,
-            depends_on: Vec::new(),
-        };
+    /// A record of `kind` recorded under `bar`.
+    fn record(kind: &str, bar: &str) -> Attestation {
         serde_json::from_value(json!({
-            "kind": "plan-review", "by": "a-reviewer", "at": "2026-12-01T00:00:00Z",
-            "content_digest": content_digest(&authored, &[]).as_str(), "bar": bar,
+            "kind": kind, "by": "a-reviewer", "at": "2026-12-01T00:00:00Z",
+            "content_digest": format!("sha256:{}", "c".repeat(64)), "bar": bar,
         }))
         .expect("a record")
     }
@@ -428,88 +445,100 @@ mod tests {
         assert_eq!(binding(&bound), Some(("sha256:the-bar", digest.as_str())));
         let nested = bound_bar(&bound, &plan('b'));
         assert_eq!(binding(&nested), Some((bound.as_str(), plan('b').as_str())));
-        assert_eq!(binding("sha256:the-bar"), None, "an unbound bar binds nothing");
+        assert_eq!(
+            binding("sha256:the-bar"),
+            None,
+            "an unbound bar binds nothing"
+        );
         assert_eq!(binding("sha256:the-bar@plan:not-a-digest"), None);
     }
 
     #[test]
-    fn a_bar_moved_wins_over_a_plan_changed_which_wins_over_a_content_moved() {
-        let held = document("# Design\n", None, json!({}));
-        let moved = document("# Design, moved\n", None, json!({}));
-        let bound = record_of(&held, &bound_bar("sha256:the-bar", &plan('a')));
+    fn a_bar_moved_wins_over_a_plan_changed_which_wins_over_the_store_s_own_check() {
+        let bound = record("plan-review", &bound_bar("sha256:the-bar", &plan('a')));
         let (a, b) = (plan('a'), plan('b'));
+        let valid = (AttestationState::Valid, None);
+        let moved = (AttestationState::Void, Some(VoidReason::ContentMoved));
         let void = |reason| (PlanOutputState::Void, Some(reason));
         assert_eq!(
-            standing(&held, &bound, Some(&a), Some("sha256:the-bar")),
+            standing(&bound, valid, Some(&a), Some("sha256:the-bar")),
             (PlanOutputState::Valid, None)
         );
         assert_eq!(
-            standing(&moved, &bound, Some(&b), Some("sha256:another")),
+            standing(&bound, moved, Some(&b), Some("sha256:another")),
             void(PlanOutputVoidReason::BarMoved)
         );
         assert_eq!(
-            standing(&moved, &bound, Some(&b), Some("sha256:the-bar")),
+            standing(&bound, moved, Some(&b), Some("sha256:the-bar")),
             void(PlanOutputVoidReason::PlanChanged)
         );
         assert_eq!(
-            standing(&moved, &bound, Some(&b), None),
+            standing(&bound, valid, Some(&b), None),
             void(PlanOutputVoidReason::PlanChanged),
             "with no bar asked, a review of another plan is still stale"
         );
         assert_eq!(
-            standing(&moved, &bound, Some(&a), Some("sha256:the-bar")),
+            standing(&bound, moved, Some(&a), Some("sha256:the-bar")),
             void(PlanOutputVoidReason::ContentMoved)
         );
-        // A host's own attestation binds no plan: held to a review bar it is `bar-moved`, and
-        // otherwise only its content is asked.
-        let unbound = record_of(&held, "sha256:the-bar");
+        // A host's own attestation binds no plan: it is held to the bar as it was recorded, and
+        // otherwise the store's check is the answer.
+        let unbound = record("approval", "sha256:the-bar");
         assert_eq!(
-            standing(&held, &unbound, Some(&a), Some("sha256:the-bar")),
-            void(PlanOutputVoidReason::BarMoved)
-        );
-        assert_eq!(
-            standing(&held, &unbound, None, None),
+            standing(&unbound, valid, Some(&a), Some("sha256:the-bar")),
             (PlanOutputState::Valid, None)
         );
         assert_eq!(
-            standing(&moved, &unbound, None, None),
+            standing(&unbound, valid, Some(&a), Some("sha256:another")),
+            void(PlanOutputVoidReason::BarMoved)
+        );
+        assert_eq!(
+            standing(&unbound, moved, Some(&a), Some("sha256:the-bar")),
             void(PlanOutputVoidReason::ContentMoved)
+        );
+        assert_eq!(
+            standing(&unbound, valid, None, None),
+            (PlanOutputState::Valid, None)
+        );
+        assert_eq!(
+            standing(&unbound, moved, None, None),
+            void(PlanOutputVoidReason::ContentMoved)
+        );
+        assert_eq!(
+            standing(
+                &unbound,
+                (AttestationState::Void, Some(VoidReason::BarMoved)),
+                None,
+                None
+            ),
+            void(PlanOutputVoidReason::BarMoved)
         );
     }
 
     #[test]
-    fn every_readable_record_is_listed_in_kind_order_with_its_instant_verbatim() {
-        let held = document("# Design\n", None, json!({}));
-        let mut approval = serde_json::to_value(record_of(&held, "sha256:the-bar")).expect("json");
-        approval["kind"] = json!("approval");
-        approval["at"] = json!("2026-12-01T00:00:00.000000Z");
-        let review = serde_json::to_value(record_of(&held, "sha256:the-bar")).expect("json");
-        let with = document(
+    fn the_kinds_checked_are_those_the_metadata_records_and_those_asked_once_each() {
+        let review = serde_json::to_value(record("plan-review", "sha256:the-bar")).expect("json");
+        let held = document(
             "# Design\n",
             None,
             json!({"onetaskgraph.attestations": {
                 "plan-review": review,
-                "approval": approval,
-                // Filed under another kind than it records, and not a record at all.
-                "sign-off": review,
-                "broken": {"kind": "broken"},
+                "Not A Kind": review,
             }}),
         );
-        let listed: Vec<(String, String)> = recorded(&with)
-            .into_iter()
-            .map(|(record, at)| (record.kind.as_str().to_owned(), at))
-            .collect();
+        let kind = |kind: &str| AttestationKind::new(kind).expect("a kind");
+        let named = |kinds: Vec<AttestationKind>| -> Vec<String> {
+            kinds.iter().map(|kind| kind.as_str().to_owned()).collect()
+        };
+        assert_eq!(named(kinds_of(&held, &[])), ["plan-review"]);
         assert_eq!(
-            listed,
-            [
-                (
-                    "approval".to_owned(),
-                    "2026-12-01T00:00:00.000000Z".to_owned()
-                ),
-                ("plan-review".to_owned(), "2026-12-01T00:00:00Z".to_owned()),
-            ]
+            named(kinds_of(
+                &held,
+                &[kind("plan-review"), kind("design-approval")]
+            )),
+            ["design-approval", "plan-review"]
         );
-        assert!(recorded(&held).is_empty());
+        assert!(kinds_of(&document("", None, json!({})), &[]).is_empty());
     }
 
     #[test]

@@ -396,12 +396,13 @@ pub struct PlanOutputsArgs {
     /// beats ONEPIPELINE_TEMPLATE_ROOT; relative to the working directory.
     #[arg(long, value_name = "DIR")]
     pub template_root: Option<PathBuf>,
-    /// Hold each output's attestation of this kind to `--bar` as `plan review` binds it to the
-    /// plan: `void (bar-moved)` under another bar, `void (plan-changed)` when only the plan
-    /// changed.
+    /// Check each output's attestation of this kind — one its source holds only as an approval
+    /// comment included — and hold it to `--bar` as `plan review` binds it to the plan: `void
+    /// (bar-moved)` under another bar, `void (plan-changed)` when only the plan changed.
+    /// Repeatable, so one listing checks several kinds.
     #[arg(long, value_name = "KIND", requires = "bar")]
-    pub kind: Option<String>,
-    /// The review bar `--kind` is held to.
+    pub kind: Vec<String>,
+    /// The review bar every `--kind` is held to.
     #[arg(long, value_name = "LABEL", requires = "kind")]
     pub bar: Option<String>,
     /// Print one JSON object, `{"project", "outputs": [{"id", "title", "template",

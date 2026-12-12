@@ -677,7 +677,9 @@ impl Registry {
 
     /// Whether any name is a plan output.
     pub(crate) fn registers_plan_outputs(&self) -> bool {
-        self.names.iter().any(|registered| registered.renders.is_plan_output())
+        self.names
+            .iter()
+            .any(|registered| registered.renders.is_plan_output())
     }
 
     /// The registration of `name`.

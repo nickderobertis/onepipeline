@@ -15265,7 +15265,7 @@ fn the_plan_outputs_are_what_the_contract_names() {
     // The SDK's two functions, as the contract types them.
     let _: fn(&str, &TemplateOptions) -> onepipeline::error::Result<PlanOutputs> =
         onepipeline::verbs::plan_outputs;
-    let _: fn(&str, &TemplateOptions, &str, &str) -> onepipeline::error::Result<PlanOutputs> =
+    let _: fn(&str, &TemplateOptions, &[&str], &str) -> onepipeline::error::Result<PlanOutputs> =
         onepipeline::verbs::plan_outputs_under;
     assert_eq!(
         block["sdk"]["functions"],
@@ -15342,10 +15342,14 @@ fn the_plan_outputs_are_what_the_contract_names() {
         "state",
         "reason",
     ];
-    let named: Vec<Value> = [&block["keys"], &block["output_keys"], &block["attestation_keys"]]
-        .into_iter()
-        .flat_map(|keys| keys.as_array().expect("keys").clone())
-        .collect();
+    let named: Vec<Value> = [
+        &block["keys"],
+        &block["output_keys"],
+        &block["attestation_keys"],
+    ]
+    .into_iter()
+    .flat_map(|keys| keys.as_array().expect("keys").clone())
+    .collect();
     assert_eq!(json!(named), json!(members));
     assert_eq!(
         block["states"],
@@ -15391,6 +15395,26 @@ fn the_plan_outputs_are_what_the_contract_names() {
             "{lone:?} is taken without its pair"
         );
     }
+    // `--kind` repeats, so one listing checks several kinds.
+    let repeated = Cli::try_parse_from([
+        "onepipeline",
+        "plan",
+        "outputs",
+        "plans:notes",
+        "--kind",
+        "plan-review",
+        "--kind",
+        "design-approval",
+        "--bar",
+        "sha256:the-bar",
+    ]);
+    assert!(repeated.is_ok(), "{repeated:?}");
+    assert!(
+        block["verb"]
+            .as_str()
+            .is_some_and(|verb| verb.contains("--kind <KIND>...")),
+        "the contract does not say `--kind` repeats"
+    );
     let review = plan
         .find_subcommand("review")
         .expect("`plan review` is a verb");

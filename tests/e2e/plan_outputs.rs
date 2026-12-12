@@ -292,11 +292,7 @@ fn an_unreadable_project_or_a_refused_registration_exits_as_not_listed() {
         .err_has("plan_output is only for role document");
     assert!(refused.stdout.is_empty(), "{}", refused.stdout);
 
-    let unqualified = outputs(
-        &world,
-        "outputsrefused",
-        &["--template-root", &text(&root)],
-    );
+    let unqualified = outputs(&world, "outputsrefused", &["--template-root", &text(&root)]);
     unqualified.exited(REFUSED).err_has("outputsrefused");
     assert!(unqualified.stdout.is_empty(), "{}", unqualified.stdout);
 
@@ -330,4 +326,206 @@ fn an_unreadable_project_or_a_refused_registration_exits_as_not_listed() {
     );
     assert_ne!(lone.code, 0, "--kind was taken without --bar");
     lone.err_has("--bar");
+}
+
+/// A command run from `launch`, whose `onetaskgraph.yaml` is the only store configuration it
+/// reads: the loopback Linear's.
+fn hosted(world: &World, launch: &Path, program: &Path, args: &[&str]) -> crate::harness::Run {
+    let mut command = world.cmd_on(program, args);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("ONETASKGRAPH_") {
+            command.env_remove(key);
+        }
+    }
+    command
+        .current_dir(launch)
+        .env_remove("ONETASKGRAPH_DEFAULT_SOURCES")
+        .env_remove(format!(
+            "ONETASKGRAPH_SOURCES__{}__PLUGIN",
+            crate::harness::STORE_SOURCE.to_uppercase()
+        ))
+        .env_remove(crate::harness::store_root_env());
+    world.run_on(command, &args.join(" "))
+}
+
+/// An approval comment on the hosted document `id` approving content of digest `digest` under
+/// `bar`, as the store writes one: the record a check reads, and the body Linear keeps.
+fn approval(
+    id: &str,
+    digest: &str,
+    bar: &str,
+) -> onetaskgraph_core::attestation::approval_comment::ApprovalComment {
+    serde_json::from_value(json!({
+        "schema": 1, "kind": "design-approval", "label": "design-approval",
+        "content_digest": digest, "bar": bar, "board_copy": id, "actor": "user:a-reviewer",
+        "on_behalf_of": null, "at": "2026-12-01T09:30:00Z",
+    }))
+    .expect("an approval record")
+}
+
+/// On a Linear-hosted plan — the store keeps a document's approval as a comment on it, never in
+/// its metadata — an output whose approval only a comment holds lists that approval under
+/// `--kind`, with the state the store's own document check answers: `valid` for the content it
+/// approved, `void (content-moved)` for content that moved since, and `void (bar-moved)` under
+/// another bar. The same block in a comment another user wrote is text. Without `--kind`, a kind
+/// held only as a comment is not listed: nothing names it.
+#[test]
+fn an_approval_a_hosted_output_holds_only_as_a_comment_is_checked_as_the_store_checks_it() {
+    use crate::linear_loopback::{described, Linear, VIEWER};
+    use crate::linear_writeback::{configuration, KEY_ENV, SOURCE, STATES, STATUSES};
+    let name = "outputshosted";
+    let world = World::new("plan-outputs-hosted").with_env(KEY_ENV, "a-loopback-key");
+    let root = outputs_root(&world);
+    let linear = Linear::serve(
+        STATES,
+        STATUSES,
+        name,
+        &described(
+            "",
+            &json!({
+                "onepipeline.schema_version": onepipeline::plan::PLAN_SCHEMA_VERSION,
+                "onepipeline.concurrency": 1,
+                "onepipeline.goal": {"text": format!("Deliver {name}")},
+            }),
+        ),
+        "Planned",
+    );
+    linear.file(
+        "chore: build",
+        &described(
+            "## What\nBuild it.\n\n## Acceptance criteria\n- It is built.",
+            &json!({"onepipeline.id": "build", "onepipeline.persona": "engineer"}),
+        ),
+        "Todo",
+    );
+    let output = |template: &str, title: &str| {
+        let native = linear.add_document(
+            title,
+            &described(
+                &format!("# {template}\n\nRendered from {template}.\n"),
+                &json!({"onetaskgraph.template": {"template": format!("onepipeline:{template}")}}),
+            ),
+        );
+        format!("{SOURCE}:{native}")
+    };
+    let design = output("design-doc", "The design");
+    let spike = output("spike-report", "The spike");
+    let launch = world.root.join("hosted-launch");
+    std::fs::create_dir_all(&launch).expect("a launch directory");
+    std::fs::write(launch.join("onetaskgraph.yaml"), configuration(&linear))
+        .expect("the launch directory's store configuration");
+    let otg = crate::harness::onetaskgraph_binary();
+
+    // The digest the store gives the design as it stands, which its approval names.
+    let shown = hosted(
+        &world,
+        &launch,
+        &otg,
+        &["document", "show", &design, "--json"],
+    );
+    shown.exited(0);
+    let shown = json_of(&shown);
+    let document: onetaskgraph_plugin_api::Document =
+        serde_json::from_value(shown["items"][0]["item"].clone())
+            .unwrap_or_else(|error| panic!("no document in {shown}: {error}"));
+    let digest = onetaskgraph_core::attestation::content_digest(
+        &onetaskgraph_core::attestation::Authored {
+            title: &document.title,
+            content: document.content.as_deref(),
+            repositories: &document.repositories,
+            metadata: &document.metadata,
+            depends_on: Vec::new(),
+        },
+        &[],
+    );
+    let approved = approval(&design, digest.as_str(), "sha256:the-bar");
+    let native = |id: &str| id.split_once(':').expect("qualified").1.to_owned();
+    linear.comment_document(&native(&design), &approved.body("linear"), VIEWER);
+    // The spike's approval names content it no longer holds, and another user's copy of the
+    // design's block is text.
+    let stale = approval(
+        &spike,
+        &format!("sha256:{}", "0".repeat(64)),
+        "sha256:the-bar",
+    );
+    linear.comment_document(&native(&spike), &stale.body("linear"), VIEWER);
+    linear.comment_document(
+        &native(&design),
+        &approved.body("linear"),
+        "user-someone-else",
+    );
+
+    let project = format!("{SOURCE}:{}", crate::linear_loopback::PROJECT);
+    let root_flag = text(&root);
+    let pnp = crate::harness::binary();
+    let listed = |bar: &str| {
+        let run = hosted(
+            &world,
+            &launch,
+            &pnp,
+            &[
+                "plan",
+                "outputs",
+                &project,
+                "--template-root",
+                &root_flag,
+                "--kind",
+                "design-approval",
+                "--kind",
+                "plan-review",
+                "--bar",
+                bar,
+                "--json",
+            ],
+        );
+        run.exited(0);
+        json_of(&run)["outputs"]
+            .as_array()
+            .expect("the outputs")
+            .iter()
+            .map(|output| (output["id"].clone(), output["attestations"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let at = approved.attestation().to_value()["at"].clone();
+    let held = |state: &str, reason: Value| {
+        json!([{"kind": "design-approval", "by": "user:a-reviewer", "at": at, "state": state,
+                "reason": reason}])
+    };
+    assert_eq!(
+        listed("sha256:the-bar"),
+        [
+            (json!(design), held("valid", Value::Null)),
+            (json!(spike), held("void", json!("content-moved"))),
+        ]
+    );
+    assert_eq!(
+        listed("sha256:another-bar"),
+        [
+            (json!(design), held("void", json!("bar-moved"))),
+            (json!(spike), held("void", json!("bar-moved"))),
+        ]
+    );
+    let unnamed = hosted(
+        &world,
+        &launch,
+        &pnp,
+        &[
+            "plan",
+            "outputs",
+            &project,
+            "--template-root",
+            &root_flag,
+            "--json",
+        ],
+    );
+    unnamed.exited(0);
+    assert_eq!(
+        json_of(&unnamed)["outputs"]
+            .as_array()
+            .expect("the outputs")
+            .iter()
+            .map(|output| output["attestations"].clone())
+            .collect::<Vec<_>>(),
+        [json!([]), json!([])]
+    );
 }

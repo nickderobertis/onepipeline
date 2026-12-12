@@ -121,7 +121,6 @@ const AFTER_THE_PROJECT_REFUSED: &str = "the plan's project was refused";
 /// digest as the review read it.
 struct Outputs {
     listed: Vec<crate::planoutputs::Output>,
-    plan: onetaskgraph_core::template::Sha256Digest,
     bar: AttestationLabel,
 }
 
@@ -160,11 +159,7 @@ impl Outputs {
                  digest, and that bar is no attestation's: {error}"
             ))
         })?;
-        Ok(Some(Self {
-            listed,
-            plan: digest,
-            bar,
-        }))
+        Ok(Some(Self { listed, bar }))
     }
 }
 
@@ -304,9 +299,17 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
             if tally.failed.is_some() {
                 break;
             }
-            if crate::planoutputs::holds(output, &kind, &args.bar, &outputs.plan) {
-                already_valid += 1;
-                continue;
+            // The store's own check under the bound bar, an approval comment included.
+            match attesting.document_valid(&output.id, &outputs.bar) {
+                Err(error) => {
+                    tally.failed = Some(error);
+                    break;
+                }
+                Ok(true) => {
+                    already_valid += 1;
+                    continue;
+                }
+                Ok(false) => {}
             }
             // An output unjudged leaves every later one unoffered, as the project would be.
             if let Some(why) = before_outputs.or_else(|| tally.unjudged.then_some(AFTER_UNJUDGED)) {

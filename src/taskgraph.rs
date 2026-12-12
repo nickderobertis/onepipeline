@@ -806,6 +806,29 @@ impl Attesting {
         self.valid(onetaskgraph_plugin_api::MetadataRecord::Task, task)
     }
 
+    /// Whether document `id`'s record of the kind — an approval comment its source holds it as
+    /// included — holds under `bar`: an output's review is checked under the review's bar bound
+    /// to the plan, not the review's own.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a store that cannot answer.
+    pub(crate) fn document_valid(
+        &self,
+        id: &QualifiedId,
+        bar: &onetaskgraph_core::attestation::AttestationLabel,
+    ) -> Result<bool> {
+        self.runtime
+            .block_on(self.engine.check_attestation(
+                onetaskgraph_plugin_api::MetadataRecord::Document,
+                &id.global(),
+                &self.kind,
+                Some(bar),
+            ))
+            .map(|checked| checked.is_valid())
+            .map_err(|error| failed("attestation check", id.as_str(), &error))
+    }
+
     /// Whether the project's own record of the kind holds under the bar.
     ///
     /// # Errors
@@ -867,6 +890,62 @@ impl Attesting {
             .block_on(self.engine.attest(record, &request))
             .map(|_| ())
             .map_err(|error| failed("attest", id.as_str(), &error))
+    }
+}
+
+/// One store's document attestation checks, of any kind and under no bar, asked through the
+/// linked `onetaskgraph` engine's own check — the one `onetaskgraph document attestation check`
+/// makes, which reads an approval a hosted document holds as a comment before its metadata.
+pub(crate) struct Checking {
+    runtime: tokio::runtime::Runtime,
+    engine: Engine,
+}
+
+impl Checking {
+    /// The checks the store discovered from `store`'s directory answers.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a configuration that does not load or a store that cannot be
+    /// called.
+    pub(crate) fn of(store: &Store) -> Result<Self> {
+        let built = store
+            .engine(&Layer::default())
+            .map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!(
+                    "the configuration discovered from {} cannot be read: {error}",
+                    store.dir.display()
+                ),
+            })?;
+        Ok(Self {
+            runtime: runtime().map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!("the store cannot be called: {error}"),
+            })?,
+            engine: built.engine,
+        })
+    }
+
+    /// What the store's own check answers of document `id`'s record of `kind`, under no bar.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a store that cannot answer, and for a hosted document holding
+    /// more than one approval comment of the kind.
+    pub(crate) fn document(
+        &self,
+        id: &QualifiedId,
+        kind: &onetaskgraph_core::attestation::AttestationKind,
+    ) -> Result<onetaskgraph_core::attestation::AttestationCheck> {
+        self.runtime
+            .block_on(self.engine.check_attestation(
+                onetaskgraph_plugin_api::MetadataRecord::Document,
+                &id.global(),
+                kind,
+                None,
+            ))
+            .map_err(|error| failed("attestation check", id.as_str(), &error))
     }
 }
 

@@ -1675,11 +1675,12 @@ fn plan_outputs(args: &crate::cli::PlanOutputsArgs) -> Result<String> {
         working_dir,
         ..crate::templates::TemplateOptions::default()
     };
-    let listed = match (&args.kind, &args.bar) {
-        (Some(kind), Some(bar)) => {
-            crate::verbs::plan_outputs_under(&args.project, &options, kind, bar)?
+    let listed = match &args.bar {
+        Some(bar) => {
+            let kinds: Vec<&str> = args.kind.iter().map(String::as_str).collect();
+            crate::verbs::plan_outputs_under(&args.project, &options, &kinds, bar)?
         }
-        _ => crate::verbs::plan_outputs(&args.project, &options)?,
+        None => crate::verbs::plan_outputs(&args.project, &options)?,
     };
     if args.json {
         return serde_json::to_string(&listed)

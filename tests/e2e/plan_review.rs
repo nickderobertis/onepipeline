@@ -1476,13 +1476,24 @@ fn every_authored_change_to_the_plan_voids_an_output_s_review_and_a_cancelled_ta
     // `spare` gains a dependency on `route`: its task is written again, as a planner edits it.
     let spare = id("spare");
     let file = spare.rsplit('/').next().expect("a file name").to_owned();
-    world.add_task(name, &file, &titled("spare", &["route"]), &[("route", "000-route")]);
+    world.add_task(
+        name,
+        &file,
+        &titled("spare", &["route"]),
+        &[("route", "000-route")],
+    );
     stale_then_reviewed("a dependency", vec![spare.clone()]);
 
     world.add_task(name, "003-added", &titled("added", &[]), &[]);
     stale_then_reviewed("a task added", vec![id("added")]);
 
-    set_status(&world, &project, "spare", StatusCategory::Cancelled, "cancelled");
+    set_status(
+        &world,
+        &project,
+        "spare",
+        StatusCategory::Cancelled,
+        "cancelled",
+    );
     stale_then_reviewed("a task cancelled", Vec::new());
     update(
         "spare",
@@ -1614,14 +1625,19 @@ fn an_output_whose_attestation_cannot_be_recorded_stops_the_review() {
     let (first, second) = (outputs[0].0.clone(), outputs[1].0.clone());
     let route = task_id(&world, &project, "route");
     std::fs::write(
-        world.root.join(format!("review.remove-{}", doc_key(&first))),
+        world
+            .root
+            .join(format!("review.remove-{}", doc_key(&first))),
         shell_path(&output_file(&world, &first)),
     )
     .expect("the removal is armed");
     let launch = config_with_root(&world, &root);
     let stopped = review(&world, &project, &["--launch-config", &launch, "--json"]);
     stopped.exited(exit("not_answered"));
-    assert_eq!(offered(&world), [route.clone(), project.clone(), first.clone()]);
+    assert_eq!(
+        offered(&world),
+        [route.clone(), project.clone(), first.clone()]
+    );
     assert!(
         stopped.stderr.contains(&first) && stopped.stderr.contains("could not be recorded"),
         "{}",

@@ -15160,10 +15160,14 @@ with the plan*, which the task of node `plan-outputs` states on manager ruling `
   `#[non_exhaustive]`). They serialise and are not read: the listing is an answer this crate
   writes, never input it takes, so `tests/contract.rs` holds the example's keys to the members
   the types bind by name, and `tests/e2e/plan_outputs.rs` the binary's answer to exactly them.
-- **Which reason wins.** Held to a review bar, a record is `bar-moved` when the review bar it was
-  recorded under is another, then `plan-changed` when only its plan digest is, then
-  `content-moved` when the document moved; with no bar, a review bound to an older plan is
-  `plan-changed` before anything the document's own check says, as rule 3 states.
+- **Which reason wins.** Held to a bar, a record is `bar-moved` when the bar it was recorded under
+  is another, then `plan-changed` when only its plan digest is, then what the store's own check
+  answers; with no bar, a review bound to an older plan is `plan-changed` before anything the
+  document's own check says, as rule 3 states.
+- **A record that binds no plan is held to the bar as recorded.** Manager ruling `a3` has one
+  listing check a review and a host's approval together under one `--bar`; a host's approval
+  carries no `@plan:` binding, so it is held to `--bar` itself, and only a review `plan review`
+  recorded is held to `--bar` bound to the plan.
 - **No registered output reads nothing.** A host root registering no `plan_output: true` name —
   no root among them — answers an empty listing without asking the store, so `plan outputs` of a
   project the store does not hold exits 0 there; with an output registered, the project is read
@@ -15182,15 +15186,25 @@ with the plan*, which the task of node `plan-outputs` states on manager ruling `
   `tests/contract.rs` holds the blocks to each.
 - **The SDK's two functions join the published verbs** through this entry's `sdk_verbs`, as
   entries 71, 122 and 126 add theirs, since the amendment names them by their full path.
-- **A listing reads documents once.** The project is read, then its documents walked page by
-  page — counted as the new store operation `documents` — and each attestation's state is
-  computed from those records with the store's own `attestation::check` digest. An approval a
-  hosted source keeps as a comment on a document, rather than in its metadata, is not among the
-  records a listing returns, so `plan outputs` does not report it; reading it would cost a read
-  per document, which the read is held not to make.
+- **A listing reads documents once, then checks each output once per kind** (manager rulings
+  `c3.0` and `a3` of this dispatch). The project is read, then its documents walked page by page
+  — counted as the new store operation `documents` — and each output is checked through the
+  linked engine's `check_attestation` once for each kind its metadata records and each `--kind`
+  names, so an approval a hosted source keeps as a comment on the document, rather than in its
+  metadata, is read as `onetaskgraph document attestation check` reads it. `--kind` repeats, and
+  `plan_outputs_under` takes the kinds as a list, so one listing checks a review and an approval
+  together. `plan review`'s already-valid check of an output is the same engine check under the
+  bound bar.
+- **A kind held only as a comment that no caller names is not listed.** Neither the linked
+  `onetaskgraph-core` 0.19.2 nor its CLI offers a read of every attestation on a document — the
+  comment reader that would enumerate them is private, and `document attestation check` takes one
+  `--kind` — so `plan outputs` without `--kind` lists only the kinds a document's metadata
+  records. A public read of every attestation on a document is drafted as a follow-up to
+  `onetaskgraph`.
 
-**Ruling:** the task of node `plan-outputs` directs it, and manager ruling `a0` the break; it
-awaits the planner who owns the contract.
+**Ruling:** the task of node `plan-outputs` directs it, manager ruling `a0` the break, and
+manager rulings `c3.0` and `a3` the comment-held read and the repeatable `--kind`; it awaits the
+planner who owns the contract.
 
 ```json
 {
