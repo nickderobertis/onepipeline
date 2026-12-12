@@ -2732,9 +2732,10 @@ fn live_dispatch(command: HumanItemsCommand) -> crate::error::Result<i32> {
             | HumanItemsCommand::Answer { .. }
             | HumanItemsCommand::AnswerBatch { .. }
     );
-    let answered = live_command(command, &mut rendered);
-    if recovers && !live::wrote_a_question() {
-        recover();
+    let mut opened = None;
+    let answered = live_command(command, &mut rendered, &mut opened);
+    if let Some(store) = opened.filter(|_| recovers && !live::wrote_a_question()) {
+        store.recover();
     }
     live::record_telemetry(&serde_json::json!({
         "pid": std::process::id(),
@@ -2746,19 +2747,16 @@ fn live_dispatch(command: HumanItemsCommand) -> crate::error::Result<i32> {
     answered
 }
 
-/// Run this host's recovery pass of owed board projections, if one is due, outside every
-/// write: a store this checkout does not enable, or whose configuration does not read, has
-/// nothing it could project.
-fn recover() {
-    let Ok(dir) = std::env::current_dir() else {
-        return;
-    };
-    if let Ok(store) = HumanItems::open(crate::ledger::runs_root(), &dir) {
-        store.recover();
-    }
-}
-
-fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error::Result<i32> {
+/// Run `command`, leaving in `opened` the store it opened, under the configuration it already
+/// read: this host's recovery pass of owed board projections runs from that store, after it
+/// and outside every write, and reads no configuration again. A command that opened none — a
+/// store this checkout does not enable, or whose configuration does not read — leaves `None`,
+/// and has nothing it could project.
+fn live_command(
+    command: HumanItemsCommand,
+    rendered: &mut f64,
+    opened: &mut Option<HumanItems>,
+) -> crate::error::Result<i32> {
     use crate::error::Error;
     if let HumanItemsCommand::Config { json } = &command {
         let config = config::here().map_err(Error::Invalid)?;
@@ -2788,6 +2786,7 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
     }
     let dir = std::env::current_dir().map_err(|e| Error::Invalid(e.to_string()))?;
     let store = HumanItems::open(crate::ledger::runs_root(), &dir).map_err(|e| refused(&e))?;
+    *opened = Some(store.clone());
     let actor = Actor::from_environment();
     // A write is built whole, and a process in a domain writes only what its `reply`
     // export passed: what is applied is that value.
