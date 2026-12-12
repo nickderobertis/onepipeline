@@ -6101,11 +6101,13 @@ fn a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note() {
     let turn_end_offer = offer_of(operation);
     assert_ne!(live_offer, turn_end_offer, "both notes name one offer");
 
-    // The order is read off the member's own answers, relayed in the order the
-    // conversation gave them, and never off the two notes' records: each lane is
-    // recorded by its own delivery thread, and the interrupt that ends the held
-    // turn is also the turn end the turn-end note waits for, so both lanes are
-    // answered at once and their records land in the journal in either order.
+    // Each acceptance is read off the member's own relayed answers, never their
+    // order: the interrupt that ends the held turn is also the turn end the
+    // turn-end note waits for, so both lanes are answered at once, and the member
+    // publishes each answer from that offer's own waiting thread — the two
+    // `turn-interrupted` records arrive in either order (macOS CI has shown
+    // both). That the live note went first is already proven above, causally: it
+    // was recorded interrupting the held turn before that turn was released.
     let interrupted = world.events_of(run, "turn-interrupted");
     let [live_at, turn_end_at] = [&live_offer, &turn_end_offer].map(|offer| {
         interrupted
@@ -6120,10 +6122,6 @@ fn a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note() {
         ],
         [&json!("interrupted"), &json!("at-turn-end")],
         "the live note did not interrupt the turn, or the turn-end note was not taken at its end"
-    );
-    assert!(
-        live_at < turn_end_at,
-        "the turn-end note was answered before the live note behind it"
     );
     world.until("the run to settle", |world| {
         !world.events_of(run, "node-settled").is_empty()
