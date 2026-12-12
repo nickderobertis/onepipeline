@@ -954,6 +954,11 @@ fn reviewed_outputs(
         .collect()
 }
 
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] a plan's outputs are registered
+// by `templates`, found and digested by `planoutputs` over `taskgraph`'s reads and `writeback`'s
+// keys, and offered by `planreview` through `planedit`'s hook — so the crate is the narrowest edge
+// these journeys can honestly sit behind, as `plan_edit_hook`'s in `main.rs`. Each is a few seconds
+// with no wait; the hosted ones serve the in-process Linear loopback.
 /// Over a plan of tasks and two registered outputs: the review offers each output after the
 /// project, in id order, as `record.kind: "document"` with its stored title and content and the
 /// context a task's turn carries, and attests each pass so that `onetaskgraph document
@@ -1396,7 +1401,8 @@ fn output_file(world: &World, id: &str) -> PathBuf {
 }
 
 /// Every authored part of the plan is judged with its outputs: a task's title, its caller-owned
-/// metadata, its repositories, the answers its template was rendered with, a dependency it gains, a task added and a task cancelled each leave every output's
+/// metadata, its repositories, the answers its template was rendered with, the same four of the
+/// project, a dependency a task gains, a task added and a task cancelled each leave every output's
 /// review `plan-changed`, and the next review re-attests it. An edit to a task already cancelled
 /// leaves the outputs' review `valid`: a cancelled task is no part of the plan.
 #[test]
@@ -1511,6 +1517,57 @@ fn every_authored_change_to_the_plan_voids_an_output_s_review_and_a_cancelled_ta
     )
     .expect("edited");
     stale_then_reviewed("template answers", vec![id("docs")]);
+
+    // The project's own authored parts, each edited in its file as a person edits it.
+    let file = world
+        .store()
+        .join("projects")
+        .join(format!("{}.md", crate::harness::project_id(name)));
+    let edit_project = |change: &str, edit: &dyn Fn(&str) -> String| {
+        let held = std::fs::read_to_string(&file).expect("the project's file");
+        let edited = edit(&held);
+        assert_ne!(edited, held, "{change}: the edit changed nothing");
+        std::fs::write(&file, edited).expect("edited");
+        stale_then_reviewed(change, vec![project.clone()]);
+    };
+    edit_project("the project's title", &|held| {
+        held.lines()
+            .map(|line| {
+                if line.starts_with("title:") {
+                    "title: The plan, renamed".to_owned()
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    });
+    edit_project("the project's caller metadata", &|held| {
+        held.replacen(
+            "\nmetadata:\n",
+            "\nmetadata:\n  authored.audience: operators\n",
+            1,
+        )
+    });
+    edit_project("the project's repositories", &|held| {
+        held.replacen(
+            "\nmetadata:\n",
+            "\nrepositories:\n- github.com/acme/elsewhere\nmetadata:\n",
+            1,
+        )
+    });
+    edit_project("the project's template answers", &|held| {
+        held.replacen(
+            "\nmetadata:\n",
+            &format!(
+                "\nmetadata:\n  onetaskgraph.template:\n    template: onepipeline:project\n    \
+                 answers_digest: sha256:{}\n",
+                "b".repeat(64)
+            ),
+            1,
+        )
+    });
 
     // `spare` gains a dependency on `route`: its task is written again, as a planner edits it.
     let spare = id("spare");
@@ -1700,7 +1757,8 @@ fn an_output_whose_attestation_cannot_be_recorded_stops_the_review() {
 /// project whose documents the store cannot list stops the review before anything is offered;
 /// and an output whose `plan-review` record only a comment holds — the content it judged, under
 /// `--bar` bound to the plan — is counted valid and not offered again, because the review asks
-/// the store's own check, which reads the comment.
+/// the store's own check, which reads the comment. Two such comments of one kind make that check
+/// refuse: the review stops at the output, exiting as not answered, and offers nothing after it.
 #[test]
 fn a_hosted_output_whose_review_a_comment_holds_is_not_offered_again() {
     use crate::linear_loopback::{metadata_of, Fault, Operation, VIEWER};
@@ -1778,4 +1836,32 @@ fn a_hosted_output_whose_review_a_comment_holds_is_not_offered_again() {
         "an output a comment holds a valid review of was offered again"
     );
     assert_eq!(again.json()["already_valid"], 4, "{}", again.stdout);
+
+    // A second approval of the kind by the store's own key: the store's check of the design
+    // refuses, the review stops there exiting as not answered and naming it, and the spike after
+    // it — stale once the plan moves — is not offered.
+    hosted
+        .linear
+        .comment_document(&native, &approved.body("linear"), VIEWER);
+    let issue = hosted
+        .linear
+        .issues()
+        .into_iter()
+        .next()
+        .expect("the plan's task")
+        .0;
+    hosted
+        .linear
+        .edit_description(&issue, |held| format!("Built with care.\n\n{held}"));
+    let before = offered(&world).len();
+    let stopped = run(&[]);
+    stopped.exited(exit("not_answered"));
+    assert!(stopped.stderr.contains(&design), "{}", stopped.stderr);
+    assert_eq!(
+        offered(&world)[before..].len(),
+        1,
+        "only the task that moved was offered: {:?}",
+        &offered(&world)[before..]
+    );
 }
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
