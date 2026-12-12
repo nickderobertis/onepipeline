@@ -589,6 +589,12 @@ fn log(args: &[String]) -> ExitCode {
 /// `gh run view --log --job`. `--allow-escape-sequences` is accepted for the reason
 /// [`log`] gives. The id must be digits, as GitHub's are, so a link this host never
 /// reported is refused rather than answered.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the path is
+// `onevcs::GitHub::log_of`'s and the answer is GitHub's plain-text log, which declares no
+// shape. Its gate is `tests/e2e/lifecycle.rs`'s
+// `a_red_matrix_check_hands_over_the_log_its_name_used_to_cost_it`: the real linked `onevcs`
+// asks for this log by the job id the check run's `details_url` names and stores it, and the
+// journey reads the stored log back, so a path that drifts is refused and fails it.
 fn job_log(args: &[String], path: &str) -> ExitCode {
     let flagged = match args.len() {
         2 => true,
@@ -1226,7 +1232,17 @@ fn auto_merge(owner: &str, name: &str, dir: &Path) -> ExitCode {
 /// exit 1, after which `onevcs` reports the REST read's refusal unchanged. Refused as a
 /// query this host does not answer otherwise, since no other journey's REST read goes
 /// unanswered.
-fn graphql_visibility(dir: &Path) -> ExitCode {
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the query is
+// `onevcs::GitHub::visibility_by_graphql`'s, which declares it as no data this repository can
+// read. Its gate is `tests/e2e/publication_boundary.rs`'s
+// `a_publication_whose_host_rate_limits_the_visibility_read_settles_on_an_unavailable_check`:
+// the real linked `onevcs` asks this read, and a query that drifts from the one matched here is
+// refused, which `onevcs` reports as a failed read rather than the REST refusal that journey
+// asserts, so the drift fails it.
+fn graphql_visibility(owner: &str, name: &str, dir: &Path) -> ExitCode {
+    if owner.is_empty() || name.is_empty() {
+        return fake::refuse("gh api graphql's repository.visibility read names no repository");
+    }
     if !dir.join("gh.visibility.rate-limited").exists() {
         return fake::refuse(
             "gh api graphql answers repository.visibility only where a journey scripted \
@@ -2772,7 +2788,11 @@ fn review_read(args: &[String], dir: &Path) -> ExitCode {
                 && query.contains("repository(owner: $owner, name: $name) { visibility }")
         })
     {
-        return graphql_visibility(dir);
+        return graphql_visibility(
+            field("owner").unwrap_or_default(),
+            field("name").unwrap_or_default(),
+            dir,
+        );
     }
     let required = [
         "query",
