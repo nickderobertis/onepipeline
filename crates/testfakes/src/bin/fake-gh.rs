@@ -462,49 +462,19 @@ fn repository(args: &[String], dir: &Path, path: &str) -> ExitCode {
         eprintln!("gh: {message} (HTTP 403)");
         return ExitCode::from(1);
     }
-    let visibility = scripted_visibility(dir);
-    print!(
-        "HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n\r\n{}",
-        serde_json::json!({
-            "visibility": visibility.word(),
-            "private": visibility != Visibility::Public,
-        })
-    );
-    ExitCode::SUCCESS
-}
-
-/// The visibility a journey scripted in `gh.visibility`, `private` where it scripted none.
-fn scripted_visibility(dir: &Path) -> Visibility {
-    match read_if_present(&dir.join("gh.visibility")) {
+    let visibility = match read_if_present(&dir.join("gh.visibility")) {
         None => Visibility::Private,
         Some(word) => Visibility::of(word.trim()).unwrap_or_else(|| {
             fake::fail(&format!(
                 "gh.visibility holds {word:?}, which is not public, private or internal"
             ))
         }),
-    }
-}
-
-/// `gh api graphql -f query=… -f owner=O -f name=N`, selecting `repository.visibility`:
-/// the read `onevcs` 0.73.4 on falls back to once the REST read went unanswered, since
-/// GraphQL draws on an allowance of its own.
-///
-/// Where a journey scripts `gh.visibility.rate-limited` this host is spent on both
-/// allowances, so the GraphQL read is refused for its rate limit as `gh` reports a
-/// GraphQL one — on stderr, exit 1 — and `onevcs` answers the REST read's refusal,
-/// unchanged. Otherwise it answers `gh.visibility` in GraphQL's upper-case words.
-fn graphql_visibility(owner: &str, name: &str, dir: &Path) -> ExitCode {
-    if owner.is_empty() || name.is_empty() {
-        return fake::refuse("gh api graphql's visibility read names no repository");
-    }
-    if read_if_present(&dir.join("gh.visibility.rate-limited")).is_some() {
-        eprintln!("GraphQL: API rate limit exceeded for user ID 1.");
-        return ExitCode::from(1);
-    }
-    println!(
-        "{}",
+    };
+    print!(
+        "HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n\r\n{}",
         serde_json::json!({
-            "data": { "repository": { "visibility": scripted_visibility(dir).word().to_uppercase() } }
+            "visibility": visibility.word(),
+            "private": visibility != Visibility::Public,
         })
     );
     ExitCode::SUCCESS
