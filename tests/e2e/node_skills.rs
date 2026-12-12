@@ -713,7 +713,8 @@ fn each_dispatch_requiring_skills_records_a_permalink_to_every_skill_file_its_wo
 
 /// A node whose repository has no GitHub host records each skill `unlinked`, for
 /// `no-web-host`, with the path onevcs reached — and its worker is dispatched and
-/// settles as if nothing about links had been asked.
+/// settles as if nothing about links had been asked. A node beside it requiring no
+/// skill records nothing.
 #[test]
 fn a_skill_in_a_repository_with_no_web_host_is_recorded_unlinked_and_its_worker_still_runs() {
     let world = World::new("skills-unhosted");
@@ -732,8 +733,15 @@ fn a_skill_in_a_repository_with_no_web_host_is_recorded_unlinked_and_its_worker_
     let run = "unhosted";
     let mut node = agent("build", &[]);
     node["skills"] = json!(SKILLS);
-    let project = world.plan(run, &plan_of(run, vec![node]));
+    let project = world.plan(run, &plan_of(run, vec![node, agent("plain", &[])]));
     world.run(&["start", &project, "--attach"]).settled();
+
+    assert_eq!(dispatched_attempts(&world, run, "plain"), [1]);
+    assert!(
+        links_of(&world, run, "plain").is_empty(),
+        "a dispatch requiring no skill recorded links: {}",
+        world.dump()
+    );
 
     let records = links_of(&world, run, "build");
     assert_eq!(records.len(), 1, "{records:#?}\n{}", world.dump());
@@ -753,19 +761,29 @@ fn a_skill_in_a_repository_with_no_web_host_is_recorded_unlinked_and_its_worker_
             (SKILLS[1], unlinked(".claude/skills", SKILLS[1])),
         ]
     );
-    assert!(
-        world
-            .invocations()
-            .iter()
-            .any(|call| call["tool"] == "oneagentgraph"),
-        "no worker was dispatched for a node whose skills have no web page"
-    );
+    let worked = world
+        .invocations()
+        .into_iter()
+        .filter(|call| call["tool"] == "oneagentgraph")
+        .filter(|call| {
+            call["args"]
+                .as_array()
+                .is_some_and(|args| args.iter().any(|arg| arg == "onepipeline.node=build"))
+        })
+        .count();
     assert_eq!(
-        world.run_json(run, "result.json")["nodes"][0]["status"],
-        "done",
-        "{}",
+        worked,
+        1,
+        "the worker of a node whose skills have no web page was not dispatched once: {}",
         world.dump()
     );
+    let result = world.run_json(run, "result.json");
+    for node in result["nodes"]
+        .as_array()
+        .expect("the result lists its nodes")
+    {
+        assert_eq!(node["status"], "done", "{node}\n{}", world.dump());
+    }
 }
 
 /// Dispatch node `id` of a new run twice, holding its first dispatch until `between`
