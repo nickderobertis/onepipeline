@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.134.1](https://github.com/nickderobertis/onepipeline/compare/v0.134.0...v0.134.1) - 2026-12-12
+
+### Performance
+
+- *(human-items)* link the store that copies a several-repository action item in 4 requests ([#2061](https://github.com/nickderobertis/onepipeline/pull/2061))
+
 ## [0.134.0](https://github.com/nickderobertis/onepipeline/compare/v0.133.2...v0.134.0) - 2026-12-12
 
 ### Added
