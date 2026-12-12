@@ -101,6 +101,13 @@
         "$ref": "#/$defs/InboxNote"
       },
       "description": "Every live note the run's live driver holds in a receiver's inbox — its\nenvelope already answered, with that note `queued` — in envelope order:\nomitted when there is none, and when no driver is live."
+    },
+    "answered_notes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AnsweredNote"
+      },
+      "description": "The latest notes answered `queued` that have left their inbox — taken by\na turn, carried, refused, withdrawn or expired — with what each note's own\nrecord says, the same notes the human `status` prints a `note:` line for:\nomitted when there is none."
     }
   },
   "required": [
@@ -475,6 +482,51 @@
               ],
               "description": "When the note stops waiting for a turn to take it, as `Delivering`'s\n`deadline` says: present exactly where the note being offered carries\na `delivery_timeout_seconds`."
             },
+            "index": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The note's 0-based position among its envelope's commands — what a\n`withdraw-note` names it by."
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoteMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How it reaches the running turn."
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoteStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether it is offered to the receiver's turn or held in onepipeline."
+            },
+            "behind_envelope": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The channel envelope id of the note a `held` note waits behind — a\ndecimal string on the wire, present exactly where `stage` is `held`."
+            },
+            "cannot_interrupt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why the receiver's running turn cannot be interrupted, in the words\n`oneagentgraph` recorded for it (its turn control `unavailable`): present on\nan offered `live` note whose turn was opened without interrupt control,\nwhich then waits for that turn's end and is delivered there."
+            },
             "state": {
               "type": "string",
               "const": "queued"
@@ -518,6 +570,36 @@
       ],
       "description": "Where one claimed, unanswered envelope's live note stands, as the run's live\ndriver last wrote it.\n\nEnvelope ids and instants are carried as numbers and written as the strings\nthe document states — a channel envelope id in decimal, an instant in RFC\n3339 — so a value read back that is neither is refused where it is read\nrather than shown."
     },
+    "NoteMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "live",
+          "description": "It interrupts the running turn, or reaches it at its end where that turn\ncannot be interrupted."
+        },
+        {
+          "type": "string",
+          "const": "turn-end",
+          "description": "It waits for the running turn to end, and never interrupts it."
+        }
+      ],
+      "description": "How a note waiting in an inbox reaches its receiver's running turn: the\nnote's `deliver`, as the run's live driver offers it."
+    },
+    "NoteStage": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "offered",
+          "description": "In the receiver's conversation inbox, for its running turn to take."
+        },
+        {
+          "type": "string",
+          "const": "held",
+          "description": "Held by the driver behind an earlier note to the same receiver: of the\nsame delivery mode in an earlier envelope, or earlier in its own\nenvelope."
+        }
+      ],
+      "description": "Where one note waiting in an inbox is, as the sidecar writes it: offered to\nits receiver's running turn, or held in onepipeline, unoffered, behind an\nearlier note — the wire word of a [`NoteStage`]."
+    },
     "InboxNote": {
       "type": "object",
       "properties": {
@@ -528,11 +610,18 @@
         "delivery": {
           "$ref": "#/$defs/InboxDelivery",
           "description": "The receiving node and since when its note has waited there, as the run's\nlive driver last wrote it — `queued`, the one state a note in an inbox has."
+        },
+        "waited_seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "How long it has waited since it was admitted, in whole seconds, as of\nthis reading."
         }
       },
       "required": [
         "envelope",
-        "delivery"
+        "delivery",
+        "waited_seconds"
       ],
       "description": "One envelope's live note waiting in a receiver's inbox, as `status <RUN>\n--json` reads it: the envelope is answered, and its `delivery` is `queued`."
     },
@@ -556,6 +645,51 @@
               ],
               "description": "When the note stops waiting for a turn to take it, as\n`Delivery::Queued`'s `deadline` says."
             },
+            "index": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The note's 0-based position among its envelope's commands — what a\n`withdraw-note` names it by."
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoteMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How it reaches the running turn."
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoteStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether it is offered to the receiver's turn or held in onepipeline."
+            },
+            "behind_envelope": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The channel envelope id of the note a `held` note waits behind — a\ndecimal string on the wire, present exactly where `stage` is `held`."
+            },
+            "cannot_interrupt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why the receiver's running turn cannot be interrupted, in the words\n`oneagentgraph` recorded for it (its turn control `unavailable`): present on\nan offered `live` note whose turn was opened without interrupt control,\nwhich then waits for that turn's end and is delivered there."
+            },
             "state": {
               "type": "string",
               "const": "queued"
@@ -570,6 +704,43 @@
         }
       ],
       "description": "A note waiting in its receiver's inbox: [`Delivery`]'s `queued` state and no\nother, so a reading of the inbox cannot name a delivery that is not waiting\nthere. Its wire shape is that state's, `state` included."
+    },
+    "AnsweredNote": {
+      "type": "object",
+      "properties": {
+        "envelope": {
+          "type": "string",
+          "description": "The channel envelope id — a decimal string in the document."
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Its 0-based position among the envelope's commands."
+        },
+        "node": {
+          "type": "string",
+          "description": "The node it was sent to."
+        },
+        "answer": {
+          "type": "string",
+          "description": "What its own record says became of it, as `status` prints it."
+        },
+        "undelivered": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The reason its offer was answered undelivered, in the words the\nconversation answered with: present exactly where its record — the note\noffered to the receiver's turn and carried to the node's next dispatch\nbecause the conversation answered it undelivered — says so. A note such an\nanswer left nowhere to go is refused, and its `answer` gives the reason."
+        }
+      },
+      "required": [
+        "envelope",
+        "index",
+        "node",
+        "answer"
+      ],
+      "description": "One note answered `queued` that has left its receiver's inbox, as `status\n<RUN> --json` reads it."
     }
   }
 }

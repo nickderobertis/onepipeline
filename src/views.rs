@@ -320,6 +320,12 @@ pub struct RunReading {
     /// omitted when there is none, and when no driver is live.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inbox: Vec<InboxNote>,
+    /// The latest notes answered `queued` that have left their inbox — taken by
+    /// a turn, carried, refused, withdrawn or expired — with what each note's own
+    /// record says, the same notes the human `status` prints a `note:` line for:
+    /// omitted when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answered_notes: Vec<AnsweredNote>,
 }
 
 /// One node of a run, as `status <RUN> --json` reads it.
@@ -418,6 +424,33 @@ pub struct InboxNote {
     /// The receiving node and since when its note has waited there, as the run's
     /// live driver last wrote it — `queued`, the one state a note in an inbox has.
     pub delivery: InboxDelivery,
+    /// How long it has waited since it was admitted, in whole seconds, as of
+    /// this reading.
+    pub waited_seconds: u64,
+}
+
+/// One note answered `queued` that has left its receiver's inbox, as `status
+/// <RUN> --json` reads it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct AnsweredNote {
+    /// The channel envelope id — a decimal string in the document.
+    #[serde(with = "crate::channel::deliveries::envelope_id")]
+    #[schemars(with = "String")]
+    pub envelope: u64,
+    /// Its 0-based position among the envelope's commands.
+    pub index: u32,
+    // llmlint: ignore[invalid_states_unrepresentable] a node id, the plain `String` `ReadingNode::id` is, copied from the note command the run's own queue holds.
+    /// The node it was sent to.
+    pub node: String,
+    /// What its own record says became of it, as `status` prints it.
+    pub answer: String,
+    /// The reason its offer was answered undelivered, in the words the
+    /// conversation answered with: present exactly where its record — the note
+    /// offered to the receiver's turn and carried to the node's next dispatch
+    /// because the conversation answered it undelivered — says so. A note such an
+    /// answer left nowhere to go is refused, and its `answer` gives the reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undelivered: Option<String>,
 }
 
 /// One command envelope claimed off a run's queue with no outcome yet, as
@@ -482,9 +515,12 @@ fn inbox_of(view: &RunView, liveness: DriverLiveness) -> Vec<InboxNote> {
         .deliveries
         .into_iter()
         .filter_map(|entry| {
+            let delivery = entry.delivery.into_inbox()?;
+            let InboxDelivery::Queued { since, .. } = &delivery;
             Some(InboxNote {
                 envelope: entry.envelope,
-                delivery: entry.delivery.into_inbox()?,
+                waited_seconds: sys::now_millis().saturating_sub(*since) / 1_000,
+                delivery,
             })
         })
         .collect();
@@ -510,7 +546,11 @@ fn lane_answered(
     delivered: &[(Option<u64>, crate::edits::Operation)],
     note: &InboxNote,
 ) -> bool {
-    let InboxDelivery::Queued { node, .. } = &note.delivery;
+    let InboxDelivery::Queued {
+        node,
+        note: standing,
+        ..
+    } = &note.delivery;
     let Some(sent) = channel.commands_of(note.envelope) else {
         // llmlint: ignore-block[changed_behavior_has_e2e] no verb reaches this arm: the sidecar
         // names only an envelope its driver claimed off the queue, and the queue keeps every
@@ -522,8 +562,11 @@ fn lane_answered(
     sent.commands
         .iter()
         .enumerate()
-        .filter(|(_, command)| {
+        .filter(|(index, command)| {
             matches!(command, crate::channel::Command::Note { id, .. } if id == node)
+                && standing
+                    .index
+                    .is_none_or(|at| usize::try_from(at).ok() == Some(*index))
         })
         .all(|(index, command)| {
             crate::withdrawal::delivered(
@@ -557,6 +600,7 @@ pub fn reading(view: &RunView) -> RunReading {
         Reached::Neither => (None, None),
     };
 
+    let inbox = inbox_of(view, liveness);
     RunReading {
         labels: view.launch.labels.clone(),
         group: view.launch.group.clone(),
@@ -570,7 +614,8 @@ pub fn reading(view: &RunView) -> RunReading {
         paused,
         nodes: reading_nodes(view, &statuses),
         unanswered: unanswered_of(view, liveness),
-        inbox: inbox_of(view, liveness),
+        answered_notes: answered_notes(view, &inbox).1,
+        inbox,
     }
 }
 
@@ -5728,9 +5773,13 @@ fn driver_exit_lines(view: &RunView) -> String {
 /// with what became of each, the latest first being the last printed.
 const NOTES_SHOWN: usize = 5;
 
-/// What `status` says of the run's queued notes: each the live driver holds in
-/// a receiver's inbox, and then each of the latest [`NOTES_SHOWN`] answered
-/// `queued` that has left it, with its own record — taken, carried or refused.
+/// What `status` says of the run's queued notes: one `inbox:` line for each note
+/// the live driver has admitted and not yet seen taken, withdrawn, expired or
+/// answered — its mode, when it was admitted and how long it has waited, and
+/// whether it is offered to its receiver's turn or held in onepipeline behind
+/// another note, and why that turn cannot be interrupted where it cannot — and
+/// then a `note:` line for each of the latest [`NOTES_SHOWN`] answered `queued`
+/// that have left the inbox, with its own record: taken, carried or refused.
 ///
 /// An envelope carrying a live note is answered as the note is handed to its
 /// receiver's inbox, so a submitter is told at once what applied and what waits
@@ -5739,24 +5788,88 @@ fn note_lines(view: &RunView) -> String {
     let inbox = inbox_of(view, view.liveness());
     let mut out = String::new();
     for note in &inbox {
-        let InboxDelivery::Queued {
-            node,
-            since,
-            deadline,
-        } = &note.delivery;
-        let until = deadline.map_or_else(String::new, |deadline| {
-            format!(
-                ", until its deadline {}",
-                sys::rfc3339_from_millis(deadline)
-            )
-        });
+        out.push_str(&format!("  inbox: {}\n", inbox_phrase(note)));
+    }
+    let (earlier, answered) = answered_notes(view, &inbox);
+    if earlier > 0 {
         out.push_str(&format!(
-            "  inbox: {node} holds envelope {}'s note, queued since {}{until} — the \
-             envelope is answered, and {node}'s turn takes the note when it takes notes\n",
-            note.envelope,
-            sys::rfc3339_from_millis(*since)
+            "  {earlier} earlier note(s) answered queued are not shown here\n"
         ));
     }
+    for note in answered {
+        out.push_str(&format!(
+            "  note: envelope {}'s note {} to {}, answered queued — {}\n",
+            note.envelope, note.index, note.node, note.answer
+        ));
+    }
+    out
+}
+
+/// One note waiting in an inbox, as its `inbox:` line says it.
+fn inbox_phrase(note: &InboxNote) -> String {
+    let InboxDelivery::Queued {
+        node,
+        since,
+        deadline,
+        note: standing,
+    } = &note.delivery;
+    let until = deadline.map_or_else(String::new, |deadline| {
+        format!(
+            ", until its deadline {}",
+            sys::rfc3339_from_millis(deadline)
+        )
+    });
+    let which = standing.index.map_or_else(
+        || format!("envelope {}'s note", note.envelope),
+        |index| format!("envelope {}'s note {index}", note.envelope),
+    );
+    let mode = standing
+        .mode
+        .map_or_else(String::new, |mode| format!(" ({})", mode.as_str()));
+    let admitted = format!(
+        "admitted {}, waiting {}",
+        sys::rfc3339_from_millis(*since),
+        waited_words(note.waited_seconds)
+    );
+    use crate::channel::deliveries::NoteStage;
+    let stands = match standing.stage {
+        Some(NoteStage::Held { behind_envelope }) => format!(
+            "held in onepipeline, not yet offered, behind envelope {behind_envelope}'s note to \
+             {node}"
+        ),
+        Some(NoteStage::Offered) => match &standing.cannot_interrupt {
+            Some(reason) => format!(
+                "offered to {node}'s turn, which cannot be interrupted ({}), so it waits for \
+                 that turn to end and is delivered then",
+                one_line(reason)
+            ),
+            None => format!("offered to {node}'s turn, not yet taken"),
+        },
+        // Written by a driver that named one entry per envelope and receiver.
+        None => format!(
+            "queued in {node}'s inbox — the envelope is answered, and {node}'s turn takes the \
+             note when it takes notes"
+        ),
+    };
+    format!("{which} to {node}{mode}, {admitted}{until} — {stands}")
+}
+
+/// A wait of `seconds`, as `status` says it: `1h02m03s`, `4m05s` or `7s`.
+fn waited_words(seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h{minutes:02}m{seconds:02}s")
+    } else if minutes > 0 {
+        format!("{minutes}m{seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+/// The latest [`NOTES_SHOWN`] notes answered `queued` that have left `inbox`,
+/// each with what its own record says, beside how many earlier ones are not
+/// listed.
+fn answered_notes(view: &RunView, inbox: &[InboxNote]) -> (usize, Vec<AnsweredNote>) {
     let channel = crate::channel::ChannelState::new(&view.paths);
     // The latest answer per envelope: a withdrawal answers one again.
     let answers: BTreeMap<u64, crate::channel::CommandOutcome> = channel
@@ -5764,10 +5877,18 @@ fn note_lines(view: &RunView) -> String {
         .into_iter()
         .map(|outcome| (outcome.id, outcome))
         .collect();
-    let waiting = |id: u64, node: &str| {
+    let waiting = |id: u64, index: usize, node: &str| {
         inbox.iter().any(|note| {
+            let InboxDelivery::Queued {
+                node: at,
+                note: standing,
+                ..
+            } = &note.delivery;
             note.envelope == id
-                && matches!(&note.delivery, InboxDelivery::Queued { node: at, .. } if at == node)
+                && at == node
+                && standing
+                    .index
+                    .is_none_or(|at| usize::try_from(at).ok() == Some(index))
         })
     };
     let mut left: Vec<(u64, usize, crate::channel::Command)> = Vec::new();
@@ -5788,48 +5909,68 @@ fn note_lines(view: &RunView) -> String {
             if let Some(command @ crate::channel::Command::Note { id: node, .. }) =
                 sent.commands.get(index)
             {
-                if !waiting(*id, node) {
+                if !waiting(*id, index, node) {
                     left.push((*id, index, command.clone()));
                 }
             }
         }
     }
     let earlier = left.len().saturating_sub(NOTES_SHOWN);
-    if earlier > 0 {
-        out.push_str(&format!(
-            "  {earlier} earlier note(s) answered queued are not shown here\n"
-        ));
-    }
     // The commits carrying a note and the refusals naming an envelope are among the
     // records the fold keeps whole, so neither is read out of the run's history.
     let recalled = &view.state.recalled;
     let delivered = crate::withdrawal::readable(recalled);
-    for (id, index, command) in left.split_off(earlier) {
-        let crate::channel::Command::Note { id: node, .. } = &command else {
-            continue;
-        };
-        let result = crate::withdrawal::delivered(
-            &delivered,
-            id,
-            u32::try_from(index).unwrap_or(u32::MAX),
-        )
-        .map(|reached| {
-            format!(
-                "note-delivered {}",
-                crate::withdrawal::disposition(&reached)
-            )
+    let shown = left
+        .split_off(earlier)
+        .into_iter()
+        .filter_map(|(id, index, command)| {
+            let crate::channel::Command::Note { id: node, .. } = &command else {
+                return None;
+            };
+            let reached = crate::withdrawal::delivered(
+                &delivered,
+                id,
+                u32::try_from(index).unwrap_or(u32::MAX),
+            );
+            let refused = refused_note(recalled, id, index, &command);
+            let undelivered = crate::withdrawal::undelivered(
+                &delivered,
+                id,
+                u32::try_from(index).unwrap_or(u32::MAX),
+            );
+            let answer = reached
+                .map(|reached| {
+                    let said = format!(
+                        "note-delivered {}",
+                        crate::withdrawal::disposition(&reached)
+                    );
+                    match (&undelivered, &reached) {
+                        (Some(why), _) => format!("{said} — undelivered: {}", one_line(why)),
+                        (
+                            None,
+                            crate::note::Reached::Carried {
+                                reason: Some(reason),
+                            },
+                        ) => format!("{said} ({})", one_line(reason)),
+                        _ => said,
+                    }
+                })
+                .or(refused)
+                .unwrap_or_else(|| {
+                    "no answer is recorded yet: the driver that handed it is gone, and the run's \
+                     next driver records one"
+                        .to_string()
+                });
+            Some(AnsweredNote {
+                envelope: id,
+                index: u32::try_from(index).unwrap_or(u32::MAX),
+                node: node.clone(),
+                answer,
+                undelivered,
+            })
         })
-        .or_else(|| refused_note(recalled, id, index, &command))
-        .unwrap_or_else(|| {
-            "no answer is recorded yet: the driver that handed it is gone, and the run's next \
-                 driver records one"
-                .to_string()
-        });
-        out.push_str(&format!(
-            "  note: envelope {id}'s note {index} to {node}, answered queued — {result}\n"
-        ));
-    }
-    out
+        .collect();
+    (earlier, shown)
 }
 
 /// The refusal the run journalled for `command`, at `index` of envelope `id`,
@@ -5880,6 +6021,7 @@ fn delivery_phrase(delivery: &Delivery) -> String {
             node,
             since,
             deadline,
+            ..
         } => match deadline {
             Some(deadline) => format!(
                 "its note queued in {node}'s inbox since {}, until its deadline {}",
