@@ -208,7 +208,8 @@ fn retries(journal: &Path) -> Retries {
 }
 
 /// Change [`RETRIES_FILE`] by `change`, read and written whole under a lock of its own, as
-/// the projection record is. `None` where the lock could not be taken, which is said.
+/// the projection record is. `None` where the lock could not be taken or the change could not
+/// be written, each of which is said: a change not kept is not answered as if it were.
 fn with_retries<T>(journal: &Path, change: impl FnOnce(&mut Retries) -> T) -> Option<T> {
     let lock = retries_path(journal).with_extension("lock");
     let _held = match crate::sys::open_locked_append(&lock) {
@@ -235,13 +236,15 @@ fn with_retries<T>(journal: &Path, change: impl FnOnce(&mut Retries) -> T) -> Op
              not kept by this write",
             retries_path(journal).display()
         );
+        return None;
     }
     Some(answer)
 }
 
 /// Claim this host's recovery pass, if one is due: none has run within the interval. Answers
 /// the owed tasks among `items` it tries, due longest first — every one of them, so a pass
-/// a rate limit ends early still leaves the rest due.
+/// a rate limit ends early still leaves the rest due. A claim that could not be kept claims
+/// nothing, so a host whose record cannot be written runs no pass rather than one a process.
 pub(crate) fn claim_pass(journal: &Path, items: &[HumanItem]) -> Option<Vec<HumanItem>> {
     let owed = pending(journal, items.iter());
     let every = millis(named_or(RECOVERY_ENV, RECOVERY_EVERY));
@@ -284,7 +287,7 @@ fn begun(journal: &Path, id: &str, content: Option<Kept>) {
     });
 }
 
-/// Count a failed try of `id`.
+/// Count a failed try of `id`: the count its next backoff doubles from.
 fn failed(journal: &Path, id: &str) {
     with_retries(journal, |held| {
         let owed = held.tasks.entry(id.to_owned()).or_default();
@@ -424,10 +427,10 @@ const REACH_FILE: &str = "plan-reach.json";
 #[serde(deny_unknown_fields)]
 struct KeptReach {
     /// The plan's qualified id.
-    plan: String,
+    plan: crate::taskgraph::QualifiedId,
     /// The address its project answered at, where it answered one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    url: Option<String>,
+    url: Option<onetaskgraph_core::task_projection::TrackerUrl>,
     /// Every repository its live tasks named, each once, sorted by origin.
     #[serde(default)]
     repositories: Vec<onetaskgraph_plugin_api::Repository>,
@@ -438,12 +441,12 @@ struct KeptReach {
 /// reach not kept is read from the plan, once, at the task's first try.
 pub(crate) fn keep_reach(
     paths: &crate::ledger::RunPaths,
-    plan: &str,
+    plan: &crate::taskgraph::QualifiedId,
     reach: &crate::taskgraph::PlanReach,
 ) {
     let kept = KeptReach {
-        plan: plan.to_owned(),
-        url: reach.url.as_ref().map(|url| url.as_str().to_owned()),
+        plan: plan.clone(),
+        url: reach.url.clone(),
         repositories: reach.repositories.clone(),
     };
     let path = paths.dir.join(REACH_FILE);
@@ -467,10 +470,8 @@ fn kept_reach(root: &Path, run: Option<&str>, plan: &str) -> Option<crate::taskg
     let read = |dir: &Path| -> Option<crate::taskgraph::PlanReach> {
         let kept: KeptReach =
             serde_json::from_slice(&std::fs::read(dir.join(REACH_FILE)).ok()?).ok()?;
-        (kept.plan == plan).then(|| crate::taskgraph::PlanReach {
-            url: kept
-                .url
-                .and_then(|url| onetaskgraph_core::task_projection::TrackerUrl::new(url).ok()),
+        (kept.plan.as_str() == plan).then_some(crate::taskgraph::PlanReach {
+            url: kept.url,
             repositories: kept.repositories,
         })
     };
@@ -497,17 +498,24 @@ pub(crate) struct Bound {
     record: Record,
 }
 
-/// Why a try failed, and whether a rate limit refused it.
+/// Which way a try failed: a rate limit ends a recovery pass, every other failure does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureKind {
+    Refused,
+    RateLimited,
+}
+
+/// Why a try failed, and which way.
 pub(crate) struct Failure {
     pub(crate) why: String,
-    pub(crate) rate_limited: bool,
+    pub(crate) kind: FailureKind,
 }
 
 impl From<String> for Failure {
     fn from(why: String) -> Self {
         Self {
             why,
-            rate_limited: false,
+            kind: FailureKind::Refused,
         }
     }
 }
@@ -542,12 +550,10 @@ impl<'a> Projector<'a> {
         }
     }
 
-    /// The journal whose tasks this projects.
     pub(crate) fn journal(&self) -> &Path {
         self.journal
     }
 
-    /// The source this projects into.
     pub(crate) fn source(&self) -> &str {
         self.source
     }
@@ -655,7 +661,11 @@ impl<'a> Projector<'a> {
         let bound = runtime
             .block_on(engine.project_human(&request, &crate::sys::hostname()))
             .map_err(|e| Failure {
-                rate_limited: crate::writeback::engine_rate_limited(&e),
+                kind: if crate::writeback::engine_rate_limited(&e) {
+                    FailureKind::RateLimited
+                } else {
+                    FailureKind::Refused
+                },
                 why: e.to_string(),
             })?;
         Ok(Bound {

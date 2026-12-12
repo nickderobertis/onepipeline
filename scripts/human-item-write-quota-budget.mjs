@@ -2,12 +2,9 @@
 // Report the GitHub requests the human-item write workload spent; this command runs no write.
 //
 // `budgets.yaml`'s `human-item-add-github-requests` runs this with `add`, and
-// `human-item-retry-pass-github-requests` with `retry`. The record is the e2e journey's
-// (`tests/e2e/human_board_projection.rs`): over a host journal of 100 plan-owned tasks whose
-// board copies failed, naming 10 repositories a host rule declares public, it counted every
-// request the GitHub loopback answered and every visibility read the linked `onevcs` made, for
-// each step apart. The figure is their sum: `add` is the raise of one new task and the answer of
-// one open question, and `retry` is one recovery pass.
+// `human-item-retry-pass-github-requests` with `retry`, over the record
+// `tests/e2e/human_board_projection.rs`'s workload journey writes. Each figure sums the loopback
+// requests and visibility reads of its steps: `add` the raise and the answer, `retry` the pass.
 import { readFileSync } from "node:fs";
 import { report } from "@onebudgetspec/sdk";
 
@@ -22,7 +19,6 @@ const WORKLOAD = {
 };
 /** The steps the journey measures, in the order it runs them. */
 const STEPS = ["raise", "question", "answer", "pass"];
-/** What each budget sums, and its id. */
 const FIGURES = {
   add: { steps: ["raise", "answer"], id: "human-item-add-github-requests" },
   retry: { steps: ["pass"], id: "human-item-retry-pass-github-requests" },

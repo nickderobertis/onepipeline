@@ -1673,15 +1673,11 @@ onevcs-testing = "0.23.1"
 # the field wherever the engine reads a user layer, so a host filing follow-ups into its
 # tracker's one Linear project could not say so; `tests/e2e/store.rs` reads such a layer.
 # Additive: the engine passes source configuration through and names no new type.
-# **0.19.2 copies one new human task to a board in the requests a plan copy spends on it**
-# (`tg-human-task-deferred-create`, onetaskgraph #4205): `Engine::project_human` holds back a
-# create's field values and files the issue on the board and under its project with one
-# `createIssue`, so a new task naming one repository is 4 requests where 0.18.5 sent 6, and a
-# create refused at that deferred finish is taken back (`deleteIssue`) so the next try creates
-# it once. A retry of a create that left no origin also searches by its payload digest.
-# `tests/e2e/human_board_projection.rs` drives both against the loopback. The releases between
-# add two refusals `src/writeback.rs` names in the store's words: a repository whose visibility
-# could not be confirmed (0.19.1) and an ambiguous document approval (0.18.6).
+# **0.19.2 is the floor: the human-item projection needs its deferred create.**
+# `Engine::project_human` files a new human task on the board and under its project with one
+# `createIssue` and holds its field values for `finish_writes`, which the add budget
+# `human-item-add-github-requests` counts; below it an add sends `addProjectV2ItemById` and
+# `addSubIssue` too. `tests/e2e/human_board_projection.rs` drives it.
 # `privateterms`, which builds the publication-boundary matcher each `onepipeline start` runs, is
 # no requirement here: it arrives through this crate's and `onevcs`'s own caret requirements, so a
 # release of it is taken by moving `Cargo.lock` alone.

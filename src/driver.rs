@@ -2313,7 +2313,7 @@ fn start(args: &StartArgs) -> Result<i32> {
     // so projecting one reads the plan no more.
     crate::human_items::projection::keep_reach(
         &paths,
-        project.as_str(),
+        &project,
         &crate::taskgraph::PlanReach::of_read(&read),
     );
 

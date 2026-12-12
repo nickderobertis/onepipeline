@@ -772,13 +772,6 @@ fn a_plan_whose_source_answers_no_address_is_linked_by_its_qualified_id() {
     assert!(!body.contains(&format!("[{plan}](")), "{body}");
 }
 
-// ---------------------------------------------------------------------------------------------
-// What a human-item write spends on GitHub (onepipeline #1703): a write copies only the tasks it
-// wrote, a question copies nothing, and a task whose copy failed is retried by its own next write
-// or by a recovery pass — at most one an interval for the whole host, three tasks due longest,
-// each with a growing backoff — reading neither its plan nor a declared repository's visibility.
-// ---------------------------------------------------------------------------------------------
-
 /// The variables shortening the recovery pass's interval and an owed task's first backoff.
 const RECOVERY_ENV: &str = "ONEPIPELINE_HUMAN_ITEM_RECOVERY_SECONDS";
 const RETRY_ENV: &str = "ONEPIPELINE_HUMAN_ITEM_RETRY_SECONDS";
@@ -821,9 +814,7 @@ fn rules_declaring(declared: &[(&str, &str)]) -> String {
 /// started, so its run holds where its plan reached, and each of `unlaunched` held by no run —
 /// the public human-task board, whose route sends private work to the private board, and an
 /// `onevcs` whose every `boundary` process the store's own write policy could start is counted.
-/// Each human board files a task under a project of its own, as the store requires: an add is
-/// one read of that project with its board's fields and four writes — create, add to the board,
-/// set the fields, link under the project.
+/// Each human board files a task under a project of its own, as the store requires.
 struct Host {
     world: World,
     github: GitHub,
@@ -887,12 +878,13 @@ impl Spent {
             .count()
     }
 
-    /// Reads of a human board that look nothing up: its fields.
+    /// Reads of a human board's field definitions, alone or beside the repository's ids and the
+    /// project issue: the reads selecting `boardFields`.
     fn field_reads(&self) -> usize {
         self.on_human_boards()
             .filter(|request| {
                 let query = Self::query(request);
-                !query.trim_start().starts_with("mutation") && !query.contains("$search:String!")
+                !query.trim_start().starts_with("mutation") && query.contains("boardFields:")
             })
             .count()
     }
@@ -1591,6 +1583,21 @@ fn a_new_task_is_filed_on_the_board_and_under_its_project_by_its_create() {
             .is_some_and(|url| url.ends_with(&format!("/issues/{number}"))),
         "{item:#}"
     );
+
+    // A task naming that plan but no run takes the reach the plan's run kept: no plan read.
+    let mark = host.mark();
+    host.raise(&host.unheld_task("add-plan", "add-plan", "runless"), &[])
+        .exited(0)
+        .err_lacks("its projection into");
+    let runless = host.since(&mark);
+    assert_eq!(
+        runless.creates(),
+        ["Decide runless"],
+        "{:#?}",
+        runless.requests
+    );
+    assert_eq!(runless.plan_reads(), 0, "{:#?}", runless.requests);
+    assert!(host.item("runless")["tracker"]["url"].is_string());
 }
 
 /// Within one process and one visibility window, tasks naming two repositories no rule
@@ -1929,6 +1936,69 @@ fn a_copy_refused_at_its_field_write_is_delivered_once_by_the_pass() {
     let again = host.since(&mark);
     assert!(again.requests.is_empty(), "{:#?}", again.requests);
     assert_eq!(host.issues_titled("Decide fielded").len(), 1);
+}
+
+/// A host whose record of owed copies cannot be written says so on the write that failed to
+/// keep it, and still keeps the item open and held with no tracker; a pass due meanwhile copies
+/// nothing; once the record can be written again, the recovery pass delivers the task once.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] one launch and a few writes through the compiled CLI against the loopback, behind the same edge as this file's other journeys for the same reason.
+#[test]
+fn an_unwritable_retry_record_is_said_and_the_task_is_still_held_and_later_delivered() {
+    let host = Host::new(
+        "hbp-unwritable-retries",
+        &rules_declaring(&[("r0", "public")]),
+        &[("kept-plan", &["r0"])],
+        &[("loose-plan", &["r0"])],
+    );
+    // A directory where the record goes: no write of the record can replace it.
+    let record = host.world.runs.join("human-items/projection-retries.json");
+    if record.is_file() {
+        std::fs::remove_file(&record).expect("the record is removed");
+    }
+    std::fs::create_dir_all(&record).expect("a directory where the record goes");
+    // A task of a plan no run holds, its plan's read refused: its copy fails before the store
+    // is asked for anything, so a later try may deliver it.
+    host.refuse_all(&format!("/board/{PLANS_BOARD}/graphql"));
+    let mut task = host.unheld_task("kept-plan", "loose-plan", "unkept");
+    task["block"] = json!({"scope": "host"});
+    let raised = host.raise(&task, &[]);
+    raised
+        .exited(0)
+        .err_has("projection-retries.json could not be written")
+        .err_has("could not be read")
+        .err_has("is recorded and held");
+    let id = attempted(&raised);
+    assert_eq!(id.len(), 1, "{}", raised.stderr);
+    // A pass due while the record cannot be written claims nothing it could keep, so it runs
+    // no copy: without the claim every process would run one.
+    host.refuse(json!([]));
+    let mark = host.mark();
+    let unkept = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
+    unkept.err_has("could not be written");
+    assert!(attempted(&unkept).is_empty(), "{}", unkept.stderr);
+    assert!(host.since(&mark).requests.is_empty());
+    assert!(host.issues_titled("Decide unkept").is_empty());
+
+    std::fs::remove_dir(&record).expect("the directory is removed");
+    host.refuse(json!([]));
+    let pass = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
+    pass.err_lacks("could not be written");
+    let item = host.item("unkept");
+    assert_eq!(item["id"], id[0].as_str());
+    assert_eq!(item["state"], "open", "{item:#}");
+    assert_eq!(item["block"]["scope"], "host", "{item:#}");
+    let filed = host.issues_titled("Decide unkept");
+    assert_eq!(filed.len(), 1, "{filed:#?}");
+    let number = filed[0]["number"].as_u64().expect("an issue number");
+    assert!(
+        item["tracker"]["url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with(&format!("/issues/{number}"))),
+        "{item:#}"
+    );
+    let mark = host.mark();
+    host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
+    assert!(host.since(&mark).requests.is_empty());
 }
 
 /// When `run` said `id`'s next recovery attempt is due, in Unix milliseconds.

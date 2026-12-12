@@ -839,7 +839,9 @@ impl HumanItems {
                 return;
             };
             for item in due.iter().take(super::projection::PASS_TAKES) {
-                if store.attempted(projector, item) == Some(true) {
+                if store.attempted(projector, item)
+                    == Some(super::projection::FailureKind::RateLimited)
+                {
                     break;
                 }
             }
@@ -868,13 +870,12 @@ impl HumanItems {
     }
 
     /// Try `item` once, binding its tracker where the store accepted it and saying why where
-    /// it did not. Answers `None` for a delivery, and for a failure whether a rate limit
-    /// refused it.
+    /// it did not. Answers how it failed, and `None` where it was delivered.
     fn attempted(
         &self,
         projector: &mut super::projection::Projector<'_>,
         item: &HumanItem,
-    ) -> Option<bool> {
+    ) -> Option<super::projection::FailureKind> {
         match projector.attempt(item) {
             Ok(tracker) => {
                 if item.state == HumanItemState::Open && item.tracker.as_ref() != Some(&tracker) {
@@ -899,7 +900,7 @@ impl HumanItems {
                      by a recovery pass{due}",
                     item.id, failure.why
                 );
-                Some(failure.rate_limited)
+                Some(failure.kind)
             }
         }
     }
@@ -1744,7 +1745,6 @@ fn query(
 /// a question never touches the board.
 static QUESTION_WRITTEN: AtomicBool = AtomicBool::new(false);
 
-/// Whether this process has written a question.
 pub(crate) fn wrote_a_question() -> bool {
     QUESTION_WRITTEN.load(Ordering::Relaxed)
 }
