@@ -466,9 +466,10 @@ pub(crate) fn approval(
 /// another bar. The same block in a comment another user wrote is text. Without `--kind`, a kind
 /// held only as a comment is not listed: nothing names it. Two approvals of one kind the store's
 /// own key wrote are refused by the store's check, and the listing exits 2 naming the document.
+/// One listing walks the project's documents once and checks each output once per named kind.
 #[test]
 fn an_approval_a_hosted_output_holds_only_as_a_comment_is_checked_as_the_store_checks_it() {
-    use crate::linear_loopback::VIEWER;
+    use crate::linear_loopback::{Operation, VIEWER};
     let world = World::new("plan-outputs-hosted")
         .with_env(crate::linear_writeback::KEY_ENV, "a-loopback-key");
     let root = outputs_root(&world);
@@ -529,6 +530,21 @@ fn an_approval_a_hosted_output_holds_only_as_a_comment_is_checked_as_the_store_c
             .map(|output| (output["id"].clone(), output["attestations"].clone()))
             .collect::<Vec<_>>()
     };
+    // One listing walks the project's documents once, and checks each output once per kind the
+    // caller names: two outputs and two kinds, four reads of a document's comments.
+    let (walks, checks) = (
+        linear.creates(Operation::Documents),
+        linear.creates(Operation::DocumentComments),
+    );
+    listed("sha256:the-bar");
+    assert_eq!(
+        (
+            linear.creates(Operation::Documents) - walks,
+            linear.creates(Operation::DocumentComments) - checks,
+        ),
+        (1, 4),
+        "one walk of the documents and one check per output per kind"
+    );
     let at = approved.attestation().to_value()["at"].clone();
     let held = |state: &str, reason: Value| {
         json!([{"kind": "design-approval", "by": "user:a-reviewer", "at": at, "state": state,

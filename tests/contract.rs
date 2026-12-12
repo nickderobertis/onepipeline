@@ -15271,6 +15271,16 @@ fn the_plan_outputs_are_what_the_contract_names() {
         block["sdk"]["functions"],
         json!(["plan_outputs", "plan_outputs_under"])
     );
+    // A bar is held to at least one kind: the SDK's list may not be empty, as the verb's
+    // `--bar` may not come without a `--kind`.
+    let kindless = onepipeline::verbs::plan_outputs_under(
+        "plans:anything",
+        &TemplateOptions::default(),
+        &[],
+        "sha256:the-bar",
+    )
+    .expect_err("a bar with no kind is refused");
+    assert!(kindless.to_string().contains("--kind"), "{kindless}");
 
     // The JSON: the example's keys at every level are the block's, and each is a member the
     // public types carry under that name — they serialise every member under its own name, the

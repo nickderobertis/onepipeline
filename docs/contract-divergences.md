@@ -15208,7 +15208,6 @@ planner who owns the contract.
 
 ```json
 {
-  "sdk_verbs": ["plan_outputs", "plan_outputs_under"],
-  "plan_outputs": {"store_operation": "documents", "record_kinds_constant": "PLAN_EDIT_HOOK_RECORD_KINDS"}
+  "sdk_verbs": ["plan_outputs", "plan_outputs_under"]
 }
 ```

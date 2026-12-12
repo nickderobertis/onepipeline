@@ -411,6 +411,7 @@ impl Store {
         let reader = Reader::over(built)?;
         reader.project(project)?;
         let selector = selector(&reader.engine, project);
+        // llmlint: ignore[changed_behavior_has_e2e] the `documents` line is written only by a process attached to a run (`storeops` holds it otherwise), and neither `plan outputs` nor `plan review` attaches to one, so no journey can observe it; the single walk itself is held by `tests/e2e/plan_outputs.rs`'s hosted journey, which counts the listing requests the Linear loopback was sent.
         reader.paged(
             crate::storeops::Operation::Documents,
             "document list",
