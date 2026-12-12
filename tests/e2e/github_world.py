@@ -1114,9 +1114,12 @@ def refusals_of(request):
     for refusal in request["refusals"]:
         if (not isinstance(refusal, dict) or set(refusal) != {"match", "status", "times"}
                 or not isinstance(refusal["match"], str) or not refusal["match"]
-                or not isinstance(refusal["status"], int) or not 400 <= refusal["status"] <= 599
+                or not isinstance(refusal["status"], int) or isinstance(refusal["status"], bool)
+                or not 400 <= refusal["status"] <= 599
                 or not (refusal["times"] is None
-                        or (isinstance(refusal["times"], int) and refusal["times"] > 0))):
+                        or (isinstance(refusal["times"], int)
+                            and not isinstance(refusal["times"], bool)
+                            and refusal["times"] > 0))):
             raise ValueError("a refusal names a match, a 4xx or 5xx status and its times")
         read.append(dict(refusal))
     return read

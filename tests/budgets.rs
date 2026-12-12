@@ -2467,13 +2467,15 @@ fn the_human_item_reporter_sums_its_figures_steps_and_refuses_what_it_cannot_vou
     );
 
     std::fs::write(&record, human_item_record().to_string()).expect("a record");
-    let unknown = human_item_report(&record, "both", Some(&result));
-    assert_eq!(unknown.status.code(), Some(1));
-    assert!(
-        stderr(&unknown).contains("add or retry"),
-        "{}",
-        stderr(&unknown)
-    );
+    for named in ["both", "constructor", "toString"] {
+        let unknown = human_item_report(&record, named, Some(&result));
+        assert_eq!(unknown.status.code(), Some(1), "{named}");
+        assert!(
+            stderr(&unknown).contains("add or retry"),
+            "{named}: {}",
+            stderr(&unknown)
+        );
+    }
     let outside = human_item_report(&record, "add", None);
     assert_eq!(outside.status.code(), Some(1));
     assert!(

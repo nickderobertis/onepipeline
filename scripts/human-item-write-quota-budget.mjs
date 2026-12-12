@@ -116,7 +116,7 @@ function measure(held, figure) {
 
 function main() {
   try {
-    const figure = FIGURES[which];
+    const figure = Object.hasOwn(FIGURES, which) ? FIGURES[which] : undefined;
     if (figure === undefined) {
       next = "name the figure to report: add or retry";
       throw new Error(`the figure must be add or retry, not ${JSON.stringify(which)}`);
