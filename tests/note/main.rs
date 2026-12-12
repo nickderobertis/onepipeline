@@ -2755,6 +2755,16 @@ fn sidecar_of(world: &World, run: &str) -> Vec<(u64, onepipeline::channel::deliv
         .collect()
 }
 
+/// Whether `status` names a note of envelope `id` to `node` as waiting in an
+/// inbox: one `inbox:` line per admitted note not yet taken.
+fn inbox_names(status: &str, id: u64, node: &str) -> bool {
+    status.lines().any(|line| {
+        line.trim_start()
+            .starts_with(&format!("inbox: envelope {id}'s note "))
+            && line.contains(&format!(" to {node} ("))
+    })
+}
+
 /// The queued notes `status --json`'s delivery reading names, as `(envelope,
 /// state, node)`.
 fn inbox_reading(world: &World, run: &str) -> Vec<(String, String, String)> {
@@ -2844,12 +2854,8 @@ fn an_envelope_is_answered_as_its_note_is_queued_and_the_receiver_takes_its_note
 
     // While the turn is held, every reading names the note queued in build's
     // inbox.
-    let inbox_line = |id: u64| format!("inbox: build holds envelope {id}'s note, queued since ");
     world.until("status to name the note in build's inbox", |world| {
-        world
-            .run(&["status", run])
-            .stdout
-            .contains(&inbox_line(first_id))
+        inbox_names(&world.run(&["status", run]).stdout, first_id, "build")
     });
     assert_eq!(
         inbox_reading(&world, run),
@@ -2919,7 +2925,7 @@ fn an_envelope_is_answered_as_its_note_is_queued_and_the_receiver_takes_its_note
     );
     world.until("status to name both notes in build's inbox", |world| {
         let status = world.run(&["status", run]).stdout;
-        status.contains(&inbox_line(first_id)) && status.contains(&inbox_line(second_id))
+        inbox_names(&status, first_id, "build") && inbox_names(&status, second_id, "build")
     });
     assert_eq!(
         inbox_reading(&world, run),
@@ -3061,10 +3067,9 @@ fn status_names_each_receivers_inbox_and_drops_each_as_it_answers() {
     });
     assert_eq!(receipt(both)["state"], json!("applied"));
     let id = queued_id_of(&world, run, BUILD_NOTE);
-    let held_by = |node: &str| format!("inbox: {node} holds envelope {id}'s note, queued since ");
     world.until("status to name both receivers' inboxes", |world| {
         let status = world.run(&["status", run]).stdout;
-        status.contains(&held_by("build")) && status.contains(&held_by("lint"))
+        inbox_names(&status, id, "build") && inbox_names(&status, id, "lint")
     });
     let named = |nodes: &[&str]| -> Vec<(String, String, String)> {
         nodes
@@ -3078,7 +3083,7 @@ fn status_names_each_receivers_inbox_and_drops_each_as_it_answers() {
     note_recorded(&world, run, id, 0);
     world.until("status to drop build and keep lint", |world| {
         let status = world.run(&["status", run]).stdout;
-        !status.contains(&held_by("build")) && status.contains(&held_by("lint"))
+        !inbox_names(&status, id, "build") && inbox_names(&status, id, "lint")
     });
     assert_eq!(inbox_reading(&world, run), named(&["lint"]));
     let status = world.run(&["status", run]);
@@ -3630,7 +3635,7 @@ fn a_queued_notes_refusal_journalled_before_its_sidecar_is_rewritten_is_shown_re
         );
     }
     assert!(
-        !status.stdout.contains("inbox: build holds envelope"),
+        !inbox_names(&status.stdout, id, "build"),
         "status names a note the run has refused as waiting in build's inbox:\n{}",
         status.stdout
     );
@@ -3701,11 +3706,10 @@ fn a_delivered_notes_record_journalled_before_its_sidecar_is_rewritten_drops_onl
         "the sidecar no longer holds build's note, so there is no window to read"
     );
 
-    let held_by = |node: &str| format!("inbox: {node} holds envelope {id}'s note, queued since ");
     let status = world.run(&["status", run]);
     status.exited(0);
     assert!(
-        !status.stdout.contains(&held_by("build")) && status.stdout.contains(&held_by("lint")),
+        !inbox_names(&status.stdout, id, "build") && inbox_names(&status.stdout, id, "lint"),
         "status does not drop build's delivered note and keep lint's waiting one:\n{}",
         status.stdout
     );
@@ -6015,6 +6019,825 @@ fn a_turn_end_note_waits_for_the_held_turn_to_end_and_never_interrupts_it() {
     );
 }
 
+/// A turn-end note pending for the held worker turn.
+///
+/// `#[cfg(unix)]` because the one journey that reads it is.
+#[cfg(unix)]
+const TURN_END_NOTE: &str = "when this turn ends, also summarise what you changed";
+
+/// A `live` note to a node whose held turn already has a `turn-end` note pending
+/// interrupts that turn at once: it is admitted, interrupts the held turn — the
+/// double records it aborted — and is recorded `turn: interrupted` while the
+/// turn-end note is still unanswered, and the turn-end note is delivered at the
+/// end of a turn afterwards, never interrupting one.
+///
+/// The held turn is never released before the live note is recorded, so a live
+/// note held back behind the turn-end note until that turn ended — the order a
+/// receiver's notes used to keep whatever their mode — fails the wait for its
+/// record. Unix only, like every journey here that interrupts a turn.
+#[cfg(unix)]
+#[test]
+fn a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note() {
+    let world = World::new("note-live-past-turn-end");
+    let run = "livepastturnend";
+    world.script("harness.control", "serve");
+    held_conversation(&world, run, vec![agent("build", &[])]);
+    let held = held_worker_prompt(&world);
+
+    let before = admitted(&world, run);
+    let pending = submitted(
+        &world,
+        run,
+        &envelope(note_op_with("build", TURN_END_NOTE, "turn-end", true)),
+    );
+    world.until("the turn-end note to be admitted", |world| {
+        admitted(world, run) > before
+    });
+    assert_eq!(receipt(pending)["notes"], json!({"build": "queued"}));
+    let turn_end = queued_id_of(&world, run, TURN_END_NOTE);
+
+    world
+        .run_with_stdin_on(
+            world.agentgraph_cmd(&["reply", run]),
+            &envelope(note_op("build", "worker", NOTE, None)),
+        )
+        .exited(0)
+        .out_has("\"notes\":{\"build\":\"queued\"}");
+    let live = queued_id_of(&world, run, NOTE);
+    let taken = note_recorded(&world, run, live, 0);
+    assert_eq!(
+        aborted(&world),
+        std::slice::from_ref(&held),
+        "the live note did not interrupt the held turn"
+    );
+    let operation = &taken["payload"]["operations"][0];
+    assert_eq!(
+        [&operation["reached"], &operation["turn"]],
+        [&json!("worker"), &json!("interrupted")],
+        "{operation}"
+    );
+    let first = world
+        .journal(run)
+        .iter()
+        .position(|event| is_record_of(event, live, 0))
+        .expect("the live note's record");
+    assert!(
+        world
+            .journal(run)
+            .iter()
+            .position(|event| is_record_of(event, turn_end, 0))
+            .is_none_or(|at| at > first),
+        "the turn-end note was answered before the live note behind it"
+    );
+
+    release(&world.fakes, "turn.go");
+    release(&world.fakes, "turn.settle");
+    let delivered = note_recorded(&world, run, turn_end, 0);
+    let operation = &delivered["payload"]["operations"][0];
+    assert_eq!(
+        [&operation["reached"], &operation["turn"]],
+        [&json!("worker"), &json!("turn-end")],
+        "the turn-end note was not delivered at a turn's end: {operation}"
+    );
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+    assert_eq!(
+        aborted(&world),
+        std::slice::from_ref(&held),
+        "a turn other than the one the live note interrupted was aborted"
+    );
+}
+
+/// The live note sent after [`NOTE`] in
+/// [`two_live_notes_to_one_running_node_interrupt_its_turns_in_admission_order`].
+///
+/// `#[cfg(unix)]` because the one journey that reads it is.
+#[cfg(unix)]
+const SECOND_LIVE_NOTE: &str = "also keep the public API of src/lib.rs unchanged";
+
+/// Two `live` notes to one running node, the second admitted while the first is
+/// still unanswered, are each taken by a turn they interrupt, in the order they
+/// were admitted: the journal records the first before the second, the relayed
+/// `turn-interrupted` answering the first's offer comes before the one answering
+/// the second's, and the double records the held turn aborted by the first and a
+/// later turn aborted by the second — each replacement running on its own note
+/// alone.
+///
+/// Every worker turn is held and never released, so each note's only way into a
+/// turn is to interrupt it: a note that waited for a turn's end could not pass.
+/// Unix only, like every journey here that interrupts a turn.
+#[cfg(unix)]
+#[test]
+fn two_live_notes_to_one_running_node_interrupt_its_turns_in_admission_order() {
+    let world = World::new("note-live-order");
+    let run = "liveorder";
+    world.script("harness.control", "serve");
+    held_conversation(&world, run, vec![agent("build", &[])]);
+    let held = held_worker_prompt(&world);
+
+    let queued = |world: &World, text: &str| {
+        std::fs::read_to_string(world.run_file(run, "channel/commands.jsonl"))
+            .is_ok_and(|queue| queue.contains(text))
+    };
+    let first_reply = submitted(
+        &world,
+        run,
+        &envelope(note_op("build", "worker", NOTE, None)),
+    );
+    world.until("the first live note to be queued", |world| {
+        queued(world, NOTE)
+    });
+    let second_reply = submitted(
+        &world,
+        run,
+        &envelope(note_op("build", "worker", SECOND_LIVE_NOTE, None)),
+    );
+    world.until("the second live note to be queued", |world| {
+        queued(world, SECOND_LIVE_NOTE)
+    });
+    let first = queued_id_of(&world, run, NOTE);
+    let second = queued_id_of(&world, run, SECOND_LIVE_NOTE);
+    assert!(first < second, "the notes were queued out of order");
+
+    let records = [first, second].map(|id| note_recorded(&world, run, id, 0));
+    let offers = records.clone().map(|record| {
+        let operation = &record["payload"]["operations"][0];
+        assert_eq!(
+            [&operation["reached"], &operation["turn"]],
+            [&json!("worker"), &json!("interrupted")],
+            "a live note did not interrupt a turn: {operation}"
+        );
+        operation["offer"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the note's record names no offer: {operation}"))
+            .to_owned()
+    });
+    assert_ne!(offers[0], offers[1], "both notes name one offer");
+    for reply in [first_reply, second_reply] {
+        assert_eq!(receipt(reply)["notes"], json!({"build": "queued"}));
+    }
+
+    let journal = world.journal(run);
+    let [recorded_first, recorded_second] = [first, second].map(|id| {
+        journal
+            .iter()
+            .position(|event| is_record_of(event, id, 0))
+            .expect("the note's record")
+    });
+    assert!(
+        recorded_first < recorded_second,
+        "the second live note was recorded before the first"
+    );
+    let interrupted = world.events_of(run, "turn-interrupted");
+    let [took_first, took_second] = offers.clone().map(|offer| {
+        interrupted
+            .iter()
+            .position(|event| event["payload"]["offer"] == json!(offer))
+            .unwrap_or_else(|| panic!("no turn-interrupted names the offer {offer}"))
+    });
+    assert!(
+        took_first < took_second,
+        "the turn taking the second live note was interrupted before the first's"
+    );
+    for at in [took_first, took_second] {
+        assert_eq!(
+            interrupted[at]["payload"]["delivered"],
+            json!(true),
+            "{}",
+            interrupted[at]
+        );
+    }
+
+    let aborted = aborted(&world);
+    assert_eq!(
+        aborted.len(),
+        2,
+        "the two notes did not each interrupt one turn:\n{aborted:#?}"
+    );
+    assert_eq!(
+        aborted[0], held,
+        "the first note did not interrupt the held turn"
+    );
+    let ended = ended(&world);
+    let ran_on = |text: &str, other: &str| {
+        ended
+            .iter()
+            .position(|prompt| prompt.contains(text))
+            .inspect(|&at| {
+                assert!(
+                    !ended[at].contains(other),
+                    "a replacement turn ran on both notes:\n{}",
+                    ended[at]
+                );
+            })
+            .unwrap_or_else(|| panic!("no replacement turn ran on {text:?}:\n{ended:#?}"))
+    };
+    assert!(
+        ran_on(NOTE, SECOND_LIVE_NOTE) < ran_on(SECOND_LIVE_NOTE, NOTE),
+        "the second live note's turn ran before the first's"
+    );
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+}
+
+/// The `inbox:` line `status` prints for the note at `index` of envelope `id`.
+fn inbox_line(status: &str, id: u64, index: usize) -> Option<String> {
+    status
+        .lines()
+        .map(str::trim_start)
+        .find(|line| line.starts_with(&format!("inbox: envelope {id}'s note {index} to ")))
+        .map(str::to_owned)
+}
+
+/// The `status --json` reading's `inbox` entry for the note at `index` of
+/// envelope `id`.
+fn inbox_entry(reading: &Value, id: u64, index: usize) -> Option<Value> {
+    reading["inbox"].as_array().and_then(|inbox| {
+        inbox
+            .iter()
+            .find(|note| {
+                note["envelope"] == json!(id.to_string())
+                    && note["delivery"]["index"] == json!(index)
+            })
+            .cloned()
+    })
+}
+
+/// The `status --json` reading's `answered_notes` entry for the note at `index`
+/// of envelope `id`.
+fn answered_entry(reading: &Value, id: u64, index: usize) -> Option<Value> {
+    reading["answered_notes"].as_array().and_then(|notes| {
+        notes
+            .iter()
+            .find(|note| note["envelope"] == json!(id.to_string()) && note["index"] == json!(index))
+            .cloned()
+    })
+}
+
+/// The run's `status --json` reading.
+fn reading_of(world: &World, run: &str) -> Value {
+    let reading = world.run(&["status", run, "--json"]);
+    reading.exited(0);
+    reading.json()
+}
+
+/// A `live` note offered to a held worker turn that has not taken it yet is
+/// listed by `status`, `status --json` and the sidecar as offered to that turn,
+/// `live`, with when it was admitted and how long it has waited. The turn here
+/// has no lever to redirect, so the note waits for its end and is delivered then;
+/// once it is, `status` no longer lists it, and the journal's record of it names
+/// the offer the relayed `note-admitted` and `turn-interrupted` name — the turn
+/// that took it.
+#[test]
+fn status_lists_an_offered_live_note_until_a_turn_takes_it_and_the_journal_names_that_turn() {
+    let world = World::new("note-status-no-lever");
+    let run = "statusnolever";
+    without_a_lever(&world);
+    held_conversation(&world, run, vec![agent("build", &[])]);
+    held_worker_prompt(&world);
+
+    let before = admitted(&world, run);
+    let note = submitted(
+        &world,
+        run,
+        &envelope(note_op("build", "worker", NOTE, None)),
+    );
+    world.until("the note to be admitted to the conversation", |world| {
+        admitted(world, run) > before
+    });
+    assert_eq!(receipt(note)["notes"], json!({"build": "queued"}));
+    let id = queued_id_of(&world, run, NOTE);
+
+    world.until(
+        "status to name the note offered to the held turn",
+        |world| {
+            inbox_line(&world.run(&["status", run]).stdout, id, 0)
+                .is_some_and(|line| line.contains("offered to build's turn"))
+        },
+    );
+    let status = world.run(&["status", run]);
+    status.exited(0);
+    let line = inbox_line(&status.stdout, id, 0).expect("the note's inbox line");
+    for said in [
+        " to build (live), admitted ",
+        ", waiting ",
+        "offered to build's turn, not yet taken",
+    ] {
+        assert!(
+            line.contains(said),
+            "the inbox line does not say {said:?}: {line}"
+        );
+    }
+    let reading = reading_of(&world, run);
+    let entry = inbox_entry(&reading, id, 0)
+        .unwrap_or_else(|| panic!("status --json names no inbox entry for the note: {reading}"));
+    let delivery = &entry["delivery"];
+    assert_eq!(
+        [
+            &delivery["state"],
+            &delivery["node"],
+            &delivery["mode"],
+            &delivery["stage"]
+        ],
+        [
+            &json!("queued"),
+            &json!("build"),
+            &json!("live"),
+            &json!("offered")
+        ],
+        "{entry}"
+    );
+    assert!(delivery.get("behind_envelope").is_none(), "{entry}");
+    assert!(
+        delivery["since"]
+            .as_str()
+            .is_some_and(|since| line.contains(since)),
+        "the reading's admission time is not the one status prints: {entry}\n{line}"
+    );
+    assert!(entry["waited_seconds"].is_u64(), "no elapsed wait: {entry}");
+    let sidecar = sidecar_of(&world, run);
+    assert!(
+        sidecar.iter().any(|(envelope, delivery)| {
+            *envelope == id
+                && matches!(delivery, onepipeline::channel::deliveries::Delivery::Queued { note, .. }
+                    if note.index == Some(0)
+                        && note.mode == Some(onepipeline::channel::deliveries::NoteMode::Live)
+                        && note.stage == Some(onepipeline::channel::deliveries::NoteStage::Offered))
+        }),
+        "deliveries.json does not list the note offered and live: {sidecar:?}"
+    );
+    assert!(
+        note_record_of(&world, run, id, 0).is_none(),
+        "the note was taken while the turn it cannot interrupt was held"
+    );
+
+    release(&world.fakes, "turn.go");
+    release(&world.fakes, "turn.settle");
+    let record = note_recorded(&world, run, id, 0);
+    let operation = &record["payload"]["operations"][0];
+    assert_eq!(
+        [&operation["reached"], &operation["turn"]],
+        [&json!("worker"), &json!("turn-end")],
+        "the note was not delivered at the turn's end: {operation}"
+    );
+    world.until("status to stop listing the taken note", |world| {
+        inbox_line(&world.run(&["status", run]).stdout, id, 0).is_none()
+    });
+    let reading = reading_of(&world, run);
+    assert!(inbox_entry(&reading, id, 0).is_none(), "{reading}");
+    let answered = answered_entry(&reading, id, 0)
+        .unwrap_or_else(|| panic!("status --json does not say what became of the note: {reading}"));
+    assert!(
+        answered["answer"]
+            .as_str()
+            .is_some_and(|answer| answer.contains("`worker` (turn: turn-end)")),
+        "{answered}"
+    );
+
+    // The turn that took it is named on the record: its offer is the one the
+    // member admitted the note under and answered as accepted.
+    let offer = operation["offer"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the note's record names no offer: {operation}"))
+        .to_owned();
+    assert!(
+        world
+            .events_of(run, "note-admitted")
+            .iter()
+            .any(|event| event["payload"]["offer"] == json!(offer)),
+        "no note-admitted names the record's offer {offer}"
+    );
+    let took = world
+        .events_of(run, "turn-interrupted")
+        .into_iter()
+        .find(|event| event["payload"]["offer"] == json!(offer))
+        .unwrap_or_else(|| panic!("no turn-interrupted names the record's offer {offer}"));
+    assert_eq!(took["payload"]["delivered"], json!(true), "{took}");
+    assert_eq!(took["labels"]["node"], json!("build"), "{took}");
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+}
+
+/// The reason a turn cannot be interrupted, as the member's control record
+/// states it in [`a_live_note_to_a_turn_without_interrupt_control_waits_for_its_end_with_the_reason`].
+const NO_LEVER: &str = "harness `fake` has no out-of-band turn control";
+
+/// Rewrite the worker side of the run's one two-party member's control record to
+/// say its turn was opened without interrupt control, as `oneagentgraph` writes it
+/// — `{"state": "unavailable", "reason": ...}` — keeping the rest of the record.
+fn record_turn_uncontrollable(world: &World, reason: &str) {
+    fn records(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(records(&path));
+            } else if path.ends_with("members/worker/control.json") {
+                found.push(path);
+            }
+        }
+        found
+    }
+    let found = records(&world.graph_state());
+    let [record] = &found[..] else {
+        panic!("the run's member wrote no one control record: {found:?}");
+    };
+    let mut control: Value =
+        serde_json::from_str(&std::fs::read_to_string(record).expect("the control record reads"))
+            .expect("the control record is JSON");
+    control["turn"] = json!({"state": "unavailable", "reason": reason});
+    std::fs::write(record, control.to_string()).expect("the control record is written");
+}
+
+/// A `live` note to a running turn opened **without interrupt control** is not
+/// refused: `status`, `status --json` and `deliveries.json` show it offered to
+/// that turn, `live`, waiting for the turn's end, with the sibling's own reason
+/// the turn cannot be interrupted; and once the turn ends it is delivered there
+/// and `status` no longer lists it.
+///
+/// **The control record is arranged.** `oneagentgraph` 0.19.1 writes a two-party
+/// member's turn control as open before its conversation runs and states a
+/// refused ask (`control::Turn::Unavailable`) only once the member has settled,
+/// so no real two-party turn yet produces that record while it runs. This
+/// journey writes the record `oneagentgraph` would write into the member's
+/// scratch while the turn is held, the run otherwise real: what it proves is that
+/// onepipeline reads and shows that record, and that the note is still delivered
+/// at the turn's end.
+#[test]
+fn a_live_note_to_a_turn_without_interrupt_control_waits_for_its_end_with_the_reason() {
+    let world = World::new("note-status-uncontrollable");
+    let run = "statusuncontrollable";
+    without_a_lever(&world);
+    held_conversation(&world, run, vec![agent("build", &[])]);
+    held_worker_prompt(&world);
+    record_turn_uncontrollable(&world, NO_LEVER);
+
+    let before = admitted(&world, run);
+    let note = submitted(
+        &world,
+        run,
+        &envelope(note_op("build", "worker", NOTE, None)),
+    );
+    world.until("the note to be admitted to the conversation", |world| {
+        admitted(world, run) > before
+    });
+    assert_eq!(receipt(note)["notes"], json!({"build": "queued"}));
+    let id = queued_id_of(&world, run, NOTE);
+
+    world.until(
+        "status to give the reason the turn cannot be interrupted",
+        |world| {
+            inbox_line(&world.run(&["status", run]).stdout, id, 0)
+                .is_some_and(|line| line.contains(NO_LEVER))
+        },
+    );
+    let status = world.run(&["status", run]);
+    status.exited(0);
+    let line = inbox_line(&status.stdout, id, 0).expect("the note's inbox line");
+    assert!(
+        line.contains(" to build (live), admitted ")
+            && line.contains(&format!(
+                "offered to build's turn, which cannot be interrupted ({NO_LEVER}), so it waits \
+                 for that turn to end and is delivered then"
+            )),
+        "{line}"
+    );
+    let reading = reading_of(&world, run);
+    let entry = inbox_entry(&reading, id, 0)
+        .unwrap_or_else(|| panic!("status --json names no inbox entry for the note: {reading}"));
+    assert_eq!(
+        [
+            &entry["delivery"]["mode"],
+            &entry["delivery"]["stage"],
+            &entry["delivery"]["cannot_interrupt"]
+        ],
+        [&json!("live"), &json!("offered"), &json!(NO_LEVER)],
+        "{entry}"
+    );
+    assert!(
+        sidecar_of(&world, run).iter().any(|(envelope, delivery)| {
+            *envelope == id
+                && matches!(delivery, onepipeline::channel::deliveries::Delivery::Queued { note, .. }
+                    if note.cannot_interrupt.as_deref() == Some(NO_LEVER))
+        }),
+        "deliveries.json does not carry the reason the turn cannot be interrupted"
+    );
+    assert!(
+        note_record_of(&world, run, id, 0).is_none(),
+        "the note was taken while the turn it cannot interrupt was held"
+    );
+
+    release(&world.fakes, "turn.go");
+    release(&world.fakes, "turn.settle");
+    let operation = note_recorded(&world, run, id, 0)["payload"]["operations"][0].clone();
+    assert_eq!(
+        [&operation["reached"], &operation["turn"]],
+        [&json!("worker"), &json!("turn-end")],
+        "the note was not delivered at the turn's end: {operation}"
+    );
+    world.until("status to stop listing the delivered note", |world| {
+        inbox_line(&world.run(&["status", run]).stdout, id, 0).is_none()
+    });
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+}
+
+/// A turn-end note with a deadline, pending for a held turn.
+const EXPIRING_NOTE: &str = "if no turn takes this soon, drop the fixture rewrite";
+/// A turn-end note sent behind it, and withdrawn while it waits.
+const HELD_NOTE: &str = "also rename the fixture directory";
+
+/// Two `turn-end` notes to one held turn: the first, with a deadline, is offered
+/// to the turn, and the second is held in onepipeline behind it — `status`,
+/// `status --json` and `deliveries.json` name the envelope it waits on. The held
+/// one is withdrawn while it waits, and the offered one expires: each is listed
+/// as pending until then and no longer once it has ended, and how each ended is
+/// in the journal — a `note-withdrawn` for the one, and for the other a record
+/// carrying it to the node's next dispatch that names its deadline.
+#[test]
+fn a_held_note_names_what_it_waits_behind_and_withdrawn_and_expired_notes_leave_the_inbox() {
+    let world = World::new("note-status-held");
+    let run = "statusheld";
+    held_conversation(&world, run, vec![agent("build", &[])]);
+    held_worker_prompt(&world);
+
+    let before = admitted(&world, run);
+    let first = submitted(
+        &world,
+        run,
+        &envelope(timed_note("build", EXPIRING_NOTE, "turn-end", true, 15)),
+    );
+    world.until("the timed note to be admitted", |world| {
+        admitted(world, run) > before
+    });
+    assert_eq!(receipt(first)["notes"], json!({"build": "queued"}));
+    let expiring = queued_id_of(&world, run, EXPIRING_NOTE);
+    let second = submitted(
+        &world,
+        run,
+        &envelope(note_op_with("build", HELD_NOTE, "turn-end", true)),
+    );
+    assert_eq!(receipt(second)["notes"], json!({"build": "queued"}));
+    let held = queued_id_of(&world, run, HELD_NOTE);
+
+    world.until("status to name both notes", |world| {
+        let status = world.run(&["status", run]).stdout;
+        inbox_line(&status, expiring, 0).is_some() && inbox_line(&status, held, 0).is_some()
+    });
+    let status = world.run(&["status", run]);
+    status.exited(0);
+    let offered = inbox_line(&status.stdout, expiring, 0).expect("the offered note");
+    assert!(
+        offered.contains(" to build (turn-end), admitted ")
+            && offered.contains("until its deadline ")
+            && offered.contains("offered to build's turn, not yet taken"),
+        "{offered}"
+    );
+    let waiting = inbox_line(&status.stdout, held, 0).expect("the held note");
+    assert!(
+        waiting.contains(&format!(
+            "held in onepipeline, not yet offered, behind envelope {expiring}'s note to build"
+        )),
+        "{waiting}"
+    );
+    let reading = reading_of(&world, run);
+    let entry = inbox_entry(&reading, held, 0)
+        .unwrap_or_else(|| panic!("status --json names no entry for the held note: {reading}"));
+    assert_eq!(
+        [
+            &entry["delivery"]["mode"],
+            &entry["delivery"]["stage"],
+            &entry["delivery"]["behind_envelope"]
+        ],
+        [
+            &json!("turn-end"),
+            &json!("held"),
+            &json!(expiring.to_string())
+        ],
+        "{entry}"
+    );
+    assert!(
+        sidecar_of(&world, run).iter().any(|(envelope, delivery)| {
+            *envelope == held
+                && matches!(delivery, onepipeline::channel::deliveries::Delivery::Queued { note, .. }
+                    if note.stage == Some(onepipeline::channel::deliveries::NoteStage::Held {
+                        behind_envelope: expiring,
+                    }))
+        }),
+        "deliveries.json does not name the envelope the held note waits behind"
+    );
+
+    world
+        .run_with_stdin_on(
+            world.agentgraph_cmd(&["reply", run]),
+            &envelope(withdraw_op(held, 0, WITHDRAWN_BECAUSE)),
+        )
+        .exited(0)
+        .out_has("\"state\":\"applied\"");
+    world.until("status to stop listing the withdrawn note", |world| {
+        let status = world.run(&["status", run]).stdout;
+        inbox_line(&status, held, 0).is_none() && inbox_line(&status, expiring, 0).is_some()
+    });
+    assert!(
+        withdrawals(&world, run).iter().any(|withdrawn| {
+            withdrawn["kind"] == "note-withdrawn"
+                && withdrawn["envelope"] == held
+                && withdrawn["index"] == 0
+        }),
+        "the journal does not record the held note withdrawn"
+    );
+
+    let carried = note_recorded(&world, run, expiring, 0)["payload"]["operations"][0].clone();
+    assert_eq!(carried["reached"], json!("carried"), "{carried}");
+    assert!(
+        carried["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("delivery_timeout_seconds: 15")),
+        "the expired note's record does not say it expired: {carried}"
+    );
+    world.until("status to stop listing the expired note", |world| {
+        inbox_line(&world.run(&["status", run]).stdout, expiring, 0).is_none()
+    });
+    assert!(
+        inbox_entry(&reading_of(&world, run), expiring, 0).is_none(),
+        "status --json still lists the expired note"
+    );
+
+    release(&world.fakes, "turn.go");
+    release(&world.fakes, "turn.settle");
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+    assert!(
+        note_record_of(&world, run, held, 0).is_none(),
+        "the withdrawn note was delivered or refused"
+    );
+}
+
+/// A note for the worker that remains in the conversation's inbox.
+const UNDELIVERED_NOTE: &str = "once you are next asked, also update the changelog";
+
+/// A `turn-end` note to the worker, offered while the worker's turn is held, is
+/// admitted to the conversation; that turn then fails and the conversation ends
+/// with it, so no turn ever takes the note and the conversation answers it
+/// undelivered.
+/// `status` and `status --json` show it listed until then and afterwards say it
+/// was undelivered, with the conversation's own reason, and the journal records
+/// it carried to the node's next dispatch, `undelivered` with that reason.
+#[test]
+fn a_note_answered_undelivered_is_shown_undelivered_with_the_conversations_reason() {
+    let world = World::new("note-status-undelivered");
+    let run = "statusundelivered";
+    world.script("harness.fail", "the harness lost its session");
+    held_conversation(&world, run, vec![agent("build", &[])]);
+    held_worker_prompt(&world);
+
+    let before = admitted(&world, run);
+    let note = submitted(
+        &world,
+        run,
+        &envelope(note_op_with("build", UNDELIVERED_NOTE, "turn-end", true)),
+    );
+    world.until("the note to be admitted", |world| {
+        admitted(world, run) > before
+    });
+    assert_eq!(receipt(note)["notes"], json!({"build": "queued"}));
+    let id = queued_id_of(&world, run, UNDELIVERED_NOTE);
+    world.until("status to list the admitted note", |world| {
+        inbox_line(&world.run(&["status", run]).stdout, id, 0)
+            .is_some_and(|line| line.contains("offered to build's turn"))
+    });
+
+    release(&world.fakes, "turn.go");
+    release(&world.fakes, "turn.settle");
+    let record = note_recorded(&world, run, id, 0);
+    let operation = &record["payload"]["operations"][0];
+    assert_eq!(operation["reached"], json!("carried"), "{record}");
+    let reason = operation["undelivered"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the record does not say the note was undelivered: {record}"))
+        .to_owned();
+    assert_eq!(
+        operation["reason"],
+        json!(reason),
+        "the carried note does not name why no turn took it: {record}"
+    );
+    assert!(reason.contains("was not delivered"), "{reason}");
+    world.until("status to show the note undelivered", |world| {
+        let status = world.run(&["status", run]).stdout;
+        inbox_line(&status, id, 0).is_none()
+            && status.lines().any(|line| {
+                line.trim_start().starts_with(&format!(
+                    "note: envelope {id}'s note 0 to build, answered queued"
+                )) && line.contains(&format!("undelivered: {reason}"))
+            })
+    });
+    let answered = answered_entry(&reading_of(&world, run), id, 0)
+        .expect("status --json says what became of the note");
+    assert_eq!(answered["undelivered"], json!(reason), "{answered}");
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+}
+
+/// A note a cancel races.
+///
+/// `#[cfg(unix)]` because the one journey that reads it is.
+#[cfg(unix)]
+const RACED_NOTE: &str = "stop: the reviewer withdrew the request for src/old.rs";
+
+/// A `cancel` of a node that arrives once a turn has already taken the node's
+/// live note — the conversation answered, the delivery not yet journalled — does
+/// not record that note as undelivered: the worker read it, so the journal
+/// records it delivered, as the turn that took it took it, and holds no refusal
+/// of it. Before, the cancel's preemption answered the note `refused … not
+/// delivered` in its conversation's place even when taking it back had failed.
+///
+/// The delivery is held at that point by a failpoint, so the cancel lands in
+/// that window on any host. Unix only, like every journey here that interrupts a
+/// turn.
+#[cfg(unix)]
+#[test]
+fn a_cancel_racing_a_delivery_a_turn_already_took_leaves_the_note_recorded_delivered() {
+    // llmlint: ignore-block[tests_mirror_real_usage] where the delivery is held is the
+    // property, and no user-facing input can place it. The failpoint only orders the
+    // real binary; the run, the conversation, the reply, the cancel and the journal are its own.
+    let taken = harness::Rendezvous::failpoint();
+    let world = World::new("note-cancel-races-delivery")
+        .with_env("ONEPIPELINE_TEST_NOTE_TAKEN_GATE", &taken.address());
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    let run = "cancelracesdelivery";
+    world.script("harness.control", "serve");
+    // The supervisor asks again, so the node is still running a turn when the
+    // cancel arrives.
+    world.script(
+        "judge.asks-again",
+        "Run the check again and report what it said.",
+    );
+    held_cancellable_conversation(&world, run, vec![agent("build", &[])]);
+    let held = held_worker_prompt(&world);
+
+    let note = submitted(
+        &world,
+        run,
+        &envelope(note_op("build", "worker", RACED_NOTE, None)),
+    );
+    let holding = taken.arrived_within_a_step(&world, "the delivery of the note a turn took");
+    assert_eq!(receipt(note)["notes"], json!({"build": "queued"}));
+    let id = queued_id_of(&world, run, RACED_NOTE);
+    assert_eq!(
+        aborted(&world),
+        std::slice::from_ref(&held),
+        "the note did not interrupt the held turn, so no turn took it"
+    );
+
+    let cancel = submitted(
+        &world,
+        run,
+        &envelope(json!({"op": "cancel", "id": "build", "reason": "racing the delivery"})),
+    );
+    assert!(
+        answered(cancel).contains("\"state\":\"applied\""),
+        "the cancel was not applied"
+    );
+    assert!(
+        note_record_of(&world, run, id, 0).is_none(),
+        "the cancel recorded the note the turn took: {:?}",
+        note_record_of(&world, run, id, 0)
+    );
+
+    holding.release();
+    let record = note_recorded(&world, run, id, 0);
+    assert_eq!(
+        record["kind"],
+        json!("edit-committed"),
+        "the note a turn took was recorded as not delivered: {record}"
+    );
+    let operation = &record["payload"]["operations"][0];
+    assert_eq!(
+        [&operation["reached"], &operation["turn"]],
+        [&json!("worker"), &json!("interrupted")],
+        "{operation}"
+    );
+    world.until("build to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
+    assert_eq!(
+        note_records_of(&world, run, id, 0),
+        1,
+        "the note has a record beside its delivery"
+    );
+    assert_eq!(
+        rejected_reading(&world, run, RACED_NOTE),
+        0,
+        "the journal holds a refusal of the note the turn took"
+    );
+}
+
 /// A binding note to the **supervisor**, sent while the judge's turn is held,
 /// interrupts that turn: the double records it aborted and never ending, and the
 /// decision is re-taken on a replacement turn that opens on the note — once — and
@@ -6563,7 +7386,7 @@ fn status_shows_a_pending_notes_deadline_beside_its_delivering_state() {
     );
     let timed_line = line(&status.stdout, timed_id).expect("the timed note's line");
     assert!(
-        timed_line.contains("inbox: build holds ")
+        timed_line.contains(" to build (")
             && timed_line.contains(&format!("until its deadline {deadline}")),
         "status does not show the pending note's deadline beside its queued state:\n{}",
         status.stdout
@@ -6575,7 +7398,7 @@ fn status_shows_a_pending_notes_deadline_beside_its_delivering_state() {
     );
     let untimed_line = line(&status.stdout, untimed_id).expect("the untimed note's line");
     assert!(
-        untimed_line.contains("inbox: lint holds ") && !untimed_line.contains("deadline"),
+        untimed_line.contains(" to lint (") && !untimed_line.contains("deadline"),
         "status shows a deadline for a note with none:\n{}",
         status.stdout
     );

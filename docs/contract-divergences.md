@@ -9226,7 +9226,8 @@ in memory until a later driver's recovery.
    note's `note-delivered` record alone, since the result it would sit on is `queued`. A `withdraw-note` of a queued note is still answered as entry 133 states: it
    answers its envelope again with that note refused, since withdrawing is a later
    command and not the receiver's answer.
-3. **Only a later note to the same receiver keeps order behind an outstanding note.** It
+3. **Only a later note to the same receiver keeps order behind an outstanding note** —
+   *amended: only one of the same delivery mode, see* Ordered per delivery mode *below.* It
    is judged and answered on the pass that claims it, its note `queued` too, and waits
    in the driver, unoffered, until the earlier note to that receiver is answered, so a
    receiver takes its notes in the order they were sent. A later non-note command naming
@@ -9297,6 +9298,62 @@ reconciler with deliveries outstanding, and
 queue whose outcome log refuses a write and then takes one. `src/views.rs`'s
 `status_names_the_latest_queued_notes_results_and_counts_the_rest` holds the bound on the
 `note:` lines.
+
+### Ordered per delivery mode — ruled
+
+**Ruling: the manager's task for the plan node `op-live-notes` reverses rule 3 of
+*Answered at hand-off* above as far as it orders a receiver's notes across delivery
+modes.** Live notes to one receiver keep the order they were claimed in among themselves,
+and so do turn-end notes; neither waits on the other. Everything else rule 3 says — a later
+non-note command commits at once, and a `cancel` answers each note to its node outstanding,
+offered or waiting — stands.
+
+**What was wrong.** Rule 3 held every note handed while an earlier note to the same
+receiver was outstanding, whatever either note's `deliver`. A `turn-end` note is
+outstanding for as long as the receiver's turn runs, so a `live` note sent after one waited
+in the driver, unoffered, until that turn ended — the one wait a live note exists to cut
+short. On this host, run
+`Material-and-sheet-checks--frames-on-demand--camera-retries--agent-context-and-slicing-fixes-for-the-print-stack-6`,
+node `po-context-r3`: one worker turn ran from 00:14:45 to 04:55:15 on 2026-11-16; a
+turn-end note (envelope 14) was admitted at 02:04:23; a later live note (envelope 15) had
+no `note-admitted` record until envelope 14 was withdrawn at 04:54:45, and was then offered
+and `turn-interrupted` the turn in 82 ms. The turn was interruptible throughout, and the
+per-receiver order alone held the correction for two hours and fifty minutes. onejudge
+already lets an interrupt note pass a queued turn-end note
+(`an_interrupt_note_queued_behind_a_turn_end_note_still_redirects_the_live_turn`); this
+order defeated it before the note reached onejudge's inbox.
+
+**The rule this build applies.** A receiver's notes of one envelope are one lane, offered
+in command order by one delivery thread, and a lane carries the modes of its notes. A lane
+waits in the driver, unoffered, only while an earlier envelope's lane to the same receiver
+— offered or itself waiting — carries a mode it carries: a live note behind an earlier
+live note, a turn-end note behind an earlier turn-end note. A live note handed while only
+turn-end notes to its receiver are outstanding is offered to the running turn at once.
+When a lane is answered, every waiting lane to that receiver no earlier lane now holds back
+is offered. One envelope carrying both modes to one receiver keeps its own command order,
+and so keeps its place in both orders.
+
+**What this build does.** `tests/note/main.rs`'s
+`a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note` holds a worker's
+turn, admits a turn-end note to it and then a live note, and reads the live note interrupt
+that held turn and be recorded `turn: interrupted` before the turn is released, and the
+turn-end note recorded `turn: turn-end` afterwards; held behind the turn-end note, the live
+note is never recorded and the journey times out. `src/engine.rs`'s
+`a_live_note_waits_behind_live_notes_alone_and_a_turn_end_note_behind_turn_end_ones` drives
+the real reconciler's lanes across both modes, and
+`a_receivers_waiting_notes_are_offered_once_the_earlier_note_is_answered` and
+`notes_to_one_conversation_are_delivered_and_recorded_in_the_order_they_were_claimed` still
+hold live notes in their claimed order.
+
+**Alongside it, on the same node.** The cancel exception below answers each note to the
+cancelled node outstanding in its conversation's place; it now does so only for a note it
+withdrew from the conversation, or one never offered. On this host a cancel's preempt
+recorded `edit-rejected … not delivered` 70 ms after the worker had received the note, because
+taking it back failed and the refusal was written anyway. A note a turn already took is
+recorded by its delivery, delivered, and the lane's later notes are refused as preempted —
+`tests/note/main.rs`'s
+`a_cancel_racing_a_delivery_a_turn_already_took_leaves_the_note_recorded_delivered` holds
+the delivery in that window with a failpoint.
 
 ### A `cancel` preempts the note its node never answers — proposal, open
 

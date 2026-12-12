@@ -2756,6 +2756,41 @@ pub fn interrupt(address: &TurnAddress, input: &str) -> Interrupt {
     }
 }
 
+/// Why the turn a note to `addressee` at `address` would interrupt cannot be
+/// interrupted, in `oneagentgraph`'s own words: the reason its turn-control
+/// record states where that party's turn was opened without interrupt control
+/// (`control::Turn::Unavailable`), and `None` where it was opened with it, is
+/// sealed, or no record says either way.
+///
+/// A note to both parties reaches the worker's turn first, so the worker's record
+/// is the one read for it. The record is read where the sibling writes it — its
+/// run state, `members/<member>/` — as [`offer_note`] resolves it.
+pub(crate) fn uninterruptible(
+    address: &TurnAddress,
+    addressee: oneagentgraph::note::Addressee,
+) -> Option<String> {
+    if std::env::var_os(BINARY_ENV).is_some() {
+        return None;
+    }
+    let scratch = state_dir(&process_env())
+        .join(address.run())
+        .join("members")
+        .join(address.member());
+    let record = oneagentgraph::control::record(&scratch).ok()?;
+    let turn = match addressee {
+        oneagentgraph::note::Addressee::Supervisor => record.supervisor?,
+        oneagentgraph::note::Addressee::Worker | oneagentgraph::note::Addressee::Both => {
+            record.turn
+        }
+    };
+    match turn {
+        oneagentgraph::control::Turn::Unavailable { reason } => Some(reason),
+        oneagentgraph::control::Turn::Open { .. } | oneagentgraph::control::Turn::Sealed { .. } => {
+            None
+        }
+    }
+}
+
 /// Offer one note to the conversation a member is having, and hand back the offer
 /// its sender waits on.
 ///

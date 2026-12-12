@@ -1256,7 +1256,14 @@ onemessagebus = "0.11.2"
 # in its worktree, delivered into every worker turn by oneharness, and named to
 # the judge side, protocol v9. Taken with `oneagentgraph` 0.18.0, which requires
 # it. The engine names none itself: a node's list arrives through the graph.
-onejudge = "0.29.0"
+#
+# **0.29.1 is the floor because a live note must reach a busy turn**: onejudge
+# #303 offers an interrupt note the running turn refused again at each later
+# boundary of that turn, instead of leaving it for the turn's end. The engine now
+# offers a live note at once past pending turn-end notes
+# (`docs/contract-divergences.md`, *Ordered per delivery mode*), and relies on
+# this to have that note interrupt the turn it was sent to.
+onejudge = "0.29.1"
 # **Test-support only**, and named for one reason: `crates/testfakes`'s
 # `oneharness` double writes the report onejudge reads back, and that report is
 # oneharness's own typed contract. Written by hand it would be fifty fields of
@@ -1713,7 +1720,7 @@ clap = { version = "4.6", features = ["derive"] }
 
 [package]
 name = "onepipeline"
-version = "0.132.1"
+version = "0.132.2"
 edition = "2021"
 rust-version.workspace = true
 description = "Execute a task DAG over oneagentgraph and onevcs, merging their event streams into one."

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.132.2](https://github.com/nickderobertis/onepipeline/compare/v0.132.1...v0.132.2) - 2026-12-12
+
+### Added
+
+- *(concurrency)* run preserve-only work beside live holders and wait on a cross-run dependency ([#2047](https://github.com/nickderobertis/onepipeline/pull/2047))
+
 ## [0.132.1](https://github.com/nickderobertis/onepipeline/compare/v0.132.0...v0.132.1) - 2026-12-11
 
 ### Fixed

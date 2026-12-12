@@ -1664,6 +1664,8 @@ mod tests {
                     envelope: None,
                     index: None,
                     provenance: crate::provenance::Provenance::Manager,
+                    offer: None,
+                    undelivered: None,
                 }]),
             )],
         )
@@ -1845,6 +1847,8 @@ mod tests {
             envelope: None,
             index: None,
             provenance: crate::provenance::Provenance::Manager,
+            offer: None,
+            undelivered: None,
         };
         let wire =
             serde_json::to_value(record(Reached::Carried { reason: None })).expect("it serializes");
@@ -2324,6 +2328,8 @@ mod tests {
             envelope: None,
             index: None,
             provenance: crate::provenance::Provenance::Manager,
+            offer: None,
+            undelivered: None,
         })
         .expect("it serializes");
         let fields: Vec<String> = serde_json::from_value(block["note_delivered_fields"].clone())
@@ -2382,6 +2388,8 @@ mod tests {
             envelope: None,
             index: None,
             provenance: crate::provenance::Provenance::Manager,
+            offer: None,
+            undelivered: None,
         };
         let note = RecordedNote::of_delivery(&delivery).expect("a delivery carries a note");
         let mut written = serde_json::to_value(&delivery).expect("it serializes");
