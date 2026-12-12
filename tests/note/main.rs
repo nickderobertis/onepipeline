@@ -6020,6 +6020,9 @@ fn a_turn_end_note_waits_for_the_held_turn_to_end_and_never_interrupts_it() {
 }
 
 /// A turn-end note pending for the held worker turn.
+///
+/// `#[cfg(unix)]` because the one journey that reads it is.
+#[cfg(unix)]
 const TURN_END_NOTE: &str = "when this turn ends, also summarise what you changed";
 
 /// A `live` note to a node whose held turn already has a `turn-end` note pending
@@ -6108,6 +6111,9 @@ fn a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note() {
 
 /// The live note sent after [`NOTE`] in
 /// [`two_live_notes_to_one_running_node_interrupt_its_turns_in_admission_order`].
+///
+/// `#[cfg(unix)]` because the one journey that reads it is.
+#[cfg(unix)]
 const SECOND_LIVE_NOTE: &str = "also keep the public API of src/lib.rs unchanged";
 
 /// Two `live` notes to one running node, the second admitted while the first is
@@ -6739,6 +6745,9 @@ fn a_note_answered_undelivered_is_shown_undelivered_with_the_conversations_reaso
 }
 
 /// A note a cancel races.
+///
+/// `#[cfg(unix)]` because the one journey that reads it is.
+#[cfg(unix)]
 const RACED_NOTE: &str = "stop: the reviewer withdrew the request for src/old.rs";
 
 /// A `cancel` of a node that arrives once a turn has already taken the node's
