@@ -563,6 +563,322 @@ fn the_dispatch_that_concludes_a_nodes_stack_base_merge_carries_its_skills() {
     }
 }
 
+/// Every `skills-linked` record of `node` in `run`, in the order journalled, read the way a
+/// reader of the journal reads one: through the public payload type.
+fn links_of(world: &World, run: &str, node: &str) -> Vec<onepipeline::skills::SkillsLinked> {
+    world
+        .events_of(run, "skills-linked")
+        .into_iter()
+        .filter(|event| event["labels"]["node"] == node)
+        .map(|event| {
+            serde_json::from_value(event["payload"].clone()).unwrap_or_else(|error| {
+                panic!("a skills-linked payload does not read: {error}\n{event}")
+            })
+        })
+        .collect()
+}
+
+/// The attempt each `node-dispatched` of `node` in `run` records, in order.
+fn dispatched_attempts(world: &World, run: &str, node: &str) -> Vec<u64> {
+    world
+        .events_of(run, "node-dispatched")
+        .into_iter()
+        .filter(|event| event["labels"]["node"] == node)
+        .map(|event| event["payload"]["attempt"].as_u64().expect("an attempt"))
+        .collect()
+}
+
+/// The repository-relative path [`plant`] writes skill `name` at under `skills_dir`.
+fn relative(skills_dir: &str, name: &str) -> String {
+    format!("{skills_dir}/{name}/SKILL.md")
+}
+
+/// Commit everything in `checkout` and push it to its origin's `main`, answering the commit.
+fn publish(world: &World, checkout: &std::path::Path, subject: &str) -> String {
+    for args in [
+        &["add", "."][..],
+        &["commit", "-m", subject],
+        &["push", "origin", "HEAD:main"],
+    ] {
+        crate::harness::git(world, checkout, args);
+    }
+    crate::harness::git(world, checkout, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned()
+}
+
+/// The link a dispatch records for a `SKILL.md` at `path` that the GitHub origin
+/// `github.com/owner/<name>` carries at `commit`.
+fn on_github(name: &str, commit: &str, path: &str) -> onevcs::FileLink {
+    onevcs::FileLink::Linked {
+        url: format!("https://github.com/owner/{name}/blob/{commit}/{path}"),
+        commit: commit.to_owned(),
+        path: path.to_owned(),
+    }
+}
+
+/// Have node `id`'s first dispatch produce nothing and be asked again, which its second
+/// answers: the engine's own boundary retry, so the node is dispatched exactly twice.
+fn dispatched_twice(world: &World, id: &str) {
+    world.script(&format!("{id}.silent"), "");
+    world.script(&format!("{id}.recover-after"), "2");
+}
+
+/// A lifecycle node requiring two skills, in a repository whose identity is a GitHub
+/// origin, records one `skills-linked` per dispatch: each carries the attempt its
+/// `node-dispatched` records, and both skills in the order the node names them, each
+/// linked at the commit its worktree was cut at, under its repository-relative path.
+///
+/// Dispatched twice the way a lifecycle node is asked again: the host reports a required
+/// check on its first publication red, then green, and the node goes back to work.
+#[test]
+fn each_dispatch_requiring_skills_records_a_permalink_to_every_skill_file_its_worker_got() {
+    let world = World::new("skills-linked");
+    // `change-auto` watches the host's checks to their conclusion, which is where a red
+    // one sends the node back to work.
+    let service = world.repository("change-auto", &[]);
+    plant(&service.checkout, ".agents/skills", SKILLS[0]);
+    plant(&service.checkout, ".claude/skills", SKILLS[1]);
+    let cut = publish(
+        &world,
+        &service.checkout,
+        "chore: add the repository's skills",
+    );
+    world.script("build.work", "what the worker shipped\n");
+    world.script("gh.checks", "llmlint completed failure required");
+
+    let run = "linked";
+    let project = world.plan(run, &plan_of(run, vec![skilled("build", &[], &SKILLS)]));
+    world.run(&["start", &project, "--detach"]).exited(0);
+    world.until("the host to report its check red", |world| {
+        world
+            .events_of(run, "change-check")
+            .iter()
+            .any(|event| event["payload"]["conclusion"] == "failure")
+    });
+    world.unscript("gh.checks");
+    world.script("gh.merged", "");
+    world.until("the run to settle", |world| {
+        world.run_file(run, "result.json").is_file()
+    });
+
+    assert_eq!(
+        dispatched_attempts(&world, run, "build"),
+        [1, 2],
+        "the node was not dispatched and then asked again: {}",
+        world.dump()
+    );
+    let records = links_of(&world, run, "build");
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record.attempt.get())
+            .collect::<Vec<_>>(),
+        [1, 2],
+        "each dispatch did not record its own attempt: {records:#?}"
+    );
+    // The first dispatch's worktree is cut from the base the skills were pushed to; the
+    // second continues the branch the first preserved, at the commit onevcs says it
+    // preserved there.
+    let preserved = world
+        .events_of(run, "commit-preserved")
+        .first()
+        .and_then(|event| event["payload"]["sha"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("the first dispatch preserved no commit: {}", world.dump()));
+    for (record, at) in records.iter().zip([&cut, &preserved]) {
+        let got: Vec<(&str, &onevcs::FileLink)> = record
+            .skills
+            .iter()
+            .map(|skill| (skill.name.as_str(), &skill.link))
+            .collect();
+        let wanted = [
+            on_github("service", at, &relative(".agents/skills", SKILLS[0])),
+            on_github("service", at, &relative(".claude/skills", SKILLS[1])),
+        ];
+        assert_eq!(
+            got,
+            [(SKILLS[0], &wanted[0]), (SKILLS[1], &wanted[1])],
+            "attempt {} did not link both skills, in order, at the commit its worktree was \
+             cut at",
+            record.attempt
+        );
+    }
+    assert_eq!(
+        world.run_json(run, "result.json")["nodes"][0]["status"],
+        "done",
+        "{}",
+        world.dump()
+    );
+}
+
+/// A node whose repository has no GitHub host records each skill `unlinked`, for
+/// `no-web-host`, with the path onevcs reached — and its worker is dispatched and
+/// settles as if nothing about links had been asked.
+#[test]
+fn a_skill_in_a_repository_with_no_web_host_is_recorded_unlinked_and_its_worker_still_runs() {
+    let world = World::new("skills-unhosted");
+    // The launch checkout, a repository of its own with no origin at all: its
+    // identity is a local path.
+    crate::harness::git(&world, &world.project, &["init", "--quiet"]);
+    plant(&world.project, ".agents/skills", SKILLS[0]);
+    plant(&world.project, ".claude/skills", SKILLS[1]);
+    crate::harness::git(&world, &world.project, &["add", "."]);
+    crate::harness::git(
+        &world,
+        &world.project,
+        &["commit", "-m", "chore: add skills"],
+    );
+
+    let run = "unhosted";
+    let mut node = agent("build", &[]);
+    node["skills"] = json!(SKILLS);
+    let project = world.plan(run, &plan_of(run, vec![node]));
+    world.run(&["start", &project, "--attach"]).settled();
+
+    let records = links_of(&world, run, "build");
+    assert_eq!(records.len(), 1, "{records:#?}\n{}", world.dump());
+    assert_eq!(records[0].attempt.get(), 1);
+    let unlinked = |root: &str, name: &str| onevcs::FileLink::Unlinked {
+        reason: onevcs::UnlinkedReason::NoWebHost,
+        path: Some(relative(root, name)),
+    };
+    assert_eq!(
+        records[0]
+            .skills
+            .iter()
+            .map(|skill| (skill.name.as_str(), skill.link.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (SKILLS[0], unlinked(".agents/skills", SKILLS[0])),
+            (SKILLS[1], unlinked(".claude/skills", SKILLS[1])),
+        ]
+    );
+    assert!(
+        world
+            .invocations()
+            .iter()
+            .any(|call| call["tool"] == "oneagentgraph"),
+        "no worker was dispatched for a node whose skills have no web page"
+    );
+    assert_eq!(
+        world.run_json(run, "result.json")["nodes"][0]["status"],
+        "done",
+        "{}",
+        world.dump()
+    );
+}
+
+/// Dispatch node `id` of a new run twice, holding its first dispatch until `between`
+/// has changed the launch checkout, and answer both of its `skills-linked` records —
+/// the first as it read before `between` ran and the whole of them after the run.
+fn changed_between_dispatches(
+    world: &World,
+    id: &str,
+    between: impl FnOnce(),
+) -> (
+    onepipeline::skills::SkillsLinked,
+    Vec<onepipeline::skills::SkillsLinked>,
+) {
+    dispatched_twice(world, id);
+    world.script(&format!("{id}.wait"), "hold");
+    let mut node = agent(id, &[]);
+    node["skills"] = json!(SKILLS);
+    let project = world.plan(id, &plan_of(id, vec![node]));
+    world.run(&["start", &project, "--detach"]).exited(0);
+    world.until("the first dispatch to record its skills", |world| {
+        !links_of(world, id, id).is_empty()
+    });
+    let first = links_of(world, id, id).remove(0);
+    between();
+    world.release(&format!("{id}.go"));
+    world.until("the run to settle", |world| {
+        world.run_file(id, "result.json").is_file()
+    });
+    assert_eq!(
+        dispatched_attempts(world, id, id),
+        [1, 2],
+        "{}",
+        world.dump()
+    );
+    (first, links_of(world, id, id))
+}
+
+/// A `SKILL.md` changed between two dispatches of a node is answered for as the second
+/// dispatch received it: a new permalink once the change is on GitHub, and `unlinked`,
+/// `not-on-host`, while it is not. The first dispatch's record is left as it was.
+#[test]
+fn a_skill_file_changed_between_dispatches_is_linked_as_the_later_dispatch_received_it() {
+    let world = World::new("skills-relinked");
+    // The launch checkout is a clone of a GitHub repository, stood in for as every
+    // journey stands one in: a bare origin on this disk under a GitHub identity.
+    let origin = world.root.join("skills.git");
+    std::fs::create_dir_all(&origin).expect("the origin's directory");
+    crate::harness::git(&world, &origin, &["init", "--bare", "--quiet"]);
+    crate::harness::git(&world, &world.project, &["init", "--quiet"]);
+    crate::harness::git(
+        &world,
+        &world.project,
+        &["remote", "add", "origin", &origin.to_string_lossy()],
+    );
+    let file = plant(&world.project, ".agents/skills", SKILLS[0]);
+    let other = plant(&world.project, ".claude/skills", SKILLS[1]);
+    let before = publish(&world, &world.project, "chore: add skills");
+    world.register(&world.project, Some("https://github.com/owner/skills.git"));
+    let paths = [
+        relative(".agents/skills", SKILLS[0]),
+        relative(".claude/skills", SKILLS[1]),
+    ];
+
+    // Changed, committed and pushed: what the second dispatch received is on GitHub at
+    // the new commit, so its link is that commit's page.
+    let mut after = String::new();
+    let (first, records) = changed_between_dispatches(&world, "pushed", || {
+        std::fs::write(
+            &file,
+            "---\nname: run-e2e\ndescription: Changed.\n---\n\nRun it twice.\n",
+        )
+        .expect("the skill is changed");
+        after = publish(&world, &world.project, "docs: change the run-e2e skill");
+    });
+    assert_ne!(after, before, "the change made no new commit");
+    let on = |commit: &str, at: usize| on_github("skills", commit, &paths[at]);
+    assert_eq!(first.attempt.get(), 1);
+    assert_eq!(first.skills[0].link, on(&before, 0), "{first:#?}");
+    assert_eq!(records.len(), 2, "{records:#?}");
+    assert_eq!(records[0], first, "the first dispatch's record changed");
+    assert_eq!(records[1].attempt.get(), 2);
+    assert_ne!(
+        records[1].skills[0].link, first.skills[0].link,
+        "the second dispatch repeated the first's link for a file that changed between them"
+    );
+    assert_eq!(records[1].skills[0].link, on(&after, 0), "{records:#?}");
+    assert_eq!(records[1].skills[1].link, on(&after, 1), "{records:#?}");
+
+    // Changed and not committed: no commit GitHub carries holds what the second
+    // dispatch received, so there is no page to link — and the untouched skill still
+    // links.
+    let (first, records) = changed_between_dispatches(&world, "unpushed", || {
+        std::fs::write(
+            &other,
+            "---\nname: write-migration\ndescription: Local.\n---\n\nEdit it here.\n",
+        )
+        .expect("the skill is changed");
+    });
+    assert_eq!(first.skills[1].link, on(&after, 1), "{first:#?}");
+    assert_eq!(records.len(), 2, "{records:#?}");
+    assert_eq!(records[0], first, "the first dispatch's record changed");
+    assert_eq!(records[1].attempt.get(), 2);
+    assert_eq!(
+        records[1].skills[1].link,
+        onevcs::FileLink::Unlinked {
+            reason: onevcs::UnlinkedReason::NotOnHost,
+            path: Some(paths[1].clone()),
+        },
+        "{records:#?}"
+    );
+    assert_eq!(records[1].skills[0].link, on(&after, 0), "{records:#?}");
+}
+
 /// The journeys a worker really runs in: the real stack, with only the paid
 /// harness doubled.
 mod dispatched {

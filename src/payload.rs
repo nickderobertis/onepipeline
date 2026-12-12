@@ -2234,6 +2234,69 @@ pub(crate) struct HookMigrated {
 #[serde(transparent)]
 pub(crate) struct StoreRequestUnanswered(pub(crate) onetaskgraph_plugin_api::RequestReport);
 
+/// `skills-linked`: the `SKILL.md` each required skill of one dispatch resolved to, as its
+/// worker received it. The document of [`crate::skills::SkillsLinked`], which is what the
+/// engine writes and a reader reads: that type carries onevcs's `FileLink`, which publishes
+/// no schema of its own, so its wire form is stated here, word for word, and
+/// `tests::the_skills_linked_document_holds_what_the_public_type_writes` holds the two
+/// together.
+// llmlint: ignore[boundary_inputs_validated] the rule stated at this module's head: no payload document denies unknown fields, so a newer build's record still reads.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct SkillsLinked {
+    /// The attempt this dispatch's `node-dispatched` records, from 1.
+    pub(crate) attempt: std::num::NonZeroU32,
+    /// One per required skill, in the node's authored order.
+    pub(crate) skills: Vec<LinkedSkill>,
+}
+
+/// One required skill of a `skills-linked` record.
+// llmlint: ignore[boundary_inputs_validated] the rule stated at this module's head: no payload document denies unknown fields, so a newer build's record still reads.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct LinkedSkill {
+    /// The skill's name, as the node states it.
+    pub(crate) name: String,
+    /// onevcs's answer for the `SKILL.md` the worker received.
+    pub(crate) link: FileLink,
+}
+
+/// `onevcs::FileLink`, as onevcs serializes it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub(crate) enum FileLink {
+    /// A web page that shows exactly the bytes the file held when it was asked.
+    Linked {
+        /// `https://github.com/<owner>/<name>/blob/<commit>/<path>`, each path segment
+        /// percent-encoded.
+        url: String,
+        /// The commit linked: 40 lowercase hexadecimal characters.
+        commit: String,
+        /// Repository-relative, `/`-separated, symlinks resolved to the real file.
+        path: String,
+    },
+    /// No such page exists, and why.
+    Unlinked {
+        /// Why no page shows these bytes.
+        reason: UnlinkedReason,
+        /// The repository-relative path, where onevcs got far enough to know it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+}
+
+/// `onevcs::UnlinkedReason`, as onevcs spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum UnlinkedReason {
+    /// The file, symlinks resolved, is not inside the worktree's repository.
+    OutsideRepository,
+    /// The worktree's identity is a local path, or a host onevcs builds no web link for.
+    NoWebHost,
+    /// No commit the GitHub origin carries holds these bytes at this path.
+    NotOnHost,
+    /// The file, or git, could not be read.
+    Unreadable,
+}
+
 /// One branch a restack brings a draft onto, and the head it brings it onto.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RestackOnto {
@@ -3083,6 +3146,7 @@ payload_messages! {
     ConversationFresh => "conversation-fresh";
     HookMigrated => "hook-migrated";
     StoreRequestUnanswered => "store-request-unanswered";
+    SkillsLinked => "skills-linked";
 }
 
 /// Whether a retained numeric field is the zero a new record leaves it at.
@@ -3766,6 +3830,66 @@ mod tests {
     /// Every payload word is spelled exactly as the type that owns its vocabulary
     /// spells it, variant by variant — which is what lets a document admit only the
     /// words an emitter can write.
+    /// What [`crate::skills::SkillsLinked`] writes — a link, and an unlinked answer under
+    /// every reason onevcs gives, with and without a path — is admitted by the `skills-linked`
+    /// document and reads back through the mirror to the same record; a record missing its
+    /// `attempt`, or naming a reason onevcs does not give, is refused.
+    #[test]
+    fn the_skills_linked_document_holds_what_the_public_type_writes() {
+        use crate::skills::{LinkedSkill as Public, SkillsLinked as Written};
+        use onevcs::{FileLink as Link, UnlinkedReason as Reason};
+        let unlinked = [
+            Reason::OutsideRepository,
+            Reason::NoWebHost,
+            Reason::NotOnHost,
+            Reason::Unreadable,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(at, reason)| Link::Unlinked {
+            reason,
+            path: (at % 2 == 0).then(|| ".agents/skills/run-e2e/SKILL.md".to_owned()),
+        });
+        let links = std::iter::once(Link::Linked {
+            url: "https://github.com/owner/service/blob/0123456789abcdef0123456789abcdef01234567/\
+                  .agents/skills/run-e2e/SKILL.md"
+                .to_owned(),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            path: ".agents/skills/run-e2e/SKILL.md".to_owned(),
+        })
+        .chain(unlinked);
+        let written = Written {
+            attempt: std::num::NonZeroU32::new(2).expect("two"),
+            skills: links
+                .map(|link| Public {
+                    name: "run-e2e".to_owned(),
+                    link,
+                })
+                .collect(),
+        };
+        let value = serde_json::to_value(&written).expect("the record serializes");
+        let id = schema_of(PipelineKind::SkillsLinked);
+        registry()
+            .check(&id, &value)
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let mirrored: SkillsLinked =
+            serde_json::from_value(value.clone()).expect("the mirror reads it");
+        let back: Written =
+            serde_json::from_value(serde_json::to_value(&mirrored).expect("the mirror writes"))
+                .expect("the public type reads the mirror's");
+        assert_eq!(back, written);
+
+        let mut missing = value.clone();
+        missing
+            .as_object_mut()
+            .expect("an object")
+            .remove("attempt");
+        assert!(registry().check(&id, &missing).is_err(), "{missing}");
+        let mut unknown = value;
+        unknown["skills"][1]["link"]["reason"] = serde_json::json!("no-such-reason");
+        assert!(registry().check(&id, &unknown).is_err(), "{unknown}");
+    }
+
     #[test]
     fn every_payload_word_is_its_owners_own_spelling() {
         fn word<T: Serialize>(value: &T) -> String {

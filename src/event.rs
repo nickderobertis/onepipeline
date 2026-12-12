@@ -497,6 +497,12 @@ pub enum PipelineKind {
     /// `http_status` and `error`. A `rate-limited` one is stamped `significance: progress`.
     /// It carries no state change.
     StoreRequestUnanswered,
+    /// A dispatch requiring at least one skill located every one in the worktree its
+    /// worker is about to start in: the `attempt` its `node-dispatched` records, and per
+    /// skill, in the node's authored order, its `name` and onevcs's `link` to the
+    /// `SKILL.md` that worker receives. Its payload is [`crate::skills::SkillsLinked`].
+    /// It stays in the run's journal: the repository it links may be private.
+    SkillsLinked,
 }
 
 impl PipelineKind {
@@ -579,6 +585,7 @@ impl PipelineKind {
             Self::ConversationFresh => "conversation-fresh",
             Self::HookMigrated => "hook-migrated",
             Self::StoreRequestUnanswered => "store-request-unanswered",
+            Self::SkillsLinked => "skills-linked",
         }
     }
 
@@ -695,6 +702,7 @@ pub const PIPELINE_KINDS: &[PipelineKind] = &[
     PipelineKind::ConversationFresh,
     PipelineKind::HookMigrated,
     PipelineKind::StoreRequestUnanswered,
+    PipelineKind::SkillsLinked,
 ];
 
 /// The id of a stored artifact.
