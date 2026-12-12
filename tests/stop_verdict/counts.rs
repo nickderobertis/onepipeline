@@ -64,6 +64,13 @@ const fn counts(git: u64, processes: u64, files: u64) -> Counts {
 /// answer for the process, to refuse one an include or an output-reshaping setting could
 /// move: the host's `.gitconfig` and each checkout's `.git/config`. That is 76 more opens at scale 1 and 20 on the host shape,
 /// all of them git configuration, with the git executions and processes unchanged.
+///
+/// `onevcs` 0.73.3 asks, before it resolves where a session's work stands, whether its
+/// branch is still in the session's clone (`publish::standing_target`'s
+/// `landed_and_gone`). On the host shape 70 preserved sessions have no clone left, so
+/// each of those asks starts a process that fails to enter the missing directory and
+/// never runs git: 70 more processes on every host-shaped call that reads the rows,
+/// with the git executions and reads unchanged.
 pub(super) const EXPECTED: [(&str, Counts); 11] = [
     ("scale-1 none cold stop-guard", counts(55, 55, 6516)),
     ("scale-1 none warm stop-guard", counts(1, 1, 2819)),
@@ -71,13 +78,13 @@ pub(super) const EXPECTED: [(&str, Counts); 11] = [
     ("scale-1 owed warm stop-guard", counts(1, 1, 2818)),
     ("scale-1 unreadable cold stop-guard", counts(0, 0, 50)),
     ("scale-1 unreadable warm stop-guard", counts(0, 0, 50)),
-    ("host-shaped unpublished --host", counts(11, 11, 4456)),
+    ("host-shaped unpublished --host", counts(11, 81, 4456)),
     (
         "host-shaped unpublished --acknowledge",
-        counts(11, 11, 5608),
+        counts(11, 81, 5608),
     ),
-    ("host-shaped none stop-guard", counts(11, 11, 3976)),
-    ("host-shaped owed stop-guard", counts(11, 11, 3976)),
+    ("host-shaped none stop-guard", counts(11, 81, 3976)),
+    ("host-shaped owed stop-guard", counts(11, 81, 3976)),
     ("host-shaped unreadable stop-guard", counts(0, 0, 50)),
 ];
 
