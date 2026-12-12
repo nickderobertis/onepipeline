@@ -67,7 +67,11 @@ function readRecord() {
   if (Object.keys(held.workload).length !== Object.keys(WORKLOAD).length) {
     fail("workload names more than the budget states");
   }
-  if (!Array.isArray(held.steps) || held.steps.map((step) => step?.step).join() !== STEPS.join()) {
+  if (
+    !Array.isArray(held.steps) ||
+    held.steps.length !== STEPS.length ||
+    held.steps.some((step, n) => step?.step !== STEPS[n])
+  ) {
     fail(`steps must be ${STEPS.join(", ")}, in order`);
   }
   for (const [n, step] of held.steps.entries()) {

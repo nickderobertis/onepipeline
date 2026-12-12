@@ -2432,6 +2432,10 @@ fn the_human_item_reporter_sums_its_figures_steps_and_refuses_what_it_cannot_vou
             "steps must be raise, question, answer, pass",
         ),
         (
+            staged(&|held| held["steps"][0]["step"] = serde_json::json!(["raise"])),
+            "steps must be raise, question, answer, pass",
+        ),
+        (
             staged(&|held| {
                 held["steps"][0]
                     .as_object_mut()
