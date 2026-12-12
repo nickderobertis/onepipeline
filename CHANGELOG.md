@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.133.2](https://github.com/nickderobertis/onepipeline/compare/v0.133.1...v0.133.2) - 2026-12-12
+
+### Fixed
+
+- *(human-items)* copy only a write's own task to the board, and ask visibility through the cached policy ([#2044](https://github.com/nickderobertis/onepipeline/pull/2044))
+
 ## [0.133.1](https://github.com/nickderobertis/onepipeline/compare/v0.133.0...v0.133.1) - 2026-12-12
 
 ### Fixed
