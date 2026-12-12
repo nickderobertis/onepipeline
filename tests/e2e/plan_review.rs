@@ -44,6 +44,39 @@ fn stated(key: &str) -> Value {
         .clone()
 }
 
+/// What the contract's `plan_outputs` block states about one of its keys.
+fn outputs_stated(key: &str) -> Value {
+    let contract = std::fs::read_to_string(crate::harness::repo_file("docs/contract.md"))
+        .expect("the contract ships");
+    let block = contract
+        .split("```json")
+        .skip(1)
+        .filter_map(|rest| rest.split("```").next())
+        .find(|block| block.contains("\"registration_key\": \"plan_output\""))
+        .expect("the contract carries the plan_outputs block");
+    serde_json::from_str::<Value>(block).expect("a contract block is JSON")["plan_outputs"][key]
+        .clone()
+}
+
+/// Why an output was left unoffered, as the contract's `not_offered` names it: after a refused
+/// task (`0`), after a record left unjudged (`1`), after a refused project (`2`).
+fn held_back(why: usize) -> String {
+    outputs_stated("not_offered")[why]
+        .as_str()
+        .expect("a reason")
+        .to_owned()
+}
+
+/// What an output's review bar starts with, as the contract's `review_bar` composes it from
+/// [`BAR`]: everything but the plan digest's hex.
+fn bound_prefix() -> String {
+    outputs_stated("review_bar")
+        .as_str()
+        .expect("the composition")
+        .replace("<--bar>", BAR)
+        .replace("<plan digest>", "sha256:")
+}
+
 /// The exit `plan review` gives `verdict`, as the contract states it.
 fn exit(verdict: &str) -> i32 {
     i32::try_from(
@@ -1009,7 +1042,7 @@ fn a_review_offers_each_output_after_the_project_and_attests_each_pass_once() {
         let (state, bar) = output_checked(&world, output);
         assert_eq!(state, "valid", "{output}");
         assert!(
-            bar.starts_with(&format!("{BAR}@plan:sha256:")),
+            bar.starts_with(&bound_prefix()),
             "{output}'s review is not bound to the plan: {bar}"
         );
     }
@@ -1038,8 +1071,10 @@ fn a_review_offers_each_output_after_the_project_and_attests_each_pass_once() {
 
 /// A refused task leaves every output unoffered, named `not-offered` as the project is; a refused
 /// output records nothing, the next one is still offered, and the verb exits with the refusal; a
-/// refused project holds every output back too; and an output the hook cannot judge stops the
-/// review, every later output said to be unoffered, and exits as not answered.
+/// refused project holds every output back too; an output the hook cannot judge stops the
+/// review, every later output said to be unoffered, and exits as not answered; and so does a task
+/// it cannot judge, the project and every output said to be unoffered. Every reason is the
+/// contract's.
 #[test]
 fn a_refused_output_records_nothing_and_a_refused_task_holds_back_every_output() {
     let world = World::new("plan-review-output-refusals");
@@ -1069,9 +1104,9 @@ fn a_refused_output_records_nothing_and_a_refused_task_holds_back_every_output()
              "full_reason": null},
             {"id": id("docs"), "record": "task", "outcome": "refused",
              "summary": "summary for docs", "full_reason": "full reason for docs\n"},
-            not_offered(&project, "project", "a task of the plan was refused"),
-            not_offered(&first, "document", "a task of the plan was refused"),
-            not_offered(&second, "document", "a task of the plan was refused"),
+            not_offered(&project, "project", &held_back(0)),
+            not_offered(&first, "document", &held_back(0)),
+            not_offered(&second, "document", &held_back(0)),
         ])
     );
     assert!(!output_attested(&world, &first) && !output_attested(&world, &second));
@@ -1117,7 +1152,7 @@ fn a_refused_output_records_nothing_and_a_refused_task_holds_back_every_output()
     for (index, (output, _, _)) in others.iter().enumerate() {
         assert_eq!(
             records[2 + index],
-            not_offered(output, "document", "the plan's project was refused")
+            not_offered(output, "document", &held_back(2))
         );
     }
     arm(&world, "project", 0);
@@ -1150,18 +1185,38 @@ fn a_refused_output_records_nothing_and_a_refused_task_holds_back_every_output()
         ),
         (&json!(first), &json!("document"), &json!("unjudged"))
     );
-    assert_eq!(
-        records[2],
-        not_offered(&second, "document", "a record of the plan was not judged")
+    assert_eq!(records[2], not_offered(&second, "document", &held_back(1)));
+
+    // A task the hook cannot judge leaves the project and every output unoffered, on a plan of
+    // its own.
+    let (third, thirds) = with_outputs(
+        &world,
+        "reviewoutunjudged",
+        vec![titled("probe", &[])],
+        &root,
     );
+    arm(&world, "probe", REFUSED);
+    let held = review(&world, &third, &["--launch-config", &launch, "--json"]);
+    held.exited(exit("not_answered"));
+    let records = held.json()["records"].clone();
+    assert_eq!(records[0]["outcome"], "unjudged", "{records}");
+    assert_eq!(records[1], not_offered(&third, "project", &held_back(1)));
+    for (index, (output, _, _)) in thirds.iter().enumerate() {
+        assert_eq!(
+            records[2 + index],
+            not_offered(output, "document", &held_back(1))
+        );
+    }
+    assert_eq!(records.as_array().map(Vec::len), Some(2 + thirds.len()));
 }
 
 /// An output's review holds only for the plan it was judged against. A change to one task's body,
 /// and separately to the project's, leaves every output's review `void` with `plan-changed` —
-/// with and without `--kind --bar` — and the next review offers each again and re-attests it;
-/// under another bar the listing answers `bar-moved`. A write-back, a status move, another
-/// record's attestation and a copy of the plan to a second source leave every review `valid`,
-/// the copy's listing answering `valid` under the same bar.
+/// with and without `--kind --bar`, and before the output's own edit's `content-moved` — and the
+/// next review offers each again and re-attests it; under another bar the listing answers
+/// `bar-moved`, before either. A write-back — a blank title projected as its node id among it —
+/// a status move, another record's attestation and a copy of the plan to a second source leave
+/// every review `valid`, the copy's listing answering `valid` under the same bar.
 #[test]
 fn an_output_s_review_holds_only_for_the_plan_it_was_judged_against() {
     let base = World::new("plan-review-output-binding");
@@ -1174,10 +1229,16 @@ fn an_output_s_review_holds_only_for_the_plan_it_was_judged_against() {
             board.to_str().expect("a path"),
         );
     let root = crate::plan_outputs::outputs_root(&world);
+    // `bare` carries no title: the write-back projects its node id as one, which the plan's
+    // digest already reads it as.
     let (project, outputs) = with_outputs(
         &world,
         "reviewbinding",
-        vec![titled("route", &[]), titled("docs", &["route"])],
+        vec![
+            titled("route", &[]),
+            titled("docs", &["route"]),
+            agent("bare", &[]),
+        ],
         &root,
     );
     let id = |node: &str| task_id(&world, &project, node);
@@ -1211,6 +1272,22 @@ fn an_output_s_review_holds_only_for_the_plan_it_was_judged_against() {
             "{extra:?}"
         );
     }
+    // The design moves too: a changed plan still answers first, and another bar before both.
+    let design = output_file(&world, &outputs[0].0);
+    let written = std::fs::read_to_string(&design).expect("the design's file");
+    std::fs::write(&design, format!("{written}\nAn edit nobody reviewed.\n")).expect("edited");
+    let reasons = |extra: &[&str]| -> Value {
+        reviewed_outputs(&world, &project, &root, extra)[0]
+            .2
+            .clone()
+    };
+    assert_eq!(reasons(&[]), json!("plan-changed"));
+    assert_eq!(reasons(&bound), json!("plan-changed"));
+    assert_eq!(
+        reasons(&["--kind", KIND, "--bar", "sha256:another-bar"]),
+        json!("bar-moved")
+    );
+    std::fs::write(&design, written).expect("restored");
     let before = offered(&world).len();
     review(&world, &project, &["--launch-config", &launch]).exited(exit("all_valid"));
     let mut again = vec![id("route")];
@@ -1275,6 +1352,15 @@ fn an_output_s_review_holds_only_for_the_plan_it_was_judged_against() {
             .iter()
             .any(|key| docs["item"]["metadata"].get(key).is_some()),
         "the run wrote none of its keys onto docs: {docs}"
+    );
+    let bare = world
+        .store_tasks(&project)
+        .into_iter()
+        .find(|task| task["item"]["metadata"]["onepipeline.id"] == "bare")
+        .expect("bare is on the board");
+    assert_eq!(
+        bare["item"]["title"], "bare",
+        "the run projected no title onto bare: {bare}"
     );
     assert_eq!(
         reviewed_outputs(&world, &project, &root, &bound),
@@ -1811,7 +1897,7 @@ fn a_hosted_output_whose_review_a_comment_holds_is_not_offered_again() {
         .as_str()
         .expect("the review recorded the design")
         .to_owned();
-    assert!(bar.starts_with(&format!("{BAR}@plan:")), "{bar}");
+    assert!(bar.starts_with(&bound_prefix()), "{bar}");
 
     // The design's record now held only by a comment the store's own key wrote: its content
     // as the review judged it, and an approval of that content under the bound bar.

@@ -162,7 +162,8 @@ pub(crate) fn outputs(world: &World, project: &str, extra: &[&str]) -> crate::ha
 /// task: the listing is the first document alone — its title, its name, the registration's
 /// description, the digest `template resolve` states, where the store keeps it and the
 /// attestation recorded on it with its state — in JSON and in the human form, and moves to
-/// `void` when the document does. A host naming no template root lists none.
+/// `void` when the document does. A plan whose documents are none of them outputs lists none, and
+/// a host naming no template root lists none.
 #[test]
 fn the_outputs_are_the_documents_rendered_from_a_registered_plan_output_name() {
     let world = World::new("plan-outputs-listed");
@@ -247,6 +248,16 @@ fn the_outputs_are_the_documents_rendered_from_a_registered_plan_output_name() {
     outputs(&world, &project, &["--template-root", &root_flag])
         .exited(0)
         .out_has("  approval: void (content-moved)");
+
+    // A plan whose documents are none of them outputs lists none, the store read.
+    let plain = world.plan(
+        "outputsplain",
+        &plan_of("outputsplain", vec![agent("build", &[])]),
+    );
+    rendered(&world, &root, &plain, "notes", "Only notes");
+    let none = outputs(&world, &plain, &["--template-root", &root_flag, "--json"]);
+    none.exited(0);
+    assert_eq!(json_of(&none), json!({"project": plain, "outputs": []}));
 
     // No template root registers no output, and the listing is read and empty.
     let none = outputs(&world, &project, &["--json"]);

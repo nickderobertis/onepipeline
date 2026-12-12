@@ -15271,6 +15271,25 @@ fn the_plan_outputs_are_what_the_contract_names() {
         block["sdk"]["functions"],
         json!(["plan_outputs", "plan_outputs_under"])
     );
+    // The module and the types the block names are the ones the SDK returns.
+    let types = [
+        std::any::type_name::<PlanOutputs>(),
+        std::any::type_name::<onepipeline::templates::PlanOutput>(),
+        std::any::type_name::<onepipeline::templates::PlanOutputAttestation>(),
+        std::any::type_name::<PlanOutputState>(),
+        std::any::type_name::<PlanOutputVoidReason>(),
+    ];
+    let module = block["sdk"]["module"].as_str().expect("the module");
+    let named: Vec<String> = types
+        .iter()
+        .map(|path| {
+            path.strip_prefix(module)
+                .and_then(|rest| rest.strip_prefix("::"))
+                .unwrap_or_else(|| panic!("{path} is not in {module}"))
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(json!(named), block["sdk"]["types"]);
     // A bar is held to at least one kind: the SDK's list may not be empty, as the verb's
     // `--bar` may not come without a `--kind`.
     let kindless = onepipeline::verbs::plan_outputs_under(
