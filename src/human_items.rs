@@ -7,7 +7,7 @@ mod expiry;
 mod live;
 pub mod phases;
 mod present;
-mod projection;
+pub(crate) mod projection;
 pub(crate) mod quote;
 pub(crate) mod runtime;
 pub use approval::REREAD;
@@ -2724,7 +2724,19 @@ fn reach(store: &HumanItems, query: &HumanItemsQuery) -> present::Reach {
 fn live_dispatch(command: HumanItemsCommand) -> crate::error::Result<i32> {
     let began = std::time::Instant::now();
     let mut rendered = 0.0;
-    let answered = live_command(command, &mut rendered);
+    // Every command but one reading the configuration, or one answering a question — which
+    // never touches the board — is where this host's recovery pass may run, after it.
+    let recovers = !matches!(
+        command,
+        HumanItemsCommand::Config { .. }
+            | HumanItemsCommand::Answer { .. }
+            | HumanItemsCommand::AnswerBatch { .. }
+    );
+    let mut opened = None;
+    let answered = live_command(command, &mut rendered, &mut opened);
+    if let Some(store) = opened.filter(|_| recovers && !live::wrote_a_question()) {
+        store.recover();
+    }
     live::record_telemetry(&serde_json::json!({
         "pid": std::process::id(),
         "process": {
@@ -2735,7 +2747,16 @@ fn live_dispatch(command: HumanItemsCommand) -> crate::error::Result<i32> {
     answered
 }
 
-fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error::Result<i32> {
+/// Run `command`, leaving in `opened` the store it opened, under the configuration it already
+/// read: this host's recovery pass of owed board projections runs from that store, after it
+/// and outside every write, and reads no configuration again. A command that opened none — a
+/// store this checkout does not enable, or whose configuration does not read — leaves `None`,
+/// and has nothing it could project.
+fn live_command(
+    command: HumanItemsCommand,
+    rendered: &mut f64,
+    opened: &mut Option<HumanItems>,
+) -> crate::error::Result<i32> {
     use crate::error::Error;
     if let HumanItemsCommand::Config { json } = &command {
         let config = config::here().map_err(Error::Invalid)?;
@@ -2765,6 +2786,7 @@ fn live_command(command: HumanItemsCommand, rendered: &mut f64) -> crate::error:
     }
     let dir = std::env::current_dir().map_err(|e| Error::Invalid(e.to_string()))?;
     let store = HumanItems::open(crate::ledger::runs_root(), &dir).map_err(|e| refused(&e))?;
+    *opened = Some(store.clone());
     let actor = Actor::from_environment();
     // A write is built whole, and a process in a domain writes only what its `reply`
     // export passed: what is applied is that value.

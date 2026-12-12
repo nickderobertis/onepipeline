@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -801,10 +802,56 @@ impl HumanItems {
         Ok((self.read()?.0, telemetry))
     }
 
-    /// Project every task whose state is ahead of what was last projected into
-    /// the configured `task_source`, outside the journal's lock. A refusal is
-    /// said and retried by the next write; the local item and its hold stand.
-    fn project_pending(&self) {
+    /// Project the tasks among `written` whose state is ahead of what was last projected
+    /// into the configured `task_source`, outside the journal's lock: the tasks a write
+    /// wrote, and none other. A refusal is said; the local item and its hold stand, and it
+    /// is tried again by its own next write or by a recovery pass ([`Self::recover`]).
+    fn project_written(&self, written: &BTreeSet<String>) {
+        if written.is_empty() {
+            return;
+        }
+        self.projecting(|store, projector| {
+            let pending = store
+                .items()
+                .map(|items| {
+                    super::projection::pending(
+                        projector.journal(),
+                        items.values().filter(|item| written.contains(&item.id)),
+                    )
+                })
+                .unwrap_or_default();
+            for item in pending {
+                store.attempted(projector, &item);
+            }
+        });
+    }
+
+    /// Run this host's recovery pass, if one is due: at most one every interval across every
+    /// process sharing this journal, trying at most [`super::projection::PASS_TAKES`] owed
+    /// tasks due longest, and ending at a rate limit, which leaves the rest to a later pass.
+    pub(crate) fn recover(&self) {
+        self.projecting(|store, projector| {
+            let Ok(items) = store.items() else {
+                return;
+            };
+            let items: Vec<HumanItem> = items.into_values().collect();
+            let Some(due) = super::projection::claim_pass(projector.journal(), &items) else {
+                return;
+            };
+            for item in due.iter().take(super::projection::PASS_TAKES) {
+                if store.attempted(projector, item)
+                    == Some(super::projection::FailureKind::RateLimited)
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Run `project` with a projector into the configured `task_source`, unless none is
+    /// configured or this thread is already projecting: a tracker bound by a projection is a
+    /// write of its own, which projects nothing again.
+    fn projecting(&self, project: impl FnOnce(&Self, &mut super::projection::Projector<'_>)) {
         thread_local! {
             static PROJECTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
@@ -816,35 +863,46 @@ impl HumanItems {
         }
         PROJECTING.with(|p| p.set(true));
         let journal = self.journal();
-        let pending = self
-            .items()
-            .map(|items| super::projection::pending(&journal, items.values()))
-            .unwrap_or_default();
-        for item in pending {
-            match super::projection::project(&self.dir, &journal, &source, &item) {
-                Ok(bound) => {
-                    let tracker = bound.tracker.clone();
-                    super::projection::record(&journal, &item, bound);
-                    if item.state == HumanItemState::Open && item.tracker.as_ref() != Some(&tracker)
-                    {
-                        // llmlint: ignore[changed_behavior_has_e2e] a binding the journal refuses is a refusal of the append every write makes, which the full-disk journeys drive; the item is then open with no tracker, which `projection::pending` owes again, and the next write's re-projection is answered by the store's intent with this same task — the replay `tasks_project_once_into_the_task_source_and_questions_never_do` drives.
-                        if let Err(why) = self.bind_tracker(&item.id, tracker) {
-                            eprintln!(
-                                "onepipeline: {} was projected and its tracker not recorded \
-                                 ({why}); the next write binds it again",
-                                item.id
-                            );
-                        }
+        let mut projector =
+            super::projection::Projector::new(&self.root, &self.dir, &journal, &source);
+        project(self, &mut projector);
+        PROJECTING.with(|p| p.set(false));
+    }
+
+    /// Try `item` once, binding its tracker where the store accepted it and saying why where
+    /// it did not. Answers how it failed, and `None` where it was delivered.
+    fn attempted(
+        &self,
+        projector: &mut super::projection::Projector<'_>,
+        item: &HumanItem,
+    ) -> Option<super::projection::FailureKind> {
+        match projector.attempt(item) {
+            Ok(tracker) => {
+                if item.state == HumanItemState::Open && item.tracker.as_ref() != Some(&tracker) {
+                    // llmlint: ignore[changed_behavior_has_e2e] a binding the journal refuses is a refusal of the append every write makes, which the full-disk journeys drive; the item is then open with no tracker, which `projection::pending` owes again, and its next write's re-projection is answered by the store's intent with this same task — the replay `tasks_project_once_into_the_task_source_and_questions_never_do` drives.
+                    if let Err(why) = self.bind_tracker(&item.id, tracker) {
+                        eprintln!(
+                            "onepipeline: {} was projected and its tracker not recorded \
+                             ({why}); its next write binds it again",
+                            item.id
+                        );
                     }
                 }
-                Err(why) => eprintln!(
+                None
+            }
+            Err(failure) => {
+                let source = projector.source();
+                let due = super::projection::due_at(projector.journal(), &item.id)
+                    .map_or_else(String::new, |at| format!(" from {at}"));
+                eprintln!(
                     "onepipeline: the task {} is recorded and held as it is, and its projection \
-                     into {source} failed: {why}; the next human-items write projects it again",
-                    item.id
-                ),
+                     into {source} failed: {}; it is projected again when it is next written, or \
+                     by a recovery pass{due}",
+                    item.id, failure.why
+                );
+                Some(failure.kind)
             }
         }
-        PROJECTING.with(|p| p.set(false));
     }
 
     fn bind_tracker(
@@ -1683,6 +1741,14 @@ fn query(
 
 /// One serialized writer: the journal's append lock held from the read the
 /// action is validated against to the synced append it makes.
+/// Whether this process wrote a question: a process that did runs no recovery pass, because
+/// a question never touches the board.
+static QUESTION_WRITTEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn wrote_a_question() -> bool {
+    QUESTION_WRITTEN.load(Ordering::Relaxed)
+}
+
 struct Writer<'a> {
     store: &'a HumanItems,
     file: std::fs::File,
@@ -1691,6 +1757,8 @@ struct Writer<'a> {
     last: Option<String>,
     /// Whether an append this writer made went into the emergency reserve.
     reserve_used: bool,
+    /// The tasks this writer wrote: the ones its finish projects.
+    written: BTreeSet<String>,
 }
 
 impl<'a> Writer<'a> {
@@ -1720,6 +1788,7 @@ impl<'a> Writer<'a> {
             next_seq,
             last: None,
             reserve_used: false,
+            written: BTreeSet::new(),
         };
         if reserved {
             writer.clear(
@@ -1795,7 +1864,7 @@ impl<'a> Writer<'a> {
         if self.last.is_some() {
             let _ = self.store.read();
         }
-        self.store.project_pending();
+        self.store.project_written(&self.written);
     }
 
     fn append(
@@ -1866,6 +1935,12 @@ impl<'a> Writer<'a> {
     fn folded(&mut self, item: &HumanItem) -> String {
         let id = event_id(self.next_seq);
         self.next_seq += 1;
+        match item.kind {
+            HumanItemKind::Task => {
+                self.written.insert(item.id.clone());
+            }
+            HumanItemKind::Question => QUESTION_WRITTEN.store(true, Ordering::Relaxed),
+        }
         self.snapshot.items.insert(item.id.clone(), item.clone());
         self.snapshot.events.insert(item.id.clone(), id.clone());
         self.last = Some(id.clone());
@@ -2059,6 +2134,10 @@ impl<'a> Writer<'a> {
                 && existing.approval_action == input.approval_action
                 && existing.expiry == input.expiry;
             if unchanged || existing.state != HumanItemState::Open {
+                // A task raised again is written again: what its projection owes is tried.
+                if existing.kind == HumanItemKind::Task {
+                    self.written.insert(id.clone());
+                }
                 let event = self.snapshot.events.get(&id).cloned().unwrap_or_default();
                 return Ok(self.receipt(&existing, event));
             }

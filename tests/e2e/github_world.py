@@ -19,6 +19,17 @@ sent each request; every board reads the one model, as every GitHub endpoint doe
 before filing an issue on a board declared private. `GET /state` answers the whole model and
 the request log.
 
+POST `/refusals` with `{"refusals": [{"match": M, "status": S, "times": N | null}]}` replaces
+what the loopback refuses: each request whose REST path, or whose path, one space and GraphQL
+document — `/board/2/graphql query(...` — contains `M`, is
+answered with HTTP `S` and changes nothing — `429` as GitHub's primary rate limit answers it,
+asking for an hour's wait; any other status with a GraphQL `errors` body naming the refusal —
+for its next `N` matches, or for every one while `times` is null. An empty list refuses nothing.
+Each refused request is logged with `"refused": true`.
+
+POST `/status` with `{"issue": ID, "status": OPTION}` sets the status of every board item holding
+issue `ID`, as a person editing the board does: a plan edited behind a reader's back.
+
 POST `/drop-create` with `{"title": T}` runs the next `createIssue` whose title contains `T`, as
 GitHub does, and then closes the connection without answering it: the create a client sent and
 never saw answered, which the issue it made outlives. Issues a document creates carry the time
@@ -637,6 +648,19 @@ class World:
         if child not in self.issues[parent]["subIssues"]:
             self.issues[parent]["subIssues"].append(child)
 
+    def delete_issue(self, node):
+        """Delete issue `node` and every board item holding it, as GitHub's `deleteIssue` does,
+        answering the repository it was in."""
+        held = self.issues.pop(node, None)
+        if held is None:
+            raise Unsupported("deleteIssue names an unknown issue")
+        for item in [item for item in self.items.values() if item["content"] == node]:
+            del self.items[item["id"]]
+            self.boards[item["board"]]["items"].remove(item["id"])
+        if held["parent"] in self.issues:
+            self.issues[held["parent"]]["subIssues"].remove(node)
+        return held["repository"]
+
     def add_item(self, number, content):
         board = self.boards.get(number)
         if board is None or content not in self.issues:
@@ -967,6 +991,10 @@ class Mutation(Node):
             self.world.add_item(self.world.board_by_id(board), node)
         return Plain({"issue": Issue(self.world, node)})
 
+    def f_deleteIssue(self, arguments):
+        repository = self.world.delete_issue(arguments["input"]["issueId"])
+        return Plain({"repository": Repository(self.world, repository)})
+
     def f_addProjectV2ItemById(self, arguments):
         supplied = arguments["input"]
         item = self.world.add_item(self.world.board_by_id(supplied["projectId"]),
@@ -1063,7 +1091,38 @@ for name, members in SUPPLEMENT.enums.items():
     schema.enums.setdefault(name, members)
 requests = []
 unsupported = []
+refusals = []
 lock = threading.Lock()
+
+
+def refusal_for(text):
+    """The refusal that answers a request whose document or path is `text`, counted, or None."""
+    for refusal in refusals:
+        if refusal["match"] in text and refusal["times"] != 0:
+            if refusal["times"] is not None:
+                refusal["times"] -= 1
+            return refusal
+    return None
+
+
+def refusals_of(request):
+    """The refusals a `/refusals` request states, refused unless each is one this model reads."""
+    if not isinstance(request, dict) or set(request) != {"refusals"} \
+            or not isinstance(request["refusals"], list):
+        raise ValueError("a refusal list is {\"refusals\": [...]}")
+    read = []
+    for refusal in request["refusals"]:
+        if (not isinstance(refusal, dict) or set(refusal) != {"match", "status", "times"}
+                or not isinstance(refusal["match"], str) or not refusal["match"]
+                or not isinstance(refusal["status"], int) or isinstance(refusal["status"], bool)
+                or not 400 <= refusal["status"] <= 599
+                or not (refusal["times"] is None
+                        or (isinstance(refusal["times"], int)
+                            and not isinstance(refusal["times"], bool)
+                            and refusal["times"] > 0))):
+            raise ValueError("a refusal names a match, a 4xx or 5xx status and its times")
+        read.append(dict(refusal))
+    return read
 
 
 def answer_graphql(path, request):
@@ -1097,13 +1156,26 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def reply(self, answer, status=200):
+    def reply(self, answer, status=200, headers=()):
         encoded = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(encoded)
+
+    def refuse(self, refusal):
+        """Answer with `refusal`'s status: GitHub's primary rate limit for a 429, and a GraphQL
+        error naming the refusal for anything else."""
+        if refusal["status"] == 429:
+            self.reply({"message": "API rate limit exceeded for user ID 1."}, 429,
+                       [("retry-after", "3600"), ("x-ratelimit-remaining", "0")])
+        else:
+            self.reply({"errors": [{"type": "FORBIDDEN",
+                                    "message": "loopback refused %s" % refusal["match"]}]},
+                       refusal["status"])
 
     def do_GET(self):
         with lock:
@@ -1114,7 +1186,12 @@ class Handler(BaseHTTPRequestHandler):
             matched = re.fullmatch(r"/repos/([^/]+)/([^/?]+)", self.path)
             if matched:
                 slug = "%s/%s" % matched.groups()
-                requests.append({"path": self.path, "method": "GET"})
+                refusal = refusal_for(self.path)
+                requests.append({"path": self.path, "method": "GET",
+                                 "refused": refusal is not None})
+                if refusal is not None:
+                    self.refuse(refusal)
+                    return
                 held = world.repositories.get(slug)
                 if held is None:
                     self.reply({"message": "Not Found"}, 404)
@@ -1131,6 +1208,42 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"message": "Not Found"}, 404)
 
     def do_POST(self):
+        if self.path == "/refusals":
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+                if not 0 < length <= 4096:
+                    raise ValueError("Content-Length must be between 1 and 4096")
+                read = refusals_of(json.loads(self.rfile.read(length)))
+            except ValueError as error:
+                self.reply({"message": str(error)}, 400)
+                return
+            with lock:
+                refusals[:] = read
+            self.reply({})
+            return
+        if self.path == "/status":
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+                if not 0 < length <= 4096:
+                    raise ValueError("Content-Length must be between 1 and 4096")
+                request = json.loads(self.rfile.read(length))
+                if (not isinstance(request, dict) or set(request) != {"issue", "status"}
+                        or not isinstance(request["issue"], str)
+                        or request["status"] not in STATUS_OPTIONS):
+                    raise ValueError("a status edit names an issue and one of %s" % STATUS_OPTIONS)
+            except ValueError as error:
+                self.reply({"message": str(error)}, 400)
+                return
+            with lock:
+                held = [item for item in world.items.values()
+                        if item["content"] == request["issue"]]
+                for item in held:
+                    item["values"]["STATUS_%s" % item["board"]] = request["status"]
+            if not held:
+                self.reply({"message": "no board item holds %s" % request["issue"]}, 400)
+                return
+            self.reply({})
+            return
         if self.path == "/drop-create":
             try:
                 length = int(self.headers.get("Content-Length", ""))
@@ -1155,6 +1268,17 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 262144:
                 raise ValueError("Content-Length must be between 1 and 262144")
             request = json.loads(self.rfile.read(length))
+            with lock:
+                query = request.get("query") if isinstance(request, dict) else None
+                refusal = (refusal_for("%s %s" % (self.path, query))
+                           if isinstance(query, str) else None)
+                if refusal is not None:
+                    requests.append({"path": self.path, "query": query,
+                                     "variables": request.get("variables", {}),
+                                     "refused": True})
+            if refusal is not None:
+                self.refuse(refusal)
+                return
             with lock:
                 answer = answer_graphql(self.path, request)
                 dropped, world.dropped = world.dropped, False

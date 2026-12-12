@@ -419,24 +419,10 @@ impl Store {
                 message: why,
             })?;
         let tasks = reader.tasks(project, &members)?;
-        let mut repositories: Vec<onetaskgraph_plugin_api::Repository> = Vec::new();
-        let live = tasks
-            .iter()
-            .filter(|task| task.item.status.category != StatusCategory::Cancelled)
-            .flat_map(|task| task.item.repositories.iter());
-        for repository in live {
-            if !repositories.contains(repository) {
-                repositories.push(repository.clone());
-            }
-        }
-        repositories.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        Ok(PlanReach {
-            url: held
-                .item
-                .url
-                .and_then(|url| onetaskgraph_core::task_projection::TrackerUrl::new(url).ok()),
-            repositories,
-        })
+        Ok(PlanReach::of(
+            tracker_url(held.item.url),
+            tasks.iter().map(|task| &task.item),
+        ))
     }
 
     /// One project's own metadata, read within `within`: what a driver reads the project's
@@ -1108,6 +1094,7 @@ impl Reader {
         let project_metadata = held.item.metadata.clone().into_iter().collect();
         let project_title = held.item.title.clone();
         let project_content = held.item.content.clone().unwrap_or_default();
+        let project_url = tracker_url(held.item.url.clone());
         let mut withdrawn: Vec<WithdrawnTask> = withdrawn
             .into_values()
             .map(|withdrawn| withdrawn.task)
@@ -1121,6 +1108,7 @@ impl Reader {
             project_metadata,
             project_title,
             project_content,
+            project_url,
             unanswered,
             withdrawn,
         })
@@ -1986,6 +1974,9 @@ pub(crate) struct Read {
     pub project_title: String,
     /// The project's own content, as the store answered it; empty where it has none.
     pub project_content: String,
+    /// The address the project answers at, where its source gives one that is an HTTPS
+    /// address with no credentials in it.
+    pub project_url: Option<onetaskgraph_core::task_projection::TrackerUrl>,
     /// Each task's qualified id and its content exactly as stored, by node id: what a
     /// rendered-only check digests, before the mapping trims it into a node's `task`.
     pub stored: BTreeMap<String, StoredTask>,
@@ -2197,6 +2188,42 @@ pub(crate) struct PlanReach {
     pub repositories: Vec<onetaskgraph_plugin_api::Repository>,
 }
 
+/// The address a store answered a project at, where it is one a reader may be handed as a link:
+/// an HTTPS address with no credentials in it.
+fn tracker_url(url: Option<String>) -> Option<onetaskgraph_core::task_projection::TrackerUrl> {
+    url.and_then(|url| onetaskgraph_core::task_projection::TrackerUrl::new(url).ok())
+}
+
+impl PlanReach {
+    /// The reach of a project answering at `url` whose tasks — its own and its members' —
+    /// are `tasks`: every repository a task not cancelled names, each once, sorted by origin.
+    pub(crate) fn of<'a>(
+        url: Option<onetaskgraph_core::task_projection::TrackerUrl>,
+        tasks: impl Iterator<Item = &'a Task>,
+    ) -> Self {
+        let mut repositories: Vec<onetaskgraph_plugin_api::Repository> = Vec::new();
+        let live = tasks
+            .filter(|task| task.status.category != StatusCategory::Cancelled)
+            .flat_map(|task| task.repositories.iter());
+        for repository in live {
+            if !repositories.contains(repository) {
+                repositories.push(repository.clone());
+            }
+        }
+        repositories.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        Self { url, repositories }
+    }
+
+    /// The reach a launch's read of its plan already holds: what [`Store::plan_reach`] would
+    /// read again, taken from the project and the tasks that read answered.
+    pub(crate) fn of_read(read: &Read) -> Self {
+        Self::of(
+            read.project_url.clone(),
+            read.tasks.values().map(|task| &task.item),
+        )
+    }
+}
+
 pub(crate) struct StoredItem {
     pub content: String,
     pub metadata: BTreeMap<String, Value>,
@@ -2333,6 +2360,15 @@ impl serde::Serialize for QualifiedId {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.whole)
+    }
+}
+
+/// Read back from the one string it was written as, held to the same parser a typed one is.
+impl<'de> serde::Deserialize<'de> for QualifiedId {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        Self::try_from(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }
 

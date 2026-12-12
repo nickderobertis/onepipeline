@@ -1688,17 +1688,22 @@ onevcs-testing = "0.23.6"
 # the field wherever the engine reads a user layer, so a host filing follow-ups into its
 # tracker's one Linear project could not say so; `tests/e2e/store.rs` reads such a layer.
 # Additive: the engine passes source configuration through and names no new type.
+# **0.19.2 is the floor: the human-item projection needs its deferred create.**
+# `Engine::project_human` files a new human task on the board and under its project with one
+# `createIssue` and holds its field values for `finish_writes`, which the add budget
+# `human-item-add-github-requests` counts; below it an add sends `addProjectV2ItemById` and
+# `addSubIssue` too. `tests/e2e/human_board_projection.rs` drives it.
 # `privateterms`, which builds the publication-boundary matcher each `onepipeline start` runs, is
 # no requirement here: it arrives through this crate's and `onevcs`'s own caret requirements, so a
 # release of it is taken by moving `Cargo.lock` alone.
-onetaskgraph-core = "=0.18.5"
-onetaskgraph-plugin-api = "=0.18.5"
-onetaskgraph-local-md = "=0.18.5"
+onetaskgraph-core = "=0.19.2"
+onetaskgraph-plugin-api = "=0.19.2"
+onetaskgraph-local-md = "=0.19.2"
 # Test-support only: the Linear plugin the store links through its `linear` feature, named
 # directly so `tests/e2e/linear_loopback.rs` drives its public `TaskSource` and reads the
 # GraphQL documents it sends (`onetaskgraph_linear::graphql`) — the one statement of what
 # the loopback Linear answers. Exact and at the family's one release, like the three above.
-onetaskgraph-linear = "=0.18.5"
+onetaskgraph-linear = "=0.19.2"
 # Test-support only: the budget checker's own library, at exactly the release `justfile`'s
 # `onebudgetspec-version` installs. Pinned here so `just engines-current` reads its pin.
 onebudgetspec-core = "=0.2.0"
