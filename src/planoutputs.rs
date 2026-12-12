@@ -384,3 +384,160 @@ pub(crate) fn render(outputs: &PlanOutputs) -> String {
     }
     lines.join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A document titled `title` holding `body`, kept where `location` says, with `metadata`.
+    fn document(body: &str, location: Option<Location>, metadata: Value) -> Document {
+        let mut document: Document = serde_json::from_value(json!({
+            "id": "d1", "title": "The design", "content": body, "project": "p1", "labels": [],
+            "url": null, "created_at": null, "updated_at": null,
+            "metadata": metadata,
+        }))
+        .expect("a document");
+        document.location = location;
+        document
+    }
+
+    fn plan(byte: char) -> Sha256Digest {
+        Sha256Digest::parse(&format!("sha256:{}", byte.to_string().repeat(64))).expect("a digest")
+    }
+
+    /// The record `bar` would be, attesting `document` as it stands.
+    fn record_of(document: &Document, bar: &str) -> Attestation {
+        let authored = Authored {
+            title: &document.title,
+            content: document.content.as_deref(),
+            repositories: &document.repositories,
+            metadata: &document.metadata,
+            depends_on: Vec::new(),
+        };
+        serde_json::from_value(json!({
+            "kind": "plan-review", "by": "a-reviewer", "at": "2026-12-01T00:00:00Z",
+            "content_digest": content_digest(&authored, &[]).as_str(), "bar": bar,
+        }))
+        .expect("a record")
+    }
+
+    #[test]
+    fn a_bound_bar_binds_its_review_bar_to_the_last_plan_digest() {
+        let digest = plan('a');
+        let bound = bound_bar("sha256:the-bar", &digest);
+        assert_eq!(binding(&bound), Some(("sha256:the-bar", digest.as_str())));
+        let nested = bound_bar(&bound, &plan('b'));
+        assert_eq!(binding(&nested), Some((bound.as_str(), plan('b').as_str())));
+        assert_eq!(binding("sha256:the-bar"), None, "an unbound bar binds nothing");
+        assert_eq!(binding("sha256:the-bar@plan:not-a-digest"), None);
+    }
+
+    #[test]
+    fn a_bar_moved_wins_over_a_plan_changed_which_wins_over_a_content_moved() {
+        let held = document("# Design\n", None, json!({}));
+        let moved = document("# Design, moved\n", None, json!({}));
+        let bound = record_of(&held, &bound_bar("sha256:the-bar", &plan('a')));
+        let (a, b) = (plan('a'), plan('b'));
+        let void = |reason| (PlanOutputState::Void, Some(reason));
+        assert_eq!(
+            standing(&held, &bound, Some(&a), Some("sha256:the-bar")),
+            (PlanOutputState::Valid, None)
+        );
+        assert_eq!(
+            standing(&moved, &bound, Some(&b), Some("sha256:another")),
+            void(PlanOutputVoidReason::BarMoved)
+        );
+        assert_eq!(
+            standing(&moved, &bound, Some(&b), Some("sha256:the-bar")),
+            void(PlanOutputVoidReason::PlanChanged)
+        );
+        assert_eq!(
+            standing(&moved, &bound, Some(&b), None),
+            void(PlanOutputVoidReason::PlanChanged),
+            "with no bar asked, a review of another plan is still stale"
+        );
+        assert_eq!(
+            standing(&moved, &bound, Some(&a), Some("sha256:the-bar")),
+            void(PlanOutputVoidReason::ContentMoved)
+        );
+        // A host's own attestation binds no plan: held to a review bar it is `bar-moved`, and
+        // otherwise only its content is asked.
+        let unbound = record_of(&held, "sha256:the-bar");
+        assert_eq!(
+            standing(&held, &unbound, Some(&a), Some("sha256:the-bar")),
+            void(PlanOutputVoidReason::BarMoved)
+        );
+        assert_eq!(
+            standing(&held, &unbound, None, None),
+            (PlanOutputState::Valid, None)
+        );
+        assert_eq!(
+            standing(&moved, &unbound, None, None),
+            void(PlanOutputVoidReason::ContentMoved)
+        );
+    }
+
+    #[test]
+    fn every_readable_record_is_listed_in_kind_order_with_its_instant_verbatim() {
+        let held = document("# Design\n", None, json!({}));
+        let mut approval = serde_json::to_value(record_of(&held, "sha256:the-bar")).expect("json");
+        approval["kind"] = json!("approval");
+        approval["at"] = json!("2026-12-01T00:00:00.000000Z");
+        let review = serde_json::to_value(record_of(&held, "sha256:the-bar")).expect("json");
+        let with = document(
+            "# Design\n",
+            None,
+            json!({"onetaskgraph.attestations": {
+                "plan-review": review,
+                "approval": approval,
+                // Filed under another kind than it records, and not a record at all.
+                "sign-off": review,
+                "broken": {"kind": "broken"},
+            }}),
+        );
+        let listed: Vec<(String, String)> = recorded(&with)
+            .into_iter()
+            .map(|(record, at)| (record.kind.as_str().to_owned(), at))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "approval".to_owned(),
+                    "2026-12-01T00:00:00.000000Z".to_owned()
+                ),
+                ("plan-review".to_owned(), "2026-12-01T00:00:00Z".to_owned()),
+            ]
+        );
+        assert!(recorded(&held).is_empty());
+    }
+
+    #[test]
+    fn a_document_is_located_by_its_file_or_its_address() {
+        let path = Some(Location::Path("/store/d1.md".to_owned()));
+        assert_eq!(
+            location(&document("", path, json!({}))),
+            (None, Some("/store/d1.md".to_owned()))
+        );
+        let url = Some(Location::Url("https://docs.example/d1".to_owned()));
+        assert_eq!(
+            location(&document("", url, json!({}))),
+            (Some("https://docs.example/d1".to_owned()), None)
+        );
+        let mut addressed = document("", None, json!({}));
+        addressed.url = Some("https://board.example/d1".to_owned());
+        assert_eq!(
+            location(&addressed),
+            (Some("https://board.example/d1".to_owned()), None)
+        );
+        assert_eq!(location(&document("", None, json!({}))), (None, None));
+    }
+
+    #[test]
+    fn canonical_json_sorts_keys_at_every_depth() {
+        assert_eq!(
+            canonical(&json!({"b": [{"d": 1, "c": "x"}], "a": null})),
+            r#"{"a":null,"b":[{"c":"x","d":1}]}"#
+        );
+    }
+}
