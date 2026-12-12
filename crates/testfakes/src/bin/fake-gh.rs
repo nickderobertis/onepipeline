@@ -182,6 +182,11 @@ fn main() -> ExitCode {
             workflow_runs(&args, &dir, path)
         }
         (Some("api"), Some(path))
+            if path.starts_with("repos/") && path.contains("/actions/jobs/") =>
+        {
+            job_log(&args, path)
+        }
+        (Some("api"), Some(path))
             if path.starts_with("repos/") && path.contains("/check-suites?") =>
         {
             check_suites(&args, &dir, path)
@@ -574,6 +579,47 @@ fn log(args: &[String]) -> ExitCode {
         "the host's job log for job {}",
         fake::flag(args, "--job").unwrap_or_default()
     );
+    ExitCode::SUCCESS
+}
+
+/// `gh api repos/O/N/actions/jobs/<id>/logs [--allow-escape-sequences]`
+///
+/// One Actions job's log, which `onevcs` 0.73.5 on reads by the job id the check
+/// run's `details_url` names (onevcs #632), where earlier releases asked
+/// `gh run view --log --job`. `--allow-escape-sequences` is accepted for the reason
+/// [`log`] gives. The id must be digits, as GitHub's are, so a link this host never
+/// reported is refused rather than answered.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the path is
+// `onevcs::GitHub::log_of`'s and the answer is GitHub's plain-text log, which declares no
+// shape. Its gate is `tests/e2e/lifecycle.rs`'s
+// `a_red_matrix_check_hands_over_the_log_its_name_used_to_cost_it`: the real linked `onevcs`
+// asks for this log by the job id the check run's `details_url` names and stores it, and the
+// journey reads the stored log back, so a path that drifts is refused and fails it.
+fn job_log(args: &[String], path: &str) -> ExitCode {
+    let flagged = match args.len() {
+        2 => true,
+        3 => args[2] == "--allow-escape-sequences",
+        _ => false,
+    };
+    if !flagged {
+        return fake::refuse(&format!(
+            "gh api {path} takes only `--allow-escape-sequences` here: {args:?}"
+        ));
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    let ["repos", owner, name, "actions", "jobs", job, "logs"] = segments.as_slice() else {
+        return fake::refuse(&format!("unknown gh api path '{path}'"));
+    };
+    if owner.is_empty()
+        || name.is_empty()
+        || job.is_empty()
+        || !job.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return fake::refuse(&format!("gh api path '{path}' names no job"));
+    }
+    // The same text `gh run view --log` printed, so a journey reading back the
+    // artifact a check's log was stored as reads it whichever way it was asked for.
+    println!("the host's job log for job {job}");
     ExitCode::SUCCESS
 }
 
@@ -1177,6 +1223,36 @@ fn auto_merge(owner: &str, name: &str, dir: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `gh api graphql -f query=… -f owner=O -f name=N`, selecting `repository.visibility`
+/// — where `onevcs` 0.73.2 on asks a repository's visibility once its REST read went
+/// unanswered, since GraphQL draws on an allowance of its own.
+///
+/// Answered only for the host `gh.visibility.rate-limited` scripts, which answers no
+/// visibility read at all: GraphQL's own rate-limit refusal, `gh`'s line on stderr and
+/// exit 1, after which `onevcs` reports the REST read's refusal unchanged. Refused as a
+/// query this host does not answer otherwise, since no other journey's REST read goes
+/// unanswered.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the query is
+// `onevcs::GitHub::visibility_by_graphql`'s, which declares it as no data this repository can
+// read. Its gate is `tests/e2e/publication_boundary.rs`'s
+// `a_publication_whose_host_rate_limits_the_visibility_read_settles_on_an_unavailable_check`:
+// the real linked `onevcs` asks this read, and a query that drifts from the one matched here is
+// refused, which `onevcs` reports as a failed read rather than the REST refusal that journey
+// asserts, so the drift fails it.
+fn graphql_visibility(owner: &str, name: &str, dir: &Path) -> ExitCode {
+    if owner.is_empty() || name.is_empty() {
+        return fake::refuse("gh api graphql's repository.visibility read names no repository");
+    }
+    if !dir.join("gh.visibility.rate-limited").exists() {
+        return fake::refuse(
+            "gh api graphql answers repository.visibility only where a journey scripted \
+             gh.visibility.rate-limited",
+        );
+    }
+    eprintln!("gh: GraphQL: API rate limit exceeded for user ID 1.");
+    ExitCode::from(1)
+}
+
 /// Where this host counts the reads of a change since its merge was armed.
 fn armed_reads(dir: &Path, id: &str) -> PathBuf {
     dir.join("gh-armed").join(fake::segment(id))
@@ -1645,9 +1721,10 @@ fn commit_read(path: &str, leaf: &str) -> Result<(String, Sha, String), ExitCode
 /// The check runs on one commit, which `onevcs` 0.69.0 reads where it read the rollup
 /// `gh pr view` reported and the links `gh pr checks` did (onevcs #229): the scripted
 /// checks of the change request standing at that commit, each naming the commit as its
-/// `head_sha`. Filtered by `check_name`, it is the lookup of where one check ran, whose
-/// `details_url` ends in the job id `gh run view` is asked for; unfiltered, it is a
-/// reading of the checks, which records what it told its caller was still running.
+/// `head_sha`. Filtered by `check_name`, it is the lookup of where one check ran that
+/// releases below 0.73.5 made, whose `details_url` ends in the job id a log is asked
+/// for by; unfiltered, it is a reading of the checks, which records what it told its
+/// caller was still running, and carries that address under `gh.rollup-addresses`.
 fn check_runs(args: &[String], dir: &Path, path: &str) -> ExitCode {
     if let Err(refusal) = included(args, path) {
         return refusal;
@@ -1700,7 +1777,9 @@ fn check_runs(args: &[String], dir: &Path, path: &str) -> ExitCode {
             });
             // The details URL, whose last segment is the job id `onevcs` takes out of
             // it to ask for a log — answered where `pr checks` answered its `link` and
-            // where the rollup carried a `detailsUrl`, and nowhere else.
+            // where the rollup carried a `detailsUrl`, and nowhere else. `onevcs`
+            // 0.73.5 on reads it off this unfiltered listing and asks for no other, so
+            // a journey wanting a red check's log scripts `gh.rollup-addresses`.
             if addressed {
                 run["details_url"] = serde_json::json!(format!(
                     "https://github.com/{repo}/actions/runs/1/job/{}",
@@ -2698,6 +2777,18 @@ fn review_read(args: &[String], dir: &Path) -> ExitCode {
         })
     {
         return auto_merge(
+            field("owner").unwrap_or_default(),
+            field("name").unwrap_or_default(),
+            dir,
+        );
+    }
+    if fields.len() == 3
+        && field("query").is_some_and(|query| {
+            query.starts_with("query($owner: String!, $name: String!)")
+                && query.contains("repository(owner: $owner, name: $name) { visibility }")
+        })
+    {
+        return graphql_visibility(
             field("owner").unwrap_or_default(),
             field("name").unwrap_or_default(),
             dir,
