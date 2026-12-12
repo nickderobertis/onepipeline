@@ -5,29 +5,63 @@
 //! where a skill is kept. This module asks it three times, each where the answer
 //! is cheapest:
 //!
-//! * [`check_node`] is the plan document's own half, run with every other node
+//! * `check_node` is the plan document's own half, run with every other node
 //!   rule: a name the Agent Skills rule refuses, a name stated twice, and a node
 //!   kind that dispatches no worker.
-//! * [`check`] is the **load check**, run beside [`crate::destination::check`]: each
+//! * `check` is the **load check**, run beside `crate::destination::check`: each
 //!   skill is located in the node's repository before anything is dispatched. A
 //!   misspelled skill then costs the seconds a plan takes to load rather than a
 //!   worker's orientation and a failed node.
-//! * [`located_in`] is the **dispatch check**, run by the executor in the worktree
+//! * `located_in` is the **dispatch check**, run by the executor in the worktree
 //!   the worker is about to start in. It is the only one a node stacked on a
 //!   dependency in its own repository gets, because that dependency may be what
 //!   adds the skill.
 //!
 //! A repository this host cannot resolve leaves the load check unasked, and that
-//! is reported as *not checked* on the terms [`crate::destination`] states.
+//! is reported as *not checked* on the terms `crate::destination` states.
+//!
+//! Each dispatch the dispatch check passes then records which `SKILL.md` its
+//! worker received, as [`SkillsLinked`]: the text a skill name means moves with
+//! its repository, so what a worker was told is kept as a commit-pinned link
+//! [`onevcs::file_link`] answers, or onevcs's reason there is none. That record is
+//! the journal's alone — never a write-back key — because the repository it links
+//! may be private.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use oneharness_core::skills::{locate, validate_name, SkillLookupError};
+use oneharness_core::skills::{locate, validate_name, LocatedSkill, SkillLookupError};
+use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::plan::{Node, NodeKind, Plan};
 use crate::refusal::Refusal;
+
+/// The `skills-linked` record: the `SKILL.md` each required skill of one dispatch
+/// resolved to, as the worker it started received it.
+///
+/// Journalled once per dispatch requiring at least one skill, after the dispatch
+/// check located every one and before the worker starts, labelled with the node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsLinked {
+    /// The attempt this dispatch's `node-dispatched` records.
+    pub attempt: NonZeroU32,
+    /// One per required skill, in the node's authored order.
+    pub skills: Vec<LinkedSkill>,
+}
+
+/// One required skill of a [`SkillsLinked`] record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedSkill {
+    /// The skill's name, as the node states it.
+    pub name: String,
+    /// A permalink to exactly the `SKILL.md` bytes the worker received, or why
+    /// there is none — onevcs's own answer, serialized as onevcs serializes it.
+    pub link: onevcs::FileLink,
+}
 
 /// The sibling whose lookup refuses a dispatch here.
 const ONEHARNESS: &str = "oneharness";
@@ -164,20 +198,80 @@ fn same_repository_dependency<'a>(
     None
 }
 
-/// Locate every skill a dispatch requires from the worktree its worker starts in.
+/// Locate every skill a dispatch requires from the worktree its worker starts in,
+/// in the order `skills` names them.
 ///
 /// # Errors
 ///
 /// The refusal [`dispatch_refused`] recognises, naming the first skill that is not
 /// there and every path searched for it.
-pub(crate) fn located_in(worktree: &Path, skills: &[String]) -> crate::Result<()> {
-    for skill in skills {
-        locate(worktree, skill).map_err(|why: SkillLookupError| Error::Sibling {
-            tool: ONEHARNESS,
-            message: format!("{MISSING_AT_DISPATCH}: {why}"),
-        })?;
+pub(crate) fn located_in(worktree: &Path, skills: &[String]) -> crate::Result<Vec<LocatedSkill>> {
+    skills
+        .iter()
+        .map(|skill| {
+            locate(worktree, skill).map_err(|why: SkillLookupError| Error::Sibling {
+                tool: ONEHARNESS,
+                message: format!("{MISSING_AT_DISPATCH}: {why}"),
+            })
+        })
+        .collect()
+}
+
+/// What `skills-linked` records of one dispatch of attempt `attempt`: each skill
+/// [`located_in`] found, linked by onevcs from `worktree`, in the order located.
+///
+/// `None` where the dispatch requires no skill, which records nothing. A link
+/// onevcs cannot make is its `Unlinked` answer, so nothing here can fail.
+pub(crate) fn linked(
+    worktree: &Path,
+    located: &[LocatedSkill],
+    attempt: NonZeroU32,
+) -> Option<SkillsLinked> {
+    (!located.is_empty()).then(|| SkillsLinked {
+        attempt,
+        skills: located
+            .iter()
+            .map(|skill| LinkedSkill {
+                name: skill.name.clone(),
+                link: onevcs::file_link(worktree, &skill.skill_md),
+            })
+            .collect(),
+    })
+}
+
+/// Journal `skills-linked` for one dispatch of `node` in `run`, where it requires a
+/// skill: see [`linked`].
+///
+/// A journal that refuses the record costs the dispatch nothing — the worker still
+/// starts, and the refusal is said on stderr — because nothing about links may fail
+/// or refuse a dispatch.
+pub(crate) fn record_links(
+    run: &str,
+    node: &str,
+    worktree: &Path,
+    located: &[LocatedSkill],
+    attempt: NonZeroU32,
+) {
+    let Some(record) = linked(worktree, located, attempt) else {
+        return;
+    };
+    let paths = crate::ledger::RunPaths::under(&crate::ledger::runs_root(), run);
+    // llmlint: ignore[changed_behavior_has_e2e] a journal that refuses one append and
+    // admits the run's others is a host fault no journey can stage, as `ask.rs` says of
+    // its own record; the emit itself is driven in `tests/e2e/node_skills.rs`.
+    let written = crate::journal::object(&record).and_then(|payload| {
+        crate::journal::Journal::open(&paths).emit(
+            crate::event::PipelineKind::SkillsLinked,
+            crate::journal::labels(run, Some(node)),
+            payload,
+        )
+    });
+    if let Err(error) = written {
+        eprintln!(
+            "onepipeline: node '{node}' dispatched, and run '{run}''s journal did not record \
+             which skill files its worker received: {error}"
+        );
     }
-    Ok(())
 }
 
 /// Whether the executor refused a dispatch because a required skill is missing.
@@ -233,6 +327,10 @@ mod tests {
     fn only_a_missing_skill_refusal_is_read_as_one() {
         let dir = std::env::temp_dir();
         let refused = located_in(&dir, &["no-such-skill-here".into()]).expect_err("it is missing");
+        assert!(
+            linked(&dir, &[], NonZeroU32::MIN).is_none(),
+            "no skill, no record"
+        );
         assert!(dispatch_refused(&refused), "{refused}");
         assert!(!dispatch_refused(&Error::Sibling {
             tool: "onevcs",

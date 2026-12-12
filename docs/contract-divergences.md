@@ -15102,3 +15102,42 @@ owns the contract.
   "bundle_versions": {"events": "2.14.0"}
 }
 ```
+
+## 186. A dispatch records the skill files its worker received — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *a dispatch
+records the skill files its worker received*, which the task of node `op-skill-links` states as
+its contract, relaying the user's request that a task's skills link out to the `SKILL.md` its
+worker actually got.
+
+- **One kind is added.** `skills-linked`, last in `PIPELINE_KINDS`, journalled once per
+  dispatch requiring a skill, after the dispatch check and before the worker starts. Its payload
+  is the public `onepipeline::skills::SkillsLinked` `{attempt, skills: [{name, link}]}`, `link`
+  being `onevcs::FileLink` as onevcs serializes it. `onepipeline::skills` becomes a public module
+  for those two types; everything else in it stays private.
+- **Its document states onevcs's shape word for word.** `onevcs::FileLink` publishes no schema,
+  so `payload::SkillsLinked` mirrors it for the registry, and a unit test holds the public type's
+  every answer — a link and each of the four reasons — to that document. The published bundle
+  moves to `2.15.0`: a stream an earlier build wrote still validates, and a reader that predates
+  the kind skips it.
+- **Nothing about a link reaches a dispatch's outcome.** A link onevcs cannot make is its
+  `Unlinked` answer, and a journal that refuses the record is said on stderr while the worker
+  starts. The kind is no write-back key, so it reaches no plan store.
+- **The linked onevcs moves to 0.73.5**, the release carrying `vcs-landed-reads` and
+  `vcs-file-links`, with onevcs-testing 0.23.6, the lock resolving each once. `onevcs` types are
+  part of this crate's public API, now `LinkedSkill::link` among them.
+- `tests/e2e/node_skills.rs` drives the record through the binary: a node requiring two skills
+  in a repository whose identity is a GitHub origin, linked at the commit its worktree was cut
+  at; a re-dispatch recording its own attempt; a repository with no GitHub host recording
+  `no-web-host` and still dispatching; and a `SKILL.md` changed between two dispatches, answered
+  with a new permalink once on the host and `not-on-host` before. `tests/contract.rs` holds the
+  type to the block above and to the bundle, and the kind out of the write-back keys.
+
+**Ruling:** the task of node `op-skill-links` directs it; it awaits the planner who owns the
+contract.
+
+```json
+{
+  "bundle_versions": {"events": "2.15.0"}
+}
+```

@@ -1,5 +1,5 @@
 {
-  "version": "2.14.0",
+  "version": "2.15.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -6893,6 +6893,137 @@
               }
             ],
             "description": "How one request a source sent ended, as its [`RequestReport`] says it."
+          }
+        }
+      }
+    },
+    {
+      "id": "agent.pipeline.skills-linked@2",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1,
+            "description": "The attempt this dispatch's `node-dispatched` records, from 1."
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/LinkedSkill"
+            },
+            "description": "One per required skill, in the node's authored order."
+          }
+        },
+        "required": [
+          "attempt",
+          "skills"
+        ],
+        "description": "`skills-linked`: the `SKILL.md` each required skill of one dispatch resolved to, as its\nworker received it. The document of [`crate::skills::SkillsLinked`], which is what the\nengine writes and a reader reads: that type carries onevcs's `FileLink`, which publishes\nno schema of its own, so its wire form is stated here, word for word, and\n`tests::the_skills_linked_document_holds_what_the_public_type_writes` holds the two\ntogether.",
+        "title": "SkillsLinked",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+          "LinkedSkill": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The skill's name, as the node states it."
+              },
+              "link": {
+                "$ref": "#/$defs/FileLink",
+                "description": "onevcs's answer for the `SKILL.md` the worker received."
+              }
+            },
+            "required": [
+              "name",
+              "link"
+            ],
+            "description": "One required skill of a `skills-linked` record."
+          },
+          "FileLink": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "description": "`https://github.com/<owner>/<name>/blob/<commit>/<path>`, each path segment\npercent-encoded."
+                  },
+                  "commit": {
+                    "type": "string",
+                    "description": "The commit linked: 40 lowercase hexadecimal characters."
+                  },
+                  "path": {
+                    "type": "string",
+                    "description": "Repository-relative, `/`-separated, symlinks resolved to the real file."
+                  },
+                  "state": {
+                    "type": "string",
+                    "const": "linked"
+                  }
+                },
+                "required": [
+                  "state",
+                  "url",
+                  "commit",
+                  "path"
+                ],
+                "description": "A web page that shows exactly the bytes the file held when it was asked."
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "$ref": "#/$defs/UnlinkedReason",
+                    "description": "Why no page shows these bytes."
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The repository-relative path, where onevcs got far enough to know it."
+                  },
+                  "state": {
+                    "type": "string",
+                    "const": "unlinked"
+                  }
+                },
+                "required": [
+                  "state",
+                  "reason"
+                ],
+                "description": "No such page exists, and why."
+              }
+            ],
+            "description": "`onevcs::FileLink`, as onevcs serializes it."
+          },
+          "UnlinkedReason": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "outside-repository",
+                "description": "The file, symlinks resolved, is not inside the worktree's repository."
+              },
+              {
+                "type": "string",
+                "const": "no-web-host",
+                "description": "The worktree's identity is a local path, or a host onevcs builds no web link for."
+              },
+              {
+                "type": "string",
+                "const": "not-on-host",
+                "description": "No commit the GitHub origin carries holds these bytes at this path."
+              },
+              {
+                "type": "string",
+                "const": "unreadable",
+                "description": "The file, or git, could not be read."
+              }
+            ],
+            "description": "`onevcs::UnlinkedReason`, as onevcs spells it."
           }
         }
       }

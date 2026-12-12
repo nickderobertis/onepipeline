@@ -312,23 +312,40 @@ impl Executor for LocalExecutor {
         // is the first moment that worktree exists — a node stacked on a
         // dependency of its own repository is cut from that dependency's work,
         // which is what may have added the skill.
-        if let Err(missing) = crate::skills::located_in(&dir, &req.controls.skills) {
-            // The session this dispatch opened is handed back by nothing once it
-            // is refused, so it is closed here rather than left holding a slot.
-            if let Some(session) = &session {
-                // llmlint: ignore[changed_behavior_has_e2e] a session this call opened a
-                // moment ago fails to close only where the host's state changed between
-                // the two library calls, which no journey can arrange; the close itself is
-                // driven in `tests/e2e/node_skills.rs`, and this says so rather than
-                // reporting the node as a different failure.
-                if let Err(unclosed) = crate::vcs::session_close(&session.token) {
-                    eprintln!(
-                        "onepipeline: the session opened for a dispatch refused over a \
-                         missing skill could not be closed: {unclosed}"
-                    );
+        let located = match crate::skills::located_in(&dir, &req.controls.skills) {
+            Ok(located) => located,
+            Err(missing) => {
+                // The session this dispatch opened is handed back by nothing once it
+                // is refused, so it is closed here rather than left holding a slot.
+                if let Some(session) = &session {
+                    // llmlint: ignore[changed_behavior_has_e2e] a session this call opened a
+                    // moment ago fails to close only where the host's state changed between
+                    // the two library calls, which no journey can arrange; the close itself is
+                    // driven in `tests/e2e/node_skills.rs`, and this says so rather than
+                    // reporting the node as a different failure.
+                    if let Err(unclosed) = crate::vcs::session_close(&session.token) {
+                        eprintln!(
+                            "onepipeline: the session opened for a dispatch refused over a \
+                             missing skill could not be closed: {unclosed}"
+                        );
+                    }
                 }
+                return Err(missing);
             }
-            return Err(missing);
+        };
+        // Which `SKILL.md` the worker is about to receive, at what commit: recorded
+        // now, after every skill is located in this worktree and before the worker
+        // starts, so the link is to exactly the text it reads. A dispatch built
+        // outside a run has no journal to record it in.
+        // llmlint: ignore[changed_behavior_has_e2e] the binary builds every dispatch inside a
+        // run with its node labelled, so only a library caller of this public seam reaches the
+        // branch that records nothing, and a journey for it would stand a harness in for the
+        // engine and launch a whole graph to observe an absence; there is no run journal it
+        // could have written to. Every run-built dispatch's record is driven in
+        // `tests/e2e/node_skills.rs`.
+        if let (Some(run), Some(node)) = (req.labels.run_id.as_deref(), req.labels.node.as_deref())
+        {
+            crate::skills::record_links(run, node, &dir, &located, req.attempt);
         }
         // A session that opened with its base's merge left unfinished is the
         // worker's to conclude, and the task is where it is told so: the

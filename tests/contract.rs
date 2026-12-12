@@ -1048,7 +1048,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("185.")["bundle_versions"]["events"],
+        divergence_block("186.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -7142,13 +7142,115 @@ fn the_retirement_proposal_names_exactly_this_builds_kinds_and_verb() {
     );
 }
 
+/// `skills-linked`'s payload is `onepipeline::skills::SkillsLinked` exactly: the example the
+/// contract documents reads into that type and writes back byte for byte, the registry's
+/// document — the one `schemas/events.json` publishes — admits it, the type refuses a member
+/// the contract does not state, and no plan write-back key carries the record, because the
+/// repository it links may be private.
+#[test]
+fn a_dispatch_requiring_skills_records_the_payload_the_contract_documents() {
+    use onepipeline::payload::{registry, schema_of};
+    use onepipeline::skills::SkillsLinked;
+    let kind = PipelineKind::SkillsLinked;
+    assert_eq!(kind.as_str(), "skills-linked");
+    let block: Value = serde_json::from_str(&fenced_block_naming("json", "\"skills-linked\""))
+        .expect("the skills-linked block is JSON");
+    assert_eq!(block["kind"], kind.as_str());
+    let payload = block["payload"].clone();
+    let record: SkillsLinked =
+        serde_json::from_value(payload.clone()).expect("the documented payload is a SkillsLinked");
+    assert_eq!(record.attempt.get(), 2);
+    assert_eq!(
+        record
+            .skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect::<Vec<_>>(),
+        ["run-e2e", "write-migration"]
+    );
+    assert!(matches!(
+        record.skills[0].link,
+        onevcs::FileLink::Linked { .. }
+    ));
+    assert_eq!(
+        record.skills[1].link,
+        onevcs::FileLink::Unlinked {
+            reason: onevcs::UnlinkedReason::NotOnHost,
+            path: Some(".claude/skills/write-migration/SKILL.md".to_owned()),
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&record).expect("it serializes"),
+        payload,
+        "SkillsLinked does not write the payload the contract documents"
+    );
+
+    let id = schema_of(kind);
+    assert_eq!(id.to_string(), "agent.pipeline.skills-linked@2");
+    registry()
+        .check(&id, &payload)
+        .unwrap_or_else(|refusal| panic!("the registry refuses the documented payload: {refusal}"));
+    let bundle: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join(onepipeline::vocabulary::EVENTS_BUNDLE_PATH))
+            .expect("the events bundle is committed"),
+    )
+    .expect("the events bundle is JSON");
+    let published = bundle["schemas"]
+        .as_array()
+        .expect("the bundle lists its schemas")
+        .iter()
+        .find(|schema| schema["id"] == id.to_string())
+        .unwrap_or_else(|| panic!("the committed events bundle carries no {id}"));
+    assert_eq!(
+        Some(&published["schema"]),
+        registry().schema(&id),
+        "the bundle publishes another document for {id}"
+    );
+
+    let mut widened = payload;
+    widened["skills"][0]["sha256"] = json!("not a stated member");
+    assert!(
+        serde_json::from_value::<SkillsLinked>(widened).is_err(),
+        "SkillsLinked admitted a member the contract does not state"
+    );
+
+    let passage = CONTRACT
+        .split_once("**A dispatch records the skill files its worker received.**")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .map(|(passage, _)| passage)
+        .expect("the contract states the skills-linked record");
+    let named = backticked_in(passage);
+    for word in [
+        "skills-linked",
+        "agent.pipeline.skills-linked@2",
+        "onepipeline::skills::SkillsLinked",
+        "onepipeline::skills::LinkedSkill",
+        "onevcs::FileLink",
+        "node-dispatched",
+    ] {
+        assert!(
+            named.contains(word),
+            "the skills-linked paragraph does not name `{word}`: {passage}"
+        );
+    }
+
+    let keys = writeback_keys();
+    assert!(!keys.is_empty(), "the write-back owns no key at all");
+    for key in &keys {
+        assert!(
+            !key.contains("link"),
+            "the write-back owns `{key}`, which carries a skill's link to a plan store"
+        );
+    }
+}
+
 #[test]
 fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
     // Both directions. A kind the crate emits and the contract does not list is
     // undocumented wire; a kind the contract lists and the enum does not carry is
     // a promise nothing keeps. `PIPELINE_KINDS` is what `Journal::emit` accepts,
     // so this is the emitted set and not a second copy of it.
-    assert_eq!(PIPELINE_KINDS.len(), 76, "the closed set changed size");
+    assert_eq!(PIPELINE_KINDS.len(), 77, "the closed set changed size");
     // The paragraph's closed list is the enum's, kind for kind and in its order — entry
     // 159 brought it up to date, and this keeps it there.
     let paragraph = CONTRACT
@@ -7172,13 +7274,16 @@ fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
         "docs/contract.md's list of this library's own kinds is not `PIPELINE_KINDS`"
     );
 
-    // The newest kind is carried everywhere the vocabulary is held: the list above, the
-    // payload document, the committed bundle and the recorded envelope per kind. Its
+    // The newest kind is last in the list above; what it carries is held by
+    // `a_dispatch_requiring_skills_records_the_payload_the_contract_documents`.
+    assert_eq!(listed.last().map(String::as_str), Some("skills-linked"));
+
+    // A kind is carried everywhere the vocabulary is held: the list above, the payload
+    // document, the committed bundle and the recorded envelope per kind. This one's
     // document is generated from the store's own report, so its members are that report's.
-    let newest = PipelineKind::StoreRequestUnanswered;
-    assert_eq!(newest.as_str(), "store-request-unanswered");
-    assert_eq!(listed.last().map(String::as_str), Some(newest.as_str()));
-    let id = onepipeline::payload::schema_of(newest);
+    let unanswered = PipelineKind::StoreRequestUnanswered;
+    assert_eq!(unanswered.as_str(), "store-request-unanswered");
+    let id = onepipeline::payload::schema_of(unanswered);
     let document = onepipeline::payload::registry()
         .schema(&id)
         .cloned()
@@ -7224,7 +7329,7 @@ fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
     let outcomes: Vec<Value> = recorded
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).expect("a recorded envelope is JSON"))
-        .filter(|envelope| envelope["kind"] == newest.as_str())
+        .filter(|envelope| envelope["kind"] == unanswered.as_str())
         .map(|envelope| envelope["payload"]["outcome"].clone())
         .collect();
     assert_eq!(
@@ -7234,7 +7339,7 @@ fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
             json!("transport-error"),
             json!("rate-limited")
         ],
-        "the recorded envelopes of {newest}"
+        "the recorded envelopes of {unanswered}"
     );
 
     // The wire spelling is the enum's, not a string beside it.
