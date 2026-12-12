@@ -639,6 +639,11 @@ fn each_dispatch_requiring_skills_records_a_permalink_to_every_skill_file_its_wo
     let service = world.repository("change-auto", &[]);
     plant(&service.checkout, ".agents/skills", SKILLS[0]);
     plant(&service.checkout, ".claude/skills", SKILLS[1]);
+    // The worker's worktree is a checkout, and Git for Windows checks text out with CRLF
+    // (`core.autocrlf`), which are not the bytes any commit holds: a permalink is only for
+    // the committed bytes, so this repository keeps its skills' bytes as committed.
+    std::fs::write(service.checkout.join(".gitattributes"), "SKILL.md -text\n")
+        .expect("the attributes are written");
     let cut = publish(
         &world,
         &service.checkout,
