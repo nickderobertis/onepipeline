@@ -328,54 +328,21 @@ fn an_unreadable_project_or_a_refused_registration_exits_as_not_listed() {
     lone.err_has("--bar");
 }
 
-/// A command run from `launch`, whose `onetaskgraph.yaml` is the only store configuration it
-/// reads: the loopback Linear's.
-fn hosted(world: &World, launch: &Path, program: &Path, args: &[&str]) -> crate::harness::Run {
-    let mut command = world.cmd_on(program, args);
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("ONETASKGRAPH_") {
-            command.env_remove(key);
-        }
-    }
-    command
-        .current_dir(launch)
-        .env_remove("ONETASKGRAPH_DEFAULT_SOURCES")
-        .env_remove(format!(
-            "ONETASKGRAPH_SOURCES__{}__PLUGIN",
-            crate::harness::STORE_SOURCE.to_uppercase()
-        ))
-        .env_remove(crate::harness::store_root_env());
-    world.run_on(command, &args.join(" "))
+/// A plan held in a loopback Linear: the endpoint, the launch directory whose
+/// `onetaskgraph.yaml` names it as the `tracker` source, the plan's project, and its two outputs —
+/// a design document and a spike report — each rendered from its plan-output name.
+pub(crate) struct Hosted {
+    pub(crate) linear: crate::linear_loopback::Linear,
+    pub(crate) launch: PathBuf,
+    pub(crate) project: String,
+    pub(crate) outputs: Vec<String>,
 }
 
-/// An approval comment on the hosted document `id` approving content of digest `digest` under
-/// `bar`, as the store writes one: the record a check reads, and the body Linear keeps.
-fn approval(
-    id: &str,
-    digest: &str,
-    bar: &str,
-) -> onetaskgraph_core::attestation::approval_comment::ApprovalComment {
-    serde_json::from_value(json!({
-        "schema": 1, "kind": "design-approval", "label": "design-approval",
-        "content_digest": digest, "bar": bar, "board_copy": id, "actor": "user:a-reviewer",
-        "on_behalf_of": null, "at": "2026-12-01T09:30:00Z",
-    }))
-    .expect("an approval record")
-}
-
-/// On a Linear-hosted plan — the store keeps a document's approval as a comment on it, never in
-/// its metadata — an output whose approval only a comment holds lists that approval under
-/// `--kind`, with the state the store's own document check answers: `valid` for the content it
-/// approved, `void (content-moved)` for content that moved since, and `void (bar-moved)` under
-/// another bar. The same block in a comment another user wrote is text. Without `--kind`, a kind
-/// held only as a comment is not listed: nothing names it.
-#[test]
-fn an_approval_a_hosted_output_holds_only_as_a_comment_is_checked_as_the_store_checks_it() {
-    use crate::linear_loopback::{described, Linear, VIEWER};
-    use crate::linear_writeback::{configuration, KEY_ENV, SOURCE, STATES, STATUSES};
-    let name = "outputshosted";
-    let world = World::new("plan-outputs-hosted").with_env(KEY_ENV, "a-loopback-key");
-    let root = outputs_root(&world);
+/// [`Hosted`], for a plan of one task, `build`, named `name`. The world carries the loopback's
+/// key.
+pub(crate) fn hosted_plan(world: &World, name: &str) -> Hosted {
+    use crate::linear_loopback::{described, Linear, PROJECT};
+    use crate::linear_writeback::{configuration, SOURCE, STATES, STATUSES};
     let linear = Linear::serve(
         STATES,
         STATUSES,
@@ -398,37 +365,46 @@ fn an_approval_a_hosted_output_holds_only_as_a_comment_is_checked_as_the_store_c
         ),
         "Todo",
     );
-    let output = |template: &str, title: &str| {
-        let native = linear.add_document(
-            title,
-            &described(
-                &format!("# {template}\n\nRendered from {template}.\n"),
-                &json!({"onetaskgraph.template": {"template": format!("onepipeline:{template}")}}),
-            ),
-        );
-        format!("{SOURCE}:{native}")
-    };
-    let design = output("design-doc", "The design");
-    let spike = output("spike-report", "The spike");
+    let outputs = [("design-doc", "The design"), ("spike-report", "The spike")]
+        .iter()
+        .map(|(template, title)| {
+            let native = linear.add_document(
+                title,
+                &described(
+                    &format!("# {template}\n\nRendered from {template}.\n"),
+                    &json!({"onetaskgraph.template":
+                        {"template": format!("onepipeline:{template}")}}),
+                ),
+            );
+            format!("{SOURCE}:{native}")
+        })
+        .collect();
     let launch = world.root.join("hosted-launch");
     std::fs::create_dir_all(&launch).expect("a launch directory");
     std::fs::write(launch.join("onetaskgraph.yaml"), configuration(&linear))
         .expect("the launch directory's store configuration");
-    let otg = crate::harness::onetaskgraph_binary();
+    Hosted {
+        linear,
+        launch,
+        project: format!("{SOURCE}:{PROJECT}"),
+        outputs,
+    }
+}
 
-    // The digest the store gives the design as it stands, which its approval names.
+/// The digest the store gives hosted document `id` as it stands, read from `launch`.
+pub(crate) fn hosted_digest(world: &World, launch: &Path, id: &str) -> String {
     let shown = hosted(
-        &world,
-        &launch,
-        &otg,
-        &["document", "show", &design, "--json"],
+        world,
+        launch,
+        &crate::harness::onetaskgraph_binary(),
+        &["document", "show", id, "--json"],
     );
     shown.exited(0);
     let shown = json_of(&shown);
     let document: onetaskgraph_plugin_api::Document =
         serde_json::from_value(shown["items"][0]["item"].clone())
             .unwrap_or_else(|error| panic!("no document in {shown}: {error}"));
-    let digest = onetaskgraph_core::attestation::content_digest(
+    onetaskgraph_core::attestation::content_digest(
         &onetaskgraph_core::attestation::Authored {
             title: &document.title,
             content: document.content.as_deref(),
@@ -437,14 +413,82 @@ fn an_approval_a_hosted_output_holds_only_as_a_comment_is_checked_as_the_store_c
             depends_on: Vec::new(),
         },
         &[],
-    );
-    let approved = approval(&design, digest.as_str(), "sha256:the-bar");
+    )
+    .as_str()
+    .to_owned()
+}
+
+/// A command run from `launch`, whose `onetaskgraph.yaml` is the only store configuration it
+/// reads: the loopback Linear's.
+pub(crate) fn hosted(
+    world: &World,
+    launch: &Path,
+    program: &Path,
+    args: &[&str],
+) -> crate::harness::Run {
+    let mut command = world.cmd_on(program, args);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("ONETASKGRAPH_") {
+            command.env_remove(key);
+        }
+    }
+    command
+        .current_dir(launch)
+        .env_remove("ONETASKGRAPH_DEFAULT_SOURCES")
+        .env_remove(format!(
+            "ONETASKGRAPH_SOURCES__{}__PLUGIN",
+            crate::harness::STORE_SOURCE.to_uppercase()
+        ))
+        .env_remove(crate::harness::store_root_env());
+    world.run_on(command, &args.join(" "))
+}
+
+/// A `kind` approval comment on the hosted document `id` approving content of digest `digest`
+/// under `bar`, as the store writes one: the record a check reads, and the body Linear keeps.
+pub(crate) fn approval(
+    id: &str,
+    kind: &str,
+    digest: &str,
+    bar: &str,
+) -> onetaskgraph_core::attestation::approval_comment::ApprovalComment {
+    serde_json::from_value(json!({
+        "schema": 1, "kind": kind, "label": kind,
+        "content_digest": digest, "bar": bar, "board_copy": id, "actor": "user:a-reviewer",
+        "on_behalf_of": null, "at": "2026-12-01T09:30:00Z",
+    }))
+    .expect("an approval record")
+}
+
+/// On a Linear-hosted plan — the store keeps a document's approval as a comment on it, never in
+/// its metadata — an output whose approval only a comment holds lists that approval under
+/// `--kind`, with the state the store's own document check answers: `valid` for the content it
+/// approved, `void (content-moved)` for content that moved since, and `void (bar-moved)` under
+/// another bar. The same block in a comment another user wrote is text. Without `--kind`, a kind
+/// held only as a comment is not listed: nothing names it. Two approvals of one kind the store's
+/// own key wrote are refused by the store's check, and the listing exits 2 naming the document.
+#[test]
+fn an_approval_a_hosted_output_holds_only_as_a_comment_is_checked_as_the_store_checks_it() {
+    use crate::linear_loopback::VIEWER;
+    let world = World::new("plan-outputs-hosted")
+        .with_env(crate::linear_writeback::KEY_ENV, "a-loopback-key");
+    let root = outputs_root(&world);
+    let Hosted {
+        linear,
+        launch,
+        project,
+        outputs: hosted_outputs,
+    } = hosted_plan(&world, "outputshosted");
+    let (design, spike) = (hosted_outputs[0].clone(), hosted_outputs[1].clone());
+    // The digest the store gives the design as it stands, which its approval names.
+    let digest = hosted_digest(&world, &launch, &design);
+    let approved = approval(&design, "design-approval", &digest, "sha256:the-bar");
     let native = |id: &str| id.split_once(':').expect("qualified").1.to_owned();
     linear.comment_document(&native(&design), &approved.body("linear"), VIEWER);
     // The spike's approval names content it no longer holds, and another user's copy of the
     // design's block is text.
     let stale = approval(
         &spike,
+        "design-approval",
         &format!("sha256:{}", "0".repeat(64)),
         "sha256:the-bar",
     );
@@ -455,7 +499,6 @@ fn an_approval_a_hosted_output_holds_only_as_a_comment_is_checked_as_the_store_c
         "user-someone-else",
     );
 
-    let project = format!("{SOURCE}:{}", crate::linear_loopback::PROJECT);
     let root_flag = text(&root);
     let pnp = crate::harness::binary();
     let listed = |bar: &str| {
@@ -528,4 +571,27 @@ fn an_approval_a_hosted_output_holds_only_as_a_comment_is_checked_as_the_store_c
             .collect::<Vec<_>>(),
         [json!([]), json!([])]
     );
+
+    // A second approval of the kind the store's own key wrote makes the store's check refuse
+    // the design, and the listing exits as not read, naming it.
+    linear.comment_document(&native(&design), &approved.body("linear"), VIEWER);
+    let ambiguous = hosted(
+        &world,
+        &launch,
+        &pnp,
+        &[
+            "plan",
+            "outputs",
+            &project,
+            "--template-root",
+            &root_flag,
+            "--kind",
+            "design-approval",
+            "--bar",
+            "sha256:the-bar",
+            "--json",
+        ],
+    );
+    ambiguous.exited(REFUSED).err_has(&design);
+    assert!(ambiguous.stdout.is_empty(), "{}", ambiguous.stdout);
 }

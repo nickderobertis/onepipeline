@@ -515,6 +515,18 @@ impl Linear {
         id
     }
 
+    /// Set document `id`'s stored content to `content`, byte for byte, as a person editing it in
+    /// Linear leaves it.
+    pub fn set_document_content(&self, id: &str, content: &str) {
+        let mut world = self.lock();
+        let held = world
+            .documents
+            .iter_mut()
+            .find(|held| held.id == id)
+            .unwrap_or_else(|| panic!("no document {id}"));
+        content.clone_into(&mut held.content);
+    }
+
     /// Comment `body` on document `id` as the user `user` — [`VIEWER`] for the source's own key.
     pub fn comment_document(&self, id: &str, body: &str, user: &str) {
         let mut world = self.lock();

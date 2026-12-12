@@ -1396,7 +1396,7 @@ fn output_file(world: &World, id: &str) -> PathBuf {
 }
 
 /// Every authored part of the plan is judged with its outputs: a task's title, its caller-owned
-/// metadata, a dependency it gains, a task added and a task cancelled each leave every output's
+/// metadata, its repositories, the answers its template was rendered with, a dependency it gains, a task added and a task cancelled each leave every output's
 /// review `plan-changed`, and the next review re-attests it. An edit to a task already cancelled
 /// leaves the outputs' review `valid`: a cancelled task is no part of the plan.
 #[test]
@@ -1472,6 +1472,45 @@ fn every_authored_change_to_the_plan_voids_an_output_s_review_and_a_cancelled_ta
         },
     );
     stale_then_reviewed("caller metadata", vec![id("docs")]);
+
+    update(
+        "route",
+        onetaskgraph_plugin_api::TaskUpdate {
+            repositories: Some(vec![serde_json::from_value(json!(
+                "github.com/acme/elsewhere"
+            ))
+            .expect("an origin")]),
+            ..onetaskgraph_plugin_api::TaskUpdate::default()
+        },
+    );
+    stale_then_reviewed("a repository", vec![id("route")]);
+
+    // The answers its template was rendered with, as a re-render records them in the store's own
+    // namespace, which no update may write: the task's file, edited in place.
+    let docs = world
+        .store()
+        .join("tasks")
+        .join(crate::harness::project_id(name))
+        .join(format!(
+            "{}.md",
+            id("docs").rsplit('/').next().expect("a file name")
+        ));
+    let held = std::fs::read_to_string(&docs).expect("docs's file");
+    assert!(held.contains("\nmetadata:\n"), "{held}");
+    std::fs::write(
+        &docs,
+        held.replacen(
+            "\nmetadata:\n",
+            &format!(
+                "\nmetadata:\n  onetaskgraph.template:\n    template: onepipeline:task\n    \
+                 answers_digest: sha256:{}\n",
+                "a".repeat(64)
+            ),
+            1,
+        ),
+    )
+    .expect("edited");
+    stale_then_reviewed("template answers", vec![id("docs")]);
 
     // `spare` gains a dependency on `route`: its task is written again, as a planner edits it.
     let spare = id("spare");
@@ -1655,4 +1694,88 @@ fn an_output_whose_attestation_cannot_be_recorded_stops_the_review() {
         [json!(route), json!(project)]
     );
     assert!(!output_attested(&world, &second), "{second} was attested");
+}
+
+/// On a Linear-hosted plan, where the store keeps a document's approval as a comment on it: a
+/// project whose documents the store cannot list stops the review before anything is offered;
+/// and an output whose `plan-review` record only a comment holds — the content it judged, under
+/// `--bar` bound to the plan — is counted valid and not offered again, because the review asks
+/// the store's own check, which reads the comment.
+#[test]
+fn a_hosted_output_whose_review_a_comment_holds_is_not_offered_again() {
+    use crate::linear_loopback::{metadata_of, Fault, Operation, VIEWER};
+    let world = World::new("plan-review-hosted")
+        .with_env(crate::linear_writeback::KEY_ENV, "a-loopback-key");
+    let root = crate::plan_outputs::outputs_root(&world);
+    let hosted = crate::plan_outputs::hosted_plan(&world, "reviewhosted");
+    let launch = config_with_root(&world, &root);
+    let binary = crate::harness::binary();
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "plan",
+            "review",
+            hosted.project.as_str(),
+            "--kind",
+            KIND,
+            "--bar",
+            BAR,
+            "--by",
+            BY,
+            "--launch-config",
+            launch.as_str(),
+        ];
+        args.extend(extra);
+        crate::plan_outputs::hosted(&world, &hosted.launch, &binary, &args)
+    };
+    let design = hosted.outputs[0].clone();
+    let native = design.split_once(':').expect("qualified").1.to_owned();
+    let stored = || {
+        hosted
+            .linear
+            .documents()
+            .into_iter()
+            .find(|(id, _)| *id == native)
+            .map(|(_, content)| content)
+            .expect("the design is held")
+    };
+
+    hosted.linear.fail_next(Operation::Documents, Fault::Refuse);
+    let unlisted = run(&[]);
+    unlisted.exited(exit("not_answered"));
+    assert!(offered(&world).is_empty(), "a record was offered");
+    assert!(unlisted.stdout.trim().is_empty(), "{}", unlisted.stdout);
+
+    let as_written = stored();
+    run(&[]).exited(exit("all_valid"));
+    assert_eq!(offered(&world)[2..], hosted.outputs);
+    // The bar the review recorded the design under, bound to the plan.
+    let bar = metadata_of(&stored())["onetaskgraph.attestations"][KIND]["bar"]
+        .as_str()
+        .expect("the review recorded the design")
+        .to_owned();
+    assert!(bar.starts_with(&format!("{BAR}@plan:")), "{bar}");
+
+    // The design's record now held only by a comment the store's own key wrote: its content
+    // as the review judged it, and an approval of that content under the bound bar.
+    hosted.linear.set_document_content(&native, &as_written);
+    assert!(
+        metadata_of(&stored())
+            .get("onetaskgraph.attestations")
+            .is_none(),
+        "the design's metadata still holds a record"
+    );
+    let digest = crate::plan_outputs::hosted_digest(&world, &hosted.launch, &design);
+    let approved = crate::plan_outputs::approval(&design, KIND, &digest, &bar);
+    hosted
+        .linear
+        .comment_document(&native, &approved.body("linear"), VIEWER);
+    let before = offered(&world).len();
+    let again = run(&["--json"]);
+    again.exited(exit("all_valid"));
+    assert_eq!(
+        offered(&world).len(),
+        before,
+        "an output a comment holds a valid review of was offered again"
+    );
+    assert_eq!(again.json()["already_valid"], 4, "{}", again.stdout);
 }
