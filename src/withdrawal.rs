@@ -30,7 +30,7 @@ pub(crate) enum Validated {
     /// A note the record holds no answer for, so still live: the operation that
     /// takes it back, committed once the run's driver has taken it back from
     /// wherever its delivery stands.
-    Live(Operation),
+    Live(Box<Operation>),
 }
 
 /// Validate one `withdraw-note` against the run's record, and compile the one
@@ -153,7 +153,7 @@ pub(crate) fn validate(
                 let Some(Command::Note { text, .. }) = sent.commands.get(position) else {
                     return Err(refuse(format!("{named} is no longer a note")));
                 };
-                Ok(Validated::Live(Operation::NoteWithdrawn {
+                Ok(Validated::Live(Box::new(Operation::NoteWithdrawn {
                     node,
                     envelope: id,
                     index,
@@ -161,7 +161,7 @@ pub(crate) fn validate(
                     from: WithdrawnFrom::Live,
                     text: text.clone(),
                     alike_after: 0,
-                }))
+                })))
             }
         },
     }
@@ -465,6 +465,24 @@ pub(crate) fn delivered(
             reached,
             ..
         } if *from == sent && *at == index => Some(reached.clone()),
+        _ => None,
+    })
+}
+
+/// The conversation's reason it answered the note at `index` of envelope `sent`
+/// undelivered, where the run's `note-delivered` record of it says so.
+pub(crate) fn undelivered(
+    records: &[(Option<u64>, Operation)],
+    sent: u64,
+    index: u32,
+) -> Option<String> {
+    records.iter().find_map(|(_, operation)| match operation {
+        Operation::NoteDelivered {
+            envelope: Some(from),
+            index: Some(at),
+            undelivered,
+            ..
+        } if *from == sent && *at == index => undelivered.clone(),
         _ => None,
     })
 }

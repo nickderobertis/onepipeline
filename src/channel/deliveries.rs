@@ -31,6 +31,29 @@ pub(crate) const DELIVERIES_FILE: &str = "deliveries.json";
 /// The version of the sidecar document.
 pub(crate) const DELIVERIES_SCHEMA_VERSION: u32 = 1;
 
+/// How a note waiting in an inbox reaches its receiver's running turn: the
+/// note's `deliver`, as the run's live driver offers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoteMode {
+    /// It interrupts the running turn, or reaches it at its end where that turn
+    /// cannot be interrupted.
+    Live,
+    /// It waits for the running turn to end, and never interrupts it.
+    TurnEnd,
+}
+
+impl NoteMode {
+    /// The word the sidecar and `status` carry it under.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::TurnEnd => "turn-end",
+        }
+    }
+}
+
 /// Where one claimed, unanswered envelope's live note stands, as the run's live
 /// driver last wrote it.
 ///
@@ -90,6 +113,11 @@ pub enum Delivery {
         )]
         #[schemars(with = "Option<String>")]
         deadline: Option<u64>,
+        /// Which note of the envelope this is, how it reaches the turn, and what
+        /// it waits on — see [`NoteStanding`]. Every field is absent from an
+        /// entry a driver built before them wrote.
+        #[serde(flatten)]
+        note: NoteStanding,
     },
     /// The driver holds the envelope unjudged behind `behind_envelope`'s live
     /// note to `node`, so that no later edit to that node overtakes it.
@@ -139,7 +167,151 @@ pub enum InboxDelivery {
         #[serde(skip_serializing_if = "Option::is_none", with = "optional_instant")]
         #[schemars(with = "Option<String>")]
         deadline: Option<u64>,
+        /// As `Delivery::Queued`'s `note` says.
+        #[serde(flatten)]
+        note: NoteStanding,
     },
+}
+
+/// One note waiting in its receiver's inbox, as a driver that writes one entry
+/// per note states it: which note it is, how it reaches the running turn, and
+/// whether it is offered to that turn or held in onepipeline behind another note.
+///
+/// Every field is optional on the wire and absent from an entry a driver built
+/// before them wrote, which named one entry per envelope and receiver and said
+/// nothing of a note's mode or stage. On the wire a held note's blocker is the
+/// flat `behind_envelope` beside `stage: held`; read back, the two are one
+/// [`NoteStage`], so an entry naming a blocker without being held, or held without
+/// one, is refused where it is read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "WrittenStanding", into = "WrittenStanding")]
+pub struct NoteStanding {
+    /// The note's 0-based position among its envelope's commands — what a
+    /// `withdraw-note` names it by.
+    pub index: Option<u32>,
+    /// How it reaches the running turn.
+    pub mode: Option<NoteMode>,
+    /// Whether it is offered to the receiver's turn or held in onepipeline, and
+    /// behind what.
+    pub stage: Option<NoteStage>,
+    /// Why the receiver's running turn cannot be interrupted, in the words
+    /// `oneagentgraph` recorded for it (its turn control `unavailable`): present on
+    /// an offered `live` note whose turn was opened without interrupt control,
+    /// which then waits for that turn's end and is delivered there.
+    // llmlint: ignore[invalid_states_unrepresentable] the sibling's own free-text reason, carried through untouched as `oneagentgraph::control::Turn::Unavailable` carries it.
+    pub cannot_interrupt: Option<String>,
+}
+
+/// Where one note waiting in an inbox is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteStage {
+    /// In the receiver's conversation inbox, for its running turn to take.
+    Offered,
+    /// Held by the driver, unoffered, behind the note of channel envelope
+    /// `behind_envelope` to the same receiver: of the same delivery mode in an
+    /// earlier envelope, or earlier in its own envelope.
+    Held {
+        /// The envelope whose note it waits behind.
+        behind_envelope: u64,
+    },
+}
+
+/// Where one note waiting in an inbox is, as the sidecar writes it: offered to
+/// its receiver's running turn, or held in onepipeline, unoffered, behind an
+/// earlier note — the wire word of a [`NoteStage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+#[schemars(rename = "NoteStage")]
+enum StageWord {
+    /// In the receiver's conversation inbox, for its running turn to take.
+    Offered,
+    /// Held by the driver behind an earlier note to the same receiver: of the
+    /// same delivery mode in an earlier envelope, or earlier in its own
+    /// envelope.
+    Held,
+}
+
+/// [`NoteStanding`] as the sidecar writes it.
+// llmlint: ignore[invalid_states_unrepresentable] the wire shape the contract states, flat as it is written; `NoteStanding`'s `try_from` is what refuses a blocker without `held` or `held` without one, so no value of this type outlives the read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "NoteStanding")]
+struct WrittenStanding {
+    /// The note's 0-based position among its envelope's commands — what a
+    /// `withdraw-note` names it by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index: Option<u32>,
+    /// How it reaches the running turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<NoteMode>,
+    /// Whether it is offered to the receiver's turn or held in onepipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<StageWord>,
+    /// The channel envelope id of the note a `held` note waits behind — a
+    /// decimal string on the wire, present exactly where `stage` is `held`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "optional_envelope_id"
+    )]
+    #[schemars(with = "Option<String>")]
+    behind_envelope: Option<u64>,
+    /// Why the receiver's running turn cannot be interrupted, in the words
+    /// `oneagentgraph` recorded for it (its turn control `unavailable`): present on
+    /// an offered `live` note whose turn was opened without interrupt control,
+    /// which then waits for that turn's end and is delivered there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cannot_interrupt: Option<String>,
+}
+
+impl TryFrom<WrittenStanding> for NoteStanding {
+    type Error = String;
+
+    fn try_from(written: WrittenStanding) -> Result<Self, Self::Error> {
+        let stage = match (written.stage, written.behind_envelope) {
+            (None, None) => None,
+            (Some(StageWord::Offered), None) => Some(NoteStage::Offered),
+            (Some(StageWord::Held), Some(behind_envelope)) => {
+                Some(NoteStage::Held { behind_envelope })
+            }
+            (Some(StageWord::Held), None) => {
+                return Err("a `held` note names no `behind_envelope`".to_owned())
+            }
+            (_, Some(_)) => return Err("only a `held` note names a `behind_envelope`".to_owned()),
+        };
+        // Only a live note offered to a turn waits on that turn's control.
+        if written.cannot_interrupt.is_some()
+            && (written.mode != Some(NoteMode::Live) || stage != Some(NoteStage::Offered))
+        {
+            return Err(
+                "only an offered `live` note names why its turn cannot be interrupted".to_owned(),
+            );
+        }
+        Ok(Self {
+            index: written.index,
+            mode: written.mode,
+            stage,
+            cannot_interrupt: written.cannot_interrupt,
+        })
+    }
+}
+
+impl From<NoteStanding> for WrittenStanding {
+    fn from(standing: NoteStanding) -> Self {
+        let (stage, behind_envelope) = match standing.stage {
+            None => (None, None),
+            Some(NoteStage::Offered) => (Some(StageWord::Offered), None),
+            Some(NoteStage::Held { behind_envelope }) => {
+                (Some(StageWord::Held), Some(behind_envelope))
+            }
+        };
+        Self {
+            index: standing.index,
+            mode: standing.mode,
+            stage,
+            behind_envelope,
+            cannot_interrupt: standing.cannot_interrupt,
+        }
+    }
 }
 
 impl Delivery {
@@ -151,10 +323,12 @@ impl Delivery {
                 node,
                 since,
                 deadline,
+                note,
             } => Some(InboxDelivery::Queued {
                 node,
                 since,
                 deadline,
+                note,
             }),
             Self::Delivering { .. } | Self::Held { .. } => None,
         }
@@ -196,6 +370,36 @@ pub(crate) mod envelope_id {
         let text = String::deserialize(deserializer)?;
         text.parse()
             .map_err(|_| serde::de::Error::custom(format!("{text:?} is not a channel envelope id")))
+    }
+}
+
+/// A channel envelope id that may be absent, as [`envelope_id`] writes one that
+/// is present.
+mod optional_envelope_id {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    // serde hands a `skip_serializing_if` field to its serializer only when it
+    // is present.
+    #[allow(clippy::ref_option, reason = "the signature serde's `with` requires")]
+    pub(crate) fn serialize<S: Serializer>(
+        id: &Option<u64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match id {
+            Some(id) => super::envelope_id::serialize(id, serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u64>, D::Error> {
+        match Option::<String>::deserialize(deserializer)? {
+            None => Ok(None),
+            Some(text) => text.parse().map(Some).map_err(|_| {
+                serde::de::Error::custom(format!("{text:?} is not a channel envelope id"))
+            }),
+        }
     }
 }
 
@@ -311,6 +515,13 @@ mod tests {
                  "since": "2026-10-18T09:00:03.000Z"},
                 {"envelope": "6", "state": "queued", "node": "docs",
                  "since": "2026-10-18T09:00:03.000Z", "deadline": "2026-10-18T09:00:05.000Z"},
+                {"envelope": "7", "state": "queued", "node": "build",
+                 "since": "2026-10-18T09:00:04.000Z", "index": 1, "mode": "live",
+                 "stage": "offered",
+                 "cannot_interrupt": "this harness offers no out-of-band control"},
+                {"envelope": "8", "state": "queued", "node": "build",
+                 "since": "2026-10-18T09:00:05.000Z", "index": 0, "mode": "turn-end",
+                 "stage": "held", "behind_envelope": "6"},
             ],
         });
         let read: LiveDeliveries = serde_json::from_value(wire.clone()).expect("it reads");
@@ -348,6 +559,7 @@ mod tests {
                         node: "build".into(),
                         since: at("2026-10-18T09:00:03.000Z"),
                         deadline: None,
+                        note: NoteStanding::default(),
                     },
                 },
                 LiveDelivery {
@@ -356,6 +568,37 @@ mod tests {
                         node: "docs".into(),
                         since: at("2026-10-18T09:00:03.000Z"),
                         deadline: Some(at("2026-10-18T09:00:05.000Z")),
+                        note: NoteStanding::default(),
+                    },
+                },
+                LiveDelivery {
+                    envelope: 7,
+                    delivery: Delivery::Queued {
+                        node: "build".into(),
+                        since: at("2026-10-18T09:00:04.000Z"),
+                        deadline: None,
+                        note: NoteStanding {
+                            index: Some(1),
+                            mode: Some(NoteMode::Live),
+                            stage: Some(NoteStage::Offered),
+                            cannot_interrupt: Some(
+                                "this harness offers no out-of-band control".into(),
+                            ),
+                        },
+                    },
+                },
+                LiveDelivery {
+                    envelope: 8,
+                    delivery: Delivery::Queued {
+                        node: "build".into(),
+                        since: at("2026-10-18T09:00:05.000Z"),
+                        deadline: None,
+                        note: NoteStanding {
+                            index: Some(0),
+                            mode: Some(NoteMode::TurnEnd),
+                            stage: Some(NoteStage::Held { behind_envelope: 6 }),
+                            cannot_interrupt: None,
+                        },
                     },
                 },
             ])
@@ -390,6 +633,7 @@ mod tests {
             if let Some(schema) = schema.as_object_mut() {
                 schema.remove("$schema");
                 schema.remove("title");
+                schema.remove("$defs");
             }
             schema
         };
@@ -398,6 +642,13 @@ mod tests {
             body(&generated),
             "the run reading's `delivery` object is not the sidecar's `Delivery`"
         );
+        // What it refers to — a note's mode and stage — is the reading's too.
+        for (name, definition) in generated["$defs"].as_object().into_iter().flatten() {
+            assert_eq!(
+                &committed["$defs"][name], definition,
+                "the run reading's `{name}` is not the sidecar's"
+            );
+        }
         // Each variant the reading states, as the sidecar writes it, is the
         // envelope id beside that variant's own fields.
         for variant in generated["oneOf"].as_array().expect("one schema per state") {
@@ -425,6 +676,12 @@ mod tests {
                     node: "n".into(),
                     since: 0,
                     deadline: Some(2_000),
+                    note: NoteStanding {
+                        index: Some(0),
+                        mode: Some(NoteMode::TurnEnd),
+                        stage: Some(NoteStage::Held { behind_envelope: 1 }),
+                        cannot_interrupt: Some("no lever".into()),
+                    },
                 },
                 other => panic!("the reading states a state this type has not: {other}"),
             };
@@ -482,6 +739,22 @@ mod tests {
                    "since": "2026-10-18T09:00:00.000Z", "behind_envelope": "-1"}),
             json!({"envelope": "1", "state": "queued", "node": "",
                    "since": "2026-10-18T09:00:00.000Z"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "mode": "sometime"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "stage": "held",
+                   "behind_envelope": "first"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "stage": "held"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "stage": "offered",
+                   "behind_envelope": "1"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "mode": "turn-end",
+                   "stage": "offered", "cannot_interrupt": "no lever"}),
+            json!({"envelope": "1", "state": "queued", "node": "build",
+                   "since": "2026-10-18T09:00:00.000Z", "mode": "live", "stage": "held",
+                   "behind_envelope": "0", "cannot_interrupt": "no lever"}),
         ] {
             std::fs::write(
                 paths.channel(DELIVERIES_FILE),
@@ -508,11 +781,21 @@ mod tests {
     #[test]
     fn an_inbox_delivery_is_the_queued_delivery_and_no_other_state() {
         let since = 1_792_400_403_000;
-        for deadline in [None, Some(since + 2_000)] {
+        let standing = NoteStanding {
+            index: Some(2),
+            mode: Some(NoteMode::Live),
+            stage: Some(NoteStage::Offered),
+            cannot_interrupt: Some("no lever".into()),
+        };
+        for (deadline, note) in [
+            (None, NoteStanding::default()),
+            (Some(since + 2_000), standing),
+        ] {
             let queued = Delivery::Queued {
                 node: "build".into(),
                 since,
                 deadline,
+                note,
             };
             let inbox = queued
                 .clone()

@@ -4028,6 +4028,8 @@ mod tests {
                         envelope: None,
                         index: None,
                         provenance: crate::provenance::Provenance::Manager,
+                        offer: None,
+                        undelivered: None,
                     }]),
                 )],
             )
@@ -4091,6 +4093,8 @@ mod tests {
                         envelope: Some(seq),
                         index: Some(0),
                         provenance: crate::provenance::Provenance::Manager,
+                        offer: None,
+                        undelivered: None,
                     }]),
                 )],
             )

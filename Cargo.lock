@@ -1781,9 +1781,9 @@ dependencies = [
 
 [[package]]
 name = "onejudge"
-version = "0.29.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d536172ada74cae42a233dff6bea728ea2d8e16981bbabd48290c53536f31289"
+checksum = "29f2cf30b30a6ff519d3f6f26261c4dd9e8e09af48e8aa6d83e2a1a42a3ffc78"
 dependencies = [
  "clap",
  "oneharness-core",
@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "onepipeline"
-version = "0.132.2"
+version = "0.133.0"
 dependencies = [
  "async-trait",
  "clap",
