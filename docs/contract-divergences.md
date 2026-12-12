@@ -15123,8 +15123,8 @@ worker actually got.
 - **Nothing about a link reaches a dispatch's outcome.** A link onevcs cannot make is its
   `Unlinked` answer, and a journal that refuses the record is said on stderr while the worker
   starts. The kind is no write-back key, so it reaches no plan store.
-- **The linked onevcs moves to 0.73.4**, the release carrying `vcs-landed-reads` and
-  `vcs-file-links`, with onevcs-testing 0.23.5, the lock resolving each once. `onevcs` types are
+- **The linked onevcs moves to 0.73.5**, the release carrying `vcs-landed-reads` and
+  `vcs-file-links`, with onevcs-testing 0.23.6, the lock resolving each once. `onevcs` types are
   part of this crate's public API, now `LinkedSkill::link` among them.
 - `tests/e2e/node_skills.rs` drives the record through the binary: a node requiring two skills
   in a repository whose identity is a GitHub origin, linked at the commit its worktree was cut

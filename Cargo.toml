@@ -1055,7 +1055,7 @@ oneagentgraph = "0.19.1"
 # outlast the watch fails and strands the finished change, at every publication
 # the engine makes through the onevcs it links. A requirement because `^0.70`
 # admits no 0.71.x; onevcs-testing 0.22.3 pins it exactly.
-# 0.73.4 is the floor because it carries both `vcs-landed-reads` and
+# 0.73.5 is the floor because it carries both `vcs-landed-reads` and
 # `vcs-file-links`. The first is onevcs #752's closeout fix: a landed session's
 # outcome is read after its branch is retired, so below it merged work whose
 # branch the host had already deleted was recorded as failed and left for a
@@ -1063,8 +1063,8 @@ oneagentgraph = "0.19.1"
 # `src/skills.rs` asks for the permalink each `skills-linked` record carries, and
 # whose `FileLink` is part of this crate's public API through
 # `onepipeline::skills::LinkedSkill`. `tests/e2e/node_skills.rs` holds the links.
-# onevcs-testing 0.23.5 pins it exactly, so the two move together.
-onevcs = "0.73.4"
+# onevcs-testing 0.23.6 pins it exactly, so the two move together.
+onevcs = "0.73.5"
 # The wire core, and the only bus package in this graph. The agent stack's
 # vocabulary — the envelope, its labels, the three sources, the four phases, the
 # filter grammar, the reader, the merge and the event schema families — is
@@ -1422,7 +1422,7 @@ oneharness-core = "0.40.0"
 # pair to the newest each requirement permits and refuses a lock carrying either
 # twice, so the versions stay on the line below and in the lock rather than being
 # restated here.
-onevcs-testing = "0.23.5"
+onevcs-testing = "0.23.6"
 # The store, linked: `src/taskgraph.rs` says how the engine calls it. `-plugin-api` is
 # named for the values the store answers with, and `-local-md` for the plugin
 # `crates/testfakes` hosts in process.
