@@ -1973,11 +1973,11 @@ pub fn template_list(options: &TemplateOptions) -> Result<TemplateList> {
         };
         listed.push(ListedTemplate {
             name: registered.name.clone(),
-            role: registered.role,
+            role: registered.role(),
             description: registered.description.clone(),
             layer,
             path,
-            plan_output: registered.plan_output,
+            plan_output: registered.renders.is_plan_output(),
         });
     }
     Ok(TemplateList {

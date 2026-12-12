@@ -15175,8 +15175,8 @@ fn a_domain_carrying_write_appends_nothing_its_reply_export_did_not_carry() {
 
 /// A plan's outputs: the `plan_outputs` block reconciled against the registration's key and
 /// refusal, the `plan outputs` and `plan review` command lines, the record kinds the library
-/// declares, the SDK's functions, and its public types — the block's example read into them and
-/// written back unchanged, so every key the contract names is a key they carry.
+/// declares, the SDK's functions, and its public types — every key the block's example names a
+/// member they carry under that name.
 ///
 /// `tests/e2e/plan_outputs.rs` and `tests/e2e/plan_review.rs` drive the verbs through the real
 /// binary over a real store.
@@ -15272,15 +15272,11 @@ fn the_plan_outputs_are_what_the_contract_names() {
         json!(["plan_outputs", "plan_outputs_under"])
     );
 
-    // The JSON: the example reads into the public types and writes back unchanged, and its keys
-    // at every level are the block's.
+    // The JSON: the example's keys at every level are the block's, and each is a member the
+    // public types carry under that name — they serialise every member under its own name, the
+    // binding below naming each one and nothing else. `tests/e2e/plan_outputs.rs` holds the
+    // binary's whole answer over a real store to exactly these keys.
     let example = &block["example"];
-    let read: PlanOutputs =
-        serde_json::from_value(example.clone()).expect("the example reads into the types");
-    assert_eq!(
-        serde_json::to_value(&read).expect("it serialises"),
-        *example
-    );
     let keys = |value: &Value| -> Value {
         json!(value
             .as_object()
@@ -15295,12 +15291,62 @@ fn the_plan_outputs_are_what_the_contract_names() {
         keys(&example["outputs"][0]["attestations"][0]),
         block["attestation_keys"]
     );
-    let mut unknown = example.clone();
-    unknown["outputs"][0]["colour"] = json!("red");
-    assert!(
-        serde_json::from_value::<PlanOutputs>(unknown).is_err(),
-        "a key the contract does not name is read"
+    assert_eq!(
+        keys(&serde_json::to_value(&listed).expect("it serialises")),
+        block["keys"]
     );
+    // Every member, bound by name: a member renamed or removed fails to compile here.
+    let PlanOutputs {
+        project, outputs, ..
+    } = &listed;
+    for onepipeline::templates::PlanOutput {
+        id,
+        title,
+        template,
+        description,
+        template_digest,
+        url,
+        path,
+        attestations,
+        ..
+    } in outputs
+    {
+        for onepipeline::templates::PlanOutputAttestation {
+            kind,
+            by,
+            at,
+            state,
+            reason,
+            ..
+        } in attestations
+        {
+            let _ = (kind, by, at, state, reason);
+        }
+        let _ = (id, title, template, description, template_digest, url, path);
+    }
+    let _ = project;
+    let members = [
+        "project",
+        "outputs",
+        "id",
+        "title",
+        "template",
+        "description",
+        "template_digest",
+        "url",
+        "path",
+        "attestations",
+        "kind",
+        "by",
+        "at",
+        "state",
+        "reason",
+    ];
+    let named: Vec<Value> = [&block["keys"], &block["output_keys"], &block["attestation_keys"]]
+        .into_iter()
+        .flat_map(|keys| keys.as_array().expect("keys").clone())
+        .collect();
+    assert_eq!(json!(named), json!(members));
     assert_eq!(
         block["states"],
         json!([PlanOutputState::Valid, PlanOutputState::Void])

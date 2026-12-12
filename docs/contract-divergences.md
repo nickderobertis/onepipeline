@@ -15157,9 +15157,9 @@ with the plan*, which the task of node `plan-outputs` states on manager ruling `
 - **The two words a state and a reason are, typed.** The amendment names `state` and `reason`
   and leaves their types open; they are `onepipeline::templates::PlanOutputState`
   (`valid` | `void`) and `PlanOutputVoidReason` (`content-moved` | `bar-moved` | `plan-changed`,
-  `#[non_exhaustive]`). The three structs and both enums also derive `Deserialize`, refusing an
-  unknown key, so a consumer serving the listing verbatim can read it back, and
-  `tests/contract.rs` round-trips the contract's example through them.
+  `#[non_exhaustive]`). They serialise and are not read: the listing is an answer this crate
+  writes, never input it takes, so `tests/contract.rs` holds the example's keys to the members
+  the types bind by name, and `tests/e2e/plan_outputs.rs` the binary's answer to exactly them.
 - **Which reason wins.** Held to a review bar, a record is `bar-moved` when the review bar it was
   recorded under is another, then `plan-changed` when only its plan digest is, then
   `content-moved` when the document moved; with no bar, a review bound to an older plan is

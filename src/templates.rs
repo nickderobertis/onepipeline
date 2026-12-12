@@ -263,8 +263,7 @@ pub struct TemplateList {
 /// A plan's outputs beyond its tasks, as `plan outputs` answers: every document the linked
 /// store files under the plan's project that was rendered from a name registered as a plan
 /// output.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct PlanOutputs {
     /// The plan's project, by its qualified id.
@@ -275,8 +274,7 @@ pub struct PlanOutputs {
 }
 
 /// One output of a plan: a document rendered from a registered plan-output name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct PlanOutput {
     /// The document's qualified id.
@@ -303,15 +301,17 @@ pub struct PlanOutput {
 }
 
 /// One attestation recorded on a plan output, and whether it holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct PlanOutputAttestation {
     /// Its kind.
+    // llmlint: ignore[invalid_states_unrepresentable] the record's kind restated verbatim after `onetaskgraph`'s own attestation reader validated it as one; its kind type here would be a public item the contract never promised.
     pub kind: String,
     /// Who attested, as they were labelled.
+    // llmlint: ignore[invalid_states_unrepresentable] the attester's label restated verbatim from the record `onetaskgraph`'s attestation reader validated, for the reason `kind` states.
     pub by: String,
     /// When, in RFC 3339 as the store recorded it.
+    // llmlint: ignore[invalid_states_unrepresentable] the record's own timestamp, byte for byte as the store wrote it, from a record `onetaskgraph`'s attestation reader parsed; re-rendering a parsed time could change its spelling.
     pub at: String,
     /// Whether it holds.
     pub state: PlanOutputState,
@@ -321,7 +321,7 @@ pub struct PlanOutputAttestation {
 }
 
 /// Whether an attestation on a plan output holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PlanOutputState {
     /// It holds.
@@ -341,7 +341,7 @@ impl PlanOutputState {
 }
 
 /// Why an attestation on a plan output no longer holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum PlanOutputVoidReason {
@@ -472,6 +472,7 @@ struct Declared {
     role: Role,
     description: String,
     /// [`PLAN_OUTPUT_KEY`], `false` where the entry leaves it out.
+    // llmlint: ignore[invalid_states_unrepresentable] the wire's own `plan_output: <bool>` beside `role`, as the contract's registration fixes it; `Registry::load` folds the pair into `Renders` at once and refuses `true` on any role but `document`, so nothing past the parse holds the invalid pairing.
     #[serde(default)]
     plan_output: bool,
 }
@@ -488,11 +489,42 @@ struct RegistrationFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registered {
     pub name: String,
-    pub role: Role,
+    pub renders: Renders,
     pub description: String,
-    /// Whether a document rendered from it is one of its plan's outputs: only ever `true` for
-    /// role `document`, which [`Registry::load`] holds it to.
-    pub plan_output: bool,
+}
+
+/// What a registered name renders: its role, with a document's plan-output mark folded in so a
+/// plan output is only ever a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Renders {
+    Task,
+    Document,
+    /// A document that is one of its plan's outputs.
+    PlanOutput,
+    Project,
+}
+
+impl Renders {
+    /// The registration's role, as `templates.yaml` declares it.
+    pub(crate) fn role(self) -> Role {
+        match self {
+            Self::Task => Role::Task,
+            Self::Document | Self::PlanOutput => Role::Document,
+            Self::Project => Role::Project,
+        }
+    }
+
+    /// Whether a document rendered from it is one of its plan's outputs.
+    pub(crate) fn is_plan_output(self) -> bool {
+        self == Self::PlanOutput
+    }
+}
+
+impl Registered {
+    /// Its declared role.
+    pub(crate) fn role(&self) -> Role {
+        self.renders.role()
+    }
 }
 
 /// Every name a host root registers, beside the built-in.
@@ -538,10 +570,9 @@ impl Registry {
     pub(crate) fn load(root: Option<&Path>) -> Result<Self> {
         let built_in = Registered {
             name: BUILT_IN.to_owned(),
-            role: Role::Task,
+            renders: Renders::Task,
             description: "The task onepipeline dispatches, ending in its acceptance criteria."
                 .to_owned(),
-            plan_output: false,
         };
         let Some(root) = root else {
             return Ok(Self {
@@ -599,17 +630,21 @@ impl Registry {
                     "template `{name}` has a blank `description`; say what it is for"
                 )));
             }
-            if declared.plan_output && declared.role != Role::Document {
-                return Err(refused(format!(
-                    "template `{name}` (role {}): {RULE_PLAN_OUTPUT_ROLE}",
-                    declared.role
-                )));
-            }
+            let renders = match (declared.role, declared.plan_output) {
+                (Role::Task, false) => Renders::Task,
+                (Role::Document, false) => Renders::Document,
+                (Role::Document, true) => Renders::PlanOutput,
+                (Role::Project, false) => Renders::Project,
+                (role @ (Role::Task | Role::Project), true) => {
+                    return Err(refused(format!(
+                        "template `{name}` (role {role}): {RULE_PLAN_OUTPUT_ROLE}"
+                    )));
+                }
+            };
             names.push(Registered {
                 name,
-                role: declared.role,
+                renders,
                 description: declared.description,
-                plan_output: declared.plan_output,
             });
         }
         Ok(Self {
@@ -637,12 +672,12 @@ impl Registry {
         let name = reference.strip_prefix(REFERENCE_PREFIX)?;
         self.names
             .iter()
-            .find(|registered| registered.plan_output && registered.name == name)
+            .find(|registered| registered.renders.is_plan_output() && registered.name == name)
     }
 
     /// Whether any name is a plan output.
     pub(crate) fn registers_plan_outputs(&self) -> bool {
-        self.names.iter().any(|registered| registered.plan_output)
+        self.names.iter().any(|registered| registered.renders.is_plan_output())
     }
 
     /// The registration of `name`.
@@ -919,7 +954,7 @@ pub(crate) fn resolve(registry: &Registry, name: &str, search: Search<'_>) -> Re
     }
     let template = document.load().map_err(|error| match &error {
         TemplateError::ChainConflict { variable, .. }
-            if variable == CRITERIA_VARIABLE && registered.role == Role::Task =>
+            if variable == CRITERIA_VARIABLE && registered.role() == Role::Task =>
         {
             Error::Refused(format!(
                 "template {name} ({}): {RULE_CRITERIA_TYPE}: {error}; {CRITERIA_TYPE_REMEDY}",
@@ -973,7 +1008,7 @@ pub(crate) fn resolve(registry: &Registry, name: &str, search: Search<'_>) -> Re
             templates,
             digest: template.digest().to_owned(),
             name: name.to_owned(),
-            role: registered.role,
+            role: registered.role(),
             layer,
             path,
             chain,
@@ -1298,7 +1333,7 @@ pub(crate) fn check_rendered(
             registry
                 .names()
                 .iter()
-                .any(|registered| registered.name == *name && registered.role == role)
+                .any(|registered| registered.name == *name && registered.role() == role)
         });
     let Some(name) = name else {
         return Err(format!(
