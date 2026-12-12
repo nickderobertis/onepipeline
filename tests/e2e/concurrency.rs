@@ -581,3 +581,215 @@ fn abandoned_session(world: &World, branch: &str) -> String {
         .expect("the opened session names its token")
         .to_owned()
 }
+
+/// A lifecycle node on the one repository that keeps its branch rather than
+/// landing it: `publish: "preserve"`.
+fn kept_on_service(id: &str) -> Value {
+    let mut node = on_service(id, &[]);
+    node["publish"] = json!("preserve");
+    node
+}
+
+/// The sibling's own `session holders --json` row for session `token`, read off
+/// the real registry rather than off anything this crate journalled.
+fn holder_row(world: &World, token: &str) -> Value {
+    let listed = Command::new(crate::harness::onevcs_binary())
+        .args(["session", "holders", "service", "--json"])
+        .env("ONEVCS_HOME", world.onevcs_home())
+        .env("GIT_CONFIG_GLOBAL", world.gitconfig())
+        .stdin(Stdio::null())
+        .output()
+        .expect("the onevcs binary runs");
+    assert!(
+        listed.status.success(),
+        "`onevcs session holders` failed: {}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let printed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let rows: Value = serde_json::from_str(printed.trim()).unwrap_or_else(|why| {
+        panic!("`onevcs session holders --json` printed no JSON: {why}: {printed}")
+    });
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["token"] == token)
+        .cloned()
+        .unwrap_or_else(|| panic!("no holder of `service` is session {token}: {printed}"))
+}
+
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] these journeys live beside
+// the other interlock journeys in this file, which is where a reader looks for one; what they
+// exercise is the launch path in `src/driver.rs`, the rule in `src/concurrency.rs` and the
+// session labels `src/vcs.rs` asks for, which any change under `src/` can move, so a project
+// edged narrower than the crate would drop them out of `nx affected` for the very changes they
+// exist to catch — the ground the journeys above already stand on.
+/// Work that lands nothing races nothing on the launching side: beside a live
+/// landing node's session, a plan keeping everything it does on the identity
+/// launches with no flag and no dependency, while a plan mixing kept and landing
+/// work is refused over its landing node alone — and the landing holder, whose
+/// engine-opened session carries no `publish` label, still refuses a landing plan.
+#[test]
+fn a_plan_keeping_its_work_launches_beside_a_live_holder_and_is_never_named() {
+    let world = World::new("preserve-launch");
+    let _repository = world.repository("local-direct", &[]);
+    world.script("build.wait", "hold");
+    world.script("spike.wait", "hold");
+
+    // A landing node's session, opened by the engine and held live.
+    let first = world.plan("first", &plan_of("first", vec![on_service("build", &[])]));
+    let mut first_owner = world.cmd(&["start", &first, "--attach"]);
+    let mut first_owner = first_owner
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the first run's owner starts");
+    let build = opened_session(&world, "first", "build");
+    let row = holder_row(&world, &build);
+    assert_eq!(row["labels"]["run"], "first", "{row}");
+    assert_eq!(row["labels"]["node"], "build", "{row}");
+    assert!(
+        row["labels"].get("publish").is_none(),
+        "a landing node's session carries a `publish` label: {row}"
+    );
+
+    // It still refuses a landing plan, as it always has.
+    let landing = world.plan(
+        "landing",
+        &plan_of("landing", vec![on_service("lander", &[])]),
+    );
+    world
+        .run_on(world.cmd(&["start", &landing, "--detach"]), "start landing")
+        .exited(2)
+        .err_has("concurrent project work refused for run 'landing':")
+        .err_has(&format!("session '{build}'"))
+        .err_has("plan node(s) 'lander' do not depend on it");
+
+    // A plan whose only node on the identity keeps its branch launches with no
+    // flag and no dependency, and acknowledges and defers nothing.
+    let spikes = world.plan("spikes", &plan_of("spikes", vec![kept_on_service("spike")]));
+    world
+        .run_on(world.cmd(&["start", &spikes, "--detach"]), "start spikes")
+        .exited(0)
+        .err_lacks("concurrent project work refused")
+        .err_lacks("proceeding alongside live run")
+        .err_lacks("depends on live holder");
+    assert!(world
+        .events_of("spikes", "concurrent-acknowledged")
+        .is_empty());
+    assert!(world.events_of("spikes", "concurrent-deferred").is_empty());
+    // It runs: its kept node opens its own session beside the landing holder.
+    let spike = opened_session(&world, "spikes", "spike");
+
+    // Mixing kept and landing work on the identity is refused for the landing
+    // node alone, and the refusal names neither the kept node nor the kept
+    // node's live session.
+    let mixed = world.plan(
+        "mixed",
+        &plan_of(
+            "mixed",
+            vec![kept_on_service("keepsake"), on_service("lander", &[])],
+        ),
+    );
+    let refused = world.run_on(world.cmd(&["start", &mixed, "--detach"]), "start mixed");
+    refused
+        .exited(2)
+        .err_has("concurrent project work refused for run 'mixed':")
+        .err_has(&format!("session '{build}'"))
+        .err_has("plan node(s) 'lander' do not depend on it")
+        .err_has("declare `run:first#build` under `onepipeline.deps`")
+        .err_lacks("keepsake")
+        .err_lacks(&spike);
+
+    // The flag acknowledges the landing holder it passes and nothing out of the
+    // interlock's scope: the kept session is named neither on stderr nor in the
+    // record.
+    world
+        .run_on(
+            world.cmd(&["start", &mixed, "--detach", "--acknowledge-concurrent"]),
+            "start mixed --acknowledge-concurrent",
+        )
+        .exited(0)
+        .err_has("proceeding alongside live run")
+        .err_has(&build)
+        .err_lacks(&spike);
+    let audit = world.events_of("mixed", "concurrent-acknowledged");
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(
+        audit[0]["payload"]["runs"]["holding_sessions"],
+        json!([build]),
+        "{audit:?}"
+    );
+    assert_eq!(audit[0]["payload"]["shared_identities"], json!([IDENTITY]));
+    world.run(&["stop", "mixed"]).exited(0);
+
+    world.run(&["stop", "spikes"]).exited(0);
+    first_owner.kill().expect("the first owner is ended");
+    first_owner.wait().expect("the first owner exits");
+    world.release("build.go");
+    world.release("spike.go");
+}
+
+/// Work that lands nothing races nothing on the holder side: the session the
+/// engine opens for a kept node says so on the sibling's own record, with no
+/// label written by anything but the engine, and a landing plan launches beside
+/// it with no flag and no dependency — while a landing node's session, opened the
+/// same way, says nothing of the kind.
+#[test]
+fn a_kept_nodes_live_session_is_labelled_so_and_refuses_no_launch() {
+    let world = World::new("preserve-holder");
+    let _repository = world.repository("local-direct", &[]);
+    world.script("spike.wait", "hold");
+    world.script("ship.wait", "hold");
+
+    let keeping = world.plan(
+        "keeping",
+        &plan_of("keeping", vec![kept_on_service("spike")]),
+    );
+    world
+        .run_on(world.cmd(&["start", &keeping, "--detach"]), "start keeping")
+        .exited(0);
+    let spike = opened_session(&world, "keeping", "spike");
+    let row = holder_row(&world, &spike);
+    assert_eq!(row["liveness"], "live", "{row}");
+    assert_eq!(row["labels"]["run"], "keeping", "{row}");
+    assert_eq!(row["labels"]["node"], "spike", "{row}");
+    assert_eq!(row["labels"]["publish"], "preserve", "{row}");
+
+    // A landing plan on the same identity, with no flag and no dependency, while
+    // that session is still live.
+    let landing = world.plan(
+        "landing",
+        &plan_of("landing", vec![on_service("ship", &[])]),
+    );
+    world
+        .run_on(world.cmd(&["start", &landing, "--detach"]), "start landing")
+        .exited(0)
+        .err_lacks("concurrent project work refused")
+        .err_lacks("proceeding alongside live run")
+        .err_lacks("depends on live holder");
+    assert!(world
+        .events_of("landing", "concurrent-acknowledged")
+        .is_empty());
+    assert!(world.events_of("landing", "concurrent-deferred").is_empty());
+    // It dispatches its node, whose session the engine opened carrying no label of
+    // the kind — while the kept session is still the live holder it was.
+    let ship = opened_session(&world, "landing", "ship");
+    assert!(world
+        .events_of("landing", "node-dispatched")
+        .iter()
+        .any(|event| event["labels"]["node"] == "ship"));
+    let row = holder_row(&world, &ship);
+    assert_eq!(row["labels"]["run"], "landing", "{row}");
+    assert_eq!(row["labels"]["node"], "ship", "{row}");
+    assert!(
+        row["labels"].get("publish").is_none(),
+        "a landing node's session carries a `publish` label: {row}"
+    );
+    assert_eq!(holder_row(&world, &spike)["liveness"], "live");
+
+    world.run(&["stop", "landing"]).exited(0);
+    world.run(&["stop", "keeping"]).exited(0);
+    world.release("spike.go");
+    world.release("ship.go");
+}
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]

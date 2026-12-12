@@ -56,6 +56,13 @@ pub const SESSION_NODE_LABEL: &str = "node";
 /// nothing attributed.
 pub const SESSION_LAUNCHER_LABEL: &str = "launcher";
 
+/// The `onevcs` session label a `publish: "preserve"` node's session carries,
+/// with the value `preserve`: the work in it is kept, never landed, so the launch
+/// interlock counts no such holder as concurrent with any launch. A landing
+/// node's session carries no such label; `docs/contract.md`'s launch-interlock
+/// paragraph states the rule.
+pub const SESSION_PUBLISH_LABEL: &str = "publish";
+
 /// Where a node's dispatch runs.
 pub trait Executor {
     /// The name the [rules](crate::rules) file selects this executor by.
@@ -984,9 +991,9 @@ fn launched_with(labels: &Labels) -> Result<Option<crate::ledger::LaunchRecord>>
 // cannot be produced by the binary, so neither has a journey and neither is a gap a
 // journey could close. **A caller's own labels**, and with them the precedence the
 // engine's keys take over one and the removal of a key it has no value for:
-// `vcs::request_for` is the only thing here that builds a `SessionRequest` and it
-// builds `labels` empty, so a non-empty one needs a library caller assembling its own
-// `DispatchRequest`. **A recorded session that is empty**: `sys::launching_session`
+// `vcs::request_for` is the only thing here that builds a `SessionRequest`, and the one
+// label it builds is a preserve node's `publish`, which no engine key here overrides, so
+// any other caller label needs a library caller assembling its own `DispatchRequest`. **A recorded session that is empty**: `sys::launching_session`
 // maps a blank or absent `ONEPIPELINE_LAUNCHER_SESSION` to `UNKNOWN_LAUNCHER`, so this
 // build never writes one, and a record only reads back empty where it predates the
 // key. Both are held by

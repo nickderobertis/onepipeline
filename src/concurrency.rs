@@ -6,17 +6,21 @@
 //! records rather than re-parsing the JSON a process printed for a person.
 //!
 //! What the enumeration answers is who holds an identity; whether that holder
-//! is *concurrent* with the plan being launched is this module's question. A
-//! live holder whose run and node every one of the plan's nodes on its identity
-//! waits for, through a cross-DAG `run:<run>#<node>` edge, is not: the work that
-//! would race it is scheduled after it. [`classify`] is that rule, and the
-//! launcher refuses on what it leaves as a conflict.
+//! is *concurrent* with the plan being launched is this module's question. Only
+//! work that lands can race another run's landing, so a node that keeps its
+//! branch (`publish: "preserve"`) is on no identity here, and a holder whose
+//! session a preserve node opened — labelled [`SESSION_PUBLISH_LABEL`] =
+//! `preserve` — races nothing. A live holder whose run and node every one of the
+//! plan's landing nodes on its identity waits for, through a cross-DAG
+//! `run:<run>#<node>` edge, is not concurrent either: the work that would race it
+//! is scheduled after it. [`classify`] is that rule, and the launcher refuses on
+//! what it leaves as a conflict.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result};
-use crate::executor::{SESSION_NODE_LABEL, SESSION_RUN_LABEL};
-use crate::plan::{Node, Plan};
+use crate::executor::{SESSION_NODE_LABEL, SESSION_PUBLISH_LABEL, SESSION_RUN_LABEL};
+use crate::plan::{Node, Plan, Publish};
 
 /// Whether a holder's owner is still there — the sibling's own verdict.
 ///
@@ -123,7 +127,9 @@ pub struct Conflict<'a> {
     pub undeclared: Vec<String>,
 }
 
-/// The live holders, split by whether a dependency acknowledges each.
+/// The live holders the plan is concurrent with, split by whether a dependency
+/// acknowledges each. A holder in neither list lands nothing, or sits on an
+/// identity where the plan lands nothing, and is out of the interlock's scope.
 #[derive(Debug, Default)]
 pub struct Classified<'a> {
     /// Those every plan node on their identity waits for.
@@ -141,17 +147,45 @@ impl Classified<'_> {
             .find(|deferred| deferred.holder.token == holder.token)
             .map(|deferred| deferred.dependency.as_str())
     }
+
+    /// Whether `holder` is one the interlock judged — a conflict or a deferred
+    /// holder — rather than one out of its scope.
+    pub fn in_scope(&self, holder: &Holder) -> bool {
+        self.deferred
+            .iter()
+            .any(|deferred| deferred.holder.token == holder.token)
+            || self
+                .conflicts
+                .iter()
+                .any(|conflict| conflict.holder.token == holder.token)
+    }
+}
+
+/// Whether a holder's session was opened for a node that keeps its branch rather
+/// than landing it: the [`SESSION_PUBLISH_LABEL`] label this engine stamps on a
+/// `publish: "preserve"` node's session. A session without it — a landing node's,
+/// an older engine's, or one opened by hand — is not.
+pub fn preserves(holder: &Holder) -> bool {
+    holder
+        .labels
+        .get(SESSION_PUBLISH_LABEL)
+        .is_some_and(|value| value == Publish::Preserve.as_str())
 }
 
 /// Split the live holders by the acknowledgement rule.
 ///
-/// A holder on identity I labelled run R and node N is deferred to iff the plan
-/// has a node on I and **every** node on I reaches the exact reference
-/// `run:R#N` — as its own dep, or through the plan's own in-plan edges. A dep
-/// on some other node of R is not counted, even one downstream of N: R is
-/// live-editable, so that node settling need not imply N has. Neither is one
-/// such edge while another node on I lacks it, since that other node still
-/// races the holder.
+/// Only landing work is in scope: a holder labelled
+/// [`SESSION_PUBLISH_LABEL`] = `preserve` is neither deferred nor a conflict, and
+/// neither is a holder on an identity where every plan node states
+/// `publish: "preserve"`, since nothing either side keeps can race a landing.
+///
+/// Every other holder on identity I labelled run R and node N is deferred to iff
+/// **every** landing node on I (`publish` omitted or `"land"`, `draft: true`
+/// included) reaches the exact reference `run:R#N` — as its own dep, or through
+/// the plan's own in-plan edges. A dep on some other node of R is not counted,
+/// even one downstream of N: R is live-editable, so that node settling need not
+/// imply N has. Neither is one such edge while another landing node on I lacks
+/// it, since that other node still races the holder.
 pub fn classify<'a>(
     plan: &Plan,
     identities: &BTreeMap<String, BTreeSet<String>>,
@@ -163,10 +197,11 @@ pub fn classify<'a>(
         .map(|node| (node.id.as_str(), node))
         .collect();
     let mut classified = Classified::default();
-    for &holder in live {
+    for &holder in live.iter().filter(|holder| !preserves(holder)) {
         let on: Vec<&Node> = plan
             .tasks
             .iter()
+            .filter(|node| node.publish == Publish::Land)
             .filter(|node| {
                 node.repo
                     .as_deref()
@@ -174,6 +209,9 @@ pub fn classify<'a>(
                     .is_some_and(|found| found.contains(&holder.identity))
             })
             .collect();
+        if on.is_empty() {
+            continue;
+        }
         let Some((run, node)) = attribution(holder) else {
             classified.conflicts.push(Conflict {
                 holder,
@@ -188,7 +226,7 @@ pub fn classify<'a>(
             .filter(|candidate| !reaches(candidate, &dependency, &by_id, &mut BTreeSet::new()))
             .map(|candidate| candidate.id.clone())
             .collect();
-        if on.is_empty() || !undeclared.is_empty() {
+        if !undeclared.is_empty() {
             classified.conflicts.push(Conflict {
                 holder,
                 attribution: Some((run, node)),
@@ -353,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_or_a_different_node_or_no_node_on_the_identity_is_a_conflict() {
+    fn a_partial_or_a_different_node_dependency_is_a_conflict() {
         let held = holder("s1", "id/service", &[("run", "r"), ("node", "n")]);
         for (nodes, undeclared) in [
             (
@@ -367,13 +405,67 @@ mod tests {
                 vec![node("a", Some("service"), &["run:r#later"])],
                 vec!["a"],
             ),
-            (vec![node("a", Some("other"), &["run:r#n"])], vec![]),
         ] {
             let classified = classify(&plan(nodes), &identities(), &[&held]);
             assert!(classified.deferred.is_empty());
             assert_eq!(classified.conflicts[0].attribution, Some(("r", "n")));
             assert_eq!(classified.conflicts[0].undeclared, undeclared);
         }
+    }
+
+    fn kept(id: &str, repo: &str) -> Node {
+        Node {
+            publish: Publish::Preserve,
+            ..node(id, Some(repo), &[])
+        }
+    }
+
+    #[test]
+    fn only_landing_work_is_in_scope_on_either_side() {
+        let held = holder("s1", "id/service", &[("run", "r"), ("node", "n")]);
+        let keeping = holder(
+            "s2",
+            "id/service",
+            &[("run", "r"), ("node", "spike"), ("publish", "preserve")],
+        );
+        let stranger = holder("s3", "id/service", &[]);
+        let live = [&held, &keeping, &stranger];
+        // A plan keeping everything it does on the identity, or doing nothing
+        // there, races no holder of it.
+        for nodes in [
+            vec![kept("spike", "service")],
+            vec![node("a", Some("other"), &[])],
+        ] {
+            let classified = classify(&plan(nodes), &identities(), &live);
+            assert!(classified.conflicts.is_empty(), "{classified:?}");
+            assert!(classified.deferred.is_empty(), "{classified:?}");
+            assert!(live.iter().all(|holder| !classified.in_scope(holder)));
+        }
+        // Beside landing work, only the landing nodes are named, and the
+        // preserve node's session conflicts with nothing.
+        let mixed = plan(vec![
+            kept("spike", "service"),
+            node("a", Some("service"), &[]),
+        ]);
+        let classified = classify(&mixed, &identities(), &live);
+        assert!(classified.deferred.is_empty());
+        assert_eq!(classified.conflicts.len(), 2, "{classified:?}");
+        assert!(classified
+            .conflicts
+            .iter()
+            .all(|conflict| conflict.undeclared == ["a"]));
+        assert!(classified.in_scope(&held) && classified.in_scope(&stranger));
+        assert!(!classified.in_scope(&keeping));
+        // And a dependency from the landing nodes alone defers the holder.
+        let covered = plan(vec![
+            kept("spike", "service"),
+            node("a", Some("service"), &["run:r#n"]),
+        ]);
+        let classified = classify(&covered, &identities(), &[&held]);
+        assert_eq!(classified.deferred[0].dependents, ["a"]);
+        // A `publish` label naming anything else is not a preserve session.
+        let landing = holder("s4", "id/service", &[("publish", "land")]);
+        assert!(!preserves(&landing) && preserves(&keeping) && !preserves(&held));
     }
 
     #[test]

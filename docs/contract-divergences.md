@@ -15013,7 +15013,40 @@ node `op-public-branch-names` states as its contract, beside the **Branch names*
 
 **Ruling:** none yet; it awaits the planner who owns the contract.
 
-## 185. A dispatch records the skill files its worker received — OPEN
+## 185. Work that lands nothing runs beside a live holder, and a driver waits on a cross-run upstream that can still arrive — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** the task of
+node `engine-preserve-concurrency` states as its contract. That task directs `docs/contract.md`'s
+launch-interlock and cross-DAG paragraphs to carry both rules as their one authoritative
+statement, so those two paragraphs were edited in place; this entry records what else moved.
+
+- **A preserve node's session carries a fourth label.** `onepipeline::executor::SESSION_PUBLISH_LABEL`
+  (`publish`) is stamped `preserve` on every session opened for a `publish: "preserve"` node, beside
+  `run`, `node` and `launcher`; a landing node's session carries none, so the
+  `onevcs_session_labels` block's three keys and its examples stand as written.
+- **`--acknowledge-concurrent` acknowledges only holders in the interlock's scope.** A preserve
+  holder, and one on an identity where the plan lands nothing, is named neither on its stderr line
+  nor in `concurrent-acknowledged`; the record's shape is unchanged.
+- **`driver-exited` gains `gave_up_on`**, `[{dependency, cause, consumers}]` with `cause` one of
+  `upstream-ended` and `no-such-run`, omitted when empty — the record the driver writes as it lets
+  go names the cross-run dependency it gave up on and why (manager ruling `a0`). The published
+  events bundle moves to `2.14.0`: a stream an earlier build wrote still validates, and a reader
+  that predates the field skips it.
+- **An attached launch's settlement line carries the same `gave_up_on`**, omitted when empty, so
+  `{"run_id": ..., "settlement": ...}` is unchanged for every run that gives up on nothing. An
+  attached `adopt`'s line is unchanged.
+
+**Ruling:** the task of node `engine-preserve-concurrency` directs it; it awaits the planner who
+owns the contract.
+
+```json
+{
+  "driver_exited_fields": ["gave_up_on"],
+  "bundle_versions": {"events": "2.14.0"}
+}
+```
+
+## 186. A dispatch records the skill files its worker received — OPEN
 
 **Proposal to the planner who owns `docs/contract.md`, recording the amendment** *a dispatch
 records the skill files its worker received*, which the task of node `op-skill-links` states as
@@ -15028,7 +15061,7 @@ worker actually got.
 - **Its document states onevcs's shape word for word.** `onevcs::FileLink` publishes no schema,
   so `payload::SkillsLinked` mirrors it for the registry, and a unit test holds the public type's
   every answer — a link and each of the four reasons — to that document. The published bundle
-  moves to `2.14.0`: a stream an earlier build wrote still validates, and a reader that predates
+  moves to `2.15.0`: a stream an earlier build wrote still validates, and a reader that predates
   the kind skips it.
 - **Nothing about a link reaches a dispatch's outcome.** A link onevcs cannot make is its
   `Unlinked` answer, and a journal that refuses the record is said on stderr while the worker
@@ -15048,6 +15081,6 @@ contract.
 
 ```json
 {
-  "bundle_versions": {"events": "2.14.0"}
+  "bundle_versions": {"events": "2.15.0"}
 }
 ```
