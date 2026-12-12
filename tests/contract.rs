@@ -10236,6 +10236,10 @@ fn the_contract_names_every_post_launch_verb_the_sdk_publishes_and_no_other() {
         serde_json::from_value(divergence_block("126.")["sdk_verbs"].clone())
             .expect("entry 126 names its SDK verbs");
     in_contract.extend(readjust_verbs);
+    let output_verbs: Vec<String> =
+        serde_json::from_value(divergence_block("187.")["sdk_verbs"].clone())
+            .expect("entry 187 names its SDK verbs");
+    in_contract.extend(output_verbs);
     let _: fn(&RunPaths, &str, std::time::Duration) -> Result<verbs::ReadjustReceipt> =
         verbs::readjust;
     let _: fn(&verbs::ReadjustReceipt, bool) -> Result<String> = verbs::render_readjust;
@@ -15167,4 +15171,202 @@ fn a_domain_carrying_write_appends_nothing_its_reply_export_did_not_carry() {
         );
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A plan's outputs: the `plan_outputs` block reconciled against the registration's key and
+/// refusal, the `plan outputs` and `plan review` command lines, the record kinds the library
+/// declares, the SDK's functions, and its public types — the block's example read into them and
+/// written back unchanged, so every key the contract names is a key they carry.
+///
+/// `tests/e2e/plan_outputs.rs` and `tests/e2e/plan_review.rs` drive the verbs through the real
+/// binary over a real store.
+#[test]
+fn the_plan_outputs_are_what_the_contract_names() {
+    use onepipeline::templates::{
+        PlanOutputState, PlanOutputVoidReason, PlanOutputs, Role, TemplateOptions, PLAN_OUTPUT_KEY,
+        REFERENCE_PREFIX, REGISTRATION_FILE, REGISTRATION_KEY, RULE_PLAN_OUTPUT_ROLE,
+    };
+    let block: Value = serde_json::from_str(&fenced_block_naming(
+        "json",
+        "\"registration_key\": \"plan_output\"",
+    ))
+    .expect("the plan-outputs block is JSON");
+    let block = &block["plan_outputs"];
+    assert_eq!(block["registration_key"].as_str(), Some(PLAN_OUTPUT_KEY));
+    assert_eq!(block["refusal"].as_str(), Some(RULE_PLAN_OUTPUT_ROLE));
+    assert_eq!(block["admitted_role"], json!(Role::Document));
+    assert_eq!(block["reference_prefix"].as_str(), Some(REFERENCE_PREFIX));
+    for spelled in [RULE_PLAN_OUTPUT_ROLE, "plan-changed", "document"] {
+        assert!(
+            backticked().contains(spelled),
+            "the contract's prose no longer spells `{spelled}`"
+        );
+    }
+
+    // The registration: the key is optional and `false` where left out, admitted on a
+    // role-`document` name and refused by name on every other role.
+    let templates: Value =
+        serde_json::from_str(&fenced_block_naming("json", "\"task_templates\": {"))
+            .expect("the task-template block is JSON");
+    assert_eq!(
+        templates["task_templates"]["registration"]["optional_entry_keys"],
+        json!({PLAN_OUTPUT_KEY: block["registration_default"]})
+    );
+    let root = std::env::temp_dir().join(format!(
+        "onepipeline-contract-plan-outputs-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a scratch root");
+    let options = TemplateOptions {
+        template_root: Some(root.clone()),
+        working_dir: root.clone(),
+        ..TemplateOptions::default()
+    };
+    let registered = |role: &str, marked: Option<bool>| {
+        let key = marked.map_or(String::new(), |marked| {
+            format!("    {PLAN_OUTPUT_KEY}: {marked}\n")
+        });
+        std::fs::write(
+            root.join(REGISTRATION_FILE),
+            format!(
+                "{REGISTRATION_KEY}: 1\ntemplates:\n  probe:\n    role: {role}\n    \
+                 description: probe\n{key}"
+            ),
+        )
+        .expect("the probe registration is written");
+        onepipeline::verbs::template_list(&options)
+    };
+    for (marked, listed) in [
+        (None, block["registration_default"].clone()),
+        (Some(true), json!(true)),
+    ] {
+        let list = registered("document", marked).expect("a document may be a plan output");
+        assert_eq!(json!(list.templates[1].plan_output), listed, "{marked:?}");
+    }
+    for role in [Role::Task, Role::Project] {
+        let refused = registered(role.as_str(), Some(true))
+            .expect_err("only a document may be a plan output");
+        assert!(
+            refused.to_string().contains("template `probe`")
+                && refused.to_string().contains(RULE_PLAN_OUTPUT_ROLE),
+            "{refused}"
+        );
+    }
+    // A host registering no output answers an empty listing, the store never asked.
+    let listed = onepipeline::verbs::plan_outputs("plans:anything", &TemplateOptions::default())
+        .expect("no root registers no output");
+    assert_eq!(
+        serde_json::to_value(&listed).expect("it serialises"),
+        json!({"project": "plans:anything", "outputs": []})
+    );
+    let _ = std::fs::remove_dir_all(&root);
+
+    // The SDK's two functions, as the contract types them.
+    let _: fn(&str, &TemplateOptions) -> onepipeline::error::Result<PlanOutputs> =
+        onepipeline::verbs::plan_outputs;
+    let _: fn(&str, &TemplateOptions, &str, &str) -> onepipeline::error::Result<PlanOutputs> =
+        onepipeline::verbs::plan_outputs_under;
+    assert_eq!(
+        block["sdk"]["functions"],
+        json!(["plan_outputs", "plan_outputs_under"])
+    );
+
+    // The JSON: the example reads into the public types and writes back unchanged, and its keys
+    // at every level are the block's.
+    let example = &block["example"];
+    let read: PlanOutputs =
+        serde_json::from_value(example.clone()).expect("the example reads into the types");
+    assert_eq!(
+        serde_json::to_value(&read).expect("it serialises"),
+        *example
+    );
+    let keys = |value: &Value| -> Value {
+        json!(value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>())
+    };
+    assert_eq!(keys(example), block["keys"]);
+    assert_eq!(keys(&example["outputs"][0]), block["output_keys"]);
+    assert_eq!(
+        keys(&example["outputs"][0]["attestations"][0]),
+        block["attestation_keys"]
+    );
+    let mut unknown = example.clone();
+    unknown["outputs"][0]["colour"] = json!("red");
+    assert!(
+        serde_json::from_value::<PlanOutputs>(unknown).is_err(),
+        "a key the contract does not name is read"
+    );
+    assert_eq!(
+        block["states"],
+        json!([PlanOutputState::Valid, PlanOutputState::Void])
+    );
+    assert_eq!(
+        block["reasons"],
+        json!([
+            PlanOutputVoidReason::ContentMoved,
+            PlanOutputVoidReason::BarMoved,
+            PlanOutputVoidReason::PlanChanged
+        ])
+    );
+    assert_eq!(
+        block["exits"],
+        json!({"listed": EXIT_SUCCESS, "not_read": EXIT_REFUSED})
+    );
+
+    // The command lines: `plan outputs` takes exactly the block's flags, `--kind` and `--bar`
+    // together or not at all, and `plan review` takes `--without-outputs`.
+    let cli = Cli::command();
+    let plan = cli.find_subcommand("plan").expect("`plan` is a verb");
+    let outputs = plan
+        .find_subcommand("outputs")
+        .expect("`plan outputs` is a verb");
+    let flags: BTreeSet<String> = outputs
+        .get_arguments()
+        .filter_map(|argument| argument.get_long().map(|long| format!("--{long}")))
+        .filter(|flag| flag != "--help")
+        .collect();
+    let stated: BTreeSet<String> = block["flags"]
+        .as_array()
+        .expect("the flags")
+        .iter()
+        .map(|flag| flag.as_str().expect("a flag").to_owned())
+        .collect();
+    assert_eq!(flags, stated);
+    for lone in [["--kind", "plan-review"], ["--bar", "sha256:the-bar"]] {
+        let mut args = vec!["onepipeline", "plan", "outputs", "plans:notes"];
+        args.extend(lone);
+        assert!(
+            Cli::try_parse_from(&args).is_err(),
+            "{lone:?} is taken without its pair"
+        );
+    }
+    let review = plan
+        .find_subcommand("review")
+        .expect("`plan review` is a verb");
+    assert!(
+        review.get_arguments().any(|argument| argument
+            .get_long()
+            .map(|long| format!("--{long}"))
+            .as_deref()
+            == block["review_flag"].as_str()),
+        "`plan review` takes no {}",
+        block["review_flag"]
+    );
+
+    // The record kinds a review names, as the library declares them, in both blocks.
+    assert_eq!(
+        block["review_record_kinds"],
+        json!(onepipeline::filter::PLAN_EDIT_HOOK_RECORD_KINDS)
+    );
+    let generic: Value = serde_json::from_str(&fenced_block_naming("json", "generic_primitives"))
+        .expect("the block is JSON");
+    assert_eq!(
+        generic["generic_primitives"]["plan_edit_hook_record_kinds"],
+        block["review_record_kinds"]
+    );
 }

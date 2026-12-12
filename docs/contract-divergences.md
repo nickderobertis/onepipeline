@@ -15141,3 +15141,60 @@ contract.
   "bundle_versions": {"events": "2.15.0"}
 }
 ```
+
+## 187. A plan's outputs beyond its tasks are registered once, read once, and reviewed with the plan — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording what this build decided beyond
+the amendment** *A plan's outputs beyond its tasks are registered once, read once, and reviewed
+with the plan*, which the task of node `plan-outputs` states on manager ruling `a6` of the plan
+`plans:I_kwDOTXCWqs8AAAABnyFp8w`.
+
+- **`ListedTemplate` gains a public field, which is a break** (manager ruling `a0` of this
+  dispatch). Its every field was public and it was not `#[non_exhaustive]`, so a caller could
+  build one by literal; it now carries `plan_output` and is `#[non_exhaustive]`, so the next key
+  is additive. Pre-1.0 the break is a minor bump, as a `feat` is, and the change is titled
+  `feat(templates)!` to say so.
+- **The two words a state and a reason are, typed.** The amendment names `state` and `reason`
+  and leaves their types open; they are `onepipeline::templates::PlanOutputState`
+  (`valid` | `void`) and `PlanOutputVoidReason` (`content-moved` | `bar-moved` | `plan-changed`,
+  `#[non_exhaustive]`). The three structs and both enums also derive `Deserialize`, refusing an
+  unknown key, so a consumer serving the listing verbatim can read it back, and
+  `tests/contract.rs` round-trips the contract's example through them.
+- **Which reason wins.** Held to a review bar, a record is `bar-moved` when the review bar it was
+  recorded under is another, then `plan-changed` when only its plan digest is, then
+  `content-moved` when the document moved; with no bar, a review bound to an older plan is
+  `plan-changed` before anything the document's own check says, as rule 3 states.
+- **No registered output reads nothing.** A host root registering no `plan_output: true` name —
+  no root among them — answers an empty listing without asking the store, so `plan outputs` of a
+  project the store does not hold exits 0 there; with an output registered, the project is read
+  first and an unreadable one exits 2 naming it.
+- **`plan review` reads the host root without a flag of its own:** `ONEPIPELINE_TEMPLATE_ROOT`,
+  then `--launch-config`'s `template_root` (resolved against the working directory), the rungs
+  `start` uses below its flag. A root that cannot be read, a refused registration, a project
+  whose documents cannot be listed, and a `--bar` too long to carry its plan binding — the bound
+  bar is `--bar` plus 77 characters, within the store's 200 — each exit 2 before anything is
+  offered, and only where an output is registered.
+- **A refused project holds every output back** with `the plan's project was refused`, the one
+  case the amendment's "the reason the project carries" leaves without a reason of its own.
+- **The library declares the record kinds** as `onepipeline::filter::PLAN_EDIT_HOOK_RECORD_KINDS`
+  beside `PLAN_EDIT_HOOK_REVIEW_OPS`, the registration key and its refusal as
+  `onepipeline::templates::PLAN_OUTPUT_KEY` and `RULE_PLAN_OUTPUT_ROLE`, and
+  `tests/contract.rs` holds the blocks to each.
+- **The SDK's two functions join the published verbs** through this entry's `sdk_verbs`, as
+  entries 71, 122 and 126 add theirs, since the amendment names them by their full path.
+- **A listing reads documents once.** The project is read, then its documents walked page by
+  page — counted as the new store operation `documents` — and each attestation's state is
+  computed from those records with the store's own `attestation::check` digest. An approval a
+  hosted source keeps as a comment on a document, rather than in its metadata, is not among the
+  records a listing returns, so `plan outputs` does not report it; reading it would cost a read
+  per document, which the read is held not to make.
+
+**Ruling:** the task of node `plan-outputs` directs it, and manager ruling `a0` the break; it
+awaits the planner who owns the contract.
+
+```json
+{
+  "sdk_verbs": ["plan_outputs", "plan_outputs_under"],
+  "plan_outputs": {"store_operation": "documents", "record_kinds_constant": "PLAN_EDIT_HOOK_RECORD_KINDS"}
+}
+```
