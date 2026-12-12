@@ -648,6 +648,19 @@ class World:
         if child not in self.issues[parent]["subIssues"]:
             self.issues[parent]["subIssues"].append(child)
 
+    def delete_issue(self, node):
+        """Delete issue `node` and every board item holding it, as GitHub's `deleteIssue` does,
+        answering the repository it was in."""
+        held = self.issues.pop(node, None)
+        if held is None:
+            raise Unsupported("deleteIssue names an unknown issue")
+        for item in [item for item in self.items.values() if item["content"] == node]:
+            del self.items[item["id"]]
+            self.boards[item["board"]]["items"].remove(item["id"])
+        if held["parent"] in self.issues:
+            self.issues[held["parent"]]["subIssues"].remove(node)
+        return held["repository"]
+
     def add_item(self, number, content):
         board = self.boards.get(number)
         if board is None or content not in self.issues:
@@ -977,6 +990,10 @@ class Mutation(Node):
         for board in supplied.get("projectV2Ids") or []:
             self.world.add_item(self.world.board_by_id(board), node)
         return Plain({"issue": Issue(self.world, node)})
+
+    def f_deleteIssue(self, arguments):
+        repository = self.world.delete_issue(arguments["input"]["issueId"])
+        return Plain({"repository": Repository(self.world, repository)})
 
     def f_addProjectV2ItemById(self, arguments):
         supplied = arguments["input"]

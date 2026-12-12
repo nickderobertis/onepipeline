@@ -850,6 +850,8 @@ fn cause_of(error: &EngineError) -> (String, Option<&SourceError>) {
         EngineError::DependencyCycle { .. } => decided("dependency-cycle"),
         // llmlint: ignore[changed_behavior_has_e2e] unreachable from a write-back: only `Engine::screen` raises it, which a write-back never calls — it copies and updates; `writeback::tests` holds the word.
         EngineError::ScreenReadsRemote { .. } => decided("screen-reads-remote"),
+        // llmlint: ignore[changed_behavior_has_e2e] unreachable from a write-back: only a hosted document's approval verbs raise it, and a write-back approves no document; `writeback::tests` holds the word.
+        EngineError::ApprovalAmbiguous { .. } => decided("approval-ambiguous"),
         // A destination that did not hold its own stored content stable: the follow-up write
         // that sent back exactly what the first write's answer said it stores was answered with
         // other content again. The item was written, so asking again writes the same text and
@@ -866,6 +868,13 @@ fn cause_of(error: &EngineError) -> (String, Option<&SourceError>) {
         // private repository, and asserts the Predates guidance, this kind and no mutation.
         EngineError::NotPrivateDestination { .. }
         | EngineError::NotPrivateDestinationPredates { .. } => decided("not-private-destination"),
+        // A repository the item names whose visibility the write policy could not confirm
+        // public: refused before the first mutation, as the store words it, and asked again
+        // only once that repository's visibility answers.
+        // llmlint: ignore[changed_behavior_has_e2e] every offline journey's boundary answers each repository it asks, from a rule or the GitHub double, so none reaches an unconfirmed answer; `writeback::tests::every_engine_failure_is_named_as_the_store_names_it` holds the word against `onetaskgraph_core::Failure`.
+        EngineError::RepositoryVisibilityUnconfirmed { .. } => {
+            decided("repository-visibility-unconfirmed")
+        }
         // llmlint: ignore-block[changed_behavior_has_e2e] a source declared private whose
         // backend answers, at the write, that it is not — or cannot answer — is a hosted
         // backend's own visibility read (GitHub Projects, Linear); `local-md`, the backend
@@ -7580,6 +7589,18 @@ mod tests {
             // The screen failure 0.18.1 added, which only `Engine::screen` raises: a screen asked
             // about a task of a source that counts its requests.
             EngineError::ScreenReadsRemote { item: words() },
+            // The approval refusal 0.18.6 added, which only a hosted document's approval raises.
+            EngineError::ApprovalAmbiguous {
+                id: id(),
+                kind: onetaskgraph_core::attestation::AttestationKind::try_from(
+                    "review".to_owned(),
+                )
+                .expect("an attestation kind"),
+                comments: vec![
+                    onetaskgraph_plugin_api::NativeId::from("1"),
+                    onetaskgraph_plugin_api::NativeId::from("2"),
+                ],
+            },
             EngineError::NotPrivateDestination {
                 item: "plans:a".into(),
                 destination: "plans".into(),
@@ -7599,6 +7620,13 @@ mod tests {
                 item: "plans:a".into(),
                 destination: "plans".into(),
                 reason: words(),
+            },
+            // The refusal 0.19.1 added: a repository whose visibility could not be confirmed.
+            EngineError::RepositoryVisibilityUnconfirmed {
+                item: "plans:a".into(),
+                destination: "plans".into(),
+                declared: onetaskgraph_core::config::SourceVisibility::Public,
+                predates: false,
             },
             EngineError::NotPrivateDestinationPredates {
                 item: "plans:a".into(),

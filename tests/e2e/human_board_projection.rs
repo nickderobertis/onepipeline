@@ -792,6 +792,12 @@ const PUBLIC_READS: &str = "/board/2/graphql query(";
 /// The same of the private human board.
 const PRIVATE_READS: &str = "/board/3/graphql query(";
 
+/// The requests the store spends on one try of a task whose create it sent and which left
+/// nothing on the board: its lookup by origin, and — finding none — its search by the payload
+/// digest a create whose deferred field write never landed still carries
+/// (`onetaskgraph-core` 0.19.2, `unfinished_matches`). It sends no write.
+const EMPTY_TRY: usize = 2;
+
 /// Where the workload journey leaves what it counted, for `budgets.yaml`'s two human-item
 /// request budgets (`scripts/human-item-write-quota-budget.mjs`).
 pub(crate) const RECORD: &str = "target/budget-records/human-item-write-quota.json";
@@ -1367,7 +1373,7 @@ fn a_write_spends_requests_only_on_the_task_it_wrote_and_a_pass_on_the_tasks_it_
     );
 
     // The 100 earlier-failed tasks: each one's create refused, so the store will not create it
-    // again and each later try is one lookup that finds nothing.
+    // again and each later try is the [`EMPTY_TRY`] lookups that find nothing.
     host.refuse_all("createIssue(");
     let failed: Vec<String> = std::thread::scope(|scope| {
         let lanes: Vec<_> = (0..4)
@@ -1488,14 +1494,103 @@ fn a_write_spends_requests_only_on_the_task_it_wrote_and_a_pass_on_the_tasks_it_
             spent.visibility
         );
     }
-    // The pass tried three of the seeded tasks, each one lookup.
+    // The pass tried three of the seeded tasks, each with the lookups of an empty try.
     assert_eq!(tried.len(), 3, "{}", pass.stderr);
     assert!(tried.iter().all(|id| failed.contains(id)), "{tried:?}");
-    assert_eq!(retried.lookups(), 3, "{:#?}", retried.requests);
+    assert_eq!(retried.lookups(), 3 * EMPTY_TRY, "{:#?}", retried.requests);
+    assert_eq!(
+        retried.requests.len(),
+        3 * EMPTY_TRY,
+        "{:#?}",
+        retried.requests
+    );
     assert!(retried.creates().is_empty(), "{:#?}", retried.requests);
     assert_eq!(retried.plan_reads(), 0, "{:#?}", retried.requests);
     assert!(retried.visibility.is_empty(), "{:?}", retried.visibility);
     assert!(host.spawned().is_empty(), "{:?}", host.spawned());
+}
+
+/// A new plan-owned task naming one repository, whose copy the board accepts, is the store's
+/// deferred create: one read of the board's fields, the repository's ids and the project it is
+/// filed under; one `createIssue` filing it on the board and under that project; then a read of
+/// the board item GitHub filed and a write of its fields. Nothing else adds it to the board or
+/// links it under the project, and its tracker is bound to the issue filed.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] one launch and one write through the compiled CLI against the loopback, behind the same edge as this file's other journeys for the same reason.
+#[test]
+fn a_new_task_is_filed_on_the_board_and_under_its_project_by_its_create() {
+    let host = Host::new(
+        "hbp-add-shape",
+        &rules_declaring(&[("r0", "public")]),
+        &[("add-plan", &["r0"])],
+        &[],
+    );
+    let mark = host.mark();
+    host.raise(&host.task("add-plan", "added"), &[])
+        .exited(0)
+        .err_lacks("its projection into");
+    let added = host.since(&mark);
+    assert_eq!(added.creates(), ["Decide added"], "{:#?}", added.requests);
+    assert_eq!(added.plan_reads(), 0, "{:#?}", added.requests);
+    // The add is the store's deferred create: one read of the board's fields with the
+    // repository's ids before one `createIssue` filing the task on the board and under its
+    // project; after it, a read of the board item GitHub filed and then a write of its fields.
+    // No `addProjectV2ItemById`, no `addSubIssue`, and no other read of the project's node. The
+    // total is the add budget's, not this test's.
+    let kinds: Vec<&str> = added
+        .on_human_boards()
+        .map(|request| {
+            let query = Spent::query(request).trim_start();
+            if query.contains("createIssue(") {
+                "create"
+            } else if query.contains("updateProjectV2ItemFieldValue(") {
+                "fields"
+            } else if query.starts_with("mutation") {
+                "other write"
+            } else {
+                "read"
+            }
+        })
+        .collect();
+    let created = kinds.iter().position(|kind| *kind == "create");
+    let created = created.unwrap_or_else(|| panic!("no create: {:#?}", added.requests));
+    assert_eq!(kinds[..created], ["read"], "{:#?}", added.requests);
+    let after = &kinds[created + 1..];
+    assert!(
+        after.windows(2).any(|pair| pair == ["read", "fields"]),
+        "{:#?}",
+        added.requests
+    );
+    assert!(
+        !kinds.contains(&"other write")
+            && kinds.iter().filter(|kind| **kind == "create").count() == 1,
+        "{:#?}",
+        added.requests
+    );
+    let input = &added.on_human_boards().nth(created).expect("the create")["variables"]["input"];
+    assert_eq!(
+        input["projectV2Ids"],
+        json!([format!("PVT_{PUBLIC_BOARD}")]),
+        "{input:#}"
+    );
+    assert_eq!(input["parentIssueId"], "public-home", "{input:#}");
+    let everything = serde_json::to_string(&added.requests).expect("the requests serialize");
+    for absent in ["addProjectV2ItemById", "addSubIssue"] {
+        assert!(
+            !everything.contains(absent),
+            "{absent}: {:#?}",
+            added.requests
+        );
+    }
+    let filed = host.issues_titled("Decide added");
+    assert_eq!(filed.len(), 1, "{filed:#?}");
+    let number = filed[0]["number"].as_u64().expect("an issue number");
+    let item = host.item("added");
+    assert!(
+        item["tracker"]["url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with(&format!("/issues/{number}"))),
+        "{item:#}"
+    );
 }
 
 /// Within one process and one visibility window, tasks naming two repositories no rule
@@ -1546,10 +1641,9 @@ fn an_undeclared_repository_is_read_once_a_window_in_a_process_and_never_by_a_pr
 
 /// The recovery pass delivers a task refused before its create was sent — its plan's read
 /// refused, where no run holds the plan — once, and binds it only then. A task whose create
-/// GitHub filed and whose answer was lost left an issue on no board, which the store's lookup
-/// of the board cannot find: the pass tries it with that one lookup, sends no second create,
-/// and leaves it held and unbound. A task whose backoff has not elapsed is left untried, and a
-/// second pass copies nothing.
+/// GitHub filed and whose answer was lost left its issue on the board without its field values:
+/// the pass finds it by its content, writes its fields and binds it, with no second create. A
+/// task whose backoff has not elapsed is left untried, and a second pass copies nothing.
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] one launch and a few writes through the compiled CLI against the loopback, behind the same edge as this file's other journeys for the same reason.
 #[test]
 fn the_recovery_pass_delivers_owed_copies_once_and_leaves_one_not_yet_due() {
@@ -1564,44 +1658,49 @@ fn the_recovery_pass_delivers_owed_copies_once_and_leaves_one_not_yet_due() {
     let lost = host.raise_failing(&host.task("pass-plan", "lost"), &[]);
     host.refuse(json!([{"match": "createIssue(", "status": 502, "times": 1}]));
     let waiting = host.raise_failing(&host.task("pass-plan", "waiting"), &[(RETRY_ENV, "3600")]);
-    // Nothing is bound yet, though the lost create's issue is on GitHub.
+    // Nothing is bound yet, though the lost create's issue is on GitHub, its fields unwritten.
     for dedup in ["refused", "lost", "waiting"] {
         assert!(host.item(dedup)["tracker"].is_null(), "{dedup}");
     }
-    assert_eq!(host.issues_titled("Decide lost").len(), 1);
+    let lost_issue = host.issues_titled("Decide lost");
+    assert_eq!(lost_issue.len(), 1, "{lost_issue:#?}");
+    let lost_node = lost_issue[0]["id"].as_str().unwrap().to_owned();
+    assert!(
+        board_item(&host, &lost_node)
+            .is_none_or(|held| held["values"][format!("STATUS_{PUBLIC_BOARD}")].is_null()),
+        "the lost create's fields were written before the pass"
+    );
     assert!(host.issues_titled("Decide refused").is_empty());
 
     let mark = host.mark();
     let first = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
     let spent = host.since(&mark);
-    assert_eq!(
-        attempted(&first),
-        std::slice::from_ref(&lost),
-        "{}",
-        first.stderr
-    );
-    first.err_has("no second create was sent");
+    assert!(attempted(&first).is_empty(), "{}", first.stderr);
     assert_eq!(spent.creates(), ["Decide refused"], "{:#?}", spent.requests);
-    assert_eq!(spent.lookups(), 1, "{:#?}", spent.requests);
-    let filed = host.issues_titled("Decide refused");
-    assert_eq!(filed.len(), 1, "{filed:#?}");
-    let number = filed[0]["number"].as_u64().expect("an issue number");
-    let item = host.item("refused");
-    assert_eq!(item["id"], refused.as_str());
-    assert!(
-        item["tracker"]["url"]
-            .as_str()
-            .is_some_and(|url| url.ends_with(&format!("/issues/{number}"))),
-        "{item:#}"
-    );
-    let node = filed[0]["id"].as_str().unwrap().to_owned();
-    assert!(on_board(&host.github.state(), PUBLIC_BOARD).contains(&node));
-    for (dedup, id) in [("lost", &lost), ("waiting", &waiting)] {
+    for (dedup, id) in [("refused", &refused), ("lost", &lost)] {
+        let filed = host.issues_titled(&format!("Decide {dedup}"));
+        assert_eq!(filed.len(), 1, "{dedup}: {filed:#?}");
+        let number = filed[0]["number"].as_u64().expect("an issue number");
+        let node = filed[0]["id"].as_str().unwrap().to_owned();
+        let held = board_item(&host, &node)
+            .unwrap_or_else(|| panic!("{dedup}: {node} is on no public board item"));
+        assert!(
+            held["values"][format!("STATUS_{PUBLIC_BOARD}")].is_string(),
+            "{dedup}: {held:#}"
+        );
         let item = host.item(dedup);
         assert_eq!(item["id"], id.as_str());
-        assert!(item["tracker"].is_null(), "{dedup}: {item:#}");
-        assert_eq!(item["state"], "open", "{dedup}: {item:#}");
+        assert!(
+            item["tracker"]["url"]
+                .as_str()
+                .is_some_and(|url| url.ends_with(&format!("/issues/{number}"))),
+            "{dedup}: {item:#}"
+        );
     }
+    let item = host.item("waiting");
+    assert_eq!(item["id"], waiting.as_str());
+    assert!(item["tracker"].is_null(), "{item:#}");
+    assert_eq!(item["state"], "open", "{item:#}");
 
     let mark = host.mark();
     let second = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
@@ -1611,6 +1710,16 @@ fn the_recovery_pass_delivers_owed_copies_once_and_leaves_one_not_yet_due() {
     assert_eq!(host.issues_titled("Decide refused").len(), 1);
     assert_eq!(host.issues_titled("Decide lost").len(), 1);
     assert!(host.issues_titled("Decide waiting").is_empty());
+}
+
+/// The public board's item holding issue `node`, if any.
+fn board_item(host: &Host, node: &str) -> Option<Value> {
+    host.github.state()["items"]
+        .as_object()
+        .expect("the board items")
+        .values()
+        .find(|held| held["content"] == node && held["board"] == PUBLIC_BOARD)
+        .cloned()
 }
 
 /// A task's later tries read neither its plan nor its tasks, and carry what its first try
@@ -1698,7 +1807,7 @@ fn a_retry_reads_no_plan_nor_declared_visibility_and_carries_its_first_content()
     }
     assert_eq!(later.plan_reads(), 0, "{:#?}", later.requests);
     assert!(later.creates().is_empty(), "{:#?}", later.requests);
-    assert_eq!(later.lookups(), 3, "{:#?}", later.requests);
+    assert_eq!(later.lookups(), 3 * EMPTY_TRY, "{:#?}", later.requests);
 
     for (step, spent) in [
         ("kept first", &kept_first),
@@ -1745,12 +1854,81 @@ fn a_copy_whose_create_left_nothing_is_tried_again_with_no_second_create_and_sta
 
     let spent = host.since(&mark);
     assert_eq!(spent.creates(), ["Decide stuck"], "{:#?}", spent.requests);
-    assert_eq!(spent.lookups(), 2, "{:#?}", spent.requests);
+    assert_eq!(spent.lookups(), 2 * EMPTY_TRY, "{:#?}", spent.requests);
     assert!(host.issues_titled("Decide stuck").is_empty());
     let item = host.item("stuck");
     assert_eq!(item["state"], "open", "{item:#}");
     assert!(item["tracker"].is_null(), "{item:#}");
     assert_eq!(item["block"]["scope"], "host", "{item:#}");
+}
+
+/// A new task's copy refused at its field write, after its create was sent: the store takes
+/// back the issue it filed, so the task stays open and holding on the host with no tracker
+/// bound. Once the board accepts, the recovery pass delivers it — one issue, its fields set,
+/// and the tracker bound only then — and a later pass copies nothing.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] one launch and a few writes through the compiled CLI against the loopback, behind the same edge as this file's other journeys for the same reason.
+#[test]
+fn a_copy_refused_at_its_field_write_is_delivered_once_by_the_pass() {
+    let host = Host::new(
+        "hbp-field-write",
+        &rules_declaring(&[("r0", "public")]),
+        &[("fields-plan", &["r0"])],
+        &[],
+    );
+    let mut task = host.task("fields-plan", "fielded");
+    task["block"] = json!({"scope": "host"});
+    host.refuse_all("updateProjectV2ItemFieldValue(");
+    let mark = host.mark();
+    let id = host.raise_failing(&task, &[]);
+    let refused = host.since(&mark);
+    assert_eq!(
+        refused.creates(),
+        ["Decide fielded"],
+        "{:#?}",
+        refused.requests
+    );
+    assert!(
+        refused
+            .requests
+            .iter()
+            .any(|request| request["refused"] == true
+                && Spent::query(request).contains("updateProjectV2ItemFieldValue(")),
+        "{:#?}",
+        refused.requests
+    );
+    let item = host.item("fielded");
+    assert_eq!(item["id"], id.as_str());
+    assert_eq!(item["state"], "open", "{item:#}");
+    assert!(item["tracker"].is_null(), "{item:#}");
+    assert_eq!(item["block"]["scope"], "host", "{item:#}");
+
+    host.refuse(json!([]));
+    let first = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
+    assert!(attempted(&first).is_empty(), "{}", first.stderr);
+    let filed = host.issues_titled("Decide fielded");
+    assert_eq!(filed.len(), 1, "{filed:#?}");
+    let node = filed[0]["id"].as_str().expect("an issue id").to_owned();
+    let held =
+        board_item(&host, &node).unwrap_or_else(|| panic!("{node} is on no public board item"));
+    assert!(
+        held["values"][format!("STATUS_{PUBLIC_BOARD}")].is_string(),
+        "{held:#}"
+    );
+    let number = filed[0]["number"].as_u64().expect("an issue number");
+    let item = host.item("fielded");
+    assert!(
+        item["tracker"]["url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with(&format!("/issues/{number}"))),
+        "{item:#}"
+    );
+
+    let mark = host.mark();
+    let second = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
+    assert!(attempted(&second).is_empty(), "{}", second.stderr);
+    let again = host.since(&mark);
+    assert!(again.requests.is_empty(), "{:#?}", again.requests);
+    assert_eq!(host.issues_titled("Decide fielded").len(), 1);
 }
 
 /// When `run` said `id`'s next recovery attempt is due, in Unix milliseconds.
@@ -1821,8 +1999,12 @@ fn owed_copies_back_off_to_a_cap_are_taken_due_longest_and_a_rate_limit_ends_a_p
         assert_eq!(tried.len(), 1, "write {failure}: {}", raised.stderr);
         let due = due_said(&raised, &tried[0]);
         let wait = factor * first_wait;
+        // Which multiple of the first wait it is, never how long the write took: every two
+        // multiples are a whole first wait apart, so half of one either side names exactly one,
+        // however the host's and the journey's clocks drift against the write.
+        let slack = first_wait / 2;
         assert!(
-            due >= before + wait && due <= after + wait,
+            due + slack >= before + wait && due <= after + wait + slack,
             "write {failure} waits {} ms, not {wait}",
             due.saturating_sub(before)
         );
@@ -1843,7 +2025,7 @@ fn owed_copies_back_off_to_a_cap_are_taken_due_longest_and_a_rate_limit_ends_a_p
     assert_eq!(attempted(&second), due[3..], "{}", second.stderr);
 
     // A rate limit on the pass's second try ends it: the third is left for a later pass. Each
-    // try of these, their creates sent, is one lookup.
+    // try of these, their creates sent, is the lookups of an empty try.
     let limited: Vec<String> = (1..=3)
         .map(|n| host.raise_failing(&host.task("slow-plan", &format!("e{n}")), &[]))
         .collect();
@@ -1860,7 +2042,7 @@ fn owed_copies_back_off_to_a_cap_are_taken_due_longest_and_a_rate_limit_ends_a_p
     let mark = host.mark();
     let later = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
     assert_eq!(attempted(&later), limited[2..], "{}", later.stderr);
-    assert_eq!(host.since(&mark).lookups(), 1);
+    assert_eq!(host.since(&mark).lookups(), EMPTY_TRY);
 }
 
 /// The recovery pass runs once an interval for the whole host: of processes sharing one

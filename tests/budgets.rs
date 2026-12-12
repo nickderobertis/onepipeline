@@ -2259,8 +2259,8 @@ fn the_budgets_file_registers_the_human_item_request_budgets() {
         .unwrap_or_else(|error| panic!("budgets.yaml does not load: {error}"));
     let record = "target/budget-records/human-item-write-quota.json";
     for (id, figure, threshold) in [
-        ("human-item-add-github-requests", "add", 4.0),
-        ("human-item-retry-pass-github-requests", "retry", 3.0),
+        ("human-item-add-github-requests", "add", 5.0),
+        ("human-item-retry-pass-github-requests", "retry", 6.0),
     ] {
         let budget = loaded
             .files()

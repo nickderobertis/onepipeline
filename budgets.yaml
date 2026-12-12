@@ -252,7 +252,7 @@ budgets:
     command: [node, scripts/human-item-write-quota-budget.mjs, target/budget-records/human-item-write-quota.json, add]
     unit: requests
     direction: max
-    threshold: 4
+    threshold: 5
     description: >-
       Human-item add requests: GitHub requests spent by raising one new plan-owned human task and
       answering one open question — every request the e2e tier's GitHub loopback answers plus
@@ -266,22 +266,24 @@ budgets:
       visibility a host rule declares public; then one write by a running plan raising a new
       task naming 3 of those repositories, whose copy the board accepts, and one answer of an
       open question. Read from the record `tests/e2e/human_board_projection.rs`'s workload
-      journey writes. Basis: arithmetic from onetaskgraph-github-projects 0.18.5's deferred
-      create, what an add actually needs — one read of the board's fields; one `createIssue`
-      naming the board (`projectV2Ids`) and the project (`parentIssueId`); and, at
-      `finish_writes`, one field write and one read of the filed board item: 4. The plan and
-      the repositories' visibility are already held on the host, 0; the answer, 0. The store's
-      `Engine::project_human` does not yet take that path (0.18.5 and 0.19.1 defer only a
-      copy's writes), so an add measures 6 until it does — a read of the project's node,
-      `addProjectV2ItemById` and `addSubIssue` beyond those four — and the threshold stays at
-      what an add needs. Before this change one write on this host retried about 100
-      earlier-failed tasks, each reading its whole plan and its repositories' visibility again.
+      journey writes. Basis: arithmetic from onetaskgraph-core 0.19.2's `project_human`, which
+      holds back a create's field values: one read of the project issue the task is filed
+      under; one read of the board's fields with the repository's ids; one `createIssue` naming
+      the board (`projectV2Ids`) and the project (`parentIssueId`); and, at `finish_writes`, one
+      read of the filed board item and one field write: 5. onetaskgraph-github-projects
+      0.19.2's `context_under_parent` joins the first two reads into one only for a create
+      naming exactly one repository, where an add is 4
+      (`a_new_task_is_filed_on_the_board_and_under_its_project_by_its_create` drives that);
+      the workload's task names 3 (manager ruling a28, until the store joins them for several).
+      The plan and the repositories' visibility are already held on the host, 0; the answer,
+      0. Before this change one write on this host retried about 100 earlier-failed tasks,
+      each reading its whole plan and its repositories' visibility again.
   - id: human-item-retry-pass-github-requests
     measure: reported
     command: [node, scripts/human-item-write-quota-budget.mjs, target/budget-records/human-item-write-quota.json, retry]
     unit: requests
     direction: max
-    threshold: 3
+    threshold: 6
     description: >-
       Human-item retry pass requests: GitHub requests one recovery pass spends on tasks the board
       still does not hold — every request the e2e tier's GitHub loopback answers plus every
@@ -291,11 +293,15 @@ budgets:
       `human-item-add-github-requests`. Workload: the same host journal of 100 plan-owned tasks
       whose earlier copies failed, naming 10 distinct repositories declared public, every one
       due for a retry and still not on the public board; one recovery pass. Read from the same
-      record. Basis: arithmetic from onetaskgraph-core 0.18.5's `project_human` — a retry of a
-      task whose create was already attempted is one lookup on the board and no write, and a
-      pass attempts 3 of the due tasks, so 3, at most every 10 minutes; the plan and the
-      repositories' visibility are already held on the host, 0. A retry that does deliver
-      spends the writes of an add instead, once.
+      record. Basis: arithmetic from onetaskgraph-core 0.19.2's `project_human` — a retry of a
+      task whose create was already attempted and left nothing on the board is its origin
+      lookup and, finding none, one search by the payload digest its content carries
+      (`unfinished_matches` in engine/projection.rs: a deferred create whose field write was
+      refused may hold no origin, so only that digest finds it), and no write: 2; a pass
+      attempts 3 of the due tasks, so 6, at most every 10 minutes (manager ruling a26, which
+      kept 3 tasks a pass rather than fewer). The plan and the repositories' visibility are
+      already held on the host, 0. A retry that does deliver spends the writes of an add
+      instead, once.
   # The CI, CD and local-gate budgets. The nine labelled `release-tail` are measured after a
   # release, from GitHub's own records of the runs it carried, by the last step of release.yml's
   # `publish` (`onebudgetspec check budgets.yaml --label release-tail`), reporting only;
