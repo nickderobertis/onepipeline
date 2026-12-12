@@ -1055,15 +1055,22 @@ oneagentgraph = "0.19.1"
 # outlast the watch fails and strands the finished change, at every publication
 # the engine makes through the onevcs it links. A requirement because `^0.70`
 # admits no 0.71.x; onevcs-testing 0.22.3 pins it exactly.
-# 0.73.5 is the floor because it carries both `vcs-landed-reads` and
-# `vcs-file-links`. The first is onevcs #752's closeout fix: a landed session's
+# 0.73.5 is the floor because it carries `vcs-landed-reads`, `vcs-file-links` and
+# `vcs-check-executions`. The first is onevcs #752's closeout fix: a landed session's
 # outcome is read after its branch is retired, so below it merged work whose
 # branch the host had already deleted was recorded as failed and left for a
 # manager to settle by hand. The second is `onevcs::file_link`, which
 # `src/skills.rs` asks for the permalink each `skills-linked` record carries, and
 # whose `FileLink` is part of this crate's public API through
 # `onepipeline::skills::LinkedSkill`. `tests/e2e/node_skills.rs` holds the links.
-# onevcs-testing 0.23.6 pins it exactly, so the two move together.
+# The third: a publication's check watch reads each check
+# execution's log once (onevcs #632, vcs-check-executions): it keeps the log it
+# stored for an execution and asks a REST read it repeats inside one watch
+# conditionally, so a poll on which nothing changed is a `304` the hourly allowance
+# does not count. Below it every poll downloads each failing check's unchanged log
+# again — about 100 of the account's shared 5,000 requests an hour — at every
+# publication the engine makes through the onevcs it links. onevcs-testing 0.23.6
+# pins it exactly.
 onevcs = "0.73.5"
 # The wire core, and the only bus package in this graph. The agent stack's
 # vocabulary — the envelope, its labels, the three sources, the four phases, the
@@ -1720,7 +1727,7 @@ clap = { version = "4.6", features = ["derive"] }
 
 [package]
 name = "onepipeline"
-version = "0.132.2"
+version = "0.133.0"
 edition = "2021"
 rust-version.workspace = true
 description = "Execute a task DAG over oneagentgraph and onevcs, merging their event streams into one."
