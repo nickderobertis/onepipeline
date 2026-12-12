@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.133.0](https://github.com/nickderobertis/onepipeline/compare/v0.132.2...v0.133.0) - 2026-12-12
+
+### Added
+
+- *(notes)* offer a live note past pending turn-end notes and show every pending note's wait in status ([#2046](https://github.com/nickderobertis/onepipeline/pull/2046))
+
 ## [0.132.2](https://github.com/nickderobertis/onepipeline/compare/v0.132.1...v0.132.2) - 2026-12-12
 
 ### Added
