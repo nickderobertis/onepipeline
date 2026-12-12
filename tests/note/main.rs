@@ -6019,6 +6019,17 @@ fn a_turn_end_note_waits_for_the_held_turn_to_end_and_never_interrupts_it() {
     );
 }
 
+/// The conversation offer a note's `note-delivered` operation names.
+///
+/// `#[cfg(unix)]` because the one journey that reads it is.
+#[cfg(unix)]
+fn offer_of(operation: &Value) -> String {
+    operation["offer"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the note's record names no offer: {operation}"))
+        .to_owned()
+}
+
 /// A turn-end note pending for the held worker turn.
 ///
 /// `#[cfg(unix)]` because the one journey that reads it is.
@@ -6027,9 +6038,9 @@ const TURN_END_NOTE: &str = "when this turn ends, also summarise what you change
 
 /// A `live` note to a node whose held turn already has a `turn-end` note pending
 /// interrupts that turn at once: it is admitted, interrupts the held turn — the
-/// double records it aborted — and is recorded `turn: interrupted` while the
-/// turn-end note is still unanswered, and the turn-end note is delivered at the
-/// end of a turn afterwards, never interrupting one.
+/// double records it aborted — and is recorded `turn: interrupted`, the
+/// conversation answering it before the turn-end note, and the turn-end note is
+/// delivered at the end of a turn afterwards, never interrupting one.
 ///
 /// The held turn is never released before the live note is recorded, so a live
 /// note held back behind the turn-end note until that turn ended — the order a
@@ -6076,19 +6087,7 @@ fn a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note() {
         [&json!("worker"), &json!("interrupted")],
         "{operation}"
     );
-    let first = world
-        .journal(run)
-        .iter()
-        .position(|event| is_record_of(event, live, 0))
-        .expect("the live note's record");
-    assert!(
-        world
-            .journal(run)
-            .iter()
-            .position(|event| is_record_of(event, turn_end, 0))
-            .is_none_or(|at| at > first),
-        "the turn-end note was answered before the live note behind it"
-    );
+    let live_offer = offer_of(operation);
 
     release(&world.fakes, "turn.go");
     release(&world.fakes, "turn.settle");
@@ -6098,6 +6097,33 @@ fn a_live_note_interrupts_the_running_turn_past_a_pending_turn_end_note() {
         [&operation["reached"], &operation["turn"]],
         [&json!("worker"), &json!("turn-end")],
         "the turn-end note was not delivered at a turn's end: {operation}"
+    );
+    let turn_end_offer = offer_of(operation);
+    assert_ne!(live_offer, turn_end_offer, "both notes name one offer");
+
+    // The order is read off the member's own answers, relayed in the order the
+    // conversation gave them, and never off the two notes' records: each lane is
+    // recorded by its own delivery thread, and the interrupt that ends the held
+    // turn is also the turn end the turn-end note waits for, so both lanes are
+    // answered at once and their records land in the journal in either order.
+    let interrupted = world.events_of(run, "turn-interrupted");
+    let [live_at, turn_end_at] = [&live_offer, &turn_end_offer].map(|offer| {
+        interrupted
+            .iter()
+            .position(|event| event["payload"]["offer"] == json!(offer))
+            .unwrap_or_else(|| panic!("no turn-interrupted names the offer {offer}"))
+    });
+    assert_eq!(
+        [
+            &interrupted[live_at]["payload"]["accepted"],
+            &interrupted[turn_end_at]["payload"]["accepted"]
+        ],
+        [&json!("interrupted"), &json!("at-turn-end")],
+        "the live note did not interrupt the turn, or the turn-end note was not taken at its end"
+    );
+    assert!(
+        live_at < turn_end_at,
+        "the turn-end note was answered before the live note behind it"
     );
     world.until("the run to settle", |world| {
         !world.events_of(run, "node-settled").is_empty()
