@@ -7589,7 +7589,6 @@ mod tests {
             // The screen failure 0.18.1 added, which only `Engine::screen` raises: a screen asked
             // about a task of a source that counts its requests.
             EngineError::ScreenReadsRemote { item: words() },
-            // The approval refusal 0.18.6 added, which only a hosted document's approval raises.
             EngineError::ApprovalAmbiguous {
                 id: id(),
                 kind: onetaskgraph_core::attestation::AttestationKind::try_from(
@@ -7621,7 +7620,6 @@ mod tests {
                 destination: "plans".into(),
                 reason: words(),
             },
-            // The refusal 0.19.1 added: a repository whose visibility could not be confirmed.
             EngineError::RepositoryVisibilityUnconfirmed {
                 item: "plans:a".into(),
                 destination: "plans".into(),

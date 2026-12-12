@@ -2396,6 +2396,28 @@ fn the_human_item_reporter_sums_its_figures_steps_and_refuses_what_it_cannot_vou
     for (text, said) in [
         ("{not json".to_owned(), "unreadable"),
         (
+            staged(&|held| held["schema_version"] = serde_json::json!(2)),
+            "schema_version must be 1",
+        ),
+        (
+            staged(&|held| {
+                held.as_object_mut()
+                    .expect("the record")
+                    .remove("schema_version");
+            }),
+            "schema_version must be 1",
+        ),
+        (
+            staged(&|held| held["workload"] = serde_json::json!(null)),
+            "workload must be given",
+        ),
+        (
+            staged(&|held| {
+                held.as_object_mut().expect("the record").remove("workload");
+            }),
+            "workload must be given",
+        ),
+        (
             staged(&|held| held["workload"]["failed_tasks"] = serde_json::json!(99)),
             "workload.failed_tasks must be 100",
         ),
@@ -2432,6 +2454,17 @@ fn the_human_item_reporter_sums_its_figures_steps_and_refuses_what_it_cannot_vou
             stderr(&refused)
         );
     }
+
+    // A record that is there and cannot be read is said as unreadable, not missing.
+    let directory = dir.join("a-directory-record.json");
+    std::fs::create_dir_all(&directory).expect("a directory where the record goes");
+    let unreadable = human_item_report(&directory, "add", Some(&result));
+    assert_eq!(unreadable.status.code(), Some(1));
+    assert!(
+        stderr(&unreadable).contains("unreadable: EISDIR"),
+        "{}",
+        stderr(&unreadable)
+    );
 
     std::fs::write(&record, human_item_record().to_string()).expect("a record");
     let unknown = human_item_report(&record, "both", Some(&result));

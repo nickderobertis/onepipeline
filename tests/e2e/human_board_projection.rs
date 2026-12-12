@@ -871,7 +871,6 @@ impl Spent {
             .count()
     }
 
-    /// Writes to a human board.
     fn board_writes(&self) -> usize {
         self.on_human_boards()
             .filter(|request| Self::query(request).trim_start().starts_with("mutation"))
@@ -913,7 +912,6 @@ impl Spent {
             .collect()
     }
 
-    /// One step of the budget record.
     fn step(&self, step: &str, attempted: usize, earlier: usize) -> Value {
         json!({
             "step": step,
@@ -931,7 +929,7 @@ impl Spent {
 }
 
 /// The ids of the tasks whose failed try `run` said, in the order it said them.
-fn attempted(run: &crate::harness::Run) -> Vec<String> {
+fn failed_attempts(run: &crate::harness::Run) -> Vec<String> {
     run.stderr
         .lines()
         .filter_map(|line| {
@@ -1172,7 +1170,7 @@ impl Host {
     fn raise_failing(&self, input: &Value, env: &[(&str, &str)]) -> String {
         let raised = self.raise(input, env);
         raised.exited(0);
-        let tried = attempted(&raised);
+        let tried = failed_attempts(&raised);
         assert_eq!(tried.len(), 1, "one failed copy: {}", raised.stderr);
         tried[0].clone()
     }
@@ -1194,7 +1192,7 @@ impl Host {
         raised.exited(0).err_has("could not be read");
         assert!(self.since(&mark).creates().is_empty());
         self.refuse(json!([]));
-        let tried = attempted(&raised);
+        let tried = failed_attempts(&raised);
         assert_eq!(tried.len(), 1, "one failed copy: {}", raised.stderr);
         tried[0].clone()
     }
@@ -1244,7 +1242,6 @@ impl Host {
         ]));
     }
 
-    /// Every request the loopback was sent.
     fn requests(&self) -> Vec<Value> {
         self.github.state()["requests"]
             .as_array()
@@ -1401,7 +1398,9 @@ fn a_write_spends_requests_only_on_the_task_it_wrote_and_a_pass_on_the_tasks_it_
             .filter(|title| *title != "Decide release")
             .count();
 
-    // A question raised, answered; another raised, dismissed.
+    // A question raised, answered; another raised, dismissed: each with a recovery pass due,
+    // which none of them runs, since a question never touches the board.
+    let due = [(RECOVERY_ENV, AT_ONCE)];
     let question = |dedup: &str| {
         json!({
             "schema_version": 1, "dedup_key": dedup, "kind": "question",
@@ -1411,20 +1410,20 @@ fn a_write_spends_requests_only_on_the_task_it_wrote_and_a_pass_on_the_tasks_it_
         })
     };
     let mark = host.mark();
-    host.raise(&question("which"), &[]).exited(0);
+    host.raise(&question("which"), &due).exited(0);
     let asked = host.since(&mark);
     let which = host.item("which")["id"].as_str().unwrap().to_owned();
     let mark = host.mark();
     host.run(
         &["human-items", "answer", &which, "--text", "Ship it."],
-        &[],
+        &due,
     )
     .exited(0);
     let answered = host.since(&mark);
     let mark = host.mark();
-    host.raise(&question("whether"), &[]).exited(0);
+    host.raise(&question("whether"), &due).exited(0);
     let whether = host.item("whether")["id"].as_str().unwrap().to_owned();
-    host.run(&["human-items", "dismiss", &whether], &[])
+    host.run(&["human-items", "dismiss", &whether], &due)
         .exited(0);
     let dismissed = host.since(&mark);
 
@@ -1432,7 +1431,7 @@ fn a_write_spends_requests_only_on_the_task_it_wrote_and_a_pass_on_the_tasks_it_
     let mark = host.mark();
     let pass = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
     let retried = host.since(&mark);
-    let tried = attempted(&pass);
+    let tried = failed_attempts(&pass);
 
     let record = json!({
         "schema_version": 1,
@@ -1523,11 +1522,7 @@ fn a_new_task_is_filed_on_the_board_and_under_its_project_by_its_create() {
     let added = host.since(&mark);
     assert_eq!(added.creates(), ["Decide added"], "{:#?}", added.requests);
     assert_eq!(added.plan_reads(), 0, "{:#?}", added.requests);
-    // The add is the store's deferred create: one read of the board's fields with the
-    // repository's ids before one `createIssue` filing the task on the board and under its
-    // project; after it, a read of the board item GitHub filed and then a write of its fields.
-    // No `addProjectV2ItemById`, no `addSubIssue`, and no other read of the project's node. The
-    // total is the add budget's, not this test's.
+    // The total is the add budget's, not this test's: this holds which requests, in what order.
     let kinds: Vec<&str> = added
         .on_human_boards()
         .map(|request| {
@@ -1598,6 +1593,44 @@ fn a_new_task_is_filed_on_the_board_and_under_its_project_by_its_create() {
     );
     assert_eq!(runless.plan_reads(), 0, "{:#?}", runless.requests);
     assert!(host.item("runless")["tracker"]["url"].is_string());
+
+    // A kept reach that no longer reads is not taken: the task reads its plan, and is filed.
+    let kept: Vec<std::path::PathBuf> = walk(&host.world.runs)
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name == "plan-reach.json")
+        })
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    std::fs::write(&kept[0], "{not json").expect("the kept reach is garbled");
+    let mark = host.mark();
+    host.raise(&host.task("add-plan", "reread"), &[])
+        .exited(0)
+        .err_lacks("its projection into");
+    let reread = host.since(&mark);
+    assert_eq!(
+        reread.creates(),
+        ["Decide reread"],
+        "{:#?}",
+        reread.requests
+    );
+    assert!(reread.plan_reads() > 0, "{:#?}", reread.requests);
+    assert!(host.item("reread")["tracker"]["url"].is_string());
+}
+
+/// Every file under `dir`, at any depth.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
 }
 
 /// Within one process and one visibility window, tasks naming two repositories no rule
@@ -1682,7 +1715,7 @@ fn the_recovery_pass_delivers_owed_copies_once_and_leaves_one_not_yet_due() {
     let mark = host.mark();
     let first = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
     let spent = host.since(&mark);
-    assert!(attempted(&first).is_empty(), "{}", first.stderr);
+    assert!(failed_attempts(&first).is_empty(), "{}", first.stderr);
     assert_eq!(spent.creates(), ["Decide refused"], "{:#?}", spent.requests);
     for (dedup, id) in [("refused", &refused), ("lost", &lost)] {
         let filed = host.issues_titled(&format!("Decide {dedup}"));
@@ -1711,7 +1744,7 @@ fn the_recovery_pass_delivers_owed_copies_once_and_leaves_one_not_yet_due() {
 
     let mark = host.mark();
     let second = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
-    assert!(attempted(&second).is_empty(), "{}", second.stderr);
+    assert!(failed_attempts(&second).is_empty(), "{}", second.stderr);
     let again = host.since(&mark);
     assert!(again.requests.is_empty(), "{:#?}", again.requests);
     assert_eq!(host.issues_titled("Decide refused").len(), 1);
@@ -1796,12 +1829,12 @@ fn a_retry_reads_no_plan_nor_declared_visibility_and_carries_its_first_content()
     let pass = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
     let later = host.since(&mark);
     assert_eq!(
-        attempted(&written),
+        failed_attempts(&written),
         std::slice::from_ref(&kept),
         "{}",
         written.stderr
     );
-    let mut retried = attempted(&pass);
+    let mut retried = failed_attempts(&pass);
     retried.sort();
     let mut both = vec![kept.clone(), loose_id.clone()];
     both.sort();
@@ -1850,7 +1883,7 @@ fn a_copy_whose_create_left_nothing_is_tried_again_with_no_second_create_and_sta
 
     let pass = host.pass(AT_ONCE, &[]);
     assert_eq!(
-        attempted(&pass),
+        failed_attempts(&pass),
         std::slice::from_ref(&id),
         "{}",
         pass.stderr
@@ -1911,7 +1944,7 @@ fn a_copy_refused_at_its_field_write_is_delivered_once_by_the_pass() {
 
     host.refuse(json!([]));
     let first = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
-    assert!(attempted(&first).is_empty(), "{}", first.stderr);
+    assert!(failed_attempts(&first).is_empty(), "{}", first.stderr);
     let filed = host.issues_titled("Decide fielded");
     assert_eq!(filed.len(), 1, "{filed:#?}");
     let node = filed[0]["id"].as_str().expect("an issue id").to_owned();
@@ -1932,7 +1965,7 @@ fn a_copy_refused_at_its_field_write_is_delivered_once_by_the_pass() {
 
     let mark = host.mark();
     let second = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
-    assert!(attempted(&second).is_empty(), "{}", second.stderr);
+    assert!(failed_attempts(&second).is_empty(), "{}", second.stderr);
     let again = host.since(&mark);
     assert!(again.requests.is_empty(), "{:#?}", again.requests);
     assert_eq!(host.issues_titled("Decide fielded").len(), 1);
@@ -1967,7 +2000,7 @@ fn an_unwritable_retry_record_is_said_and_the_task_is_still_held_and_later_deliv
         .err_has("projection-retries.json could not be written")
         .err_has("could not be read")
         .err_has("is recorded and held");
-    let id = attempted(&raised);
+    let id = failed_attempts(&raised);
     assert_eq!(id.len(), 1, "{}", raised.stderr);
     // A pass due while the record cannot be written claims nothing it could keep, so it runs
     // no copy: without the claim every process would run one.
@@ -1975,7 +2008,7 @@ fn an_unwritable_retry_record_is_said_and_the_task_is_still_held_and_later_deliv
     let mark = host.mark();
     let unkept = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
     unkept.err_has("could not be written");
-    assert!(attempted(&unkept).is_empty(), "{}", unkept.stderr);
+    assert!(failed_attempts(&unkept).is_empty(), "{}", unkept.stderr);
     assert!(host.since(&mark).requests.is_empty());
     assert!(host.issues_titled("Decide unkept").is_empty());
 
@@ -2065,7 +2098,7 @@ fn owed_copies_back_off_to_a_cap_are_taken_due_longest_and_a_rate_limit_ends_a_p
         let raised = host.raise(&slow, &[(RETRY_ENV, "1000")]);
         let after = now_ms();
         raised.exited(0);
-        let tried = attempted(&raised);
+        let tried = failed_attempts(&raised);
         assert_eq!(tried.len(), 1, "write {failure}: {}", raised.stderr);
         let due = due_said(&raised, &tried[0]);
         let wait = factor * first_wait;
@@ -2081,7 +2114,7 @@ fn owed_copies_back_off_to_a_cap_are_taken_due_longest_and_a_rate_limit_ends_a_p
         if failure == 2 {
             // A pass now leaves it alone: its wait has not elapsed.
             let pass = host.pass(AT_ONCE, &[]);
-            assert!(attempted(&pass).is_empty(), "{}", pass.stderr);
+            assert!(failed_attempts(&pass).is_empty(), "{}", pass.stderr);
         }
     }
 
@@ -2090,9 +2123,9 @@ fn owed_copies_back_off_to_a_cap_are_taken_due_longest_and_a_rate_limit_ends_a_p
         .map(|n| host.raise_failing(&host.task("slow-plan", &format!("d{n}")), &[]))
         .collect();
     let first = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
-    assert_eq!(attempted(&first), due[..3], "{}", first.stderr);
+    assert_eq!(failed_attempts(&first), due[..3], "{}", first.stderr);
     let second = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
-    assert_eq!(attempted(&second), due[3..], "{}", second.stderr);
+    assert_eq!(failed_attempts(&second), due[3..], "{}", second.stderr);
 
     // A rate limit on the pass's second try ends it: the third is left for a later pass. Each
     // try of these, their creates sent, is the lookups of an empty try.
@@ -2106,12 +2139,12 @@ fn owed_copies_back_off_to_a_cap_are_taken_due_longest_and_a_rate_limit_ends_a_p
     let mark = host.mark();
     let ended = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
     let spent = host.since(&mark);
-    assert_eq!(attempted(&ended), limited[..2], "{}", ended.stderr);
+    assert_eq!(failed_attempts(&ended), limited[..2], "{}", ended.stderr);
     assert_eq!(spent.requests.len(), 2, "{:#?}", spent.requests);
     assert!(host.item("e3")["tracker"].is_null());
     let mark = host.mark();
     let later = host.pass(AT_ONCE, &[(RETRY_ENV, NEVER)]);
-    assert_eq!(attempted(&later), limited[2..], "{}", later.stderr);
+    assert_eq!(failed_attempts(&later), limited[2..], "{}", later.stderr);
     assert_eq!(host.since(&mark).lookups(), EMPTY_TRY);
 }
 
@@ -2167,7 +2200,7 @@ fn one_recovery_pass_runs_an_interval_for_the_whole_host() {
         .iter()
         .map(|run| {
             run.exited(0);
-            attempted(run)
+            failed_attempts(run)
         })
         .filter(|tried| !tried.is_empty())
         .collect();
@@ -2183,12 +2216,12 @@ fn one_recovery_pass_runs_an_interval_for_the_whole_host() {
     let next = host.run(&["human-items", "list", "--json"], &env);
     let after = host.run(&["human-items", "list", "--json"], &env);
     let spent = host.since(&mark);
-    let tried = attempted(&next);
+    let tried = failed_attempts(&next);
     assert_eq!(tried.len(), 3, "{}", next.stderr);
     assert!(tried
         .iter()
         .all(|id| owed.contains(id) && !passes[0].contains(id)));
-    assert!(attempted(&after).is_empty(), "{}", after.stderr);
+    assert!(failed_attempts(&after).is_empty(), "{}", after.stderr);
     assert_eq!(spent.requests.len(), 3, "{:#?}", spent.requests);
 }
 
@@ -2260,7 +2293,7 @@ fn a_projection_record_the_build_before_wrote_is_read_and_this_build_writes_only
     host.refuse_reads();
     host.raise_failing(&host.task("record-plan", "owed"), &[]);
     let pass = host.pass(AT_ONCE, &[]);
-    assert_eq!(attempted(&pass).len(), 1, "{}", pass.stderr);
+    assert_eq!(failed_attempts(&pass).len(), 1, "{}", pass.stderr);
     let written: Map<String, Value> =
         serde_json::from_slice(&std::fs::read(&record).expect("the record is written"))
             .expect("the record is a map of tasks");
