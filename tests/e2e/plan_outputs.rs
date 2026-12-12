@@ -202,6 +202,22 @@ fn the_outputs_are_the_documents_rendered_from_a_registered_plan_output_name() {
             }],
         })
     );
+    // Read a page of one document at a time, the listing is the same: every page is read.
+    let args = [
+        "plan",
+        "outputs",
+        &project,
+        "--template-root",
+        &root_flag,
+        "--json",
+    ];
+    let mut paged = world.cmd(&args);
+    paged
+        .current_dir(&world.project)
+        .env("ONETASKGRAPH_PAGE_SIZE", "1");
+    let paged = world.run_on(paged, "plan outputs, paged");
+    paged.exited(0);
+    assert_eq!(json_of(&paged), json_of(&listed));
     assert_eq!(
         outputs(&world, &project, &["--template-root", &root_flag])
             .exited(0)
@@ -246,8 +262,10 @@ fn the_outputs_are_the_documents_rendered_from_a_registered_plan_output_name() {
     );
 }
 
-/// A project the store does not hold, a registration this build refuses, and a `--kind` without
-/// its `--bar` each exit 2 naming why, printing nothing on stdout.
+/// A project the store does not hold, a project id naming no source, a registration this build
+/// refuses, a kind no attestation can carry, an output whose registered name no layer supplies a
+/// template for, and a `--kind` without its `--bar` each exit 2 naming why, printing nothing on
+/// stdout.
 #[test]
 fn an_unreadable_project_or_a_refused_registration_exits_as_not_listed() {
     let world = World::new("plan-outputs-refused");
@@ -273,6 +291,37 @@ fn an_unreadable_project_or_a_refused_registration_exits_as_not_listed() {
         .err_has("template `ship`")
         .err_has("plan_output is only for role document");
     assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+
+    let unqualified = outputs(
+        &world,
+        "outputsrefused",
+        &["--template-root", &text(&root)],
+    );
+    unqualified.exited(REFUSED).err_has("outputsrefused");
+    assert!(unqualified.stdout.is_empty(), "{}", unqualified.stdout);
+
+    let unkindable = outputs(
+        &world,
+        &project,
+        &[
+            "--template-root",
+            &text(&root),
+            "--kind",
+            "Not A Kind",
+            "--bar",
+            "sha256:the-bar",
+        ],
+    );
+    unkindable.exited(REFUSED).err_has("plan outputs:");
+    assert!(unkindable.stdout.is_empty(), "{}", unkindable.stdout);
+
+    // A document rendered from `design-doc`, whose template the root then stops supplying: its
+    // digest cannot be stated, and nothing is listed.
+    rendered(&world, &root, &project, "design-doc", "The design");
+    std::fs::remove_file(root.join("design-doc.md.j2")).expect("the template is removed");
+    let unresolved = outputs(&world, &project, &["--template-root", &text(&root)]);
+    unresolved.exited(REFUSED).err_has("design-doc");
+    assert!(unresolved.stdout.is_empty(), "{}", unresolved.stdout);
 
     let lone = outputs(
         &world,
