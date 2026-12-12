@@ -1905,7 +1905,7 @@ pub fn adopt_with_writeback_item_budget(
     Ok(match how {
         Adopt::Attached => Adopted::Attached {
             run: paths.run.clone(),
-            settlement: driver::adopt_attached(paths, budget, &mut |_| {})?,
+            settlement: driver::adopt_attached(paths, budget, &mut |_, _| {})?,
         },
         Adopt::Detached(retain) => Adopted::Detached {
             run: paths.run.clone(),

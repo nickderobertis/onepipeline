@@ -352,3 +352,170 @@ fn a_malformed_cross_dag_reference_is_refused_by_name() {
         .exited(crate::harness::REFUSED)
         .err_has("run:<run_id>#<node_id>");
 }
+
+/// The variable asking every process the binary starts to report where it read a
+/// run's journal, one line per read; see `loopstats::JOURNAL_READS_ENV`.
+const JOURNAL_READS_ENV: &str = "ONEPIPELINE_JOURNAL_READS";
+
+/// How many times the process `pid` has read `run`'s journal, as it reported.
+fn reads_of(world: &World, pid: u64, run: &str) -> usize {
+    let journal = format!("{run}{}events.jsonl", std::path::MAIN_SEPARATOR);
+    std::fs::read_to_string(world.root.join("journal-reads.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|read| {
+            read["pid"].as_u64() == Some(pid)
+                && read["journal"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(&journal))
+        })
+        .count()
+}
+
+/// The one JSON object `status <RUN> --json` prints.
+fn reading(world: &World, run: &str) -> Value {
+    let read = world.run(&["status", run, "--json"]);
+    read.exited(0);
+    serde_json::from_str(read.stdout.trim()).unwrap_or_else(|why| {
+        panic!(
+            "`status {run} --json` printed no JSON ({why}): {}",
+            read.stdout
+        )
+    })
+}
+
+/// The payload of `run`'s `driver-exited` records.
+fn exits(world: &World, run: &str) -> Vec<Value> {
+    world
+        .events_of(run, "driver-exited")
+        .into_iter()
+        .map(|event| event["payload"].clone())
+        .collect()
+}
+
+/// A consumer whose upstream run has not ended is still driven, through as many of
+/// its driver's reads of that upstream as the upstream stays unsettled, and is
+/// dispatched — and the run settles — once the upstream node settles `done`.
+#[test]
+fn a_driver_waits_on_an_upstream_run_that_has_not_ended_and_runs_the_consumer_when_it_arrives() {
+    let world = World::new("crossdag-waits");
+    let file = world.root.join("journal-reads.jsonl");
+    let world = world.with_env(JOURNAL_READS_ENV, &file.to_string_lossy());
+    world.script("build.wait", "hold");
+    let producing = world.plan(
+        "producing",
+        &plan_of("producing", vec![agent("build", &[])]),
+    );
+    world.run(&["start", &producing, "--detach"]).exited(0);
+    world.until("the upstream node to be dispatched", |world| {
+        !world.events_of("producing", "node-dispatched").is_empty()
+    });
+
+    let waiting = world.plan(
+        "waiting",
+        &plan_of("waiting", vec![consumer("ship", "run:producing#build")]),
+    );
+    world.run(&["start", &waiting, "--detach"]).exited(0);
+    // The driver the record names once it has claimed the run, read again on each
+    // look so the retained driver's own pid is the one counted.
+    let driver = |world: &World| world.run_json("waiting", "launch.json")["pid"].as_u64();
+    world.until(
+        "the consumer's driver to read the held upstream several times, or let go",
+        |world| {
+            !exits(world, "waiting").is_empty()
+                || driver(world).is_some_and(|pid| reads_of(world, pid, "producing") >= 5)
+        },
+    );
+    assert!(
+        exits(&world, "waiting").is_empty(),
+        "the consumer's driver let go of a run whose upstream had not ended: {:?}",
+        exits(&world, "waiting")
+    );
+    let read = reading(&world, "waiting");
+    assert_eq!(read["driven"], true, "{read}");
+    assert!(read["ending"].is_null(), "{read}");
+    assert!(
+        world
+            .events_of("waiting", "node-dispatched")
+            .iter()
+            .all(|event| event["labels"]["node"] != "ship"),
+        "the consumer was dispatched before its upstream arrived"
+    );
+
+    // The upstream arrives: its node settles `done`.
+    world.release("build.go");
+    world.until("the consumer's run to settle", |world| {
+        world.run_file("waiting", "result.json").is_file()
+    });
+    assert_eq!(status_of(&world, "waiting", "ship"), "done");
+    assert_eq!(
+        world.run_json("waiting", "result.json")["state"],
+        "complete"
+    );
+    let dispatched = world
+        .events_of("waiting", "node-dispatched")
+        .into_iter()
+        .filter(|event| event["labels"]["node"] == "ship")
+        .count();
+    assert_eq!(dispatched, 1);
+    world.until("the consumer's driver to record its ending", |world| {
+        !exits(world, "waiting").is_empty()
+    });
+    let ended = exits(&world, "waiting");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["settlement"], "complete", "{ended:?}");
+    assert!(ended[0].get("gave_up_on").is_none(), "{ended:?}");
+}
+
+/// A dependency on a run that ended without the node `done`, and one on a run that
+/// does not exist, hold no driver: each consumer's run lets go `unattended`, its
+/// ending naming the dependency it gave up on and which of the two causes applied —
+/// on its `driver-exited` record and on the line the attached launch prints.
+#[test]
+fn a_driver_gives_up_on_an_upstream_that_ended_or_never_existed_and_says_which() {
+    let world = World::new("crossdag-gives-up");
+    world.script("build.fail", "1");
+    settle(&world, "broke", vec![agent("build", &[])]);
+    assert_eq!(reading(&world, "broke")["word"], "ENDED failed");
+
+    for (run, dependency, cause, said) in [
+        (
+            "after-broke",
+            "run:broke#build",
+            "upstream-ended",
+            "run 'broke' ended without node 'build' done",
+        ),
+        (
+            "after-nothing",
+            "run:nowhere#build",
+            "no-such-run",
+            "no run 'nowhere' exists",
+        ),
+    ] {
+        let path = world.plan(run, &plan_of(run, vec![consumer("ship", dependency)]));
+        let launched = world.run(&["start", &path, "--attach"]);
+        launched.exited(NOTHING_DRIVING).err_has(&format!(
+            "run '{run}' stopped waiting on `{dependency}` for node(s) 'ship': {said}"
+        ));
+        let line: Value = serde_json::from_str(
+            launched
+                .stdout
+                .lines()
+                .last()
+                .expect("the launch printed its settlement line"),
+        )
+        .expect("the settlement line is JSON");
+        let gave_up = json!([{"dependency": dependency, "cause": cause, "consumers": ["ship"]}]);
+        assert_eq!(
+            line,
+            json!({"run_id": run, "settlement": "unattended", "gave_up_on": gave_up}),
+        );
+        let ended = exits(&world, run);
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_eq!(ended[0]["settlement"], "unattended", "{ended:?}");
+        assert_eq!(ended[0]["gave_up_on"], gave_up, "{ended:?}");
+        assert_eq!(reading(&world, run)["word"], "ENDED unfinished");
+        assert_eq!(status_of(&world, run, "ship"), "blocked");
+    }
+}

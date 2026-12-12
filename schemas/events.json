@@ -1,5 +1,5 @@
 {
-  "version": "2.13.0",
+  "version": "2.14.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -2855,6 +2855,13 @@
               "$ref": "#/$defs/EndingCheck"
             },
             "description": "Every check a `checks-unfollowed` record named. Omitted when there is none."
+          },
+          "gave_up_on": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/GaveUpOn"
+            },
+            "description": "Every cross-run `run:<run>#<node>` dependency this driver stopped waiting on\nas it let go, and why. Omitted when there is none, so an older reader is\nunaffected."
           }
         },
         "required": [
@@ -2927,6 +2934,47 @@
               "requirement"
             ],
             "description": "One check a run's ending names: still running, or no longer followed."
+          },
+          "GaveUpOn": {
+            "type": "object",
+            "properties": {
+              "dependency": {
+                "type": "string",
+                "description": "The dependency, `run:<run>#<node>`."
+              },
+              "cause": {
+                "$ref": "#/$defs/GaveUpCause",
+                "description": "Why it can no longer arrive."
+              },
+              "consumers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The blocked nodes waiting on it, in plan order."
+              }
+            },
+            "required": [
+              "dependency",
+              "cause",
+              "consumers"
+            ],
+            "description": "One cross-run dependency a driver let go of its run without."
+          },
+          "GaveUpCause": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "upstream-ended",
+                "description": "`upstream-ended`: the referenced run ended without the node `done`."
+              },
+              {
+                "type": "string",
+                "const": "no-such-run",
+                "description": "`no-such-run`: no run of that id exists."
+              }
+            ],
+            "description": "Why a driver stopped waiting on a cross-run dependency: the referenced node can\nno longer settle `done` under it."
           }
         }
       }

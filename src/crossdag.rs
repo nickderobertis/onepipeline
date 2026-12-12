@@ -32,6 +32,7 @@ use crate::error::Result;
 use crate::graph::{Graph, NodeStatus};
 use crate::journal::{self, Journal};
 use crate::ledger::{self, RunPaths};
+use crate::payload::{GaveUpCause, GaveUpOn};
 use crate::projection::RunState;
 
 /// The prefix a cross-DAG reference starts with.
@@ -530,6 +531,126 @@ fn resolve_with(
         .collect()
 }
 
+/// Where the run a not-yet-satisfied cross-run dependency names stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Upstream {
+    /// It has not ended, so its node may still settle `done`.
+    MayArrive,
+    /// Its node can no longer settle `done` under it, for this reason.
+    Gone(GaveUpCause),
+}
+
+/// Where `reference`'s run stands, in the engine's own sense of a run ending —
+/// the one `status` reports.
+///
+/// The ending is read **before** the node's settlement is read again: a node that
+/// settled `done` and whose run then ended reads `done` on that second read, so a
+/// consumer is never given up on over an upstream that arrived between this
+/// driver's last read of it and its run's ending.
+pub(crate) fn upstream(root: &Path, reference: &Reference) -> Upstream {
+    let paths = RunPaths::under(root, &reference.run);
+    if !paths.exists() {
+        return Upstream::Gone(GaveUpCause::NoSuchRun);
+    }
+    if !crate::views::has_ended(&paths) {
+        return Upstream::MayArrive;
+    }
+    // llmlint: ignore[changed_behavior_has_e2e] this arm is a node that settled `done` after this driver's last paced read and whose run ended before this one: a three-process race no journey can place on purpose. Its read is the same `settled_status` the loop's own resolution makes, which every cross-DAG journey drives.
+    if settled_status(root, reference) == Some(NodeStatus::Done) {
+        return Upstream::MayArrive;
+    }
+    Upstream::Gone(GaveUpCause::UpstreamEnded)
+}
+
+/// What a run's cross-run dependencies leave its driver to do once nothing else
+/// in the run can move.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Waits {
+    /// Whether some blocked node is held back only by cross-run dependencies, and
+    /// every one of them names a run that has not ended: the driver keeps driving.
+    pub(crate) arriving: bool,
+    /// Each cross-run dependency holding such a node back whose run ended without
+    /// its node `done`, or that names no run — with the nodes it holds — in the
+    /// order the dependencies sort.
+    pub(crate) gone: Vec<GaveUpOn>,
+}
+
+/// The cross-run waits of a graph, as `statuses` and `cross_dag` derive it.
+///
+/// A node counts only when it is `blocked` and every dependency still holding it
+/// back — an in-plan dependency not `done`, or a cross-run one not resolved
+/// `done` — is a cross-run reference: one held back by its own run's work as well
+/// is waiting on that work first. `standing` answers each dependency once.
+pub(crate) fn waits(
+    graph: &Graph,
+    statuses: &BTreeMap<String, NodeStatus>,
+    cross_dag: &BTreeMap<String, NodeStatus>,
+    mut standing: impl FnMut(&Reference) -> Upstream,
+) -> Waits {
+    let mut asked: BTreeMap<String, Upstream> = BTreeMap::new();
+    let mut gone: BTreeMap<String, (GaveUpCause, Vec<String>)> = BTreeMap::new();
+    let mut arriving = false;
+    for node in graph.iter() {
+        if statuses.get(&node.id) != Some(&NodeStatus::Blocked) {
+            continue;
+        }
+        let mut holding = Vec::new();
+        let mut held_in_run = false;
+        for dep in &node.deps {
+            if let Some(reference) = parse(dep) {
+                if cross_dag.get(dep) != Some(&NodeStatus::Done) {
+                    holding.push((dep, reference));
+                }
+            } else if graph.contains(dep) && statuses.get(dep) != Some(&NodeStatus::Done) {
+                held_in_run = true;
+            }
+        }
+        if held_in_run || holding.is_empty() {
+            continue;
+        }
+        let mut all_may_arrive = true;
+        for (dep, reference) in holding {
+            let answered = *asked
+                .entry(dep.clone())
+                .or_insert_with(|| standing(&reference));
+            if let Upstream::Gone(cause) = answered {
+                all_may_arrive = false;
+                let entry = gone
+                    .entry(dep.clone())
+                    .or_insert_with(|| (cause, Vec::new()));
+                entry.1.push(node.id.clone());
+            }
+        }
+        arriving |= all_may_arrive;
+    }
+    Waits {
+        arriving,
+        gone: gone
+            .into_iter()
+            .map(|(dependency, (cause, consumers))| GaveUpOn {
+                dependency,
+                cause,
+                consumers,
+            })
+            .collect(),
+    }
+}
+
+/// [`waits`] for a run's own state, each referenced run asked where `paths`' run
+/// sits.
+pub(crate) fn waits_of(paths: &RunPaths, state: &RunState) -> Waits {
+    let root = paths
+        .dir
+        .parent()
+        .map_or_else(ledger::runs_root, Path::to_path_buf);
+    waits(
+        &state.graph,
+        &state.statuses(),
+        &state.cross_dag,
+        |reference| upstream(&root, reference),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,6 +736,87 @@ mod tests {
         );
         assert!(observer.resolved_at().expect("the second round is stamped") >= first);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_a_node_held_back_by_cross_run_dependencies_alone_waits_on_them() {
+        let node = |id: &str, deps: &[&str]| crate::plan::Node {
+            id: id.into(),
+            deps: deps.iter().map(|dep| (*dep).to_string()).collect(),
+            ..crate::plan::Node::default()
+        };
+        let graph = Graph::from_plan(&crate::plan::Plan {
+            schema_version: crate::plan::PLAN_SCHEMA_VERSION,
+            goal: None,
+            name: None,
+            concurrency: 4,
+            tasks: vec![
+                node("ship", &["run:live#build", "run:gone#build"]),
+                node("wait", &["run:live#build"]),
+                node("own", &["first", "run:gone#build"]),
+                node("first", &[]),
+                node("late", &["run:nowhere#build", "run:done#build"]),
+            ],
+            export_edges: Vec::new(),
+        });
+        let statuses: BTreeMap<String, NodeStatus> = [
+            ("ship", NodeStatus::Blocked),
+            ("wait", NodeStatus::Blocked),
+            ("own", NodeStatus::Blocked),
+            ("first", NodeStatus::Running),
+            ("late", NodeStatus::Blocked),
+        ]
+        .into_iter()
+        .map(|(id, status)| (id.to_string(), status))
+        .collect();
+        let cross_dag: BTreeMap<String, NodeStatus> = [
+            ("run:live#build", NodeStatus::Blocked),
+            ("run:gone#build", NodeStatus::Blocked),
+            ("run:nowhere#build", NodeStatus::Blocked),
+            ("run:done#build", NodeStatus::Done),
+        ]
+        .into_iter()
+        .map(|(dependency, status)| (dependency.to_string(), status))
+        .collect();
+        let standing = |reference: &Reference| match reference.run.as_str() {
+            "live" => Upstream::MayArrive,
+            "gone" => Upstream::Gone(GaveUpCause::UpstreamEnded),
+            "nowhere" => Upstream::Gone(GaveUpCause::NoSuchRun),
+            other => panic!("a satisfied or in-run dependency was asked about: {other}"),
+        };
+        let waits_on =
+            |statuses: &BTreeMap<String, NodeStatus>| waits(&graph, statuses, &cross_dag, standing);
+        let gone = vec![
+            GaveUpOn {
+                dependency: "run:gone#build".into(),
+                cause: GaveUpCause::UpstreamEnded,
+                consumers: vec!["ship".into()],
+            },
+            GaveUpOn {
+                dependency: "run:nowhere#build".into(),
+                cause: GaveUpCause::NoSuchRun,
+                consumers: vec!["late".into()],
+            },
+        ];
+        // `wait` waits on a run that has not ended; `own` is held by its own run's work
+        // first, so the run it also names is not given up on through it.
+        assert_eq!(
+            waits_on(&statuses),
+            Waits {
+                arriving: true,
+                gone: gone.clone()
+            }
+        );
+        // Without `wait`, nothing can still arrive.
+        let mut without = statuses.clone();
+        without.insert("wait".into(), NodeStatus::Done);
+        assert_eq!(
+            waits_on(&without),
+            Waits {
+                arriving: false,
+                gone
+            }
+        );
     }
 
     #[test]
