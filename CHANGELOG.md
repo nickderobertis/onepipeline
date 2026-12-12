@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.134.0](https://github.com/nickderobertis/onepipeline/compare/v0.133.2...v0.134.0) - 2026-12-12
+
+### Added
+
+- *(skills)* [**breaking**] record a permalink to each SKILL.md a dispatch's worker received ([#2049](https://github.com/nickderobertis/onepipeline/pull/2049))
+
 ## [0.133.2](https://github.com/nickderobertis/onepipeline/compare/v0.133.1...v0.133.2) - 2026-12-12
 
 ### Fixed
