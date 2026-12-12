@@ -548,7 +548,10 @@ _pooled_slot-test: (_tier-test "onepipeline-pooled-slot" pooled-slot-tier)
 
 _narrow_write-test: (_tier-test "onepipeline-narrow-write" narrow-write-tier)
 
-_note-test: (_tier-test "onepipeline-note-journeys" note-tier)
+# The note tier builds the instrumented doubles before nextest starts. Its first
+# journeys run concurrently, so a cold compile inside them shares one 360s limit;
+# a lockfile change missing main's warm cache timed out all four in CI run 48977272196.
+_note-test: (_e2e-doubles-build "instrumented") (_tier-test "onepipeline-note-journeys" note-tier)
 
 # Coverage instrumentation is measured on Linux only, so the cross-platform CI
 # legs run the same suite through every project's `test-quick` target instead of
