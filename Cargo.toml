@@ -1055,7 +1055,15 @@ oneagentgraph = "0.19.1"
 # outlast the watch fails and strands the finished change, at every publication
 # the engine makes through the onevcs it links. A requirement because `^0.70`
 # admits no 0.71.x; onevcs-testing 0.22.3 pins it exactly.
-onevcs = "0.73.0"
+# 0.73.5 is the floor because a publication's check watch reads each check
+# execution's log once (onevcs #632, vcs-check-executions): it keeps the log it
+# stored for an execution and asks a REST read it repeats inside one watch
+# conditionally, so a poll on which nothing changed is a `304` the hourly allowance
+# does not count. Below it every poll downloads each failing check's unchanged log
+# again — about 100 of the account's shared 5,000 requests an hour — at every
+# publication the engine makes through the onevcs it links. onevcs-testing 0.23.6
+# pins it exactly.
+onevcs = "0.73.5"
 # The wire core, and the only bus package in this graph. The agent stack's
 # vocabulary — the envelope, its labels, the three sources, the four phases, the
 # filter grammar, the reader, the merge and the event schema families — is
@@ -1406,7 +1414,7 @@ oneharness-core = "0.40.0"
 # pair to the newest each requirement permits and refuses a lock carrying either
 # twice, so the versions stay on the line below and in the lock rather than being
 # restated here.
-onevcs-testing = "0.23.1"
+onevcs-testing = "0.23.6"
 # The store, linked: `src/taskgraph.rs` says how the engine calls it. `-plugin-api` is
 # named for the values the store answers with, and `-local-md` for the plugin
 # `crates/testfakes` hosts in process.
