@@ -1935,6 +1935,9 @@ fn a_red_matrix_check_hands_over_the_log_its_name_used_to_cost_it() {
         "gh.checks",
         &format!("{MATRIX_CHECK} completed failure required"),
     );
+    // The host reports where the check ran, as GitHub's check runs do: `onevcs`
+    // 0.73.5 on asks for a log by the job that address names, and by nothing else.
+    world.script("gh.rollup-addresses", "");
 
     let run = settle(&world, "matrixcheck", vec![lifecycle("service", &[])]);
     let result = world.run_json(&run, "result.json");
