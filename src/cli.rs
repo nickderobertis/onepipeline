@@ -364,7 +364,51 @@ pub enum PlanCommand {
     /// when every open record holds a valid attestation, 1 when a record was refused and
     /// none unjudged, and 2 when the plan could not be read, no hook is declared, a record
     /// was unjudged, or an attestation could not be recorded.
+    ///
+    /// After the project, each output of the plan — a document filed under its project and
+    /// rendered from a name the host root (ONEPIPELINE_TEMPLATE_ROOT, else the launch config's
+    /// `template_root`) registers with `plan_output: true` — whose attestation does not check
+    /// valid under `--bar` bound to the plan's current digest is offered the same way, in id
+    /// order, as `record.kind: "document"`, and only when no task and not the project was
+    /// refused or left unjudged. A pass is recorded under that bound bar, so it holds until a
+    /// task's or the project's content changes.
     Review(PlanReviewArgs),
+    /// List a plan's outputs beyond its tasks, with every attestation each records and whether
+    /// it holds.
+    ///
+    /// An output is a document the store files under the project whose provenance names a
+    /// template the host root registers with `plan_output: true`; they are listed by ascending
+    /// qualified id, one line each, `<id>  [<template>]  <title>`, with one indented line per
+    /// attestation, `  <kind>: <state>`, and ` (<reason>)` when void. A review `plan review`
+    /// recorded against the plan as it no longer stands is `void (plan-changed)`. Exits 0 when
+    /// the listing was read, an empty one included, and 2 when the project cannot be read or
+    /// the registration is refused.
+    Outputs(PlanOutputsArgs),
+}
+
+/// `onepipeline plan outputs`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct PlanOutputsArgs {
+    /// The qualified onetaskgraph project id the plan is read from,
+    /// `<source>:<native>`, exactly as `start` takes it.
+    pub project: String,
+    /// The host root whose `templates.yaml` registers the plan-output names. Given here it
+    /// beats ONEPIPELINE_TEMPLATE_ROOT; relative to the working directory.
+    #[arg(long, value_name = "DIR")]
+    pub template_root: Option<PathBuf>,
+    /// Hold each output's attestation of this kind to `--bar` as `plan review` binds it to the
+    /// plan: `void (bar-moved)` under another bar, `void (plan-changed)` when only the plan
+    /// changed.
+    #[arg(long, value_name = "KIND", requires = "bar")]
+    pub kind: Option<String>,
+    /// The review bar `--kind` is held to.
+    #[arg(long, value_name = "LABEL", requires = "kind")]
+    pub bar: Option<String>,
+    /// Print one JSON object, `{"project", "outputs": [{"id", "title", "template",
+    /// "description", "template_digest", "url", "path", "attestations": [{"kind", "by", "at",
+    /// "state", "reason"}]}]}`, rather than a line per output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `onepipeline plan review`.
@@ -396,6 +440,9 @@ pub struct PlanReviewArgs {
     /// "already_valid", "accepted"}`, rather than a line per record.
     #[arg(long)]
     pub json: bool,
+    /// Offer none of the plan's outputs: only its tasks and its project are reviewed.
+    #[arg(long)]
+    pub without_outputs: bool,
 }
 
 /// `onepipeline plan task`.

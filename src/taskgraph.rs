@@ -387,6 +387,53 @@ impl Store {
         })
     }
 
+    /// Every document the store files under one project, in the order it lists them: one read
+    /// of the project, so a project the store does not hold is refused by name, then the
+    /// project's documents walked page by page.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a configuration that does not load, a store that cannot answer,
+    /// and a project the store does not hold.
+    pub(crate) fn documents(
+        &self,
+        project: &QualifiedId,
+    ) -> Result<Vec<Qualified<onetaskgraph_plugin_api::Document>>> {
+        let built = self
+            .engine(&Layer::default())
+            .map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!(
+                    "the configuration discovered from {} cannot be read: {error}",
+                    self.dir.display()
+                ),
+            })?;
+        let reader = Reader::over(built)?;
+        reader.project(project)?;
+        let selector = selector(&reader.engine, project);
+        reader.paged(
+            crate::storeops::Operation::Documents,
+            "document list",
+            project.as_str(),
+            |token| {
+                let request = onetaskgraph_core::DocumentRequest {
+                    sources: match &selector {
+                        ProjectSelector::Qualified(id) => vec![id.source.clone()],
+                        _ => Vec::new(),
+                    },
+                    filters: onetaskgraph_core::DocumentFilters::default(),
+                    project: selector.clone(),
+                    paging: Paging {
+                        limit: reader.page,
+                        token,
+                    },
+                };
+                let engine = &reader.engine;
+                async move { engine.documents(&request).await }
+            },
+        )
+    }
+
     /// Where one plan reaches: the address its project answers at, and every repository its
     /// live tasks — its own and its members' — name, each once, sorted by origin. The
     /// project's own repository is where its source files projects, not work it concerns. What a plan-owned human task is filed with, so the store's human-task routes
@@ -784,8 +831,8 @@ impl Attesting {
             .map_err(|error| failed("attestation check", id.as_str(), &error))
     }
 
-    /// Record the kind on one task or the project, by `by` under the bar, leaving `excludes`
-    /// out of its digest.
+    /// Record the kind on one task, the project or a document, by `by` under `bar`, leaving
+    /// `excludes` out of its digest.
     ///
     /// # Errors
     ///
@@ -795,13 +842,14 @@ impl Attesting {
         record: onetaskgraph_plugin_api::MetadataRecord,
         id: &QualifiedId,
         by: &onetaskgraph_core::attestation::AttestationLabel,
+        bar: &onetaskgraph_core::attestation::AttestationLabel,
         excludes: &[String],
     ) -> Result<()> {
         let request = onetaskgraph_core::AttestRequest {
             id: id.global(),
             kind: self.kind.clone(),
             by: by.clone(),
-            bar: self.bar.clone(),
+            bar: bar.clone(),
             excludes: excludes
                 .iter()
                 .map(|key| {
@@ -1094,6 +1142,7 @@ impl Reader {
         let project_metadata = held.item.metadata.clone().into_iter().collect();
         let project_title = held.item.title.clone();
         let project_content = held.item.content.clone().unwrap_or_default();
+        let project_repositories = held.item.repositories.clone();
         let project_url = tracker_url(held.item.url.clone());
         let mut withdrawn: Vec<WithdrawnTask> = withdrawn
             .into_values()
@@ -1108,6 +1157,7 @@ impl Reader {
             project_metadata,
             project_title,
             project_content,
+            project_repositories,
             project_url,
             unanswered,
             withdrawn,
@@ -1974,6 +2024,8 @@ pub(crate) struct Read {
     pub project_title: String,
     /// The project's own content, as the store answered it; empty where it has none.
     pub project_content: String,
+    /// The repositories the project's own record names, as the store answered them.
+    pub project_repositories: Vec<onetaskgraph_plugin_api::Repository>,
     /// The address the project answers at, where its source gives one that is an HTTPS
     /// address with no credentials in it.
     pub project_url: Option<onetaskgraph_core::task_projection::TrackerUrl>,

@@ -121,6 +121,7 @@ mod merge_path;
 mod ordering;
 mod plancheck;
 mod planedit;
+mod planoutputs;
 mod planreview;
 mod pool;
 mod projection;

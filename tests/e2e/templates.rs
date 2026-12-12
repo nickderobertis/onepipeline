@@ -227,7 +227,7 @@ fn a_host_registers_names_beside_plan_task_and_each_bad_declaration_is_refused_b
         json!([{
             "name": BUILT_IN, "role": "task",
             "description": "The task onepipeline dispatches, ending in its acceptance criteria.",
-            "layer": "built-in", "path": null
+            "layer": "built-in", "path": null, "plan_output": false
         }])
     );
     let empty = world.root.join("empty-root");
@@ -278,6 +278,10 @@ fn a_host_registers_names_beside_plan_task_and_each_bad_declaration_is_refused_b
         ]
     );
     assert_eq!(listed["templates"][1]["layer"], Value::Null);
+    // `plan_output` is reported for every name, `false` where the registration leaves it out.
+    for entry in listed["templates"].as_array().expect("a list") {
+        assert_eq!(entry["plan_output"], json!(false), "{entry}");
+    }
     verb(&world, dir, &root, &["list"])
         .exited(0)
         .out_has("follow-up [task] no layer supplies it: Work a finished node leaves for later.")
@@ -301,6 +305,29 @@ fn a_host_registers_names_beside_plan_task_and_each_bad_declaration_is_refused_b
     let listed = world.run_on(command, "template list").whole();
     assert_eq!(listed["registration"], Value::Null);
     assert_eq!(listed["templates"].as_array().map(Vec::len), Some(1));
+
+    // A role-`document` name marked a plan output is listed as one, in both forms.
+    let outputs = crate::plan_outputs::outputs_root(&world);
+    let listed = verb(&world, dir, &outputs, &["list", "--json"]).whole();
+    let marked: Vec<(&str, &Value)> = listed["templates"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|entry| (entry["name"].as_str().unwrap(), &entry["plan_output"]))
+        .collect();
+    assert_eq!(
+        marked,
+        [
+            (BUILT_IN, &json!(false)),
+            ("design-doc", &json!(true)),
+            ("notes", &json!(false)),
+            ("spike-report", &json!(true)),
+        ]
+    );
+    verb(&world, dir, &outputs, &["list"])
+        .exited(0)
+        .out_has("design-doc [document] (plan output) host ")
+        .out_has("notes [document] host ");
 
     // Each bad declaration, refused naming the file and what is wrong with it — by the
     // verbs, by `plan check` and by `start` alike.
@@ -339,6 +366,21 @@ fn a_host_registers_names_beside_plan_task_and_each_bad_declaration_is_refused_b
         (
             "onepipeline_templates: 2\ntemplates: {}\n",
             "`onepipeline_templates: 2` is not a registration version",
+        ),
+        (
+            "onepipeline_templates: 1\ntemplates:\n  ship:\n    role: task\n    description: d\n    \
+             plan_output: true\n",
+            "template `ship` (role task): plan_output is only for role document",
+        ),
+        (
+            "onepipeline_templates: 1\ntemplates:\n  brief:\n    role: project\n    description: \
+             d\n    plan_output: true\n",
+            "template `brief` (role project): plan_output is only for role document",
+        ),
+        (
+            "onepipeline_templates: 1\ntemplates:\n  doc:\n    role: document\n    description: \
+             d\n    plan_output: yes please\n",
+            "invalid boolean",
         ),
     ] {
         let bad = world.root.join("bad-root");

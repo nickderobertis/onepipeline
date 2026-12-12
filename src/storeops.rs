@@ -42,6 +42,8 @@ pub(crate) enum Operation {
     Project,
     /// One document, by its id.
     Document,
+    /// One page of a project's documents.
+    Documents,
     /// One targeted update of a task: a status write or a settlement.
     TaskUpdate,
     /// A copy, which creates what it carries.
@@ -69,6 +71,7 @@ impl Operation {
             Self::Tasks => "tasks",
             Self::Project => "project",
             Self::Document => "document",
+            Self::Documents => "documents",
             Self::TaskUpdate => "task-update",
             Self::Copy => "copy",
             Self::ProjectMetadataSet => "project-metadata-set",
