@@ -252,7 +252,7 @@ budgets:
     command: [node, scripts/human-item-write-quota-budget.mjs, target/budget-records/human-item-write-quota.json, add]
     unit: requests
     direction: max
-    threshold: 5
+    threshold: 4
     description: >-
       Human-item add requests: GitHub requests spent by raising one new plan-owned human task and
       answering one open question — every request the e2e tier's GitHub loopback answers plus
@@ -266,15 +266,14 @@ budgets:
       visibility a host rule declares public; then one write by a running plan raising a new
       task naming 3 of those repositories, whose copy the board accepts, and one answer of an
       open question. Read from the record `tests/e2e/human_board_projection.rs`'s workload
-      journey writes. Basis: arithmetic from onetaskgraph-core 0.19.2's `project_human`, which
-      holds back a create's field values: one read of the project issue the task is filed
-      under; one read of the board's fields with the repository's ids; one `createIssue` naming
-      the board (`projectV2Ids`) and the project (`parentIssueId`); and, at `finish_writes`, one
-      read of the filed board item and one field write: 5. onetaskgraph-github-projects
-      0.19.2's `context_under_parent` joins the first two reads into one only for a create
-      naming exactly one repository, where an add is 4
-      (`a_new_task_is_filed_on_the_board_and_under_its_project_by_its_create` drives that);
-      the workload's task names 3 (manager ruling a28, until the store joins them for several).
+      journey writes. Basis: arithmetic from onetaskgraph-core 0.19.3's `project_human`, which
+      holds back a create's field values, and onetaskgraph-github-projects 0.19.3's
+      `context_under_parent`, which for a create naming several repositories too (onetaskgraph
+      #4209) joins the read of the project issue the task is filed under with the read of the
+      board's fields and the repositories' ids: one combined read; one `createIssue` naming the
+      board (`projectV2Ids`) and the project (`parentIssueId`); and, at `finish_writes`, one
+      read of the filed board item and one field write: 4 for the workload's task naming 3
+      repositories.
       The plan and the repositories' visibility are already held on the host, 0; the answer,
       0. Before this change one write on this host retried about 100 earlier-failed tasks,
       each reading its whole plan and its repositories' visibility again.
