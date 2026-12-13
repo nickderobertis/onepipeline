@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.135.1](https://github.com/nickderobertis/onepipeline/compare/v0.135.0...v0.135.1) - 2026-12-13
+
+### Fixed
+
+- *(deps)* link oneharness-core 0.40.1, the newest its requirement permits ([#2068](https://github.com/nickderobertis/onepipeline/pull/2068))
+- *(deps)* link the onetaskgraph whose plan reviews survive a tracker's Markdown rewrites ([#2066](https://github.com/nickderobertis/onepipeline/pull/2066))
+
 ## [0.135.0](https://github.com/nickderobertis/onepipeline/compare/v0.134.1...v0.135.0) - 2026-12-13
 
 ### Added
