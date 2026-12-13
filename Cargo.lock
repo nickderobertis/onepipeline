@@ -599,7 +599,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1702,9 +1702,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneagentgraph"
-version = "0.19.1"
+version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b44bdb13aa32123b89af4df47a58068122f780154293f165c7cfc8f2100b55d8"
+checksum = "68e52d000f84089edd9aaa8ad85512674f6ce6aea0431cbfd3b7b8d865f3fd69"
 dependencies = [
  "clap",
  "libc",
@@ -1716,6 +1716,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.20",
  "toml_edit",
  "ureq",
@@ -1743,9 +1744,9 @@ dependencies = [
 
 [[package]]
 name = "oneharness"
-version = "0.37.0"
+version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4df8416b7d32ea4999bee15b43054531755091fa1f912f056d454cac7af73980"
+checksum = "737d03b74b926c428ebdeae2d301e4937c797a068bde225f39709dfbe2f2b1bf"
 dependencies = [
  "clap",
  "libc",
@@ -1757,9 +1758,9 @@ dependencies = [
 
 [[package]]
 name = "oneharness-core"
-version = "0.40.1"
+version = "0.42.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e826a817af1e5ec1f6e63e92b96fb525652eea18dcd87cac36f91f6d84c89db3"
+checksum = "dfc07e67b39b9093dda2da92ed9b98302357db40732fcf302b41f838117029f3"
 dependencies = [
  "chacha20poly1305",
  "fs2",
@@ -1781,9 +1782,9 @@ dependencies = [
 
 [[package]]
 name = "onejudge"
-version = "0.29.1"
+version = "0.29.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29f2cf30b30a6ff519d3f6f26261c4dd9e8e09af48e8aa6d83e2a1a42a3ffc78"
+checksum = "0f8879abf94805d2ddddf02a634cd074aeb2aa8b1015c231b4fcbbbf0b60dbfc"
 dependencies = [
  "clap",
  "oneharness-core",
@@ -2427,7 +2428,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2484,7 +2485,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2889,7 +2890,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3459,7 +3460,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
