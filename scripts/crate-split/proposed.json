@@ -238,6 +238,7 @@
         "tests/e2e/guard.rs",
         "tests/e2e/plan_edit_hook.rs",
         "tests/e2e/hook_migration.rs",
+        "tests/e2e/plan_outputs.rs",
         "tests/e2e/plan_review.rs",
         "tests/e2e/configured_host.rs",
         "tests/e2e/human_items_expiry.rs",
@@ -287,6 +288,7 @@
         "guard",
         "plan_edit_hook",
         "hook_migration",
+        "plan_outputs",
         "plan_review",
         "configured_host"
       ]
