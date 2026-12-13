@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.135.3](https://github.com/nickderobertis/onepipeline/compare/v0.135.2...v0.135.3) - 2026-12-13
+
+### Fixed
+
+- *(deps)* link the onevcs that reads private submodule workspaces in the public boundary check ([#2080](https://github.com/nickderobertis/onepipeline/pull/2080))
+
 ## [0.135.2](https://github.com/nickderobertis/onepipeline/compare/v0.135.1...v0.135.2) - 2026-12-13
 
 ### Fixed
