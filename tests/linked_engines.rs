@@ -17,7 +17,8 @@
 //! takes a directory in the registry's own layout, so these serve a real index
 //! tree rather than intercepting anything inside the script.
 //!
-//! The manifest and the lock are **this repository's own**, unsubstituted. That
+//! The manifest and lock come from **this repository**; held-back scenarios
+//! explicitly relax the testing crate's exact pin to admit newer candidates. That
 //! is what makes a green run here evidence about this tree: the requirements
 //! parsed are the real pin block, the resolutions compared are the real ones,
 //! and the count each engine resolves at is this build's own.
@@ -371,6 +372,23 @@ fn index_serving(case: &str, extra: &[Served]) -> String {
     relative
 }
 
+/// Admit newer testing releases so held-back scenarios reach their sibling
+/// requirements even when production pins the test-support crate exactly.
+fn manifest_admitting_newer_testing_releases(index: &str) -> String {
+    let manifest = format!("{index}/Cargo.toml");
+    let production =
+        fs::read_to_string(repo_root().join("Cargo.toml")).expect("workspace manifest");
+    fs::write(
+        repo_root().join(&manifest),
+        production.replace(
+            &format!("onevcs-testing = \"{}\"", required("onevcs-testing")),
+            &format!("onevcs-testing = \"{}\"", linked("onevcs-testing")[0]),
+        ),
+    )
+    .expect("fixture manifest admitting newer testing releases");
+    manifest
+}
+
 /// Whether a candidate is a file this host would actually start — which on Unix
 /// is the executable bit and not mere presence, because a `bash` on the `PATH`
 /// without it is a file `execvp` skips.
@@ -665,7 +683,8 @@ fn a_release_held_back_by_this_manifests_own_requirement_is_reported_and_is_not_
         ],
     );
 
-    let run = linked_engines(&["--index", &index]);
+    let manifest = manifest_admitting_newer_testing_releases(&index);
+    let run = linked_engines(&["--manifest", &manifest, "--index", &index]);
     assert!(
         run.status.success(),
         "a release only a requirement move can take is not one the lock is behind, but the \
@@ -762,7 +781,8 @@ fn the_fix_for_a_lock_behind_an_admissible_release_stops_short_of_the_held_back_
             served("onevcs-testing", &held_back).requiring(&[("onevcs", "^0.99.0", "normal")]),
         ],
     );
-    let run = linked_engines(&["--index", &index]);
+    let manifest = manifest_admitting_newer_testing_releases(&index);
+    let run = linked_engines(&["--manifest", &manifest, "--index", &index]);
     assert_eq!(
         run.status.code(),
         Some(1),
@@ -827,7 +847,8 @@ fn a_held_back_release_below_the_newest_admitted_one_is_not_reported() {
             served("onevcs-testing", &admissible),
         ],
     );
-    let run = linked_engines(&["--index", &index]);
+    let manifest = manifest_admitting_newer_testing_releases(&index);
+    let run = linked_engines(&["--manifest", &manifest, "--index", &index]);
     assert_eq!(
         run.status.code(),
         Some(1),
@@ -1046,6 +1067,16 @@ fn the_remedy_printed_in_the_mixed_case_performed_with_cargo_moves_the_lock_to_t
     let linked_vcs = &linked("onevcs")[0];
     let index = index_serving("mixed-remedy/index", &[]);
     let workspace = workspace_resolving_against("mixed-remedy/ws", &index);
+    let manifest = workspace.join("Cargo.toml");
+    let production = fs::read_to_string(&manifest).expect("fixture manifest");
+    fs::write(
+        &manifest,
+        production.replace(
+            &format!("onevcs-testing = \"{}\"", required("onevcs-testing")),
+            &format!("onevcs-testing = \"{linked_testing}\""),
+        ),
+    )
+    .expect("fixture manifest admitting newer testing releases");
     let lock = workspace.join("Cargo.lock");
     for name in SIBLINGS {
         assert_eq!(
@@ -1332,7 +1363,15 @@ fn the_release_note_says_so_where_a_newer_release_is_held_back() {
         "notes-held-back",
         &[served("onevcs-testing", &held_back).requiring(&[("onevcs", "^0.99.0", "normal")])],
     );
-    let run = linked_engines(&["--index", &index, "--format", "notes"]);
+    let manifest = manifest_admitting_newer_testing_releases(&index);
+    let run = linked_engines(&[
+        "--manifest",
+        &manifest,
+        "--index",
+        &index,
+        "--format",
+        "notes",
+    ]);
     assert!(
         run.status.success(),
         "composing the release note failed over a held-back release:\n{}",
@@ -1378,7 +1417,15 @@ fn the_release_note_carries_a_held_back_release_on_the_warning_of_an_engine_that
             served("onevcs-testing", &held_back).requiring(&[("onevcs", "^0.99.0", "normal")]),
         ],
     );
-    let run = linked_engines(&["--index", &index, "--format", "notes"]);
+    let manifest = manifest_admitting_newer_testing_releases(&index);
+    let run = linked_engines(&[
+        "--manifest",
+        &manifest,
+        "--index",
+        &index,
+        "--format",
+        "notes",
+    ]);
     assert!(
         run.status.success(),
         "the note is composed for a behind release too:\n{}",

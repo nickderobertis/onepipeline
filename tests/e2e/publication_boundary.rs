@@ -2182,6 +2182,70 @@ fn held_mixed_run(name: &str, terms: &[&str]) -> (World, Repository) {
 }
 
 #[test]
+fn the_run_boundary_reads_a_private_submodule_workspace_at_its_recorded_commit() {
+    let (world, private, _) = mixed_world("boundary-submodule-workspace");
+    let source = world.root.join("workspace-source");
+    std::fs::create_dir(&source).unwrap();
+    crate::harness::git(&world, &source, &["init", "-q"]);
+    std::fs::write(
+        source.join("package.json"),
+        json!({"name": "quillnebula", "version": "0.0.0"}).to_string(),
+    )
+    .unwrap();
+    crate::harness::git(&world, &source, &["add", "package.json"]);
+    crate::harness::git(&world, &source, &["commit", "-qm", "chore: seed workspace"]);
+    crate::harness::git(
+        &world,
+        &private.checkout,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            source.to_str().unwrap(),
+            "packages/component",
+        ],
+    );
+    std::fs::write(
+        private.checkout.join("package.json"),
+        json!({"private": true, "workspaces": ["packages/component"]}).to_string(),
+    )
+    .unwrap();
+    commit_all(&world, &private, "chore: declare submodule workspace");
+    crate::harness::git(&world, &private.checkout, &["push", "origin", "main"]);
+    // The source has moved, but the workspace's recorded commit still names the package.
+    std::fs::write(
+        source.join("package.json"),
+        json!({"name": "plaincomponent", "version": "0.0.0"}).to_string(),
+    )
+    .unwrap();
+    crate::harness::git(
+        &world,
+        &source,
+        &["commit", "-qam", "chore: rename workspace"],
+    );
+
+    world.script("generalize.wait", "hold");
+    let project = world.plan("submodule", &exported_plan("submodule"));
+    world.run(&["start", &project, "--detach"]).exited(0);
+    world.until("the producer to be in flight", |world| {
+        !world.events_of("submodule", "node-dispatched").is_empty()
+    });
+    for (text, verdict) in [
+        ("follow the plain layout", "pass"),
+        ("follow the quillnebula layout", "refuse"),
+    ] {
+        validated(
+            &world,
+            "submodule",
+            &json!({"version": 3, "commands": [note("examples", text)]}),
+        )
+        .exited(exit_for(verdict));
+    }
+    world.release("generalize.go");
+}
+
+#[test]
 fn the_compiled_validator_judges_targeted_and_untargeted_content_and_refuses_what_it_cannot_judge()
 {
     let (world, private) = held_mixed_run("validated", &["zephyrine", "lanternfish"]);
