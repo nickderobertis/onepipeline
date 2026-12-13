@@ -106,7 +106,7 @@ mod tests {
             .map(|registered| {
                 json!({
                     "name": registered.name,
-                    "role": registered.role,
+                    "role": registered.role(),
                     "description": registered.description,
                 })
             })

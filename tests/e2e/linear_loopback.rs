@@ -115,6 +115,11 @@ pub enum Operation {
     ProjectDelete,
     /// `documentDelete`: one document taken back.
     DocumentDelete,
+    /// `document(id:){… comments}`: a page of one document's comments, where an approval a
+    /// Linear document holds is kept.
+    DocumentComments,
+    /// `viewer`: the user the source's key acts as, which a comment's author is held to.
+    Viewer,
     /// Anything else, which this endpoint refuses by name.
     Unknown,
 }
@@ -156,6 +161,10 @@ impl Operation {
             Self::Projects
         } else if query.contains("documents(") {
             Self::Documents
+        } else if query.contains("document(id:") && query.contains("comments(") {
+            Self::DocumentComments
+        } else if query.contains("viewer") {
+            Self::Viewer
         } else if query.contains("document(id:") {
             Self::Document
         } else if query.contains("issues(") {
@@ -255,7 +264,12 @@ struct Document {
     id: String,
     title: String,
     content: String,
+    /// Its comments, oldest first, each `(id, body, author's user id)`.
+    comments: Vec<(String, String, String)>,
 }
+
+/// The user a source's key acts as, by Linear's id: a comment it wrote is the store's own.
+pub const VIEWER: &str = "user-viewer";
 
 #[derive(Clone, Default)]
 struct World {
@@ -486,6 +500,44 @@ impl Linear {
             priority: 0,
         });
         id
+    }
+
+    /// File one document of the project whose content is `content`, as stored, and answer its id.
+    pub fn add_document(&self, title: &str, content: &str) -> String {
+        let mut world = self.lock();
+        let id = format!("document-{}", world.documents.len() + 1);
+        world.documents.push(Document {
+            id: id.clone(),
+            title: title.to_owned(),
+            content: linear_stores(content),
+            comments: Vec::new(),
+        });
+        id
+    }
+
+    /// Set document `id`'s stored content to `content`, byte for byte, as a person editing it in
+    /// Linear leaves it.
+    pub fn set_document_content(&self, id: &str, content: &str) {
+        let mut world = self.lock();
+        let held = world
+            .documents
+            .iter_mut()
+            .find(|held| held.id == id)
+            .unwrap_or_else(|| panic!("no document {id}"));
+        content.clone_into(&mut held.content);
+    }
+
+    /// Comment `body` on document `id` as the user `user` — [`VIEWER`] for the source's own key.
+    pub fn comment_document(&self, id: &str, body: &str, user: &str) {
+        let mut world = self.lock();
+        let held = world
+            .documents
+            .iter_mut()
+            .find(|held| held.id == id)
+            .unwrap_or_else(|| panic!("no document {id}"));
+        let comment = format!("comment-{}-{}", held.id, held.comments.len() + 1);
+        held.comments
+            .push((comment, body.to_owned(), user.to_owned()));
     }
 
     /// Add a workflow state to the team, as a person adding one in Linear's settings does.
@@ -767,6 +819,7 @@ impl Linear {
             | Operation::IssueUpdate
             | Operation::ProjectUpdate
             | Operation::Document
+            | Operation::DocumentComments
             | Operation::DocumentUpdate
             | Operation::IssueRelationDelete
             | Operation::IssueDelete
@@ -978,6 +1031,27 @@ impl Linear {
                 };
                 json!({"document": world.render_document(held)})
             }
+            Operation::DocumentComments => {
+                let Some(held) = world.documents.iter().find(|held| held.id == id) else {
+                    return not_found(graphql::DOCUMENT_NOT_FOUND_MESSAGE);
+                };
+                json!({"document": {
+                    "id": held.id,
+                    "documentContentId": format!("content-{}", held.id),
+                    "comments": {
+                        "nodes": held.comments.iter().map(|(comment, body, user)| json!({
+                            "id": comment,
+                            "body": body,
+                            "url": format!("https://linear.app/generic/document/{id}#{comment}"),
+                            "createdAt": "2026-10-01T00:00:00.000Z",
+                            "updatedAt": "2026-10-01T00:00:00.000Z",
+                            "user": {"id": user, "displayName": user},
+                        })).collect::<Vec<_>>(),
+                        "pageInfo": {"hasNextPage": false, "endCursor": null},
+                    },
+                }})
+            }
+            Operation::Viewer => json!({"viewer": {"id": VIEWER}}),
             Operation::Documents => json!({"documents": {
                 "nodes": world
                     .documents
@@ -1178,6 +1252,7 @@ impl World {
                     id,
                     title: title.to_owned(),
                     content: String::new(),
+                    comments: Vec::new(),
                 });
                 self.documents.last_mut().expect("just filed")
             }

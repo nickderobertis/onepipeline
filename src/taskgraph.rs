@@ -387,6 +387,54 @@ impl Store {
         })
     }
 
+    /// Every document the store files under one project, in the order it lists them: one read
+    /// of the project, so a project the store does not hold is refused by name, then the
+    /// project's documents walked page by page.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a configuration that does not load, a store that cannot answer,
+    /// and a project the store does not hold.
+    pub(crate) fn documents(
+        &self,
+        project: &QualifiedId,
+    ) -> Result<Vec<Qualified<onetaskgraph_plugin_api::Document>>> {
+        let built = self
+            .engine(&Layer::default())
+            .map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!(
+                    "the configuration discovered from {} cannot be read: {error}",
+                    self.dir.display()
+                ),
+            })?;
+        let reader = Reader::over(built)?;
+        reader.project(project)?;
+        let selector = selector(&reader.engine, project);
+        // llmlint: ignore[changed_behavior_has_e2e] the `documents` line is written only by a process attached to a run (`storeops` holds it otherwise), and neither `plan outputs` nor `plan review` attaches to one, so no journey can observe it; the single walk itself is held by `tests/e2e/plan_outputs.rs`'s hosted journey, which counts the listing requests the Linear loopback was sent.
+        reader.paged(
+            crate::storeops::Operation::Documents,
+            "document list",
+            project.as_str(),
+            |token| {
+                let request = onetaskgraph_core::DocumentRequest {
+                    sources: match &selector {
+                        ProjectSelector::Qualified(id) => vec![id.source.clone()],
+                        _ => Vec::new(),
+                    },
+                    filters: onetaskgraph_core::DocumentFilters::default(),
+                    project: selector.clone(),
+                    paging: Paging {
+                        limit: reader.page,
+                        token,
+                    },
+                };
+                let engine = &reader.engine;
+                async move { engine.documents(&request).await }
+            },
+        )
+    }
+
     /// Where one plan reaches: the address its project answers at, and every repository its
     /// live tasks — its own and its members' — name, each once, sorted by origin. The
     /// project's own repository is where its source files projects, not work it concerns. What a plan-owned human task is filed with, so the store's human-task routes
@@ -759,6 +807,29 @@ impl Attesting {
         self.valid(onetaskgraph_plugin_api::MetadataRecord::Task, task)
     }
 
+    /// Whether document `id`'s record of the kind — an approval comment its source holds it as
+    /// included — holds under `bar`: an output's review is checked under the review's bar bound
+    /// to the plan, not the review's own.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a store that cannot answer.
+    pub(crate) fn document_valid(
+        &self,
+        id: &QualifiedId,
+        bar: &onetaskgraph_core::attestation::AttestationLabel,
+    ) -> Result<bool> {
+        self.runtime
+            .block_on(self.engine.check_attestation(
+                onetaskgraph_plugin_api::MetadataRecord::Document,
+                &id.global(),
+                &self.kind,
+                Some(bar),
+            ))
+            .map(|checked| checked.is_valid())
+            .map_err(|error| failed("attestation check", id.as_str(), &error))
+    }
+
     /// Whether the project's own record of the kind holds under the bar.
     ///
     /// # Errors
@@ -784,8 +855,8 @@ impl Attesting {
             .map_err(|error| failed("attestation check", id.as_str(), &error))
     }
 
-    /// Record the kind on one task or the project, by `by` under the bar, leaving `excludes`
-    /// out of its digest.
+    /// Record the kind on one task, the project or a document, by `by` under `bar`, leaving
+    /// `excludes` out of its digest.
     ///
     /// # Errors
     ///
@@ -795,13 +866,14 @@ impl Attesting {
         record: onetaskgraph_plugin_api::MetadataRecord,
         id: &QualifiedId,
         by: &onetaskgraph_core::attestation::AttestationLabel,
+        bar: &onetaskgraph_core::attestation::AttestationLabel,
         excludes: &[String],
     ) -> Result<()> {
         let request = onetaskgraph_core::AttestRequest {
             id: id.global(),
             kind: self.kind.clone(),
             by: by.clone(),
-            bar: self.bar.clone(),
+            bar: bar.clone(),
             excludes: excludes
                 .iter()
                 .map(|key| {
@@ -819,6 +891,62 @@ impl Attesting {
             .block_on(self.engine.attest(record, &request))
             .map(|_| ())
             .map_err(|error| failed("attest", id.as_str(), &error))
+    }
+}
+
+/// One store's document attestation checks, of any kind and under no bar, asked through the
+/// linked `onetaskgraph` engine's own check — the one `onetaskgraph document attestation check`
+/// makes, which reads an approval a hosted document holds as a comment before its metadata.
+pub(crate) struct Checking {
+    runtime: tokio::runtime::Runtime,
+    engine: Engine,
+}
+
+impl Checking {
+    /// The checks the store discovered from `store`'s directory answers.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a configuration that does not load or a store that cannot be
+    /// called.
+    pub(crate) fn of(store: &Store) -> Result<Self> {
+        let built = store
+            .engine(&Layer::default())
+            .map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!(
+                    "the configuration discovered from {} cannot be read: {error}",
+                    store.dir.display()
+                ),
+            })?;
+        Ok(Self {
+            runtime: runtime().map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!("the store cannot be called: {error}"),
+            })?,
+            engine: built.engine,
+        })
+    }
+
+    /// What the store's own check answers of document `id`'s record of `kind`, under no bar.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Sibling`] for a store that cannot answer, and for a hosted document holding
+    /// more than one approval comment of the kind.
+    pub(crate) fn document(
+        &self,
+        id: &QualifiedId,
+        kind: &onetaskgraph_core::attestation::AttestationKind,
+    ) -> Result<onetaskgraph_core::attestation::AttestationCheck> {
+        self.runtime
+            .block_on(self.engine.check_attestation(
+                onetaskgraph_plugin_api::MetadataRecord::Document,
+                &id.global(),
+                kind,
+                None,
+            ))
+            .map_err(|error| failed("attestation check", id.as_str(), &error))
     }
 }
 
@@ -1094,6 +1222,7 @@ impl Reader {
         let project_metadata = held.item.metadata.clone().into_iter().collect();
         let project_title = held.item.title.clone();
         let project_content = held.item.content.clone().unwrap_or_default();
+        let project_repositories = held.item.repositories.clone();
         let project_url = tracker_url(held.item.url.clone());
         let mut withdrawn: Vec<WithdrawnTask> = withdrawn
             .into_values()
@@ -1108,6 +1237,7 @@ impl Reader {
             project_metadata,
             project_title,
             project_content,
+            project_repositories,
             project_url,
             unanswered,
             withdrawn,
@@ -1974,6 +2104,8 @@ pub(crate) struct Read {
     pub project_title: String,
     /// The project's own content, as the store answered it; empty where it has none.
     pub project_content: String,
+    /// The repositories the project's own record names, as the store answered them.
+    pub project_repositories: Vec<onetaskgraph_plugin_api::Repository>,
     /// The address the project answers at, where its source gives one that is an HTTPS
     /// address with no credentials in it.
     pub project_url: Option<onetaskgraph_core::task_projection::TrackerUrl>,

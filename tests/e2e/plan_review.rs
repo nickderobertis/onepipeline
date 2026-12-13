@@ -44,6 +44,39 @@ fn stated(key: &str) -> Value {
         .clone()
 }
 
+/// What the contract's `plan_outputs` block states about one of its keys.
+fn outputs_stated(key: &str) -> Value {
+    let contract = std::fs::read_to_string(crate::harness::repo_file("docs/contract.md"))
+        .expect("the contract ships");
+    let block = contract
+        .split("```json")
+        .skip(1)
+        .filter_map(|rest| rest.split("```").next())
+        .find(|block| block.contains("\"registration_key\": \"plan_output\""))
+        .expect("the contract carries the plan_outputs block");
+    serde_json::from_str::<Value>(block).expect("a contract block is JSON")["plan_outputs"][key]
+        .clone()
+}
+
+/// Why an output was left unoffered, as the contract's `not_offered` names it: after a refused
+/// task (`0`), after a record left unjudged (`1`), after a refused project (`2`).
+fn held_back(why: usize) -> String {
+    outputs_stated("not_offered")[why]
+        .as_str()
+        .expect("a reason")
+        .to_owned()
+}
+
+/// What an output's review bar starts with, as the contract's `review_bar` composes it from
+/// [`BAR`]: everything but the plan digest's hex.
+fn bound_prefix() -> String {
+    outputs_stated("review_bar")
+        .as_str()
+        .expect("the composition")
+        .replace("<--bar>", BAR)
+        .replace("<plan digest>", "sha256:")
+}
+
 /// The exit `plan review` gives `verdict`, as the contract states it.
 fn exit(verdict: &str) -> i32 {
     i32::try_from(
@@ -63,9 +96,10 @@ fn titled(id: &str, deps: &[&str]) -> Value {
 
 /// The hook: it keeps each document under `review.<n>.json`, removes the file
 /// `review.remove-<node>` names where there is one, and exits with `review.exit-<node>`'s
-/// status — `project` for the project — or `0` where there is none. Refusing, it says `summary
-/// for <node>` on stdout and `full reason for <node>` on stderr, or only the second where
-/// `review.voice-<node>` says `stderr`, and nothing where it says `silent`.
+/// status — `project` for the project, and [`doc_key`] for an output — or `0` where there is
+/// none. Refusing, it says `summary for <node>` on stdout and `full reason for <node>` on stderr,
+/// or only the second where `review.voice-<node>` says `stderr`, and nothing where it says
+/// `silent`.
 fn hook(world: &World) -> PathBuf {
     let base = shell_path(&world.root.join("review"));
     posix_script(
@@ -76,6 +110,8 @@ fn hook(world: &World) -> PathBuf {
              echo $n > '{base}.count'\n\
              cat > '{base}.'$n'.json'\n\
              node=$(sed -n 's/.*\"op\":\"review\",\"node\":{{\"id\":\"\\([^\"]*\\)\".*/\\1/p' '{base}.'$n'.json')\n\
+             doc=$(sed -n 's/.*\"record\":{{\"kind\":\"document\",\"id\":\"\\([^\"]*\\)\"}}.*/\\1/p' '{base}.'$n'.json')\n\
+             if [ -n \"$doc\" ]; then doc=${{doc##*/}}; node=doc-${{doc##*:}}; fi\n\
              [ -n \"$node\" ] || node=project\n\
              if [ -f '{base}.remove-'$node ]; then rm -f \"$(cat '{base}.remove-'$node)\"; fi\n\
              code=$(cat '{base}.exit-'$node 2>/dev/null || echo 0)\n\
@@ -814,3 +850,1104 @@ fn a_refusal_saying_nothing_on_stdout_is_shown_by_its_stderr_or_by_its_silence()
     assert_eq!(records[1]["full_reason"], "");
     assert_eq!(checked(&world, MetadataRecord::Task, &id("loud")), "absent");
 }
+
+/// The key the hook arms an output by: `doc-` and the last segment of its qualified id.
+fn doc_key(id: &str) -> String {
+    format!(
+        "doc-{}",
+        id.rsplit(['/', ':'])
+            .next()
+            .expect("a qualified id has a last segment")
+    )
+}
+
+/// A launch config naming the hook and the host root `root`.
+fn config_with_root(world: &World, root: &std::path::Path) -> String {
+    let path = world.root.join("review-outputs-launch.json");
+    std::fs::write(
+        &path,
+        json!({
+            "schema_version": 14,
+            "plan_edit_hook": {"command": [hook(world).display().to_string()], "timeout_seconds": 60},
+            "template_root": root.display().to_string(),
+        })
+        .to_string(),
+    )
+    .expect("the launch config is written");
+    path.display().to_string()
+}
+
+/// A plan of `nodes` holding two outputs — a design document and a spike report — and a document
+/// that is no output: the project, and each output's id, stored content and title in id order.
+fn with_outputs(
+    world: &World,
+    name: &str,
+    nodes: Vec<Value>,
+    root: &std::path::Path,
+) -> (String, Vec<(String, String, String)>) {
+    let project = world.plan(name, &plan_of(name, nodes));
+    let mut outputs: Vec<(String, String, String)> =
+        [("design-doc", "The design"), ("spike-report", "The spike")]
+            .iter()
+            .map(|(template, title)| {
+                let made = crate::plan_outputs::rendered(world, root, &project, template, title);
+                (
+                    made["id"].as_str().expect("an id").to_owned(),
+                    made["item"]["content"].as_str().expect("a body").to_owned(),
+                    (*title).to_owned(),
+                )
+            })
+            .collect();
+    crate::plan_outputs::rendered(world, root, &project, "notes", "Some notes");
+    outputs.sort();
+    (project, outputs)
+}
+
+/// What the linked engine's check answers of output `id`'s `plan-review` attestation under the
+/// bar it was recorded with — `--bar` bound to the plan — with that recorded bar.
+fn output_checked(world: &World, id: &str) -> (String, String) {
+    let held = global(id);
+    let document = world
+        .store_call(|engine| async move { engine.document(&held).await })
+        .unwrap_or_else(|why| panic!("the store reads {id}: {why}"));
+    let bar = document.items[0].item.metadata["onetaskgraph.attestations"][KIND]["bar"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{id} holds no {KIND} attestation"))
+        .to_owned();
+    let checked = world.run_on(
+        world.cmd_on(
+            &crate::harness::onetaskgraph_binary(),
+            &[
+                "document",
+                "attestation",
+                "check",
+                id,
+                "--kind",
+                KIND,
+                "--bar",
+                &bar,
+                "--json",
+            ],
+        ),
+        "document attestation check",
+    );
+    let state = serde_json::from_str::<Value>(&checked.stdout)
+        .unwrap_or_else(|error| panic!("the check printed no JSON ({error}): {}", checked.stdout))
+        ["state"]
+        .as_str()
+        .expect("a state")
+        .to_owned();
+    (state, bar)
+}
+
+/// Whether output `id` holds any `plan-review` attestation at all.
+fn output_attested(world: &World, id: &str) -> bool {
+    let held = global(id);
+    let document = world
+        .store_call(|engine| async move { engine.document(&held).await })
+        .unwrap_or_else(|why| panic!("the store reads {id}: {why}"));
+    document.items[0]
+        .item
+        .metadata
+        .get("onetaskgraph.attestations")
+        .is_some_and(|held| held.get(KIND).is_some())
+}
+
+/// Each output's `plan-review` attestation, as `plan outputs` answers it from `root` with
+/// `extra`: its state and reason, by output id.
+fn reviewed_outputs(
+    world: &World,
+    project: &str,
+    root: &std::path::Path,
+    extra: &[&str],
+) -> Vec<(String, Value, Value)> {
+    let root = root.display().to_string();
+    let mut args = vec!["--template-root", root.as_str(), "--json"];
+    args.extend(extra);
+    let listed = crate::plan_outputs::outputs(world, project, &args);
+    listed.exited(0);
+    crate::plan_outputs::json_of(&listed)["outputs"]
+        .as_array()
+        .expect("the outputs")
+        .iter()
+        .map(|output| {
+            let review = output["attestations"]
+                .as_array()
+                .expect("its attestations")
+                .iter()
+                .find(|attestation| attestation["kind"] == KIND)
+                .cloned()
+                .unwrap_or(Value::Null);
+            (
+                output["id"].as_str().expect("an id").to_owned(),
+                review["state"].clone(),
+                review["reason"].clone(),
+            )
+        })
+        .collect()
+}
+
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] a plan's outputs are registered
+// by `templates`, found and digested by `planoutputs` over `taskgraph`'s reads and `writeback`'s
+// keys, and offered by `planreview` through `planedit`'s hook — so the crate is the narrowest edge
+// these journeys can honestly sit behind, as `plan_edit_hook`'s in `main.rs`. Each is a few seconds
+// with no wait; the hosted ones serve the in-process Linear loopback.
+/// Over a plan of tasks and two registered outputs: the review offers each output after the
+/// project, in id order, as `record.kind: "document"` with its stored title and content and the
+/// context a task's turn carries, and attests each pass so that `onetaskgraph document
+/// attestation check` answers it `valid` under the bar it was recorded with — `--bar` bound to
+/// the plan. A second review offers nothing and counts each output among the valid.
+#[test]
+fn a_review_offers_each_output_after_the_project_and_attests_each_pass_once() {
+    let world = World::new("plan-review-outputs");
+    let root = crate::plan_outputs::outputs_root(&world);
+    let (project, outputs) = with_outputs(
+        &world,
+        "reviewoutputs",
+        vec![titled("route", &[]), titled("docs", &["route"])],
+        &root,
+    );
+    let id = |node: &str| task_id(&world, &project, node);
+    let launch = config_with_root(&world, &root);
+
+    let reviewed = review(&world, &project, &["--launch-config", &launch]);
+    reviewed.exited(exit("all_valid"));
+    let mut expected = vec![id("route"), id("docs"), project.clone()];
+    expected.extend(outputs.iter().map(|(output, _, _)| output.clone()));
+    assert_eq!(
+        offered(&world),
+        expected,
+        "the outputs are offered after the project"
+    );
+    let mut lines: Vec<String> = expected.iter().map(|id| format!("attested {id}")).collect();
+    lines.push(format!(
+        "reviewed 5 records of {project}; 0 already held a valid {KIND} attestation under the bar"
+    ));
+    assert_eq!(reviewed.stdout.lines().collect::<Vec<_>>(), lines);
+    let handed = documents(&world);
+    for (index, (output, body, title)) in outputs.iter().enumerate() {
+        let document = &handed[3 + index];
+        assert_eq!(
+            document["record"],
+            json!({"kind": "document", "id": output})
+        );
+        assert_eq!(document["node"], Value::Null);
+        assert_eq!(document["run"], Value::Null);
+        assert_eq!(document["op"], "review");
+        assert_eq!(document["task"], json!({"title": title, "body": body}));
+        assert_eq!(
+            document["context"], handed[0]["context"],
+            "an output is judged beside the plan a task is"
+        );
+        let (state, bar) = output_checked(&world, output);
+        assert_eq!(state, "valid", "{output}");
+        assert!(
+            bar.starts_with(&bound_prefix()),
+            "{output}'s review is not bound to the plan: {bar}"
+        );
+    }
+    // The document that is no output was never offered, and holds nothing.
+    assert_eq!(
+        reviewed_outputs(&world, &project, &root, &["--kind", KIND, "--bar", BAR]),
+        outputs
+            .iter()
+            .map(|(output, _, _)| (output.clone(), json!("valid"), Value::Null))
+            .collect::<Vec<_>>()
+    );
+
+    let again = review(&world, &project, &["--launch-config", &launch, "--json"]);
+    again.exited(exit("all_valid"));
+    assert_eq!(
+        offered(&world).len(),
+        5,
+        "an output already attested was offered again"
+    );
+    assert_eq!(
+        again.json(),
+        json!({"project": project, "kind": KIND, "bar": BAR, "records": [],
+               "already_valid": 5, "accepted": true})
+    );
+}
+
+/// A refused task leaves every output unoffered, named `not-offered` as the project is; a refused
+/// output records nothing, the next one is still offered, and the verb exits with the refusal; a
+/// refused project holds every output back too; an output the hook cannot judge stops the
+/// review, every later output said to be unoffered, and exits as not answered; and so does a task
+/// it cannot judge, the project and every output said to be unoffered. Every reason is the
+/// contract's.
+#[test]
+fn a_refused_output_records_nothing_and_a_refused_task_holds_back_every_output() {
+    let world = World::new("plan-review-output-refusals");
+    let root = crate::plan_outputs::outputs_root(&world);
+    let (project, outputs) = with_outputs(
+        &world,
+        "reviewoutrefuse",
+        vec![titled("route", &[]), titled("docs", &[])],
+        &root,
+    );
+    let id = |node: &str| task_id(&world, &project, node);
+    let launch = config_with_root(&world, &root);
+    let (first, second) = (outputs[0].0.clone(), outputs[1].0.clone());
+
+    arm(&world, "docs", 1);
+    let held = review(&world, &project, &["--launch-config", &launch, "--json"]);
+    held.exited(exit("record_refused"));
+    assert_eq!(offered(&world), [id("route"), id("docs")]);
+    let not_offered = |id: &str, record: &str, why: &str| {
+        json!({"id": id, "record": record, "outcome": "not-offered", "summary": why,
+               "full_reason": null})
+    };
+    assert_eq!(
+        held.json()["records"],
+        json!([
+            {"id": id("route"), "record": "task", "outcome": "attested", "summary": null,
+             "full_reason": null},
+            {"id": id("docs"), "record": "task", "outcome": "refused",
+             "summary": "summary for docs", "full_reason": "full reason for docs\n"},
+            not_offered(&project, "project", &held_back(0)),
+            not_offered(&first, "document", &held_back(0)),
+            not_offered(&second, "document", &held_back(0)),
+        ])
+    );
+    assert!(!output_attested(&world, &first) && !output_attested(&world, &second));
+
+    arm(&world, "docs", 0);
+    arm(&world, &doc_key(&first), 1);
+    let refused = review(&world, &project, &["--launch-config", &launch]);
+    refused.exited(exit("record_refused"));
+    assert_eq!(
+        offered(&world)[2..],
+        [id("docs"), project.clone(), first.clone(), second.clone()]
+    );
+    assert_eq!(
+        refused.stdout.lines().collect::<Vec<_>>(),
+        [
+            format!("attested {}", id("docs")),
+            format!("attested {project}"),
+            format!("refused {first}: summary for {}", doc_key(&first)),
+            format!("attested {second}"),
+            format!(
+                "reviewed 4 records of {project}; 1 already held a valid {KIND} attestation \
+                 under the bar"
+            ),
+        ]
+    );
+    assert!(refused
+        .stderr
+        .contains(&format!("full reason for {}", doc_key(&first))));
+    assert!(
+        !output_attested(&world, &first),
+        "a refused output was attested"
+    );
+    assert_eq!(output_checked(&world, &second).0, "valid");
+
+    // A refused project holds every output back, on a plan of its own.
+    let (other, others) =
+        with_outputs(&world, "reviewoutproject", vec![titled("ship", &[])], &root);
+    arm(&world, "project", 1);
+    let project_held = review(&world, &other, &["--launch-config", &launch, "--json"]);
+    project_held.exited(exit("record_refused"));
+    let records = project_held.json()["records"].clone();
+    assert_eq!(records[1]["outcome"], "refused", "{records}");
+    for (index, (output, _, _)) in others.iter().enumerate() {
+        assert_eq!(
+            records[2 + index],
+            not_offered(output, "document", &held_back(2))
+        );
+    }
+    arm(&world, "project", 0);
+
+    // An output the hook cannot judge stops the review there: once a task's body moves, every
+    // output needs review again, the first is unjudged and the second is left unoffered.
+    let docs = global(&id("docs"));
+    let edit = onetaskgraph_plugin_api::TaskUpdate {
+        content: Some("## What\nDo docs, again.\n\n## Acceptance criteria\n- done.".to_owned()),
+        ..onetaskgraph_plugin_api::TaskUpdate::default()
+    };
+    world
+        .store_call(|engine| async move { engine.update_task(&docs, &edit).await })
+        .unwrap_or_else(|why| panic!("the store refused the edit: {why}"));
+    arm(&world, &doc_key(&first), REFUSED);
+    let unjudged = review(&world, &project, &["--launch-config", &launch, "--json"]);
+    unjudged.exited(exit("not_answered"));
+    let report = unjudged.json();
+    assert_eq!(report["already_valid"], 2, "{report}");
+    assert_eq!(report["accepted"], false, "{report}");
+    let records = report["records"].as_array().expect("records");
+    assert_eq!(records.len(), 3, "{report}");
+    assert_eq!(records[0]["id"], id("docs"));
+    assert_eq!(records[0]["outcome"], "attested");
+    assert_eq!(
+        (
+            &records[1]["id"],
+            &records[1]["record"],
+            &records[1]["outcome"]
+        ),
+        (&json!(first), &json!("document"), &json!("unjudged"))
+    );
+    assert_eq!(records[2], not_offered(&second, "document", &held_back(1)));
+
+    // A task the hook cannot judge leaves the project and every output unoffered, on a plan of
+    // its own.
+    let (third, thirds) = with_outputs(
+        &world,
+        "reviewoutunjudged",
+        vec![titled("probe", &[])],
+        &root,
+    );
+    arm(&world, "probe", REFUSED);
+    let held = review(&world, &third, &["--launch-config", &launch, "--json"]);
+    held.exited(exit("not_answered"));
+    let records = held.json()["records"].clone();
+    assert_eq!(records[0]["outcome"], "unjudged", "{records}");
+    assert_eq!(records[1], not_offered(&third, "project", &held_back(1)));
+    for (index, (output, _, _)) in thirds.iter().enumerate() {
+        assert_eq!(
+            records[2 + index],
+            not_offered(output, "document", &held_back(1))
+        );
+    }
+    assert_eq!(records.as_array().map(Vec::len), Some(2 + thirds.len()));
+}
+
+/// An output's review holds only for the plan it was judged against. A change to one task's body,
+/// and separately to the project's, leaves every output's review `void` with `plan-changed` —
+/// with and without `--kind --bar`, and before the output's own edit's `content-moved` — and the
+/// next review offers each again and re-attests it; under another bar the listing answers
+/// `bar-moved`, before either. A write-back — a blank title projected as its node id among it —
+/// a status move, another record's attestation and a copy of the plan to a second source leave
+/// every review `valid`, the copy's listing answering `valid` under the same bar.
+#[test]
+fn an_output_s_review_holds_only_for_the_plan_it_was_judged_against() {
+    let base = World::new("plan-review-output-binding");
+    let board = base.store_apart("board");
+    std::fs::create_dir_all(&board).expect("the second board");
+    let world = base
+        .with_env("ONETASKGRAPH_SOURCES__BOARD__PLUGIN", "local-md")
+        .with_env(
+            "ONETASKGRAPH_SOURCES__BOARD__CONFIG__ROOT",
+            board.to_str().expect("a path"),
+        );
+    let root = crate::plan_outputs::outputs_root(&world);
+    // `bare` carries no title: the write-back projects its node id as one, which the plan's
+    // digest already reads it as.
+    let (project, outputs) = with_outputs(
+        &world,
+        "reviewbinding",
+        vec![
+            titled("route", &[]),
+            titled("docs", &["route"]),
+            agent("bare", &[]),
+        ],
+        &root,
+    );
+    let id = |node: &str| task_id(&world, &project, node);
+    let launch = config_with_root(&world, &root);
+    let every = |state: &str, reason: Value| -> Vec<(String, Value, Value)> {
+        outputs
+            .iter()
+            .map(|(output, _, _)| (output.clone(), json!(state), reason.clone()))
+            .collect()
+    };
+    let bound = ["--kind", KIND, "--bar", BAR];
+    review(&world, &project, &["--launch-config", &launch]).exited(exit("all_valid"));
+    assert_eq!(
+        reviewed_outputs(&world, &project, &root, &[]),
+        every("valid", Value::Null)
+    );
+
+    // A task's body moves: every output's review is stale, and is offered again with that task.
+    let route = global(&id("route"));
+    let edit = onetaskgraph_plugin_api::TaskUpdate {
+        content: Some("## What\nDo route, rerouted.\n\n## Acceptance criteria\n- done.".to_owned()),
+        ..onetaskgraph_plugin_api::TaskUpdate::default()
+    };
+    world
+        .store_call(|engine| async move { engine.update_task(&route, &edit).await })
+        .unwrap_or_else(|why| panic!("the store refused the edit: {why}"));
+    for extra in [&[][..], &bound[..]] {
+        assert_eq!(
+            reviewed_outputs(&world, &project, &root, extra),
+            every("void", json!("plan-changed")),
+            "{extra:?}"
+        );
+    }
+    // The design moves too: a changed plan still answers first, and another bar before both.
+    let design = output_file(&world, &outputs[0].0);
+    let written = std::fs::read_to_string(&design).expect("the design's file");
+    std::fs::write(&design, format!("{written}\nAn edit nobody reviewed.\n")).expect("edited");
+    let reasons = |extra: &[&str]| -> Value {
+        reviewed_outputs(&world, &project, &root, extra)[0]
+            .2
+            .clone()
+    };
+    assert_eq!(reasons(&[]), json!("plan-changed"));
+    assert_eq!(reasons(&bound), json!("plan-changed"));
+    assert_eq!(
+        reasons(&["--kind", KIND, "--bar", "sha256:another-bar"]),
+        json!("bar-moved")
+    );
+    std::fs::write(&design, written).expect("restored");
+    let before = offered(&world).len();
+    review(&world, &project, &["--launch-config", &launch]).exited(exit("all_valid"));
+    let mut again = vec![id("route")];
+    again.extend(outputs.iter().map(|(output, _, _)| output.clone()));
+    assert_eq!(offered(&world)[before..], again);
+    assert_eq!(
+        reviewed_outputs(&world, &project, &root, &bound),
+        every("valid", Value::Null)
+    );
+
+    // The project's body moves: the same, with the project offered again in the task's place.
+    let file = world.store().join("projects").join(format!(
+        "{}.md",
+        crate::harness::project_id("reviewbinding")
+    ));
+    let held = std::fs::read_to_string(&file).expect("the project's file");
+    std::fs::write(&file, format!("{held}\nThe plan now ships on Fridays.\n")).expect("edited");
+    for extra in [&[][..], &bound[..]] {
+        assert_eq!(
+            reviewed_outputs(&world, &project, &root, extra),
+            every("void", json!("plan-changed")),
+            "{extra:?}"
+        );
+    }
+    let before = offered(&world).len();
+    review(&world, &project, &["--launch-config", &launch]).exited(exit("all_valid"));
+    let mut again = vec![project.clone()];
+    again.extend(outputs.iter().map(|(output, _, _)| output.clone()));
+    assert_eq!(offered(&world)[before..], again);
+    assert_eq!(
+        reviewed_outputs(&world, &project, &root, &bound),
+        every("valid", Value::Null)
+    );
+
+    // Under another review bar, every output's review is `bar-moved`.
+    assert_eq!(
+        reviewed_outputs(
+            &world,
+            &project,
+            &root,
+            &["--kind", KIND, "--bar", "sha256:another-bar"]
+        ),
+        every("void", json!("bar-moved"))
+    );
+
+    // A status move, another record's attestation and a run's write-back void none of them.
+    set_status(&world, &project, "route", StatusCategory::Done, "done");
+    host_attests(
+        &world,
+        MetadataRecord::Task,
+        &id("docs"),
+        "sha256:a-host-bar",
+    );
+    world.run(&["start", &project, "--attach"]).settled();
+    let docs = world
+        .store_tasks(&project)
+        .into_iter()
+        .find(|task| task["item"]["metadata"]["onepipeline.id"] == "docs")
+        .expect("docs is on the board");
+    assert!(
+        writeback_keys(&world)
+            .iter()
+            .any(|key| docs["item"]["metadata"].get(key).is_some()),
+        "the run wrote none of its keys onto docs: {docs}"
+    );
+    let bare = world
+        .store_tasks(&project)
+        .into_iter()
+        .find(|task| task["item"]["metadata"]["onepipeline.id"] == "bare")
+        .expect("bare is on the board");
+    assert_eq!(
+        bare["item"]["title"], "bare",
+        "the run projected no title onto bare: {bare}"
+    );
+    assert_eq!(
+        reviewed_outputs(&world, &project, &root, &bound),
+        every("valid", Value::Null)
+    );
+
+    // A copy of the plan, documents and all, on a second board answers the same.
+    let copied = crate::templates::otg(
+        &world,
+        &[
+            "project",
+            "copy",
+            &project,
+            "--to",
+            "board",
+            "--documents",
+            "--json",
+        ],
+        None,
+    );
+    let copy = world
+        .run_on(
+            world.cmd_on(
+                &crate::harness::onetaskgraph_binary(),
+                &["project", "list", "--source", "board", "--json"],
+            ),
+            "project list",
+        )
+        .stdout;
+    let copy: Value = serde_json::from_str(&copy).expect("the board's projects");
+    let copy = copy["items"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the copy made no project on the board: {}", copied.stdout))
+        .to_owned();
+    let on_board = reviewed_outputs(&world, &copy, &root, &bound);
+    assert_eq!(
+        on_board.len(),
+        outputs.len(),
+        "the copy carries every output: {on_board:?}"
+    );
+    for (output, state, reason) in on_board {
+        assert!(output.starts_with("board:"), "{output}");
+        assert_eq!((state, reason), (json!("valid"), Value::Null), "{output}");
+    }
+    assert_eq!(
+        reviewed_outputs(&world, &project, &root, &bound),
+        every("valid", Value::Null)
+    );
+}
+
+/// With `--without-outputs`, and for a plan whose template root registers no output, the review is
+/// the one the release before made: the tasks and the project offered, nothing else handed the
+/// hook or attested, the same lines and the same exit.
+#[test]
+fn without_outputs_or_with_none_registered_the_review_is_the_one_before() {
+    let world = World::new("plan-review-no-outputs");
+    let root = crate::plan_outputs::outputs_root(&world);
+    // A root registering `design-doc` as a document and no name as a plan output.
+    let unregistered = crate::templates::host(&world);
+    for (name, flags, template_root) in [
+        ("reviewwithout", &["--without-outputs"][..], &root),
+        ("reviewnone", &[][..], &unregistered),
+    ] {
+        // Each plan holds the same documents, rendered from the root registering them as outputs.
+        let (project, outputs) = with_outputs(&world, name, vec![titled("route", &[])], &root);
+        let route = task_id(&world, &project, "route");
+        let launch = config_with_root(&world, template_root);
+        let before = offered(&world).len();
+        let mut args = vec!["--launch-config", launch.as_str()];
+        args.extend(flags);
+        let reviewed = review(&world, &project, &args);
+        reviewed.exited(exit("all_valid"));
+        assert_eq!(
+            offered(&world)[before..],
+            [route.clone(), project.clone()],
+            "{name}"
+        );
+        assert_eq!(
+            reviewed.stdout.lines().collect::<Vec<_>>(),
+            [
+                format!("attested {route}"),
+                format!("attested {project}"),
+                format!(
+                    "reviewed 2 records of {project}; 0 already held a valid {KIND} attestation \
+                     under the bar"
+                ),
+            ],
+            "{name}"
+        );
+        assert!(
+            documents(&world)[before..]
+                .iter()
+                .all(|document| document["record"]["kind"] != "document"),
+            "{name}: an output was handed to the hook"
+        );
+        for (output, _, _) in &outputs {
+            assert!(
+                !output_attested(&world, output),
+                "{name}: {output} was attested"
+            );
+        }
+        args.push("--json");
+        let again = review(&world, &project, &args);
+        again.exited(exit("all_valid"));
+        assert_eq!(
+            again.json(),
+            json!({"project": project, "kind": KIND, "bar": BAR, "records": [],
+                   "already_valid": 2, "accepted": true}),
+            "{name}"
+        );
+    }
+}
+
+/// The file the store keeps output `id` in.
+fn output_file(world: &World, id: &str) -> PathBuf {
+    let held = global(id);
+    let document = world
+        .store_call(|engine| async move { engine.document(&held).await })
+        .unwrap_or_else(|why| panic!("the store reads {id}: {why}"));
+    match &document.items[0].item.location {
+        Some(onetaskgraph_plugin_api::Location::Path(path)) => PathBuf::from(path),
+        other => panic!("a local-md document is kept in a file, not {other:?}"),
+    }
+}
+
+/// Every authored part of the plan is judged with its outputs: a task's title, its caller-owned
+/// metadata, its repositories, the answers its template was rendered with, the same four of the
+/// project, a dependency a task gains, a task added and a task cancelled each leave every output's
+/// review `plan-changed`, and the next review re-attests it. An edit to a task already cancelled
+/// leaves the outputs' review `valid`: a cancelled task is no part of the plan.
+#[test]
+fn every_authored_change_to_the_plan_voids_an_output_s_review_and_a_cancelled_task_s_does_not() {
+    let world = World::new("plan-review-output-digest");
+    let name = "reviewdigest";
+    let root = crate::plan_outputs::outputs_root(&world);
+    let (project, outputs) = with_outputs(
+        &world,
+        name,
+        vec![
+            titled("route", &[]),
+            titled("docs", &["route"]),
+            titled("spare", &[]),
+        ],
+        &root,
+    );
+    let id = |node: &str| task_id(&world, &project, node);
+    let launch = config_with_root(&world, &root);
+    let every = |state: &str, reason: Value| -> Vec<(String, Value, Value)> {
+        outputs
+            .iter()
+            .map(|(output, _, _)| (output.clone(), json!(state), reason.clone()))
+            .collect()
+    };
+    let update = |node: &str, edit: onetaskgraph_plugin_api::TaskUpdate| {
+        let task = global(&id(node));
+        world
+            .store_call(|engine| async move { engine.update_task(&task, &edit).await })
+            .unwrap_or_else(|why| panic!("the store refused the edit: {why}"));
+    };
+    review(&world, &project, &["--launch-config", &launch]).exited(exit("all_valid"));
+    assert_eq!(
+        reviewed_outputs(&world, &project, &root, &[]),
+        every("valid", Value::Null)
+    );
+    // Each change, then: stale, offered again with what changed, and valid once re-attested.
+    let stale_then_reviewed = |change: &str, reoffered: Vec<String>| {
+        assert_eq!(
+            reviewed_outputs(&world, &project, &root, &[]),
+            every("void", json!("plan-changed")),
+            "{change}"
+        );
+        let before = offered(&world).len();
+        review(&world, &project, &["--launch-config", &launch]).exited(exit("all_valid"));
+        let mut again = reoffered;
+        again.extend(outputs.iter().map(|(output, _, _)| output.clone()));
+        assert_eq!(offered(&world)[before..], again, "{change}");
+        assert_eq!(
+            reviewed_outputs(&world, &project, &root, &[]),
+            every("valid", Value::Null),
+            "{change}"
+        );
+    };
+
+    update(
+        "route",
+        onetaskgraph_plugin_api::TaskUpdate {
+            title: Some("feat: route, renamed".to_owned()),
+            ..onetaskgraph_plugin_api::TaskUpdate::default()
+        },
+    );
+    stale_then_reviewed("a title", vec![id("route")]);
+
+    update(
+        "docs",
+        onetaskgraph_plugin_api::TaskUpdate {
+            metadata_set: std::collections::BTreeMap::from([(
+                MetadataKey::new("authored.audience").expect("a key"),
+                json!("operators"),
+            )]),
+            ..onetaskgraph_plugin_api::TaskUpdate::default()
+        },
+    );
+    stale_then_reviewed("caller metadata", vec![id("docs")]);
+
+    update(
+        "route",
+        onetaskgraph_plugin_api::TaskUpdate {
+            repositories: Some(vec![serde_json::from_value(json!(
+                "github.com/acme/elsewhere"
+            ))
+            .expect("an origin")]),
+            ..onetaskgraph_plugin_api::TaskUpdate::default()
+        },
+    );
+    stale_then_reviewed("a repository", vec![id("route")]);
+
+    // The answers its template was rendered with, as a re-render records them in the store's own
+    // namespace, which no update may write: the task's file, edited in place.
+    let docs = world
+        .store()
+        .join("tasks")
+        .join(crate::harness::project_id(name))
+        .join(format!(
+            "{}.md",
+            id("docs").rsplit('/').next().expect("a file name")
+        ));
+    let held = std::fs::read_to_string(&docs).expect("docs's file");
+    assert!(held.contains("\nmetadata:\n"), "{held}");
+    std::fs::write(
+        &docs,
+        held.replacen(
+            "\nmetadata:\n",
+            &format!(
+                "\nmetadata:\n  onetaskgraph.template:\n    template: onepipeline:task\n    \
+                 answers_digest: sha256:{}\n",
+                "a".repeat(64)
+            ),
+            1,
+        ),
+    )
+    .expect("edited");
+    stale_then_reviewed("template answers", vec![id("docs")]);
+
+    // The project's own authored parts, each edited in its file as a person edits it.
+    let file = world
+        .store()
+        .join("projects")
+        .join(format!("{}.md", crate::harness::project_id(name)));
+    let edit_project = |change: &str, edit: &dyn Fn(&str) -> String| {
+        let held = std::fs::read_to_string(&file).expect("the project's file");
+        let edited = edit(&held);
+        assert_ne!(edited, held, "{change}: the edit changed nothing");
+        std::fs::write(&file, edited).expect("edited");
+        stale_then_reviewed(change, vec![project.clone()]);
+    };
+    edit_project("the project's title", &|held| {
+        held.lines()
+            .map(|line| {
+                if line.starts_with("title:") {
+                    "title: The plan, renamed".to_owned()
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    });
+    edit_project("the project's caller metadata", &|held| {
+        held.replacen(
+            "\nmetadata:\n",
+            "\nmetadata:\n  authored.audience: operators\n",
+            1,
+        )
+    });
+    edit_project("the project's repositories", &|held| {
+        held.replacen(
+            "\nmetadata:\n",
+            "\nrepositories:\n- github.com/acme/elsewhere\nmetadata:\n",
+            1,
+        )
+    });
+    edit_project("the project's template answers", &|held| {
+        held.replacen(
+            "\nmetadata:\n",
+            &format!(
+                "\nmetadata:\n  onetaskgraph.template:\n    template: onepipeline:project\n    \
+                 answers_digest: sha256:{}\n",
+                "b".repeat(64)
+            ),
+            1,
+        )
+    });
+
+    // `spare` gains a dependency on `route`: its task is written again, as a planner edits it.
+    let spare = id("spare");
+    let file = spare.rsplit('/').next().expect("a file name").to_owned();
+    world.add_task(
+        name,
+        &file,
+        &titled("spare", &["route"]),
+        &[("route", "000-route")],
+    );
+    stale_then_reviewed("a dependency", vec![spare.clone()]);
+
+    world.add_task(name, "003-added", &titled("added", &[]), &[]);
+    stale_then_reviewed("a task added", vec![id("added")]);
+
+    set_status(
+        &world,
+        &project,
+        "spare",
+        StatusCategory::Cancelled,
+        "cancelled",
+    );
+    stale_then_reviewed("a task cancelled", Vec::new());
+    update(
+        "spare",
+        onetaskgraph_plugin_api::TaskUpdate {
+            content: Some("## What\nNever mind.\n".to_owned()),
+            ..onetaskgraph_plugin_api::TaskUpdate::default()
+        },
+    );
+    assert_eq!(
+        reviewed_outputs(&world, &project, &root, &[]),
+        every("valid", Value::Null),
+        "an edit to a cancelled task moved the plan"
+    );
+}
+
+/// What `plan review` reads before it offers anything: `ONEPIPELINE_TEMPLATE_ROOT` wins over the
+/// launch config's `template_root`, and a relative `template_root` is read against the directory
+/// the review runs in. A root that cannot be read, a registration this build refuses, and a
+/// `--bar` too long to bind to the plan's digest each exit 2 naming why, nothing offered.
+#[test]
+fn a_review_s_template_root_is_read_before_anything_is_offered() {
+    let world = World::new("plan-review-output-root");
+    let root = crate::plan_outputs::outputs_root(&world);
+    let (project, outputs) = with_outputs(&world, "reviewroot", vec![titled("route", &[])], &root);
+    let route = task_id(&world, &project, "route");
+    let run_with = |launch: &str, extra: &[&str], env: Option<&std::path::Path>| {
+        let mut args = vec![
+            "plan",
+            "review",
+            project.as_str(),
+            "--kind",
+            KIND,
+            "--bar",
+            BAR,
+            "--by",
+            BY,
+            "--launch-config",
+            launch,
+        ];
+        args.extend(extra);
+        let mut command = world.cmd(&args);
+        command.current_dir(&world.root);
+        if let Some(env) = env {
+            command.env("ONEPIPELINE_TEMPLATE_ROOT", env);
+        }
+        world.run_on(command, "plan review")
+    };
+    let not_offered = |run: &crate::harness::Run, says: &str| {
+        run.exited(REFUSED).err_has(says);
+        assert!(offered(&world).is_empty(), "{says}: something was offered");
+        assert!(run.stdout.trim().is_empty(), "{says}: {}", run.stdout);
+    };
+
+    // Each refused before the hook is asked anything.
+    let missing = world.root.join("no-such-root");
+    not_offered(
+        &run_with(&config_with_root(&world, &missing), &[], None),
+        "cannot be read",
+    );
+    let bad = world.root.join("bad-host");
+    crate::templates::write(
+        &bad.join("templates.yaml"),
+        "onepipeline_templates: 1\ntemplates:\n  ship:\n    role: task\n    description: d\n    \
+         plan_output: true\n",
+    );
+    not_offered(
+        &run_with(&config_with_root(&world, &bad), &[], None),
+        "plan_output is only for role document",
+    );
+    let launch = config_with_root(&world, &root);
+    let long = format!("sha256:{}", "b".repeat(180));
+    let mut args = vec![
+        "plan",
+        "review",
+        project.as_str(),
+        "--kind",
+        KIND,
+        "--bar",
+        long.as_str(),
+        "--by",
+        BY,
+        "--launch-config",
+        launch.as_str(),
+    ];
+    let too_long = world.run(&args);
+    not_offered(&too_long, "bound to the plan's digest");
+    args.push("--without-outputs");
+    world.run(&args).exited(exit("all_valid"));
+    assert_eq!(offered(&world), [route.clone(), project.clone()]);
+
+    // The environment's root, registering no output, wins over the launch config's.
+    let unregistered = crate::templates::host(&world);
+    run_with(&launch, &["--without-outputs"], None).exited(exit("all_valid"));
+    let before = offered(&world).len();
+    run_with(&launch, &[], Some(&unregistered)).exited(exit("all_valid"));
+    assert_eq!(offered(&world).len(), before, "an output was offered");
+
+    // A relative `template_root` is the review's directory's.
+    let relative = world.root.join("relative-launch.json");
+    std::fs::write(
+        &relative,
+        json!({
+            "schema_version": 14,
+            "plan_edit_hook": {"command": [hook(&world).display().to_string()], "timeout_seconds": 60},
+            "template_root": "output-host",
+        })
+        .to_string(),
+    )
+    .expect("the launch config is written");
+    run_with(&relative.display().to_string(), &[], None).exited(exit("all_valid"));
+    assert_eq!(
+        offered(&world)[before..],
+        outputs
+            .iter()
+            .map(|(output, _, _)| output.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A passed output whose attestation the store cannot record — its file gone by the time the
+/// pass is recorded — stops the review there: the verb exits as not answered naming the output,
+/// and the next output is not offered.
+#[test]
+fn an_output_whose_attestation_cannot_be_recorded_stops_the_review() {
+    let world = World::new("plan-review-output-unrecorded");
+    let root = crate::plan_outputs::outputs_root(&world);
+    let (project, outputs) =
+        with_outputs(&world, "reviewoutgone", vec![titled("route", &[])], &root);
+    let (first, second) = (outputs[0].0.clone(), outputs[1].0.clone());
+    let route = task_id(&world, &project, "route");
+    std::fs::write(
+        world
+            .root
+            .join(format!("review.remove-{}", doc_key(&first))),
+        shell_path(&output_file(&world, &first)),
+    )
+    .expect("the removal is armed");
+    let launch = config_with_root(&world, &root);
+    let stopped = review(&world, &project, &["--launch-config", &launch, "--json"]);
+    stopped.exited(exit("not_answered"));
+    assert_eq!(
+        offered(&world),
+        [route.clone(), project.clone(), first.clone()]
+    );
+    assert!(
+        stopped.stderr.contains(&first) && stopped.stderr.contains("could not be recorded"),
+        "{}",
+        stopped.stderr
+    );
+    let report = stopped.json();
+    assert_eq!(report["accepted"], false, "{report}");
+    assert_eq!(
+        report["records"]
+            .as_array()
+            .expect("records")
+            .iter()
+            .map(|record| record["id"].clone())
+            .collect::<Vec<_>>(),
+        [json!(route), json!(project)]
+    );
+    assert!(!output_attested(&world, &second), "{second} was attested");
+}
+
+/// On a Linear-hosted plan, where the store keeps a document's approval as a comment on it: a
+/// project whose documents the store cannot list stops the review before anything is offered;
+/// and an output whose `plan-review` record only a comment holds — the content it judged, under
+/// `--bar` bound to the plan — is counted valid and not offered again, because the review asks
+/// the store's own check, which reads the comment. Two such comments of one kind make that check
+/// refuse: the review stops at the output, exiting as not answered, and offers nothing after it.
+#[test]
+fn a_hosted_output_whose_review_a_comment_holds_is_not_offered_again() {
+    use crate::linear_loopback::{metadata_of, Fault, Operation, VIEWER};
+    let world = World::new("plan-review-hosted")
+        .with_env(crate::linear_writeback::KEY_ENV, "a-loopback-key");
+    let root = crate::plan_outputs::outputs_root(&world);
+    let hosted = crate::plan_outputs::hosted_plan(&world, "reviewhosted");
+    let launch = config_with_root(&world, &root);
+    let binary = crate::harness::binary();
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "plan",
+            "review",
+            hosted.project.as_str(),
+            "--kind",
+            KIND,
+            "--bar",
+            BAR,
+            "--by",
+            BY,
+            "--launch-config",
+            launch.as_str(),
+        ];
+        args.extend(extra);
+        crate::plan_outputs::hosted(&world, &hosted.launch, &binary, &args)
+    };
+    let design = hosted.outputs[0].clone();
+    let native = design.split_once(':').expect("qualified").1.to_owned();
+    let stored = || {
+        hosted
+            .linear
+            .documents()
+            .into_iter()
+            .find(|(id, _)| *id == native)
+            .map(|(_, content)| content)
+            .expect("the design is held")
+    };
+
+    hosted.linear.fail_next(Operation::Documents, Fault::Refuse);
+    let unlisted = run(&[]);
+    unlisted.exited(exit("not_answered"));
+    assert!(offered(&world).is_empty(), "a record was offered");
+    assert!(unlisted.stdout.trim().is_empty(), "{}", unlisted.stdout);
+
+    let as_written = stored();
+    run(&[]).exited(exit("all_valid"));
+    assert_eq!(offered(&world)[2..], hosted.outputs);
+    // The bar the review recorded the design under, bound to the plan.
+    let bar = metadata_of(&stored())["onetaskgraph.attestations"][KIND]["bar"]
+        .as_str()
+        .expect("the review recorded the design")
+        .to_owned();
+    assert!(bar.starts_with(&bound_prefix()), "{bar}");
+
+    // The design's record now held only by a comment the store's own key wrote: its content
+    // as the review judged it, and an approval of that content under the bound bar.
+    hosted.linear.set_document_content(&native, &as_written);
+    assert!(
+        metadata_of(&stored())
+            .get("onetaskgraph.attestations")
+            .is_none(),
+        "the design's metadata still holds a record"
+    );
+    let digest = crate::plan_outputs::hosted_digest(&world, &hosted.launch, &design);
+    let approved = crate::plan_outputs::approval(&design, KIND, &digest, &bar);
+    hosted
+        .linear
+        .comment_document(&native, &approved.body("linear"), VIEWER);
+    let before = offered(&world).len();
+    let again = run(&["--json"]);
+    again.exited(exit("all_valid"));
+    assert_eq!(
+        offered(&world).len(),
+        before,
+        "an output a comment holds a valid review of was offered again"
+    );
+    assert_eq!(again.json()["already_valid"], 4, "{}", again.stdout);
+
+    // A second approval of the kind by the store's own key: the store's check of the design
+    // refuses, the review stops there exiting as not answered and naming it, and the spike after
+    // it — stale once the plan moves — is not offered.
+    hosted
+        .linear
+        .comment_document(&native, &approved.body("linear"), VIEWER);
+    let issue = hosted
+        .linear
+        .issues()
+        .into_iter()
+        .next()
+        .expect("the plan's task")
+        .0;
+    hosted
+        .linear
+        .edit_description(&issue, |held| format!("Built with care.\n\n{held}"));
+    let before = offered(&world).len();
+    let stopped = run(&[]);
+    stopped.exited(exit("not_answered"));
+    assert!(stopped.stderr.contains(&design), "{}", stopped.stderr);
+    assert_eq!(
+        offered(&world)[before..].len(),
+        1,
+        "only the task that moved was offered: {:?}",
+        &offered(&world)[before..]
+    );
+}
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]

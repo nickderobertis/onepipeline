@@ -3212,6 +3212,7 @@ mod tests {
             project_metadata: BTreeMap::new(),
             project_title: String::new(),
             project_content: String::new(),
+            project_repositories: Vec::new(),
             project_url: None,
             stored: BTreeMap::new(),
             unanswered: BTreeMap::new(),

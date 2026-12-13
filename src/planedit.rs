@@ -123,6 +123,9 @@ pub(crate) enum RecordKind {
     Task,
     /// The plan's project.
     Project,
+    /// One of the plan's outputs: a document filed under its project, rendered from a name the
+    /// host registers as a plan output.
+    Document,
 }
 
 /// The stored record under judgment, by its qualified id.
@@ -541,6 +544,8 @@ pub(crate) enum Reviewed<'a> {
     Task { id: QualifiedId, node: &'a Node },
     /// The plan's project.
     Project { id: QualifiedId },
+    /// One of the plan's outputs.
+    Document { id: QualifiedId },
 }
 
 impl Reviewed<'_> {
@@ -553,6 +558,10 @@ impl Reviewed<'_> {
             },
             Self::Project { id } => Record {
                 kind: RecordKind::Project,
+                id: id.clone(),
+            },
+            Self::Document { id } => Record {
+                kind: RecordKind::Document,
                 id: id.clone(),
             },
         }
@@ -593,7 +602,7 @@ pub(crate) fn review(
 ) -> Judged {
     let node = match &review.record {
         Reviewed::Task { node, .. } => Some(Offered::of(node)),
-        Reviewed::Project { .. } => None,
+        Reviewed::Project { .. } | Reviewed::Document { .. } => None,
     };
     let document = Document {
         schema_version: SCHEMA_VERSION,
@@ -856,6 +865,20 @@ impl Drained {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each kind of record a document names is spelled as `onepipeline::filter` declares it, in
+    /// its order: the declaration is what the contract test holds the contract to.
+    #[test]
+    fn every_record_kind_is_one_the_library_declares() {
+        let spelled: Vec<Value> = [RecordKind::Task, RecordKind::Project, RecordKind::Document]
+            .iter()
+            .map(|kind| serde_json::to_value(kind).expect("a kind serializes"))
+            .collect();
+        assert_eq!(
+            Value::Array(spelled),
+            serde_json::json!(crate::filter::PLAN_EDIT_HOOK_RECORD_KINDS)
+        );
+    }
 
     fn node(id: &str, task: &str) -> Node {
         Node {

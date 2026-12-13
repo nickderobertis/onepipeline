@@ -1973,10 +1973,11 @@ pub fn template_list(options: &TemplateOptions) -> Result<TemplateList> {
         };
         listed.push(ListedTemplate {
             name: registered.name.clone(),
-            role: registered.role,
+            role: registered.role(),
             description: registered.description.clone(),
             layer,
             path,
+            plan_output: registered.renders.is_plan_output(),
         });
     }
     Ok(TemplateList {
@@ -2004,8 +2005,13 @@ pub fn render_template_list(list: &TemplateList, json: bool) -> Result<String> {
                 (Some(layer), None) => layer.to_string(),
                 (None, _) => "no layer supplies it".to_owned(),
             };
+            let output = if listed.plan_output {
+                " (plan output)"
+            } else {
+                ""
+            };
             format!(
-                "{} [{}] {at}: {}",
+                "{} [{}]{output} {at}: {}",
                 listed.name, listed.role, listed.description
             )
         })
@@ -2146,6 +2152,43 @@ pub fn render_template_checked(checked: &TemplateChecked) -> String {
         templates::Checked::Item(item) => line.push_str(&format!("; item {item}: ok")),
     }
     line
+}
+
+/// `plan outputs <PROJECT>`: every output of the plan — each document the linked store files
+/// under the project whose provenance names a name the host root registers with `plan_output:
+/// true` — by ascending qualified id, with every attestation of a kind its metadata records and
+/// the state the store's own document attestation check answers for it.
+/// A review `plan review` recorded against the plan as it no longer stands answers `void` with
+/// `plan-changed`. A host root registering no output answers none.
+///
+/// # Errors
+///
+/// A registration the host root holds that this build refuses, a project id that is not
+/// qualified, a project the store cannot read, a plan-output name no layer supplies, and an
+/// attestation check the store cannot answer — a hosted document holding two approval comments of
+/// one kind among them.
+pub fn plan_outputs(
+    project: &str,
+    options: &TemplateOptions,
+) -> Result<crate::templates::PlanOutputs> {
+    crate::planoutputs::list(project, options, None)
+}
+
+/// [`plan_outputs`], also checking each of `kinds` on every output — a record its source holds
+/// only as an approval comment included — and holding each to the review bar `bar` bound to the
+/// plan's current digest, as `plan review` records it: `void` with `bar-moved` when it was
+/// recorded under another review bar, and with `plan-changed` when only the plan has changed.
+///
+/// # Errors
+///
+/// As [`plan_outputs`], and no kind, or a kind or bar no attestation can carry.
+pub fn plan_outputs_under(
+    project: &str,
+    options: &TemplateOptions,
+    kinds: &[&str],
+    bar: &str,
+) -> Result<crate::templates::PlanOutputs> {
+    crate::planoutputs::list(project, options, Some((kinds, bar)))
 }
 
 /// One value as the pretty JSON the `template` verbs print under `--json`.

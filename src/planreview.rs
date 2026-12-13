@@ -107,18 +107,69 @@ struct Report<'a> {
 /// What an unjudged record's summary says.
 const UNJUDGED: &str = "the plan-edit hook could not judge it";
 
-/// Why the project was left unoffered after a refused task.
+/// Why the project, or an output, was left unoffered after a refused task.
 const AFTER_A_REFUSAL: &str = "a task of the plan was refused";
 
-/// Why the project was left unoffered after an unjudged record.
+/// Why the project, or an output, was left unoffered after an unjudged record.
 const AFTER_UNJUDGED: &str = "a record of the plan was not judged";
+
+/// Why an output was left unoffered after the project was refused.
+const AFTER_THE_PROJECT_REFUSED: &str = "the plan's project was refused";
+
+/// The outputs a review offers after the project: each registered output of the plan as one
+/// listing read it, and the bar each is recorded and checked under — `--bar` bound to the plan's
+/// digest as the review read it.
+struct Outputs {
+    listed: Vec<crate::planoutputs::Output>,
+    bar: AttestationLabel,
+}
+
+impl Outputs {
+    /// The outputs of `project` the host root registers: none with `--without-outputs`, or where
+    /// the root — ONEPIPELINE_TEMPLATE_ROOT, else the launch config's `template_root` — registers
+    /// no plan-output name, and the store is then not asked for the project's documents.
+    fn of(
+        args: &PlanReviewArgs,
+        dir: &Path,
+        store: &Store,
+        project: &QualifiedId,
+        read: &crate::taskgraph::Read,
+    ) -> Result<Option<Self>> {
+        if args.without_outputs {
+            return Ok(None);
+        }
+        let configured = match &args.launch_config {
+            Some(path) => LaunchConfig::load(path)?.template_root,
+            None => None,
+        };
+        let root = crate::templates::resolve_root(None, configured.as_deref(), dir, dir)?;
+        let registry = crate::templates::Registry::load(root.as_deref())?;
+        if !registry.registers_plan_outputs() {
+            return Ok(None);
+        }
+        let listed = crate::planoutputs::outputs_of(&registry, store.documents(project)?);
+        let digest = crate::planoutputs::plan_digest(read);
+        let bar = AttestationLabel::new(
+            "--bar",
+            crate::planoutputs::bound_bar(args.bar.as_str(), &digest),
+        )
+        .map_err(|error| {
+            Error::Invalid(format!(
+                "plan review: an output's review is recorded under `--bar` bound to the plan's \
+                 digest, and that bar is no attestation's: {error}"
+            ))
+        })?;
+        Ok(Some(Self { listed, bar }))
+    }
+}
 
 /// Review one plan's open records, and report.
 ///
 /// # Errors
 ///
 /// A kind or label that is no attestation's, a plan that could not be read, no hook declared,
-/// and a store that could not answer an attestation check — each exits 2.
+/// a registration the host root holds that this build refuses, a project whose documents could
+/// not be listed, and a store that could not answer an attestation check — each exits 2.
 pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
     let invalid = |error: onetaskgraph_core::attestation::AttestationInputError| {
         Error::Invalid(format!("plan review: {error}"))
@@ -132,7 +183,8 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
     let project: QualifiedId = args.project.parse()?;
     let read = store.read_plan(&project).map_err(Error::from)?;
     let hook = hook(args, &dir)?;
-    let attesting = Attesting::of(&store, kind, bar)?;
+    let outputs = Outputs::of(args, &dir, &store, &project, &read)?;
+    let attesting = Attesting::of(&store, kind.clone(), bar.clone())?;
     let context = Context::of(&read, &project);
     let owned = crate::writeback::writeback_keys();
     let excludes: Vec<String> = owned
@@ -160,6 +212,14 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
         ))
         .then_some((node, held))
     });
+    let offering = Offering {
+        hook: &hook,
+        dir: &dir,
+        context: &context,
+        attesting: &attesting,
+        by: &by,
+        excludes: &excludes,
+    };
     for (node, held) in open {
         let id = QualifiedId::from(&held.id);
         match attesting.task_valid(&id) {
@@ -174,13 +234,8 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
             Ok(false) if tally.stopped() => continue,
             Ok(false) => {}
         }
-        tally.settle(offer(
-            &hook,
-            &dir,
-            &context,
-            &attesting,
-            &by,
-            &excludes,
+        tally.settle(offering.offer(
+            &bar,
             Review {
                 plan: &project,
                 record: Reviewed::Task { id, node },
@@ -189,28 +244,89 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
             },
         ));
     }
+    let mut project_refused = false;
     if tally.failed.is_none() {
         match attesting.project_valid(&project) {
             Err(error) => tally.failed = Some(error),
             Ok(true) => already_valid += 1,
-            Ok(false) if tally.unjudged => tally.settle(Ok(not_offered(&project, AFTER_UNJUDGED))),
-            Ok(false) if tally.refused => tally.settle(Ok(not_offered(&project, AFTER_A_REFUSAL))),
-            Ok(false) => tally.settle(offer(
-                &hook,
-                &dir,
-                &context,
-                &attesting,
-                &by,
-                &excludes,
+            Ok(false) if tally.unjudged => {
+                tally.settle(Ok(not_offered(
+                    &project,
+                    RecordKind::Project,
+                    AFTER_UNJUDGED,
+                )));
+            }
+            Ok(false) if tally.refused => {
+                tally.settle(Ok(not_offered(
+                    &project,
+                    RecordKind::Project,
+                    AFTER_A_REFUSAL,
+                )));
+            }
+            Ok(false) => {
+                tally.settle(offering.offer(
+                    &bar,
+                    Review {
+                        plan: &project,
+                        record: Reviewed::Project {
+                            id: project.clone(),
+                        },
+                        title: read.project_title.clone(),
+                        body: read.project_content.clone(),
+                    },
+                ));
+                project_refused = tally.refused;
+            }
+        }
+    }
+    // Each output after the project, in id order, held to `--bar` bound to the plan as this
+    // review read it: offered only once every task and the project stood, and otherwise said to
+    // be left unoffered for the reason the project carries.
+    let held_back = |tally: &Tally| {
+        if tally.unjudged {
+            Some(AFTER_UNJUDGED)
+        } else if project_refused {
+            Some(AFTER_THE_PROJECT_REFUSED)
+        } else if tally.refused {
+            Some(AFTER_A_REFUSAL)
+        } else {
+            None
+        }
+    };
+    let before_outputs = held_back(&tally);
+    if let Some(outputs) = &outputs {
+        for output in &outputs.listed {
+            if tally.failed.is_some() {
+                break;
+            }
+            // The store's own check under the bound bar, an approval comment included.
+            match attesting.document_valid(&output.id, &outputs.bar) {
+                Err(error) => {
+                    tally.failed = Some(error);
+                    break;
+                }
+                Ok(true) => {
+                    already_valid += 1;
+                    continue;
+                }
+                Ok(false) => {}
+            }
+            // An output unjudged leaves every later one unoffered, as the project would be.
+            if let Some(why) = before_outputs.or_else(|| tally.unjudged.then_some(AFTER_UNJUDGED)) {
+                tally.settle(Ok(not_offered(&output.id, RecordKind::Document, why)));
+                continue;
+            }
+            tally.settle(offering.offer(
+                &outputs.bar,
                 Review {
                     plan: &project,
-                    record: Reviewed::Project {
-                        id: project.clone(),
+                    record: Reviewed::Document {
+                        id: output.id.clone(),
                     },
-                    title: read.project_title.clone(),
-                    body: read.project_content.clone(),
+                    title: output.document.title.clone(),
+                    body: output.document.content.clone().unwrap_or_default(),
                 },
-            )),
+            ));
         }
     }
     let Tally {
@@ -318,51 +434,59 @@ fn hook(args: &PlanReviewArgs, dir: &Path) -> Result<PlanEditHook> {
     })
 }
 
-/// Offer one record and, on a pass, attest it. `Err` is a pass whose attestation could not be
-/// recorded.
-fn offer(
-    hook: &PlanEditHook,
-    dir: &Path,
-    context: &Context,
-    attesting: &Attesting,
-    by: &AttestationLabel,
-    excludes: &[String],
-    review: Review<'_>,
-) -> Result<Reported> {
-    let record = review.record.record();
-    let entry = |outcome| Reported {
-        id: record.id.clone(),
-        record: record.kind,
-        outcome,
-    };
-    Ok(match crate::planedit::review(hook, dir, review, context) {
-        Judged::Passed => {
-            let stored = match record.kind {
-                RecordKind::Task => MetadataRecord::Task,
-                RecordKind::Project => MetadataRecord::Project,
-            };
-            attesting
-                .attest(stored, &record.id, by, excludes)
-                .map_err(|error| Error::Sibling {
-                    tool: "onetaskgraph",
-                    message: format!(
-                        "the plan-edit hook passed {}, and its attestation could not be \
-                             recorded, so nothing more was offered: {error}",
-                        record.id
-                    ),
-                })?;
-            entry(Outcome::Attested)
-        }
-        Judged::Refused { summary, full } => entry(Outcome::Refused { summary, full }),
-        Judged::Unjudged(why) => entry(Outcome::Unjudged { why }),
-    })
+/// What every record of one review is offered through: the hook, from the launch directory,
+/// beside the plan as loaded, and each pass attested by `by` leaving `excludes` out.
+struct Offering<'a> {
+    hook: &'a PlanEditHook,
+    dir: &'a Path,
+    context: &'a Context,
+    attesting: &'a Attesting,
+    by: &'a AttestationLabel,
+    excludes: &'a [String],
 }
 
-/// The project, left unoffered for `why`.
-fn not_offered(project: &QualifiedId, why: &'static str) -> Reported {
+impl Offering<'_> {
+    /// Offer one record and, on a pass, attest it under `bar`. `Err` is a pass whose attestation
+    /// could not be recorded.
+    fn offer(&self, bar: &AttestationLabel, review: Review<'_>) -> Result<Reported> {
+        let record = review.record.record();
+        let entry = |outcome| Reported {
+            id: record.id.clone(),
+            record: record.kind,
+            outcome,
+        };
+        Ok(
+            match crate::planedit::review(self.hook, self.dir, review, self.context) {
+                Judged::Passed => {
+                    let stored = match record.kind {
+                        RecordKind::Task => MetadataRecord::Task,
+                        RecordKind::Project => MetadataRecord::Project,
+                        RecordKind::Document => MetadataRecord::Document,
+                    };
+                    self.attesting
+                        .attest(stored, &record.id, self.by, bar, self.excludes)
+                        .map_err(|error| Error::Sibling {
+                            tool: "onetaskgraph",
+                            message: format!(
+                                "the plan-edit hook passed {}, and its attestation could not be \
+                                 recorded, so nothing more was offered: {error}",
+                                record.id
+                            ),
+                        })?;
+                    entry(Outcome::Attested)
+                }
+                Judged::Refused { summary, full } => entry(Outcome::Refused { summary, full }),
+                Judged::Unjudged(why) => entry(Outcome::Unjudged { why }),
+            },
+        )
+    }
+}
+
+/// A record — the project or an output — left unoffered for `why`.
+fn not_offered(id: &QualifiedId, record: RecordKind, why: &'static str) -> Reported {
     Reported {
-        id: project.clone(),
-        record: RecordKind::Project,
+        id: id.clone(),
+        record,
         outcome: Outcome::NotOffered { why },
     }
 }

@@ -501,6 +501,10 @@ pub const PLAN_EDIT_HOOK_OPS: [&str; 4] = ["add", "retry", "requeue", "amend"];
 /// The op `onepipeline plan review` offers a stored record to the plan-edit hook under.
 pub const PLAN_EDIT_HOOK_REVIEW_OPS: [&str; 1] = ["review"];
 
+/// Every `record.kind` a plan-edit hook's document can name: a task of the plan, its project,
+/// and one of its outputs — a document `plan review` offers after the project.
+pub const PLAN_EDIT_HOOK_RECORD_KINDS: [&str; 3] = ["task", "project", "document"];
+
 /// Every field a plan-edit hook's document can carry, at every level, as one document whose
 /// optional members are all present and whose lists each hold one entry — serialized from the
 /// very types a hook is handed, so a reader can hold a statement of the document's shape to it.

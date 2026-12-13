@@ -233,6 +233,10 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         Verb::Plan(crate::cli::PlanCommand::Check(args)) => crate::plancheck::check(&args),
         Verb::Plan(crate::cli::PlanCommand::Task(args)) => crate::plancheck::task(&args),
         Verb::Plan(crate::cli::PlanCommand::Review(args)) => crate::planreview::review(&args),
+        Verb::Plan(crate::cli::PlanCommand::Outputs(args)) => {
+            println!("{}", plan_outputs(&args)?);
+            Ok(EXIT_SUCCESS)
+        }
         Verb::Plan(crate::cli::PlanCommand::WritebackKeys(args)) => {
             print!(
                 "{}",
@@ -1656,6 +1660,33 @@ fn template(command: crate::cli::TemplateCommand) -> Result<String> {
             Ok(verbs::render_template_checked(&checked))
         }
     }
+}
+
+/// `plan outputs`: the listing, as one JSON object or a line per output.
+fn plan_outputs(args: &crate::cli::PlanOutputsArgs) -> Result<String> {
+    let working_dir = launch_dir()?;
+    let options = crate::templates::TemplateOptions {
+        template_root: crate::templates::resolve_root(
+            args.template_root.as_deref(),
+            None,
+            &working_dir,
+            &working_dir,
+        )?,
+        working_dir,
+        ..crate::templates::TemplateOptions::default()
+    };
+    let listed = match &args.bar {
+        Some(bar) => {
+            let kinds: Vec<&str> = args.kind.iter().map(String::as_str).collect();
+            crate::verbs::plan_outputs_under(&args.project, &options, &kinds, bar)?
+        }
+        None => crate::verbs::plan_outputs(&args.project, &options)?,
+    };
+    if args.json {
+        return serde_json::to_string(&listed)
+            .map_err(|error| Error::Invalid(format!("the listing does not serialise: {error}")));
+    }
+    Ok(crate::planoutputs::render(&listed))
 }
 
 /// A rendering `template check --rendering` names: a file, or standard input for `-`.
