@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.135.0](https://github.com/nickderobertis/onepipeline/compare/v0.134.1...v0.135.0) - 2026-12-13
+
+### Added
+
+- *(plan)* register a plan's outputs beside its tasks and offer them to the plan review ([#2064](https://github.com/nickderobertis/onepipeline/pull/2064))
+
 ## [0.134.1](https://github.com/nickderobertis/onepipeline/compare/v0.134.0...v0.134.1) - 2026-12-12
 
 ### Performance
