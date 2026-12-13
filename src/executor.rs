@@ -537,6 +537,10 @@ fn follow_up(
     launched: Option<&crate::ledger::LaunchRecord>,
 ) -> Result<crate::sealed::relay::FollowUp> {
     let mut env = live.area.child_env();
+    env.push((
+        crate::sealed::send::CONFIG_ENV.to_owned(),
+        live.config.display().to_string(),
+    ));
     env.push(("ONEHARNESS_DOMAIN".to_owned(), live.name.clone()));
     if let Some(run) = labels.run_id.as_deref() {
         env.push((crate::agentgraph::RUN_ID_ENV.to_owned(), run.to_owned()));

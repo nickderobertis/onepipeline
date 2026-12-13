@@ -905,6 +905,9 @@ if status == "flood":
     sys.stderr.flush()
     status = "0"
 names = ["ONEHARNESS_DOMAIN", "_ONEHARNESS_DOMAIN_LIVE", "ONEPIPELINE_RUN_ID", "ONEPIPELINE_NODE_ID", "ONEPIPELINE_RELAYED", "ONEPIPELINE_RELAY_SPOOL"]
+report_env = os.path.join(root, "filing.report-env")
+if os.path.exists(report_env):
+    names.extend(open(report_env).read().splitlines())
 record = {"argv": sys.argv[1:], "cwd": os.getcwd(), "env": {name: os.environ.get(name) for name in names}, "stdin": sys.stdin.read()}
 with open(os.path.join(root, "filed.jsonl"), "a") as filed:
     filed.write(json.dumps(record) + "\n")
@@ -994,6 +997,10 @@ fn draft_from_a_sealed_worker(world: &World, run: &str, filing: Option<&Path>) {
 #[test]
 fn a_sealed_workers_follow_up_draft_is_filed_under_its_dispatch_record() {
     let world = sealed_world("follow-up-draft");
+    let config_env = onepipeline::sealed::send::CONFIG_ENV;
+    world.script("turn.report-env", config_env);
+    std::fs::write(world.root.join("filing.report-env"), config_env)
+        .expect("the filing environment to record");
     world.script("harness.work", "public work");
     let filing = world.root.join("filing.py");
     std::fs::write(&filing, FILING).expect("the filing command");
@@ -1026,6 +1033,33 @@ fn a_sealed_workers_follow_up_draft_is_filed_under_its_dispatch_record() {
     assert_eq!(env["ONEHARNESS_DOMAIN"], DOMAIN, "{record}");
     assert_eq!(env["ONEPIPELINE_RUN_ID"], run, "{record}");
     assert_eq!(env["ONEPIPELINE_NODE_ID"], "vaulted", "{record}");
+    let config = PathBuf::from(
+        env[config_env]
+            .as_str()
+            .expect("the filing command receives the sealed configuration"),
+    );
+    assert!(config.is_absolute(), "{record}");
+    assert_eq!(
+        std::fs::canonicalize(&config).expect("the sealed configuration exists"),
+        std::fs::canonicalize(world.graphs().join("oneharness-worker.toml"))
+            .expect("the member's configuration exists"),
+    );
+    let turns: Vec<_> = world
+        .invocations()
+        .into_iter()
+        .filter(|call| {
+            call["tool"] == "turn-env"
+                && call["args"][1] == config_env
+                && call["args"][0]
+                    .as_str()
+                    .is_some_and(|prompt| prompt.contains("Ship vaulted."))
+        })
+        .collect();
+    assert!(!turns.is_empty(), "the worker recorded no configuration");
+    for turn in turns {
+        assert_eq!(turn["args"][2], "set", "{turn}");
+        assert_eq!(turn["args"][3], env[config_env], "{turn}");
+    }
     assert_eq!(env["ONEPIPELINE_RELAYED"], "1", "{record}");
     assert_eq!(env["ONEPIPELINE_RELAY_SPOOL"], Value::Null, "{record}");
     let live = PathBuf::from(env["_ONEHARNESS_DOMAIN_LIVE"].as_str().unwrap_or_default());
