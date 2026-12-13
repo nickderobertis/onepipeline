@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.135.2](https://github.com/nickderobertis/onepipeline/compare/v0.135.1...v0.135.2) - 2026-12-13
+
+### Fixed
+
+- *(domain)* link the libraries that resume sealed sessions, and give a relayed follow-up draft its sealed config ([#2078](https://github.com/nickderobertis/onepipeline/pull/2078))
+
 ## [0.135.1](https://github.com/nickderobertis/onepipeline/compare/v0.135.0...v0.135.1) - 2026-12-13
 
 ### Fixed
