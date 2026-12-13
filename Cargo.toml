@@ -1710,17 +1710,24 @@ onevcs-testing = "0.23.7"
 # onetaskgraph #4209): the project-issue read and the board-field and repository-id read, joined
 # since 0.19.2 only for a create naming one repository, are one read for any number, so an add
 # naming 3 repositories is 4 requests, which `human-item-add-github-requests` holds.
+# **0.20.0 keys every attestation it records on the body's canonical Markdown**
+# (`digest_version` 2, onetaskgraph #4211): `onepipeline plan review` records through
+# `Engine::attest` and judges only what `Engine::check_attestation` reads void, so a review stays
+# valid on a copy a tracker only reformatted and is not paid for again there.
+# `tests/e2e/plan_review.rs`'s canonical-digest journey fails on 0.19.3. A settlement's
+# `task_digest` is `attestation::content_digest`, which keeps version-1 bytes, so no settled node
+# is redone by the bump: `tests/e2e/redo.rs` pins the digest the 0.18.5 engine recorded.
 # `privateterms`, which builds the publication-boundary matcher each `onepipeline start` runs, is
 # no requirement here: it arrives through this crate's and `onevcs`'s own caret requirements, so a
 # release of it is taken by moving `Cargo.lock` alone.
-onetaskgraph-core = "=0.19.3"
-onetaskgraph-plugin-api = "=0.19.3"
-onetaskgraph-local-md = "=0.19.3"
+onetaskgraph-core = "=0.20.0"
+onetaskgraph-plugin-api = "=0.20.0"
+onetaskgraph-local-md = "=0.20.0"
 # Test-support only: the Linear plugin the store links through its `linear` feature, named
 # directly so `tests/e2e/linear_loopback.rs` drives its public `TaskSource` and reads the
 # GraphQL documents it sends (`onetaskgraph_linear::graphql`) — the one statement of what
 # the loopback Linear answers. Exact and at the family's one release, like the three above.
-onetaskgraph-linear = "=0.19.3"
+onetaskgraph-linear = "=0.20.0"
 # Test-support only: the budget checker's own library, at exactly the release `justfile`'s
 # `onebudgetspec-version` installs. Pinned here so `just engines-current` reads its pin.
 onebudgetspec-core = "=0.2.0"
