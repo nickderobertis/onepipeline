@@ -251,21 +251,7 @@ fn host_attests(world: &World, record: MetadataRecord, id: &str, bar: &str) {
 /// What the linked `onetaskgraph` engine's check answers of `id`'s attestation under the bar:
 /// `valid`, `void` or `absent`.
 fn checked(world: &World, record: MetadataRecord, id: &str) -> String {
-    let id = global(id);
-    let kind = AttestationKind::new(KIND).expect("a kind");
-    let bar = AttestationLabel::new("--bar", BAR).expect("a label");
-    let check = world
-        .store_call(|engine| async move {
-            engine
-                .check_attestation(record, &id, &kind, Some(&bar))
-                .await
-        })
-        .unwrap_or_else(|why| panic!("the store could not check the attestation: {why}"));
-    serde_json::to_value(check.state)
-        .expect("a state")
-        .as_str()
-        .expect("a word")
-        .to_owned()
+    checked_version(world, record, id).0
 }
 
 /// `plan review` over `project`, with `extra` flags.
@@ -446,6 +432,120 @@ fn a_review_offers_each_open_unattested_record_attests_each_pass_and_offers_it_o
             checked(&world, MetadataRecord::Task, &id(node)),
             "valid",
             "the run's write-back voided {node}'s pass"
+        );
+    }
+}
+
+/// The `digest_version` of the record the linked engine's check reads for `id`, beside the
+/// check's answer.
+fn checked_version(world: &World, record: MetadataRecord, id: &str) -> (String, Option<u32>) {
+    let id = global(id);
+    let kind = AttestationKind::new(KIND).expect("a kind");
+    let bar = AttestationLabel::new("--bar", BAR).expect("a label");
+    let check = world
+        .store_call(|engine| async move {
+            engine
+                .check_attestation(record, &id, &kind, Some(&bar))
+                .await
+        })
+        .unwrap_or_else(|why| panic!("the store could not check the attestation: {why}"));
+    let state = serde_json::to_value(check.state)
+        .expect("a state")
+        .as_str()
+        .expect("a word")
+        .to_owned();
+    (state, check.record.map(|record| record.digest_version))
+}
+
+/// A task whose body carries a bullet list and a fenced block: the presentation a tracker
+/// rewrites.
+fn formatted(id: &str) -> Value {
+    let mut node = titled(id, &[]);
+    node["task"] = json!(format!(
+        "## What\nDo {id}.\n\n- first step\n- second step\n\n```sh\nrun {id}\n```\n\n\
+         ## Acceptance criteria\n- {id} is done."
+    ));
+    node
+}
+
+/// Every record a review attests carries the versioned canonical-Markdown digest — version 2 —
+/// and reads valid to the linked engine's check; a tracker that rewrites only each task's Markdown
+/// presentation (its bullet characters and its fence) leaves every record valid, so a second
+/// review judges none of them again.
+#[test]
+fn a_review_records_canonical_digests_and_a_presentation_rewrite_is_judged_again_nowhere() {
+    let world = World::new("plan-review-canonical");
+    let project = world.plan(
+        "reviewcanon",
+        &plan_of("reviewcanon", vec![formatted("route"), formatted("docs")]),
+    );
+    let id = |node: &str| task_id(&world, &project, node);
+    let launch = config(&world);
+
+    review(&world, &project, &["--launch-config", &launch]).exited(exit("all_valid"));
+    assert_eq!(offered(&world), [id("route"), id("docs"), project.clone()]);
+    for (record, held) in [
+        (MetadataRecord::Task, id("route")),
+        (MetadataRecord::Task, id("docs")),
+        (MetadataRecord::Project, project.clone()),
+    ] {
+        assert_eq!(
+            checked_version(&world, record, &held),
+            ("valid".to_owned(), Some(2)),
+            "{held}'s review is not a valid version-2 record"
+        );
+    }
+
+    // A tracker rewrites each task's Markdown: `*` bullets and a `~~~` fence, the same words.
+    for node in ["route", "docs"] {
+        let held = world
+            .store_tasks(&project)
+            .into_iter()
+            .find(|task| task["item"]["metadata"]["onepipeline.id"] == node)
+            .expect("the task is on the board");
+        let stored = held["item"]["content"].as_str().expect("a body").to_owned();
+        let rewritten = stored
+            .replace("\n- ", "\n* ")
+            .replace("```sh\n", "~~~~sh\n")
+            .replace("\n```", "\n~~~~");
+        assert!(
+            rewritten.contains("* first step") && rewritten.contains("~~~~sh\nrun "),
+            "the stored body holds no list and fence to rewrite: {stored}"
+        );
+        let task = global(&id(node));
+        let edit = onetaskgraph_plugin_api::TaskUpdate {
+            content: Some(rewritten.clone()),
+            ..onetaskgraph_plugin_api::TaskUpdate::default()
+        };
+        world
+            .store_call(|engine| async move { engine.update_task(&task, &edit).await })
+            .unwrap_or_else(|why| panic!("the store refused the rewrite: {why}"));
+        let now = world
+            .store_tasks(&project)
+            .into_iter()
+            .find(|task| task["item"]["metadata"]["onepipeline.id"] == node)
+            .expect("the task is on the board");
+        assert_eq!(now["item"]["content"], json!(rewritten), "{node}");
+    }
+
+    let before = offered(&world).len();
+    let again = review(&world, &project, &["--launch-config", &launch, "--json"]);
+    again.exited(exit("all_valid"));
+    assert_eq!(
+        offered(&world)[before..],
+        [] as [String; 0],
+        "a record only its presentation moved was judged again"
+    );
+    assert_eq!(
+        again.json(),
+        json!({"project": project, "kind": KIND, "bar": BAR, "records": [],
+               "already_valid": 3, "accepted": true})
+    );
+    for node in ["route", "docs"] {
+        assert_eq!(
+            checked_version(&world, MetadataRecord::Task, &id(node)),
+            ("valid".to_owned(), Some(2)),
+            "{node}"
         );
     }
 }

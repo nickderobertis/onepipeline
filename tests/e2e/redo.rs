@@ -1668,10 +1668,12 @@ fn a_digest_reads_a_tasks_edges_not_its_projected_title_and_a_live_added_node_re
 }
 
 /// The `task_digest` the engine recorded for [`pinned_fixture`]'s one task while it linked
-/// onetaskgraph 0.18.5 (and, unchanged, 0.19.3), captured from each build's settlement. Every settlement a finished run
-/// stored carries a digest like it, and a relaunch redoes any node whose digest moved — so a
-/// linked store that changed `content_digest`'s bytes would redo every completed node.
-const PINNED_TASK_DIGEST: &str = "sha256:cd6a47f276da029b97e23fb2d1c2d04c7183aef5167ab661bc77e76dd2b00bfc";
+/// onetaskgraph 0.18.5 (and, unchanged, 0.19.3), captured from each build's settlement. Every
+/// settlement a finished run stored carries a digest like it, and a relaunch redoes any node whose
+/// digest moved — so a linked store that changed `content_digest`'s bytes would redo every
+/// completed node.
+const PINNED_TASK_DIGEST: &str =
+    "sha256:cd6a47f276da029b97e23fb2d1c2d04c7183aef5167ab661bc77e76dd2b00bfc";
 
 /// The committed fixture task the pin above is the digest of. Written out here rather than
 /// built by a harness helper, so an edit to a helper cannot move the pin.
