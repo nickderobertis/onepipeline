@@ -1667,6 +1667,50 @@ fn a_digest_reads_a_tasks_edges_not_its_projected_title_and_a_live_added_node_re
     assert_eq!(dispatched(&world, &edged), ["q"]);
 }
 
+/// The `task_digest` the engine recorded for [`pinned_fixture`]'s one task while it linked
+/// onetaskgraph 0.18.5 (and, unchanged, 0.19.3), captured from each build's settlement. Every settlement a finished run
+/// stored carries a digest like it, and a relaunch redoes any node whose digest moved — so a
+/// linked store that changed `content_digest`'s bytes would redo every completed node.
+const PINNED_TASK_DIGEST: &str = "sha256:cd6a47f276da029b97e23fb2d1c2d04c7183aef5167ab661bc77e76dd2b00bfc";
+
+/// The committed fixture task the pin above is the digest of. Written out here rather than
+/// built by a harness helper, so an edit to a helper cannot move the pin.
+fn pinned_fixture() -> Value {
+    json!({
+        "id": "pinned",
+        "persona": "engineer",
+        "task": "## What\nKeep the pinned task.\n\n## Why\nSo a relaunch reads it unchanged.\n\n\
+                 ## Acceptance criteria\n- pinned is done.",
+        "deps": [],
+    })
+}
+
+/// A settled node's digest does not move with the linked store: the digest the engine records
+/// for an unchanged fixture task is the literal an earlier engine recorded for it, and a relaunch
+/// of its plan leaves the node done rather than redoing it.
+#[test]
+fn a_settled_nodes_task_digest_is_the_one_an_earlier_engine_recorded_and_a_relaunch_keeps_it() {
+    let name = "redo-pinned-digest";
+    let world = World::new(name);
+    let project = author(&world, name, vec![pinned_fixture()]);
+    launch(&world, name, &project, &[]).exited(0);
+    let stored = stored_settlements(&world, &project);
+    assert_eq!(stored["pinned"]["status"], "done", "{stored:#?}");
+    assert_eq!(
+        stored["pinned"]["task_digest"], PINNED_TASK_DIGEST,
+        "the engine's settlement digest moved from the one an earlier engine recorded"
+    );
+
+    let relaunched = format!("{name}-2");
+    launch(&world, &relaunched, &project, &[]).exited(0);
+    assert_eq!(dispatched(&world, &relaunched), Vec::<String>::new());
+    assert!(redone(&world, &relaunched).is_empty());
+    assert_eq!(
+        stored_settlements(&world, &project)["pinned"]["status"],
+        "done"
+    );
+}
+
 /// Replace `from` with `to` in what `node`'s task asks, as a person editing the board would.
 fn edit_sentence(world: &World, project: &str, node: &str, from: &str, to: &str) {
     let task = task_of(world, project, node);
