@@ -31,6 +31,7 @@ export const TIERS = [
   "onepipeline-codex-server",
   "onepipeline-pooled-slot",
   "onepipeline-narrow-write",
+  "onepipeline-plan-output-reads",
   "onepipeline-version-contract",
   "onepipeline-version-e2e",
   "onepipeline-version-package",
@@ -68,6 +69,9 @@ const FIXTURE_TESTS = {
   "tests/codex_server/main.rs": [["in_codex", "codex_journey"]],
   "tests/pooled_slot/main.rs": [["in_pooled", "pooled_journey"]],
   "tests/narrow_write/main.rs": [["in_narrow", "narrow_journey"]],
+  "tests/plan_output_reads/main.rs": [
+    ["in_output_reads", "output_and_review_reads_reuse_the_plan_for_one_two_and_three_outputs"],
+  ],
 };
 
 const FIXTURE_BINARIES = new Set([
@@ -79,6 +83,7 @@ const FIXTURE_BINARIES = new Set([
   "codex_server",
   "pooled_slot",
   "narrow_write",
+  "plan_output_reads",
 ]);
 
 function fixtureLib(uncovered) {
@@ -126,6 +131,7 @@ function manifest(version, stubs) {
     ["codex_server", "tests/codex_server/main.rs"],
     ["pooled_slot", "tests/pooled_slot/main.rs"],
     ["narrow_write", "tests/narrow_write/main.rs"],
+    ["plan_output_reads", "tests/plan_output_reads/main.rs"],
   ];
   return `[workspace]\nmembers = [".", "crates/testfakes", ${DOUBLES.map((name) => `"${doubleDir(name)}"`).join(", ")}]\n\n[package]\nname = "onepipeline"\nversion = "${version}"\nedition = "2021"\nautotests = false\nautobins = false\nautoexamples = false\nautobenches = false\n\n[lib]\npath = "src/lib.rs"\n\n[dependencies]\nonepipeline-testfakes = { path = "crates/testfakes" }\n\n${entries.map(([n, p]) => test(n, p)).join("\n")}`;
 }

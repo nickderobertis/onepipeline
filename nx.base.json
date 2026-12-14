@@ -318,6 +318,8 @@
     ],
     "planOutputReadsSource": [
       "rustBuild",
+      "{workspaceRoot}/graphs/node-scope.yaml",
+      "{workspaceRoot}/graphs/dag-scope.yaml",
       "{workspaceRoot}/tests/plan_output_reads/**/*",
       "{workspaceRoot}/tests/e2e/harness.rs",
       "{workspaceRoot}/tests/e2e/linear_loopback.rs",
