@@ -810,7 +810,8 @@ describe("affected selection over real commits", () => {
       ["tests/e2e/linear_loopback.rs", "true"],
       ["tests/e2e/adoption.rs", "false"],
       ["examples/executors.yaml", "false"],
-      ["graphs/node-scope.yaml", "false"],
+      ["graphs/node-scope.yaml", "true"],
+      ["graphs/dag-scope.yaml", "true"],
       ["personas/orchestrator.yaml", "false"],
     ]) {
       const base = repo.head();
