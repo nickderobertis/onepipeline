@@ -18,7 +18,7 @@ const ownTierSincePin = "binary(status_read_workload)";
 const withoutOwnTier = (filter) => `(${filter}) and not ${ownTierSincePin}`;
 // A binary given its own tier after the base justfile was written leaves `rest` with it. Its `harness::` tests are the
 // e2e binary's own module compiled in again, so its tier leaves them to `e2e`'s; every other test it lists stays selected.
-const splitOut = [["onepipeline::narrow_write", "narrow-write"]];
+const splitOut = [["onepipeline::narrow_write", "narrow-write"], ["onepipeline::plan_output_reads", "plan-output-reads"]];
 const inSplit = (name) => splitOut.some(([binary]) => name.startsWith(`${binary}::`));
 const asE2e = (name) => name.replace(/^onepipeline::[a-z_]+::/, "onepipeline::e2e::");
 // A binary that began compiling the e2e harness in after the base justfile was written: its tier drops those
