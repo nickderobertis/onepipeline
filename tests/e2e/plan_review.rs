@@ -2161,6 +2161,11 @@ fn an_output_review_survives_linear_copy_and_recopy_without_another_judgment() {
 
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] This counting journey drives
+// the compiled CLI across templates, planoutputs, planreview, taskgraph and writeback, using
+// this tier's real Linear loopback and review hook. The crate is the narrowest honest edge,
+// as for the output-review journeys above; the six measured calls take about 11 seconds with
+// no scheduled waits. A separate tier would duplicate their shared harness and fixtures.
 /// The real engine over a read-counting tracker: a bound output check reuses the listing's
 /// project, and a review reuses its loaded plan when listing outputs. Duplicate requested
 /// kinds do not repeat checks; each hosted comment check still goes through onetaskgraph.
@@ -2276,3 +2281,5 @@ fn output_and_review_reads_reuse_the_plan_for_one_two_and_three_outputs() {
         );
     }
 }
+
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
