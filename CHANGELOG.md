@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.136.0](https://github.com/nickderobertis/onepipeline/compare/v0.135.3...v0.136.0) - 2026-12-14
+
+### Fixed
+
+- *(deps)* [**breaking**] carry resumed limit fallback through the engine ([#2083](https://github.com/nickderobertis/onepipeline/pull/2083))
+
 ## [0.135.3](https://github.com/nickderobertis/onepipeline/compare/v0.135.2...v0.135.3) - 2026-12-13
 
 ### Fixed
