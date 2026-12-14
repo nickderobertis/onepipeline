@@ -147,7 +147,8 @@ impl Outputs {
         if !registry.registers_plan_outputs() {
             return Ok(None);
         }
-        let listed = crate::planoutputs::outputs_of(&registry, store.documents(project)?);
+        let listed =
+            crate::planoutputs::outputs_of(&registry, store.plan_documents(project, read)?);
         let digest = crate::planoutputs::plan_digest(read);
         let bar = AttestationLabel::new(
             "--bar",

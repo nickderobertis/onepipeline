@@ -2120,3 +2120,7 @@ schemars = { opt-level = 2 }
 [[test]]
 name = "codex_server"
 path = "tests/codex_server/main.rs"
+
+[[test]]
+name = "plan_output_reads"
+path = "tests/plan_output_reads/main.rs"

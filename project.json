@@ -129,7 +129,8 @@
             "onepipeline-note-journeys",
             "onepipeline-codex-server",
             "onepipeline-pooled-slot",
-            "onepipeline-narrow-write"
+            "onepipeline-narrow-write",
+            "onepipeline-plan-output-reads"
           ],
           "target": "test"
         },
@@ -300,7 +301,8 @@
     "onepipeline-release-compat",
     "onepipeline-stop-verdict",
     "onepipeline-pooled-slot",
-    "onepipeline-narrow-write"
+    "onepipeline-narrow-write",
+    "onepipeline-plan-output-reads"
   ],
   "namedInputs": {
     "default": [

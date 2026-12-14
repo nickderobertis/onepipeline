@@ -123,5 +123,5 @@ test("each coverage tier replays its one LCOV report while the aggregate always 
     }
     if (project.name === "onepipeline") assert.equal(project.targets.test.cache, false, "the coverage aggregate must rerun");
   }
-  assert.equal(tiers, 10, `only ${tiers} coverage tiers were checked`);
+  assert.equal(tiers, 11, `only ${tiers} coverage tiers were checked`);
 });
