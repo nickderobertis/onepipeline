@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.136.1](https://github.com/nickderobertis/onepipeline/compare/v0.136.0...v0.136.1) - 2026-12-14
+
+### Fixed
+
+- *(plan)* keep a reviewed plan output's attestation valid through a tracker's Markdown rewrite ([#2087](https://github.com/nickderobertis/onepipeline/pull/2087))
+
 ## [0.136.0](https://github.com/nickderobertis/onepipeline/compare/v0.135.3...v0.136.0) - 2026-12-14
 
 ### Fixed
