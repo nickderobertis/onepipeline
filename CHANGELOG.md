@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.136.2](https://github.com/nickderobertis/onepipeline/compare/v0.136.1...v0.136.2) - 2026-12-14
+
+### Performance
+
+- *(plan)* read a plan's registered outputs and their attestations in a fixed number of store reads ([#2090](https://github.com/nickderobertis/onepipeline/pull/2090))
+
 ## [0.136.1](https://github.com/nickderobertis/onepipeline/compare/v0.136.0...v0.136.1) - 2026-12-14
 
 ### Fixed
