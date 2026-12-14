@@ -19,7 +19,8 @@
 use std::collections::BTreeMap;
 
 use onetaskgraph_core::attestation::{
-    records, Attestation, AttestationCheck, AttestationKind, AttestationState, VoidReason,
+    canonical::canonical_markdown, records, Attestation, AttestationCheck, AttestationKind,
+    AttestationState, VoidReason,
 };
 use onetaskgraph_core::template::Sha256Digest;
 use onetaskgraph_core::Qualified;
@@ -72,7 +73,9 @@ pub(crate) fn outputs_of(registry: &Registry, documents: Vec<Qualified<Document>
 /// caller-owned metadata, leaving out its status, every attestation and each key `plan
 /// writeback-keys` names — each task named by its `onepipeline.id` and each dependency by the
 /// depended-on task's, in ascending `onepipeline.id` order. Nothing a copy rewrites is read, so a
-/// copy of the plan on another board answers the digest its authoring copy did.
+/// copy of the plan on another board answers the digest its authoring copy did. Bodies use the
+/// same canonical Markdown as task and project attestations, so tracker presentation rewrites
+/// leave the binding intact.
 pub(crate) fn plan_digest(read: &Read) -> Sha256Digest {
     let owned = crate::writeback::writeback_keys();
     let authored = |metadata: &BTreeMap<String, Value>| -> Map<String, Value> {
@@ -134,7 +137,7 @@ pub(crate) fn plan_digest(read: &Read) -> Sha256Digest {
                 json!({
                     "id": node.id,
                     "title": title,
-                    "content": task.item.content,
+                    "content": task.item.content.as_deref().map_or(Value::Null, canonical_markdown),
                     "answers_digest": answers(&task.item.metadata),
                     "repositories": repositories(&task.item.repositories),
                     "metadata": authored(&task.item.metadata),
@@ -146,7 +149,7 @@ pub(crate) fn plan_digest(read: &Read) -> Sha256Digest {
     let plan = json!({
         "project": {
             "title": read.project_title,
-            "content": read.project_content,
+            "content": canonical_markdown(&read.project_content),
             "answers_digest": answers(&read.project_metadata),
             "repositories": repositories(&read.project_repositories),
             "metadata": authored(&read.project_metadata),

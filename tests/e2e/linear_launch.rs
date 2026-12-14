@@ -520,7 +520,12 @@ fn a_plan_copied_again_while_linears_listings_lag_creates_nothing_and_its_docume
 }
 
 /// Copy `item` into Linear with the linked store's copy over `scope`, and answer where it landed.
-fn copied(world: &World, launch: &Path, item: &str, scope: onetaskgraph_core::CopyScope) -> String {
+pub(crate) fn copied(
+    world: &World,
+    launch: &Path,
+    item: &str,
+    scope: onetaskgraph_core::CopyScope,
+) -> String {
     let report = copy_report(world, launch, item, scope)
         .unwrap_or_else(|error| panic!("the copy files it in Linear: {error}"));
     landed(&report)

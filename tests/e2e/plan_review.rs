@@ -1356,6 +1356,20 @@ fn an_output_s_review_holds_only_for_the_plan_it_was_judged_against() {
         every("valid", Value::Null)
     );
 
+    // Editing only the output keeps the plan binding and reports the document's own change.
+    let design = output_file(&world, &outputs[0].0);
+    let written = std::fs::read_to_string(&design).expect("design file");
+    std::fs::write(
+        &design,
+        format!("{written}\nAn unreviewed design change.\n"),
+    )
+    .expect("edited output");
+    assert_eq!(
+        reviewed_outputs(&world, &project, &root, &bound)[0].2,
+        json!("content-moved")
+    );
+    std::fs::write(&design, written).expect("restored output");
+
     // A task's body moves: every output's review is stale, and is offered again with that task.
     let route = global(&id("route"));
     let edit = onetaskgraph_plugin_api::TaskUpdate {
@@ -2050,4 +2064,99 @@ fn a_hosted_output_whose_review_a_comment_holds_is_not_offered_again() {
         &offered(&world)[before..]
     );
 }
+
+/// Reviews made in the authoring source survive Linear's Markdown storage and an unchanged
+/// re-copy; the launch gate's output listing and the next review both reuse the approval.
+#[test]
+fn an_output_review_survives_linear_copy_and_recopy_without_another_judgment() {
+    use crate::linear_writeback::{configuration, KEY_ENV};
+    let world = World::new("output-review-linear-copy").with_env(KEY_ENV, "a-loopback-key");
+    let linear = crate::linear_loopback::Linear::serve_empty(
+        crate::linear_writeback::STATES,
+        crate::linear_writeback::STATUSES,
+    );
+    let launch_dir = world.root.join("linear-launch");
+    std::fs::create_dir_all(&launch_dir).expect("launch directory");
+    std::fs::write(launch_dir.join("onetaskgraph.yaml"), configuration(&linear))
+        .expect("Linear configuration");
+    let root = crate::plan_outputs::outputs_root(&world);
+    let (project, outputs) = with_outputs(
+        &world,
+        "reviewlinearcopy",
+        vec![formatted("route"), formatted("docs")],
+        &root,
+    );
+    let project_file = world.store().join("projects").join(format!(
+        "{}.md",
+        crate::harness::project_id("reviewlinearcopy")
+    ));
+    let authored = std::fs::read_to_string(&project_file).expect("project file");
+    std::fs::write(
+        &project_file,
+        format!("{authored}\n## Design\n- Keep the reviewed plan.\n"),
+    )
+    .expect("project Markdown");
+    let launch = config_with_root(&world, &root);
+    review(&world, &project, &["--launch-config", &launch]).exited(exit("all_valid"));
+    let before = offered(&world);
+    for _ in 0..2 {
+        let home = crate::linear_launch::copied(
+            &world,
+            &launch_dir,
+            &project,
+            onetaskgraph_core::CopyScope::Projects {
+                tasks: true,
+                documents: true,
+            },
+        );
+        let binary = crate::harness::binary();
+        let run = |args: &[&str]| crate::plan_outputs::hosted(&world, &launch_dir, &binary, args);
+        let listed = run(&[
+            "plan",
+            "outputs",
+            &home,
+            "--template-root",
+            root.to_str().expect("path"),
+            "--kind",
+            KIND,
+            "--bar",
+            BAR,
+            "--json",
+        ]);
+        listed.exited(0);
+        let value = crate::plan_outputs::json_of(&listed);
+        let held = value["outputs"].as_array().expect("outputs");
+        assert_eq!(held.len(), outputs.len());
+        for output in held {
+            let attestation = output["attestations"]
+                .as_array()
+                .expect("attestations")
+                .iter()
+                .find(|entry| entry["kind"] == KIND)
+                .expect("review");
+            assert_eq!(attestation["state"], "valid", "{output}");
+        }
+        run(&[
+            "plan",
+            "review",
+            &home,
+            "--kind",
+            KIND,
+            "--bar",
+            BAR,
+            "--by",
+            BY,
+            "--launch-config",
+            &launch,
+            "--json",
+        ])
+        .exited(exit("all_valid"));
+        assert_eq!(
+            offered(&world),
+            before,
+            "copy triggered another judged review"
+        );
+    }
+}
+
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
