@@ -352,6 +352,11 @@ pub(crate) struct Hosted {
 /// [`Hosted`], for a plan of one task, `build`, named `name`. The world carries the loopback's
 /// key.
 pub(crate) fn hosted_plan(world: &World, name: &str) -> Hosted {
+    hosted_plan_with_outputs(world, name, 2)
+}
+
+/// A hosted plan with `count` registered outputs for read-count journeys.
+pub(crate) fn hosted_plan_with_outputs(world: &World, name: &str, count: usize) -> Hosted {
     use crate::linear_loopback::{described, Linear, PROJECT};
     use crate::linear_writeback::{configuration, SOURCE, STATES, STATUSES};
     let linear = Linear::serve(
@@ -378,6 +383,8 @@ pub(crate) fn hosted_plan(world: &World, name: &str) -> Hosted {
     );
     let outputs = [("design-doc", "The design"), ("spike-report", "The spike")]
         .iter()
+        .cycle()
+        .take(count)
         .map(|(template, title)| {
             let native = linear.add_document(
                 title,

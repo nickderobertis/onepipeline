@@ -44,7 +44,7 @@ use onetaskgraph_core::{
     SourceFailure, TaskRequest,
 };
 use onetaskgraph_plugin_api::{
-    DependencyKind, Direction, ItemKind, MetadataKey, NativeId, Project, SourceName,
+    DependencyKind, Direction, Document, ItemKind, MetadataKey, NativeId, Project, SourceName,
     StatusCategory, Task,
 };
 use serde_json::{Map, Value};
@@ -398,7 +398,7 @@ impl Store {
     pub(crate) fn documents(
         &self,
         project: &QualifiedId,
-    ) -> Result<Vec<Qualified<onetaskgraph_plugin_api::Document>>> {
+    ) -> Result<(Qualified<Project>, Vec<Qualified<Document>>)> {
         let built = self
             .engine(&Layer::default())
             .map_err(|error| Error::Sibling {
@@ -409,30 +409,51 @@ impl Store {
                 ),
             })?;
         let reader = Reader::over(built)?;
-        reader.project(project)?;
-        let selector = selector(&reader.engine, project);
-        // llmlint: ignore[changed_behavior_has_e2e] the `documents` line is written only by a process attached to a run (`storeops` holds it otherwise), and neither `plan outputs` nor `plan review` attaches to one, so no journey can observe it; the single walk itself is held by `tests/e2e/plan_outputs.rs`'s hosted journey, which counts the listing requests the Linear loopback was sent.
-        reader.paged(
-            crate::storeops::Operation::Documents,
-            "document list",
-            project.as_str(),
-            |token| {
-                let request = onetaskgraph_core::DocumentRequest {
-                    sources: match &selector {
-                        ProjectSelector::Qualified(id) => vec![id.source.clone()],
-                        _ => Vec::new(),
-                    },
-                    filters: onetaskgraph_core::DocumentFilters::default(),
-                    project: selector.clone(),
-                    paging: Paging {
-                        limit: reader.page,
-                        token,
-                    },
-                };
-                let engine = &reader.engine;
-                async move { engine.documents(&request).await }
-            },
-        )
+        let held = reader.project(project)?;
+        Ok((held, reader.documents(project)?))
+    }
+
+    /// List documents of a plan already read, without reading its project again.
+    pub(crate) fn plan_documents(
+        &self,
+        project: &QualifiedId,
+        _read: &Read,
+    ) -> Result<Vec<Qualified<Document>>> {
+        let built = self
+            .engine(&Layer::default())
+            .map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!(
+                    "the configuration discovered from {} cannot be read: {error}",
+                    self.dir.display()
+                ),
+            })?;
+        let reader = Reader::over(built)?;
+        reader.documents(project)
+    }
+
+    /// Load the plan using the project that its document listing already read.
+    pub(crate) fn listed_plan(
+        &self,
+        project: &QualifiedId,
+        held: Qualified<Project>,
+    ) -> std::result::Result<Read, Load> {
+        let built = self
+            .engine(&Layer::default())
+            .map_err(|error| Error::Sibling {
+                tool: STORE,
+                message: format!(
+                    "the configuration discovered from {} cannot be read: {error}",
+                    self.dir.display()
+                ),
+            })?;
+        crate::storeops::about(crate::storeops::Scope::Launch, || {
+            Reader::over(built)?.load_project(
+                project,
+                held,
+                &mut crate::boundary::Onevcs::default(),
+            )
+        })
     }
 
     /// Where one plan reaches: the address its project answers at, and every repository its
@@ -1042,6 +1063,15 @@ impl Reader {
         oracle: &mut dyn crate::boundary::Oracle,
     ) -> std::result::Result<Read, Load> {
         let held = self.project(project)?;
+        self.load_project(project, held, oracle)
+    }
+
+    fn load_project(
+        &self,
+        project: &QualifiedId,
+        held: Qualified<Project>,
+        oracle: &mut dyn crate::boundary::Oracle,
+    ) -> std::result::Result<Read, Load> {
         let members = members_of(&held.id, &held.item.metadata.clone().into_iter().collect())
             .map_err(|why| Error::Sibling {
                 tool: STORE,
@@ -1524,6 +1554,32 @@ impl Reader {
             deps.push(resolved);
         }
         Ok((deps, Unanswered::of(&unasked, crate::sys::now_millis())))
+    }
+
+    fn documents(&self, project: &QualifiedId) -> Result<Vec<Qualified<Document>>> {
+        let selector = selector(&self.engine, project);
+        // llmlint: ignore[changed_behavior_has_e2e] the `documents` line is written only by a process attached to a run (`storeops` holds it otherwise), and neither `plan outputs` nor `plan review` attaches to one, so no journey can observe it; the single walk itself is held by `tests/e2e/plan_outputs.rs`'s hosted journey, which counts the listing requests the Linear loopback was sent.
+        self.paged(
+            crate::storeops::Operation::Documents,
+            "document list",
+            project.as_str(),
+            |token| {
+                let request = onetaskgraph_core::DocumentRequest {
+                    sources: match &selector {
+                        ProjectSelector::Qualified(id) => vec![id.source.clone()],
+                        _ => Vec::new(),
+                    },
+                    filters: onetaskgraph_core::DocumentFilters::default(),
+                    project: selector.clone(),
+                    paging: Paging {
+                        limit: self.page,
+                        token,
+                    },
+                };
+                let engine = &self.engine;
+                async move { engine.documents(&request).await }
+            },
+        )
     }
 
     fn project(&self, project: &QualifiedId) -> Result<Qualified<Project>> {

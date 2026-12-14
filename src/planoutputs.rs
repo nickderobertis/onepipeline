@@ -297,7 +297,7 @@ pub(crate) fn list(
         });
     }
     let store = Store::discovered()?;
-    let documents = store.documents(&project)?;
+    let (held, documents) = store.documents(&project)?;
     let outputs = outputs_of(&registry, documents);
     let checking = if outputs.is_empty() {
         None
@@ -320,7 +320,7 @@ pub(crate) fn list(
             .any(|(record, _)| binding(record.bar.as_str()).is_some());
     let plan = if bound {
         Some(plan_digest(
-            &store.read_plan(&project).map_err(Error::from)?,
+            &store.listed_plan(&project, held).map_err(Error::from)?,
         ))
     } else {
         None
