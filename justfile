@@ -422,11 +422,12 @@ _crate-lint:
 # The budgets `_stop-verdict-budgets` checks: every one whose command reads the timed
 # stop-verdict record (`scripts/stop-guard-unpublished-budget.test.mjs` holds the two equal).
 stop-verdict-budgets := "--id stop-guard-unpublished-latency --id stop-guard-unpublished-latency-cold --id stop-guard-unpublished-latency-host --id unpublished-host-latency --id unpublished-acknowledge-latency"
-rest-tier := "not (binary(package_bundle) and test(=the_packaged_crate_carries_the_committed_events_bundle)) and not binary(pooled_slot) and not binary(narrow_write) and not binary(codex_server) and not binary(smoke) and not binary(release_channel) and not binary(note) and not binary(e2e) and not binary(contract) and not binary(stop_verdict) and not binary(pool_workload) and not binary(scratch_workload) and not binary(journal_workload) and not binary(human_items_workload) and not binary(status_read_workload)"
+rest-tier := "not (binary(package_bundle) and test(=the_packaged_crate_carries_the_committed_events_bundle)) and not binary(pooled_slot) and not binary(narrow_write) and not binary(plan_output_reads) and not binary(codex_server) and not binary(smoke) and not binary(release_channel) and not binary(note) and not binary(e2e) and not binary(contract) and not binary(stop_verdict) and not binary(pool_workload) and not binary(scratch_workload) and not binary(journal_workload) and not binary(human_items_workload) and not binary(status_read_workload)"
 codex-server-tier := "binary(codex_server)"
 e2e-tier := "binary(e2e) and not test(=surface::version_reports_the_crate_version)"
 contract-tier := "binary(contract) and not test(=the_contract_names_the_retention_path_and_the_release_it_ships_in) and not test(/^harness::/)"
 pooled-slot-tier := "binary(pooled_slot) and not test(/^harness::/)"
+plan-output-reads-tier := "binary(plan_output_reads) and test(=output_and_review_reads_reuse_the_plan_for_one_two_and_three_outputs)"
 narrow-write-tier := "binary(narrow_write) and not test(/^harness::/)"
 note-tier := "binary(note) and not test(/^harness::/)"
 version-contract-tier := "binary(contract) and test(=the_contract_names_the_retention_path_and_the_release_it_ships_in)"
@@ -436,7 +437,7 @@ version-package-tier := "binary(package_bundle) and test(=the_packaged_crate_car
 # Their union, and the whole offline tier, spelled once from these parts so it
 # cannot drift from them: what a check that the tiers partition the suite lists
 # against (`cargo nextest list -E "$(just --evaluate offline-tiers)"`).
-offline-tiers := "(" + pooled-slot-tier + ") or (" + narrow-write-tier + ") or (" + rest-tier + ") or (" + e2e-tier + ") or (" + contract-tier + ") or (" + note-tier + ") or (" + version-contract-tier + ") or (" + version-e2e-tier + ") or (" + version-package-tier + ")"
+offline-tiers := "(" + plan-output-reads-tier + ") or (" + pooled-slot-tier + ") or (" + narrow-write-tier + ") or (" + rest-tier + ") or (" + e2e-tier + ") or (" + contract-tier + ") or (" + note-tier + ") or (" + version-contract-tier + ") or (" + version-e2e-tier + ") or (" + version-package-tier + ")"
 
 # 95% line coverage, measured as 95.74% under LCOV, is the gate; lower it only with a
 # documented reason in AGENTS.md. It is measured over the **whole** offline tier: each
@@ -1150,3 +1151,8 @@ _version-e2e-test-quick: (_tier-test-quick version-e2e-tier)
 _version-package-test: (_tier-test "onepipeline-version-package" version-package-tier)
 
 _version-package-test-quick: (_tier-test-quick version-package-tier)
+
+# Isolated output/review read-count journey; shared harness tests stay in e2e.
+_plan_output_reads-test: (_tier-test "onepipeline-plan-output-reads" plan-output-reads-tier)
+
+_plan_output_reads-test-quick: (_tier-test-quick plan-output-reads-tier)

@@ -1,0 +1,114 @@
+{
+  "name": "onepipeline-plan-output-reads",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "tests/plan_output_reads",
+  "tags": [
+    "scope:tests",
+    "lang:rust"
+  ],
+  "targets": {
+    "bootstrap": {
+      "executor": "nx:noop"
+    },
+    "build": {
+      "command": "just _tier-build plan_output_reads",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _tier-build"
+        },
+        "planOutputReadsSource",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "format": {
+      "command": "just _tier-format tests/plan_output_reads/main.rs"
+    },
+    "format-check": {
+      "command": "just _tier-fmt-check tests/plan_output_reads/main.rs",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _tier-fmt-check"
+        },
+        "planOutputReadsSource",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "lint": {
+      "command": "just _tier-lint plan_output_reads",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _tier-lint"
+        },
+        "planOutputReadsSource",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "test": {
+      "command": "just _plan_output_reads-test",
+      "inputs": [
+        "planOutputReadsSource",
+        "coverageTierKey",
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _plan_output_reads-test _ensure-onetaskgraph --variable plan-output-reads-tier --variable onetaskgraph-version"
+        },
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "dependsOn": [
+        {
+          "projects": [
+            "onepipeline"
+          ],
+          "target": "coverage-clean"
+        }
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage-units/onepipeline-plan-output-reads.lcov"
+      ]
+    },
+    "test-quick": {
+      "command": "just _plan_output_reads-test-quick",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _plan_output_reads-test-quick --variable onetaskgraph-version"
+        },
+        "planOutputReadsSource",
+        {
+          "env": "ONEPIPELINE_TEST_PARTITION"
+        },
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "dependsOn": [],
+      "parallelism": false
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "format-check",
+        "lint",
+        "test"
+      ]
+    },
+    "input-selection": {
+      "executor": "nx:noop",
+      "cache": false,
+      "//": "Selection-only manifest edges: Nx affected ignores runtime inputs. Hashing stays in the version-free runtime inputs of the tasks that run.",
+      "inputs": [
+        "justfileSelection",
+        "cargoSelection",
+        "npmSelection",
+        "nxConfigSelection"
+      ]
+    }
+  }
+}

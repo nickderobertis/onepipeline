@@ -315,6 +315,17 @@
     "versionContractCoverageSource": [
       "contractSourceWithoutDocs",
       "{workspaceRoot}/docs/contract.md"
+    ],
+    "planOutputReadsSource": [
+      "rustBuild",
+      "{workspaceRoot}/tests/plan_output_reads/**/*",
+      "{workspaceRoot}/tests/e2e/harness.rs",
+      "{workspaceRoot}/tests/e2e/linear_loopback.rs",
+      "{workspaceRoot}/tests/e2e/hook.*",
+      "{workspaceRoot}/tests/e2e/probe.*",
+      "{workspaceRoot}/justfile",
+      "{workspaceRoot}/clippy.toml",
+      "{workspaceRoot}/rustfmt.toml"
     ]
   },
   "targetDefaults": {

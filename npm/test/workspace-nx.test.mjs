@@ -800,6 +800,29 @@ describe("affected selection over real commits", () => {
     }
   });
 
+  it("selects plan-output read counts for their sources and support, independently of unrelated journeys", (t) => {
+    const repo = scratchRepository(t);
+    for (const [file, selected] of [
+      ["src/planoutputs.rs", "true"],
+      ["src/planreview.rs", "true"],
+      ["tests/plan_output_reads/main.rs", "true"],
+      ["tests/e2e/harness.rs", "true"],
+      ["tests/e2e/linear_loopback.rs", "true"],
+      ["tests/e2e/adoption.rs", "false"],
+      ["examples/executors.yaml", "false"],
+      ["graphs/node-scope.yaml", "false"],
+      ["personas/orchestrator.yaml", "false"],
+    ]) {
+      const base = repo.head();
+      repo.change(file);
+      assert.equal(
+        repo.affects(base, ["onepipeline-plan-output-reads"])["onepipeline-plan-output-reads"],
+        selected,
+        `${file} selects the read-count journey`,
+      );
+    }
+  });
+
   it("selects a test tier by the files its tests read, and the crate with it", (t) => {
     const repo = scratchRepository(t);
     const base = repo.head();
@@ -994,6 +1017,7 @@ esac
     "_codex-server-test",
     "_pooled_slot-test",
     "_narrow_write-test",
+    "_plan_output_reads-test",
     "_version-contract-test",
     "_version-e2e-test",
     "_version-package-test",
@@ -1033,6 +1057,7 @@ esac
       "onepipeline-e2e",
       "onepipeline-narrow-write",
       "onepipeline-note-journeys",
+      "onepipeline-plan-output-reads",
       "onepipeline-pooled-slot",
       "onepipeline-rest",
       "onepipeline-version-contract",
@@ -1068,6 +1093,7 @@ esac
       "onepipeline-e2e",
       "onepipeline-narrow-write",
       "onepipeline-note-journeys",
+      "onepipeline-plan-output-reads",
       "onepipeline-pooled-slot",
       "onepipeline-rest",
       "onepipeline-version-contract",
