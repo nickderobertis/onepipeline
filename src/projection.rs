@@ -3777,6 +3777,7 @@ mod tests {
                     id: "engine".into(),
                     dependents: crate::channel::Dependents::Detach,
                     reason: None,
+                    close_change_request: false,
                 },
                 Vec::new(),
             ),

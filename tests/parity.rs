@@ -1049,6 +1049,26 @@ fn reply_refuses_a_malformed_envelope_and_a_verdict_nobody_will_read_and_applies
         verbs::ReplyOutcome::AppliedHere { .. }
     ));
     assert!(receipt.advice.is_empty(), "{:?}", receipt.advice);
+    for close in [None, Some(false), Some(true)] {
+        let add = r###"{"version":4,"commands":[{"op":"add","node":{"id":"retired","persona":"engineer","task":"## What\nDo more\n\n## Acceptance criteria\n- done"}}]}"###;
+        verbs::reply(&ours.paths(), None, add).expect("added");
+        assert_eq!(
+            theirs.binary_with_stdin(&["reply", RUN], add).status.code(),
+            Some(0)
+        );
+        let mut command = serde_json::json!({"op":"drop","id":"retired","dependents":"detach"});
+        if let Some(close) = close {
+            command["close_change_request"] = serde_json::json!(close);
+        }
+        let edit = serde_json::json!({"version":4,"commands":[command]}).to_string();
+        let receipt = verbs::reply(&ours.paths(), None, &edit).expect("dropped");
+        same(
+            "reply RUN, drop",
+            &theirs.binary_with_stdin(&["reply", RUN], &edit),
+            &line(verbs::render_receipt(&receipt).expect("renders")),
+            receipt.exit_code(),
+        );
+    }
 }
 
 #[test]

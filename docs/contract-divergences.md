@@ -15211,3 +15211,27 @@ planner who owns the contract.
   "sdk_verbs": ["plan_outputs", "plan_outputs_under"]
 }
 ```
+
+
+## 188. Drop explicitly opts into launch withdrawal — RESOLVED
+
+**Ruling:** manager ruling `c0.0` authorizes `Command::Drop::close_change_request`: an optional boolean,
+default false and omitted when false. Omitted and false preserve publication; true reuses
+launch withdrawal validation, closure and task recording, including retry and restoration.
+The public Rust enum field is a pre-1.0 minor interface break.
+
+The envelope stays at version 4 and its read set is unchanged: this adds a command field,
+following release on settle, assets_from on add/retry, rework and retitle. The v4 golden
+includes a true drop; v2 and v3 remain unchanged. Older engines refuse the unknown field.
+The generated planner-channel bundle advances from 3.2.0 to 3.3.0; no event, plan or stored
+withdrawal shape changes. The Command::Drop paragraph in the contract records this ruling. Manager ruling `a1`
+authorizes pre-effect refusal of every selected in-flight lifecycle node, with cancel,
+wait for settlement or parking, and retry as recovery. A cancelled draft is found from
+its recorded publication or its session; an unanswered lookup retains its anchor.
+
+```json
+{
+  "drop": {"close_change_request": {"default": false, "omit_when": false}},
+  "bundle_versions": {"planner_channel": "3.3.0"}
+}
+```

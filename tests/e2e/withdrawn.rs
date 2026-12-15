@@ -1123,3 +1123,773 @@ fn a_withdrawn_task_naming_no_repository_is_refused_its_close() {
         .get("onepipeline.withdrawal")
         .is_none());
 }
+
+fn explicit_drop(
+    world: &World,
+    run: &str,
+    id: &str,
+    dependents: &str,
+    close: Option<bool>,
+) -> crate::harness::Run {
+    let mut command = json!({"op": "drop", "id": id, "dependents": dependents});
+    if let Some(close) = close {
+        command["close_change_request"] = json!(close);
+    }
+    world.run_with_stdin(
+        &["reply", run],
+        &json!({"version": 4, "commands": [command]}).to_string(),
+    )
+}
+
+#[test]
+fn explicit_drop_preserves_publication_by_default_and_closes_only_when_requested() {
+    for close in [None, Some(false), Some(true)] {
+        for live in [false, true] {
+            let name = "explicit-drop";
+            let world = crate::continuation::team_world(name);
+            world.script("a.work-anew", "a's change");
+            let mut nodes = vec![lifecycle("a", &[])];
+            if live {
+                world.script("hold.wait", "hold");
+                nodes.push(agent("hold", &[]));
+            }
+            let project = drafted_plan(&world, name, nodes);
+            if live {
+                world
+                    .run_from(&world.project, &["start", &project, "--detach"])
+                    .exited(0);
+                world.until("the second agent to be running", |world| {
+                    world
+                        .events_of(name, "node-dispatched")
+                        .iter()
+                        .any(|event| event["labels"]["node"] == "hold")
+                });
+            } else {
+                relaunch(&world, name, &project).exited(0);
+            }
+            world.until_store("the draft's settlement to reach the store", |world| {
+                task_metadata(world, &project, "a")["onepipeline.settlement"]["change_url"]
+                    .is_string()
+            });
+            let stored = crate::continuation::stored_settlements(&world, &project);
+            let branch = stored["a"]["branch"].as_str().expect("a branch");
+            let number = crate::continuation::changes_from(&world, branch)[0]["number"].clone();
+            if live {
+                let mut command = json!({"op":"drop", "id":"a", "dependents":"detach"});
+                if let Some(close) = close {
+                    command["close_change_request"] = json!(close);
+                }
+                let receipt = world
+                    .reply_sdk(name, &json!({"version":4,"commands":[command]}).to_string())
+                    .expect("SDK drop applied");
+                assert_eq!(receipt.exit_code(), 0);
+            } else {
+                explicit_drop(&world, name, "a", "detach", close).exited(0);
+            }
+            let closes = close == Some(true);
+            assert_eq!(
+                host_state(&world, &number),
+                if closes { "closed-draft" } else { "draft" }
+            );
+            for repo in [world.root.join("origin.git"), world.root.join("service")] {
+                assert_eq!(holds_branch(&world, &repo, branch), !closes);
+            }
+            let metadata = task_metadata(&world, &project, "a");
+            assert_eq!(
+                metadata["onepipeline.withdrawal"].is_object(),
+                closes,
+                "{metadata}"
+            );
+            if closes {
+                assert_eq!(metadata["onepipeline.withdrawal"]["closed"], "closed");
+                assert_eq!(metadata["onepipeline.withdrawal"]["branch"], "deleted");
+            }
+            let changes = world.changes_opened().len();
+            world.run_with_stdin(&["reply", name], &json!({"version":4,"commands":[
+                {"op":"add","node":lifecycle("unused", &[])},
+                {"op":"drop","id":"unused","dependents":"detach","close_change_request":true}
+            ]}).to_string()).exited(0);
+            assert_eq!(world.changes_opened().len(), changes);
+            assert!(world
+                .events_of(name, "node-dispatched")
+                .iter()
+                .all(|event| event["labels"]["node"] != "unused"));
+            assert!(world
+                .events_of(name, "edit-committed")
+                .iter()
+                .any(|event| event["payload"]["command"]["op"] == "drop"));
+        }
+    }
+}
+
+#[test]
+fn explicit_drop_refuses_a_retained_stack_and_withdraws_the_selected_stack() {
+    let name = "explicit-stack";
+    let world = crate::continuation::team_world(name);
+    world.script("a.work-anew", "a's change");
+    world.script("b.work-anew", "b's change");
+    let project = drafted_plan(
+        &world,
+        name,
+        vec![lifecycle("a", &[]), lifecycle("b", &["a"])],
+    );
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let refused = explicit_drop(&world, name, "a", "detach", Some(true));
+    refused
+        .exited(2)
+        .err_has("moving a stacked draft off a removed parent is not supported");
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    for id in ["a", "b"] {
+        let branch = stored[id]["branch"].as_str().expect("a branch");
+        assert!(holds_branch(&world, &world.root.join("origin.git"), branch));
+    }
+    explicit_drop(&world, name, "a", "drop", Some(true)).exited(0);
+    for id in ["a", "b"] {
+        let branch = stored[id]["branch"].as_str().expect("a branch");
+        let number = crate::continuation::changes_from(&world, branch)[0]["number"].clone();
+        assert_eq!(host_state(&world, &number), "closed-draft");
+        assert!(!holds_branch(
+            &world,
+            &world.root.join("origin.git"),
+            branch
+        ));
+        assert_eq!(
+            task_metadata(&world, &project, id)["onepipeline.withdrawal"]["closed"],
+            "closed"
+        );
+    }
+    withdraw(&world, &project, "b");
+    put_back(&world, &project, "a");
+    let config = crate::redo::compact_config(&world);
+    relaunch_with(
+        &world,
+        "explicit-stack-2",
+        &project,
+        &["--launch-config", &config],
+    )
+    .exited(0);
+    let restored = crate::continuation::settled(&world, "explicit-stack-2", "a");
+    assert_ne!(restored["branch"], stored["a"]["branch"]);
+    assert_eq!(dispatched(&world, "explicit-stack-2"), ["a"]);
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+}
+
+#[test]
+fn explicit_drop_close_failure_keeps_anchors_and_can_be_retried() {
+    let name = "explicit-refused";
+    let world = crate::continuation::team_world(name);
+    world.script("a.work-anew", "a's change");
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let branch = stored["a"]["branch"].as_str().expect("a branch");
+    world.script("gh.close.fail", "HTTP 502: close refused");
+    explicit_drop(&world, name, "a", "detach", Some(true))
+        .exited(2)
+        .err_has("graph anchors retained; retry the same drop");
+    assert!(world.events_of(name, "edit-committed").is_empty());
+    assert!(holds_branch(&world, &world.root.join("origin.git"), branch));
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+    std::fs::remove_file(world.fakes.join("gh.close.fail")).expect("restore host");
+    let receipt = world.reply_sdk(name, &json!({"version":4,"commands":[{"op":"drop","id":"a","dependents":"detach","close_change_request":true}]}).to_string()).expect("SDK retry");
+    assert_eq!(receipt.exit_code(), 0);
+    assert!(!holds_branch(
+        &world,
+        &world.root.join("origin.git"),
+        branch
+    ));
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.withdrawal"]["closed"],
+        "closed"
+    );
+}
+
+#[test]
+fn explicit_drop_leaves_landed_work_alone() {
+    let name = "explicit-landed";
+    let world = World::new(name);
+    world.repository("change-auto", &[]);
+    world.script("gh.checks", crate::draft_lifecycle::GREEN);
+    world.script("gh.merged", "");
+    world.script("a.work-anew", "a's change");
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    assert_eq!(
+        crate::continuation::stored_settlements(&world, &project)["a"]["landing"],
+        "landed"
+    );
+    explicit_drop(&world, name, "a", "detach", Some(true)).exited(0);
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+}
+
+#[test]
+fn explicit_drop_partial_and_timeout_after_close_leave_a_retryable_selection() {
+    for timeout in [false, true] {
+        let name = "explicit-partial";
+        let world = crate::continuation::team_world(name);
+        world.script("a.work-anew", "a's change");
+        world.script("b.work-anew", "b's change");
+        let project = drafted_plan(
+            &world,
+            name,
+            vec![
+                agent("root", &[]),
+                lifecycle("a", &["root"]),
+                lifecycle("b", &["root"]),
+            ],
+        );
+        relaunch(&world, name, &project).exited(0);
+        let stored = crate::continuation::stored_settlements(&world, &project);
+        let b_branch = stored["b"]["branch"].as_str().expect("b branch");
+        let b_number = crate::continuation::changes_from(&world, b_branch)[0]["number"].clone();
+        if timeout {
+            world.script("gh.close.timeout-number", &b_number.to_string());
+        } else {
+            world.script("gh.close.fail", "HTTP 502: second close refused");
+            world.script("gh.close.fail-number", &b_number.to_string());
+        }
+        explicit_drop(&world, name, "root", "drop", Some(true))
+            .exited(2)
+            .err_has("graph anchors retained");
+        assert!(world.events_of(name, "edit-committed").is_empty());
+        assert_eq!(
+            task_metadata(&world, &project, "a")["onepipeline.withdrawal"]["closed"],
+            "closed"
+        );
+        assert!(task_metadata(&world, &project, "b")
+            .get("onepipeline.withdrawal")
+            .is_none());
+        assert!(holds_branch(
+            &world,
+            &world.root.join("origin.git"),
+            b_branch
+        ));
+        assert_eq!(
+            host_state(&world, &b_number),
+            if timeout { "closed-draft" } else { "draft" }
+        );
+        for script in [
+            "gh.close.fail",
+            "gh.close.fail-number",
+            "gh.close.timeout-number",
+        ] {
+            let path = world.fakes.join(script);
+            if path.exists() {
+                std::fs::remove_file(path).expect("host recovers");
+            }
+        }
+        explicit_drop(&world, name, "root", "drop", Some(true)).exited(0);
+        assert!(!holds_branch(
+            &world,
+            &world.root.join("origin.git"),
+            b_branch
+        ));
+        assert_eq!(
+            task_metadata(&world, &project, "b")["onepipeline.withdrawal"]["closed"],
+            if timeout { "already-closed" } else { "closed" }
+        );
+        let comments = std::fs::read_to_string(world.fakes.join("gh.close-comments.jsonl"))
+            .expect("close comments");
+        assert_eq!(
+            comments.lines().count(),
+            2,
+            "successful closes must not be repeated: {comments}"
+        );
+    }
+}
+
+#[test]
+fn explicit_drop_refuses_a_missing_task_before_closing_its_draft() {
+    let name = "explicit-missing";
+    let world = crate::continuation::team_world(name);
+    world.script("a.work-anew", "a's change");
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), agent("kept", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let original = task_metadata(&world, &project, "a")["onepipeline.settlement"].clone();
+    let task = world.store_tasks(&project)[0]["id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+    let native = task.split_once(':').expect("qualified").1;
+    let document = world.store().join("tasks").join(format!("{native}.md"));
+    let backup = world.root.join("task-backup.md");
+    std::fs::rename(&document, &backup).expect("the user moves the task away");
+    let refused = explicit_drop(&world, name, "a", "detach", Some(true));
+    std::fs::rename(&backup, &document).expect("the user restores the task");
+    refused
+        .exited(2)
+        .err_has("no stored task to record its withdrawal");
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    assert!(world.events_of(name, "edit-committed").is_empty());
+    for invalid in [
+        json!("malformed"),
+        json!({"status":"done", "unexpected":true}),
+    ] {
+        let id = crate::harness::global(&task);
+        let update = onetaskgraph_plugin_api::TaskUpdate {
+            metadata_set: std::collections::BTreeMap::from([(
+                onetaskgraph_plugin_api::MetadataKey::new("onepipeline.settlement").expect("key"),
+                invalid,
+            )]),
+            ..Default::default()
+        };
+        world
+            .store_call(|engine| async move { engine.update_task(&id, &update).await })
+            .expect("edit the stored settlement");
+        explicit_drop(&world, name, "a", "detach", Some(true))
+            .exited(2)
+            .err_has("not a settlement");
+        assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    }
+    let id = crate::harness::global(&task);
+    let update = onetaskgraph_plugin_api::TaskUpdate {
+        metadata_set: std::collections::BTreeMap::from([(
+            onetaskgraph_plugin_api::MetadataKey::new("onepipeline.settlement").expect("key"),
+            original,
+        )]),
+        ..Default::default()
+    };
+    world
+        .store_call(|engine| async move { engine.update_task(&id, &update).await })
+        .expect("restore the valid settlement");
+    explicit_drop(&world, name, "a", "detach", Some(true)).exited(0);
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.withdrawal"]["closed"],
+        "closed"
+    );
+}
+
+#[test]
+fn explicit_drop_can_remove_an_unstarted_dependent_with_its_publication_anchor() {
+    let name = "explicit-unstarted";
+    let world = crate::continuation::team_world(name);
+    world.script("a.work-anew", "a's change");
+    let project = drafted_plan(
+        &world,
+        name,
+        vec![
+            lifecycle("a", &[]),
+            crate::harness::human("hold", &[]),
+            lifecycle("b", &["a", "hold"]),
+        ],
+    );
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    world.until("a to settle", |world| {
+        world
+            .events_of(name, "node-settled")
+            .iter()
+            .any(|event| event["labels"]["node"] == "a")
+    });
+    explicit_drop(&world, name, "a", "drop", Some(true)).exited(0);
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.withdrawal"]["closed"],
+        "closed"
+    );
+    assert!(world
+        .events_of(name, "node-dispatched")
+        .iter()
+        .all(|event| event["labels"]["node"] != "b"));
+    assert!(task_metadata(&world, &project, "b")
+        .get("onepipeline.withdrawal")
+        .is_none());
+}
+
+fn world_with_recording_gate(name: &str) -> (World, std::path::PathBuf) {
+    let world = crate::continuation::team_world(name);
+    let gates = world.root.join("recording-gates");
+    std::fs::create_dir_all(&gates).expect("gates");
+    let world = world.with_env(
+        "ONEPIPELINE_REVIEW_FAILPOINT",
+        gates.to_str().expect("path"),
+    );
+    (world, gates)
+}
+
+fn drop_while_the_task_is_moved(
+    world: &World,
+    project: &str,
+    run: &str,
+    gates: &std::path::Path,
+    stage: &str,
+) -> std::process::Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let task = world.store_tasks(project)[0]["id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+    let native = task.split_once(':').expect("qualified").1;
+    let document = world.store().join("tasks").join(format!("{native}.md"));
+    let backup = world.root.join("task-backup.md");
+    std::fs::write(gates.join(stage), "hold").expect("hold recording");
+    let mut reply = world
+        .cmd(&["reply", run])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("reply");
+    reply.stdin.take().expect("stdin").write_all(json!({"version":4,"commands":[{"op":"drop","id":"a","dependents":"detach","close_change_request":true}]}).to_string().as_bytes()).expect("envelope");
+    world.until("the store write to be held", |_| {
+        gates.join(format!("{stage}.reached")).exists()
+    });
+    std::fs::rename(&document, &backup).expect("the user moves the store document away");
+    std::fs::write(gates.join(format!("{stage}.release")), "go").expect("release recording");
+    let output = reply.wait_with_output().expect("reply ended");
+    std::fs::rename(&backup, &document).expect("the user restores the store document");
+    std::fs::remove_file(gates.join(stage)).expect("remove the hold");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(world.events_of(run, "edit-committed").is_empty());
+    assert!(task_metadata(world, project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+    output
+}
+
+#[test]
+fn explicit_drop_recording_failure_keeps_the_graph_and_retry_records_the_closed_draft() {
+    let name = "explicit-recording";
+    let (world, gates) = world_with_recording_gate(name);
+    world.script("a.work-anew", "a's change");
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let output = drop_while_the_task_is_moved(&world, &project, name, &gates, "withdrawal-record");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("closed but withdrawal recording failed"),
+        "{output:?}"
+    );
+    explicit_drop(&world, name, "a", "detach", Some(true)).exited(0);
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.withdrawal"]["closed"],
+        "already-closed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(world.fakes.join("gh.close-comments.jsonl"))
+            .expect("comments")
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn explicit_drop_keeps_every_running_publication_anchor_until_it_can_be_withdrawn() {
+    let name = "explicit-running";
+    let world = crate::continuation::team_world(name);
+    world.script("a.wait", "hold");
+    world.script("b.wait", "hold");
+    world.script("a.turn-open", "");
+    world.script("b.turn-open", "");
+    world.script("a.stops-when-interrupted", "");
+    world.script("b.stops-when-interrupted", "");
+    let mut plan = plan_of(
+        name,
+        vec![
+            agent("root", &[]),
+            lifecycle("a", &["root"]),
+            lifecycle("b", &["root"]),
+        ],
+    );
+    plan["concurrency"] = json!(3);
+    let project = world.plan(name, &plan);
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    world.until("both lifecycle nodes to dispatch", |world| {
+        world.events_of(name, "node-dispatched").len() == 3
+    });
+    world.until("both workers' turns to be controllable", |world| {
+        world.events_of(name, "turn-started").len() == 2
+    });
+    let refused = explicit_drop(&world, name, "root", "drop", Some(true));
+    refused
+        .exited(2)
+        .err_has("'a', 'b' are still in flight")
+        .err_has("cancel them and wait for them to settle or park");
+    assert!(world.events_of(name, "edit-committed").is_empty());
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    world
+        .run_with_stdin(
+            &["reply", name],
+            &json!({"version":4,"commands":[{"op":"cancel","id":"a"},{"op":"cancel","id":"b"}]})
+                .to_string(),
+        )
+        .exited(0);
+    world.until("the cancelled nodes to settle", |world| {
+        world
+            .events_of(name, "node-settled")
+            .iter()
+            .filter(|event| [json!("a"), json!("b")].contains(&event["labels"]["node"]))
+            .count()
+            == 2
+    });
+    world.script(
+        "gh.change-read.fail",
+        "the credential cannot read pull requests",
+    );
+    explicit_drop(&world, name, "root", "drop", Some(true))
+        .exited(2)
+        .err_has("its change request cannot be established");
+    std::fs::remove_file(world.fakes.join("gh.change-read.fail")).expect("host restored");
+    explicit_drop(&world, name, "root", "drop", Some(true)).exited(0);
+    assert!(world
+        .events_of(name, "edit-committed")
+        .iter()
+        .any(|event| event["payload"]["command"]["op"] == "drop"));
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+}
+
+#[test]
+fn explicit_drop_closes_a_cancelled_workers_draft_and_retries_timeout_safely() {
+    let name = "explicit-cancel-draft";
+    let world = crate::continuation::team_world(name);
+    world.script("a.work", "a's change");
+    world.script("a.drafts", "wip: a's draft");
+    world.script("gh.edit.hold-once", "");
+    let drafter = world.pr_author_graph();
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[])]);
+    world
+        .run_from(
+            &world.project,
+            &["start", &project, "--detach", "--pr-author-graph", &drafter],
+        )
+        .exited(0);
+    world.until("the worker's draft to be held during closeout", |world| {
+        world.fakes.join("gh.edit.holding").is_file()
+    });
+    let opened = world.changes_opened();
+    assert_eq!(opened.len(), 1);
+    let branch = opened[0]["head"].as_str().expect("head branch");
+    let number = opened[0]["number"].clone();
+    explicit_drop(&world, name, "a", "detach", Some(true))
+        .exited(2)
+        .err_has("still in flight");
+    world
+        .run_with_stdin(
+            &["reply", name],
+            &json!({"version":4,"commands":[{"op":"cancel","id":"a"}]}).to_string(),
+        )
+        .exited(0);
+    world.release("gh.edit.go");
+    world.until("the cancelled publication to settle", |world| {
+        !world.events_of(name, "node-settled").is_empty()
+    });
+    assert_eq!(host_state(&world, &number), "draft");
+    assert!(holds_branch(&world, &world.root.join("origin.git"), branch));
+    world.script("gh.close.timeout-number", &number.to_string());
+    explicit_drop(&world, name, "a", "detach", Some(true))
+        .exited(2)
+        .err_has("graph anchors retained");
+    assert!(task_metadata(&world, &project, "a")["onepipeline.change_url"].is_string());
+    std::fs::remove_file(world.fakes.join("gh.close.timeout-number")).expect("host recovers");
+    explicit_drop(&world, name, "a", "detach", Some(true)).exited(0);
+    assert_eq!(host_state(&world, &number), "closed-draft");
+    assert!(!holds_branch(
+        &world,
+        &world.root.join("origin.git"),
+        branch
+    ));
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.withdrawal"]["closed"],
+        "already-closed"
+    );
+}
+
+#[test]
+fn explicit_drop_discovers_an_externally_opened_draft_and_retains_its_reference_for_retry() {
+    let name = "explicit-external";
+    let (world, gates) = world_with_recording_gate(name);
+    world.script("a.work", "a's unfinished change");
+    world.script("a.fail", "1");
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[])]);
+    relaunch(&world, name, &project).exited(crate::harness::NOTHING_DRIVING);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let branch = stored["a"]["branch"].as_str().expect("preserved branch");
+    assert!(!stored["a"]["change_url"].is_string());
+    let checkout = world.root.join("service");
+    let recovered = world
+        .cmd_on(
+            &crate::harness::onevcs_binary(),
+            &[
+                "recover",
+                branch,
+                "--repo",
+                checkout.to_str().expect("checkout"),
+                "--title",
+                "feat: recover a's work",
+                "--body",
+                "Work recovered by a person",
+            ],
+        )
+        .output()
+        .expect("a person recovers and publishes the branch");
+    assert!(recovered.status.success(), "{recovered:?}");
+    let number = crate::continuation::changes_from(&world, branch)[0]["number"].clone();
+    let output =
+        drop_while_the_task_is_moved(&world, &project, name, &gates, "withdrawal-reference");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("task metadata set"),
+        "{output:?}"
+    );
+    assert_eq!(host_state(&world, &number), "draft");
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    assert!(holds_branch(&world, &world.root.join("origin.git"), branch));
+    world.script("gh.close.timeout-number", &number.to_string());
+    explicit_drop(&world, name, "a", "detach", Some(true))
+        .exited(2)
+        .err_has("graph anchors retained");
+    assert_eq!(host_state(&world, &number), "closed-draft");
+    assert!(task_metadata(&world, &project, "a")["onepipeline.change_url"].is_string());
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+    std::fs::remove_file(world.fakes.join("gh.close.timeout-number")).expect("host recovers");
+    explicit_drop(&world, name, "a", "detach", Some(true)).exited(0);
+    assert!(!holds_branch(
+        &world,
+        &world.root.join("origin.git"),
+        branch
+    ));
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.withdrawal"]["closed"],
+        "already-closed"
+    );
+}
+
+#[test]
+fn explicit_drop_of_unpublished_local_work_needs_no_change_request() {
+    let name = "explicit-local";
+    let world = World::new(name);
+    world.repository("local-direct", &[]);
+    world.script("a.work", "unfinished local work");
+    world.script("a.fail", "1");
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[])]);
+    relaunch(&world, name, &project).exited(crate::harness::NOTHING_DRIVING);
+    explicit_drop(&world, name, "a", "detach", Some(true)).exited(0);
+    assert!(world.changes_opened().is_empty());
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+}
+
+#[test]
+fn explicit_drop_of_a_retry_records_withdrawal_on_its_original_task() {
+    for added in [false, true] {
+        let name = "explicit-lineage";
+        let world = crate::continuation::team_world(name);
+        world.script("a.work", "a's unfinished change");
+        world.script("a.fail", "1");
+        let nodes = if added {
+            vec![agent("seed", &[])]
+        } else {
+            vec![lifecycle("a", &[])]
+        };
+        let project = drafted_plan(&world, name, nodes);
+        relaunch(&world, name, &project).exited(if added {
+            0
+        } else {
+            crate::harness::NOTHING_DRIVING
+        });
+        if added {
+            world
+                .run_with_stdin(
+                    &["reply", name],
+                    &json!({"version":4,"commands":[{"op":"add","node":lifecycle("a", &[])}]})
+                        .to_string(),
+                )
+                .exited(0);
+            world
+                .run(&["adopt", name, "--attach"])
+                .exited(crate::harness::NOTHING_DRIVING);
+        }
+        world.script("a2.work-anew", "a's completed change");
+        world.run_with_stdin(&["reply", name], &json!({"version":4,"commands":[{"op":"retry","id":"a","node":lifecycle("a2", &[])}]}).to_string()).exited(0);
+        world.run(&["adopt", name, "--attach"]).exited(0);
+        let settled = crate::continuation::settled(&world, name, "a2");
+        let branch = settled["branch"].as_str().expect("retry branch");
+        let number = crate::continuation::changes_from(&world, branch)[0]["number"].clone();
+        explicit_drop(&world, name, "a2", "detach", Some(true)).exited(0);
+        assert_eq!(host_state(&world, &number), "closed-draft");
+        assert!(!holds_branch(
+            &world,
+            &world.root.join("origin.git"),
+            branch
+        ));
+        assert_eq!(
+            task_metadata(&world, &project, "a")["onepipeline.withdrawal"]["closed"],
+            "closed"
+        );
+        assert_eq!(
+            world.store_tasks(&project).len(),
+            if added { 2 } else { 1 },
+            "retry must keep the original task"
+        );
+        if added {
+            world.script("fresh.work-anew", "fresh work");
+            world
+                .run_with_stdin(
+                    &["reply", name],
+                    &json!({"version":4,"commands":[{"op":"add","node":lifecycle("fresh", &[])}]})
+                        .to_string(),
+                )
+                .exited(0);
+            world.run(&["adopt", name, "--attach"]).exited(0);
+            explicit_drop(&world, name, "fresh", "detach", Some(true)).exited(0);
+            assert_eq!(
+                task_metadata(&world, &project, "fresh")["onepipeline.withdrawal"]["closed"],
+                "closed"
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_drop_preserves_work_landed_from_evidence_even_when_the_store_is_stale() {
+    let name = "explicit-evidence";
+    let world = crate::continuation::team_world(name);
+    world.script("a.work-anew", "a's change");
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let branch = stored["a"]["branch"].as_str().expect("draft branch");
+    let number = crate::continuation::changes_from(&world, branch)[0]["number"].clone();
+    let checkout = world.root.join("service");
+    crate::harness::git(&world, &checkout, &["fetch", "origin", branch]);
+    crate::harness::git(
+        &world,
+        &checkout,
+        &["cherry-pick", "--no-commit", "FETCH_HEAD"],
+    );
+    crate::harness::git(
+        &world,
+        &checkout,
+        &["commit", "-m", "feat: land a outside its draft"],
+    );
+    crate::harness::git(&world, &checkout, &["push", "origin", "main"]);
+    let commit = crate::harness::git(&world, &checkout, &["rev-parse", "HEAD"]);
+    world.run_with_stdin(&["reply", name], &json!({"version":4,"commands":[{
+        "op":"settle", "id":"a", "outcome":"done", "evidence":"a's work was cherry-picked onto main", "landing":commit.trim()
+    }]}).to_string()).exited(0);
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.settlement"]["landing"],
+        "unlanded",
+        "the journey needs the store to lag the journal's landing"
+    );
+    explicit_drop(&world, name, "a", "detach", Some(true)).exited(0);
+    assert_eq!(host_state(&world, &number), "draft");
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    assert!(holds_branch(&world, &world.root.join("origin.git"), branch));
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+}

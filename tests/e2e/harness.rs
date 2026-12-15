@@ -3307,6 +3307,18 @@ impl World {
     // llmlint: ignore-end[tests_mirror_real_usage]
     // llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate]
 
+    /// Submit through the public SDK under the same environment as this world's CLI.
+    pub fn reply_sdk(
+        &self,
+        run: &str,
+        envelope: &str,
+    ) -> onepipeline::error::Result<onepipeline::verbs::Receipt> {
+        let command = self.cmd(&[]);
+        let _environment = WorldEnvironment::enter(&command);
+        let paths = onepipeline::views::RunPaths::under(&self.runs, run);
+        onepipeline::verbs::reply(&paths, None, envelope)
+    }
+
     /// Run a command with an envelope on stdin.
     pub fn run_with_stdin(&self, args: &[&str], stdin: &str) -> Run {
         self.run_with_stdin_on(self.cmd(args), stdin)

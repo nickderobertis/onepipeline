@@ -33,6 +33,12 @@
         "task": "![flow](./diagram.png)",
         "assets_from": "plans:authoring/task"
       }
+    },
+    {
+      "op": "drop",
+      "id": "withdrawn",
+      "dependents": "detach",
+      "close_change_request": true
     }
   ]
 }

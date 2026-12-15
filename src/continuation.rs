@@ -1021,14 +1021,31 @@ fn withdrawal_of(task: &str, metadata: &Map<String, Value>) -> Result<Option<Sto
     Ok(Some(read))
 }
 
+/// Validate the stored records before an edit augments them with newer journal facts.
+pub(crate) fn validate_withdrawal_metadata(
+    node: &str,
+    metadata: &Map<String, Value>,
+) -> Result<()> {
+    withdrawal_of(node, metadata)?;
+    settlement_of(node, Some(metadata))?;
+    Ok(())
+}
+
 /// Each withdrawn task of `read` a continuing launch closes the change request of, in store
 /// order: one whose stored settlement records a change request, and that carries no
 /// [`WITHDRAWAL_KEY`](crate::taskgraph::WITHDRAWAL_KEY) — a close already recorded is never
 /// made again, and a record that is not one refuses the launch. A task carrying no node id never
 /// ran, and has nothing to close.
 pub(crate) fn withdrawing_of(read: &Read) -> Result<Vec<Withdrawing>> {
+    withdrawing_tasks(&read.withdrawn)
+}
+
+/// Validate the same stored withdrawal records for a launch or an explicit drop.
+pub(crate) fn withdrawing_tasks(
+    tasks: &[crate::taskgraph::WithdrawnTask],
+) -> Result<Vec<Withdrawing>> {
     let mut withdrawing = Vec::new();
-    for task in &read.withdrawn {
+    for task in tasks {
         let Some(node) = &task.node else {
             continue;
         };
@@ -1482,6 +1499,32 @@ fn stack_parents(settlement: &Stored) -> Vec<&str> {
         .flatten()
         .filter_map(|parent| parent.get("node").and_then(Value::as_str))
         .collect()
+}
+
+/// A retained unlanded draft cannot be moved off a parent an edit withdraws.
+pub(crate) fn validate_withdrawn_stack(
+    candidate: &crate::graph::Graph,
+    settlements: &BTreeMap<String, Map<String, Value>>,
+    removed: &std::collections::BTreeSet<&str>,
+) -> Result<()> {
+    for node in candidate.iter() {
+        let metadata = settlements.get(&node.id).map(|settlement| {
+            Map::from_iter([(SETTLEMENT_KEY.to_owned(), Value::Object(settlement.clone()))])
+        });
+        if let Some(settlement) = settlement_of(&node.id, metadata.as_ref())? {
+            if !settlement.landed() {
+                if let Some(parent) = stack_parents(&settlement)
+                    .into_iter()
+                    .find(|parent| removed.contains(parent))
+                {
+                    return Err(Error::Refused(format!(
+                        "drop: retained draft '{}' is stacked on withdrawn parent '{parent}'; withdraw '{}' too, or keep '{parent}': moving a stacked draft off a removed parent is not supported", node.id, node.id
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What [`redone_of`] decides.

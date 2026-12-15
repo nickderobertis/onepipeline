@@ -1823,7 +1823,15 @@ fn compile_into(
             id,
             dependents,
             reason,
-        } => compile_drop(graph, frontier, id, *dependents, reason.as_deref()),
+            close_change_request,
+        } => compile_drop(
+            graph,
+            frontier,
+            id,
+            *dependents,
+            reason.as_deref(),
+            *close_change_request,
+        ),
         Command::Reparent { id, deps } => compile_reparent(graph, frontier, id, deps),
         Command::Retry { id, node } => compile_retry(graph, frontier, id, node),
         Command::Cancel { id, reason } => {
@@ -2073,6 +2081,7 @@ fn compile_drop(
     id: &str,
     dependents: Dependents,
     reason: Option<&str>,
+    close_change_request: bool,
 ) -> Result<Vec<Operation>> {
     // Absent, the drop states no reason, which is every drop written before the
     // field existed. Present and blank is a reason the planner meant to give and
@@ -2091,7 +2100,11 @@ fn compile_drop(
     // A lifecycle node is its repository's publication anchor. Removing the last
     // one while an unresolved dependent still targets that repository would cut
     // that dependent's branch from its root.
-    if let Some(repo) = &target.repo {
+    if let Some(repo) = target
+        .repo
+        .as_ref()
+        .filter(|_| !close_change_request || dependents == Dependents::Detach)
+    {
         let unresolved_same_identity = direct.iter().any(|dependent| {
             graph.get(dependent).and_then(|n| n.repo.as_ref()) == Some(repo)
                 && frontier.recorded.get(dependent) != Some(&NodeStatus::Done)
@@ -4223,6 +4236,7 @@ mod tests {
                 id: "a".into(),
                 dependents: Dependents::Detach,
                 reason: None,
+                close_change_request: false,
             },
         )
         .expect("detaching is legal");
@@ -4242,6 +4256,7 @@ mod tests {
                 id: "a".into(),
                 dependents: Dependents::Drop,
                 reason: None,
+                close_change_request: false,
             },
         )
         .expect("recursive dropping is legal");
@@ -4257,6 +4272,7 @@ mod tests {
                 id: "a".into(),
                 dependents: Dependents::Detach,
                 reason: Some("superseded".into()),
+                close_change_request: false,
             },
         )
         .expect("a reason is legal");
@@ -4271,6 +4287,7 @@ mod tests {
                 id: "a".into(),
                 dependents: Dependents::Detach,
                 reason: Some("  ".into()),
+                close_change_request: false,
             },
         )
         .unwrap_err()
@@ -4299,6 +4316,7 @@ mod tests {
                 id: "anchor".into(),
                 dependents: Dependents::Detach,
                 reason: None,
+                close_change_request: false,
             },
         )
         .unwrap_err()
@@ -4319,6 +4337,7 @@ mod tests {
                 id: "anchor".into(),
                 dependents: Dependents::Detach,
                 reason: None,
+                close_change_request: false,
             },
         )
         .expect("a settled alternative anchor allows the drop");
@@ -6117,6 +6136,7 @@ mod tests {
                 id: "build".into(),
                 dependents: Dependents::Detach,
                 reason: None,
+                close_change_request: false,
             },
         ];
         let graph = graph_of(vec![agent("fresh", &[])]);
@@ -6179,6 +6199,7 @@ mod tests {
                 id: "build".into(),
                 dependents: Dependents::Detach,
                 reason: None,
+                close_change_request: false,
             },
         ];
         let graph = graph_of(vec![agent("fresh", &[])]);
@@ -6326,6 +6347,7 @@ mod tests {
                 id: "c".into(),
                 dependents: Dependents::Detach,
                 reason: None,
+                close_change_request: false,
             },
         ] {
             let operations =
@@ -6685,6 +6707,7 @@ mod tests {
                 id: "engine".into(),
                 dependents: Dependents::Detach,
                 reason: None,
+                close_change_request: false,
             },
         )
         .expect("a node another node consumes detaches");

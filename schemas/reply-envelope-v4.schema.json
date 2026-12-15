@@ -46,6 +46,11 @@
           "description": "Which edit this is.",
           "type": "string"
         },
+        "close_change_request": {
+          "description": "For drop, opt into launch withdrawal: close unlanded drafts and clean their branches. Omitted or false preserves publication.",
+          "type": "boolean",
+          "default": false
+        },
         "landing": {
           "description": "Where a settled node's work landed: a change request URL or a commit id.",
           "type": "string"
