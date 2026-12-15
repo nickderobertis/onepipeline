@@ -245,9 +245,52 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
             },
         ));
     }
+    let templates = outputs
+        .as_ref()
+        .map(|outputs| crate::planoutputs::output_templates(&outputs.listed))
+        .unwrap_or_default();
+    let checked = if tally.failed.is_none() && !templates.is_empty() {
+        match attesting.project_checks(&project, &templates) {
+            Ok(checked) => Some(checked),
+            Err(error) => {
+                tally.failed = Some(error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    // The batch checks content under no bar: the project uses the plain bar while
+    // outputs use the bar bound to this plan, so each held record is compared here.
+    let valid = |id: &QualifiedId, record, bar: &AttestationLabel| {
+        checked
+            .as_ref()
+            .and_then(|batch| {
+                batch
+                    .entries
+                    .iter()
+                    .find(|entry| entry.id == id.global() && entry.record == record)
+            })
+            .is_some_and(|entry| {
+                entry.state == onetaskgraph_core::attestation::AttestationState::Valid
+                    && entry
+                        .attestation
+                        .as_ref()
+                        .is_some_and(|held| &held.bar == bar)
+            })
+    };
     let mut project_refused = false;
     if tally.failed.is_none() {
-        match attesting.project_valid(&project) {
+        let project_valid = if checked.is_some() {
+            Ok(valid(
+                &project,
+                onetaskgraph_core::attestation::AttestationRecord::Project,
+                &bar,
+            ))
+        } else {
+            attesting.project_valid(&project)
+        };
+        match project_valid {
             Err(error) => tally.failed = Some(error),
             Ok(true) => already_valid += 1,
             Ok(false) if tally.unjudged => {
@@ -301,16 +344,13 @@ pub(crate) fn review(args: &PlanReviewArgs) -> Result<i32> {
                 break;
             }
             // The store's own check under the bound bar, an approval comment included.
-            match attesting.document_valid(&output.id, &outputs.bar) {
-                Err(error) => {
-                    tally.failed = Some(error);
-                    break;
-                }
-                Ok(true) => {
-                    already_valid += 1;
-                    continue;
-                }
-                Ok(false) => {}
+            if valid(
+                &output.id,
+                onetaskgraph_core::attestation::AttestationRecord::Document,
+                &outputs.bar,
+            ) {
+                already_valid += 1;
+                continue;
             }
             // An output unjudged leaves every later one unoffered, as the project would be.
             if let Some(why) = before_outputs.or_else(|| tally.unjudged.then_some(AFTER_UNJUDGED)) {
