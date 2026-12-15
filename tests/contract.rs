@@ -1258,7 +1258,7 @@ fn the_contract_states_the_planner_channel_documents_path_version_and_source() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), DOCUMENT_VERSION);
     assert_eq!(
-        divergence_block("182.")["bundle_versions"]["planner_channel"],
+        divergence_block("188.")["bundle_versions"]["planner_channel"],
         DOCUMENT_VERSION,
         "the planner-channel version must be the one the newest entry raising it records"
     );
@@ -15468,4 +15468,45 @@ fn the_plan_outputs_are_what_the_contract_names() {
         generic["generic_primitives"]["plan_edit_hook_record_kinds"],
         block["review_record_kinds"]
     );
+}
+
+#[test]
+fn drop_closure_is_an_optional_boolean_defaulting_to_publication_preservation() {
+    assert!(CONTRACT.contains("`close_change_request` defaults to false and is omitted when false"));
+    assert!(CONTRACT.contains(
+        "An engine older than this release refuses an envelope naming `close_change_request`"
+    ));
+    assert_eq!(
+        divergence_block("188.")["drop"]["close_change_request"]["default"],
+        false
+    );
+    let schema: Value =
+        serde_json::from_str(include_str!("../schemas/reply-envelope-v4.schema.json"))
+            .expect("v4 schema");
+    let field = &schema["$defs"]["Command"]["properties"]["close_change_request"];
+    assert_eq!(field["type"], "boolean");
+    assert_eq!(
+        field["default"],
+        divergence_block("188.")["drop"]["close_change_request"]["default"]
+    );
+    let bare = json!({"op": "drop", "id": "draft", "dependents": "detach"});
+    for close in [None, Some(false), Some(true)] {
+        let mut wire = bare.clone();
+        if let Some(close) = close {
+            wire["close_change_request"] = json!(close);
+        }
+        let command: Edit = serde_json::from_value(wire.clone()).expect("a drop");
+        assert!(
+            matches!(command, Edit::Drop { close_change_request, .. } if close_change_request == close.unwrap_or(false))
+        );
+        if close != Some(true) {
+            wire = bare.clone();
+        }
+        assert_eq!(serde_json::to_value(command).expect("round trip"), wire);
+    }
+    for invalid in [json!(null), json!("true"), json!(1)] {
+        let mut wire = bare.clone();
+        wire["close_change_request"] = invalid;
+        assert!(serde_json::from_value::<Edit>(wire).is_err());
+    }
 }

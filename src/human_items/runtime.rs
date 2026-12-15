@@ -1181,12 +1181,14 @@ fn release_command(item: &HumanItem) -> Option<crate::channel::Command> {
                 id: node.to_owned(),
                 dependents: crate::channel::Dependents::Detach,
                 reason: resolution.and_then(|r| r.reason.clone()),
+                close_change_request: false,
             })
         }
         HumanItemState::Expired => Some(crate::channel::Command::Drop {
             id: node.to_owned(),
             dependents: crate::channel::Dependents::Detach,
             reason: resolution.and_then(|r| r.reason.clone()),
+            close_change_request: false,
         }),
         _ => None,
     }

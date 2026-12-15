@@ -2496,17 +2496,12 @@ fn start(args: &StartArgs) -> Result<i32> {
                 } => {
                     eprintln!("{}", crate::withdrawals::said(&run, &entry));
                     {
-                        let written = serde_json::to_value(&kept)
-                            .map_err(|why| Error::Invalid(why.to_string()))
-                            .and_then(|kept| {
-                                store.set_task_metadata_within(
-                                    &withdrawing.task,
-                                    crate::taskgraph::WITHDRAWAL_KEY,
-                                    &kept,
-                                    crate::timescale::scaled(crate::withdrawals::RECORD_DEADLINE),
-                                    &scope,
-                                )
-                            });
+                        let written = crate::withdrawals::record_on_task(
+                            &store,
+                            &withdrawing.task,
+                            &kept,
+                            &scope,
+                        );
                         // llmlint: ignore[changed_behavior_has_e2e] the store refusing one metadata write it took a moment before needs the board to fail between two calls; the close stands either way, and the next launch's close of an already closed change request records it then.
                         if let Err(why) = written {
                             eprintln!(
@@ -5936,6 +5931,15 @@ fn validate_here(
     command: &Command,
 ) -> Result<engine::Staged> {
     let operations = edits::compile(graph, frontier, author, command)?;
+    if matches!(
+        command,
+        Command::Drop {
+            close_change_request: true,
+            ..
+        }
+    ) {
+        return crate::withdrawals::stage_drop(paths, state, frontier, graph, operations);
+    }
     // Nothing is driving the run, so no dispatch is running the node.
     if let Command::Retitle { id, .. } = command {
         return Ok(engine::staged_retitle(operations, state, id, None));

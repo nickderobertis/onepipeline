@@ -21,6 +21,271 @@ use crate::ledger::{BranchRemoved, WithdrawnClose, WithdrawnNode};
 /// How long the record of a close on its task may take to be answered.
 pub(crate) const RECORD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// A validated explicit withdrawal. Delivery failures retain the graph anchors so the same
+/// edit can finish a partial close without losing the task that records it.
+pub(crate) struct DropWithdrawal {
+    pub(crate) operations: Vec<crate::edits::Operation>,
+    launch: crate::ledger::LaunchRecord,
+    withdrawing: Vec<Withdrawing>,
+    store: crate::taskgraph::Store,
+    references: Vec<(crate::taskgraph::QualifiedId, onevcs::Url)>,
+    scope: Vec<String>,
+}
+
+/// Stage opt-in closure using the continuation reader's stored withdrawal validation.
+pub(crate) fn stage_drop(
+    paths: &crate::views::RunPaths,
+    state: &crate::projection::RunState,
+    frontier: &crate::edits::Frontier,
+    candidate: &crate::graph::Graph,
+    operations: Vec<crate::edits::Operation>,
+) -> crate::error::Result<crate::engine::Staged> {
+    use crate::error::Error;
+    let launch: crate::ledger::LaunchRecord = crate::ledger::read_json(&paths.launch())?;
+    let removed: std::collections::BTreeSet<_> = operations
+        .iter()
+        .filter_map(|op| match op {
+            crate::edits::Operation::NodeDropped { node, .. } => Some(node.as_str()),
+            _ => None,
+        })
+        .collect();
+    let in_flight: Vec<_> = removed
+        .iter()
+        .filter(|id| {
+            state.graph.get(id).is_some_and(|node| {
+                node.kind == crate::plan::NodeKind::Agent && node.repo.is_some()
+            }) && (frontier.in_flight.contains_key(**id)
+                || state.recorded.get(**id).is_some_and(|recorded| {
+                    recorded.status() == crate::graph::NodeStatus::Running
+                        || recorded.cancelling_since().is_some()
+                }))
+        })
+        .copied()
+        .collect();
+    if !in_flight.is_empty() {
+        return Err(Error::Refused(format!(
+            "drop: lifecycle nodes {} are still in flight; cancel them and wait for them to settle or park, then send the same drop; no selected node was withdrawn",
+            in_flight.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(", ")
+        )));
+    }
+    crate::continuation::validate_withdrawn_stack(candidate, &state.board_settlements, &removed)?;
+    let store = crate::taskgraph::Store::at(if launch.dir.as_os_str().is_empty() {
+        std::path::PathBuf::from(".")
+    } else {
+        launch.dir.clone()
+    });
+    let mut tasks = Vec::new();
+    let mut references = Vec::new();
+    if removed.iter().any(|id| {
+        state
+            .graph
+            .get(id)
+            .is_some_and(|node| node.kind == crate::plan::NodeKind::Agent && node.repo.is_some())
+    }) {
+        let project = launch.project.parse()?;
+        let read = store.read_plan(&project).map_err(Error::from)?;
+        for id in removed {
+            let Some(node) = state
+                .graph
+                .get(id)
+                .filter(|node| node.kind == crate::plan::NodeKind::Agent && node.repo.is_some())
+            else {
+                continue;
+            };
+            if node.task_record.is_none()
+                && !state.sessions.contains_key(id)
+                && !state.board_settlements.contains_key(id)
+                && !state.branches.contains_key(id)
+            {
+                continue;
+            }
+            let task = match node.task_record.as_ref() {
+                Some(record) => {
+                    let source = record
+                        .source
+                        .as_ref()
+                        .map(|source| source.as_str())
+                        .unwrap_or(project.source());
+                    read.tasks.values().find(|task| {
+                        task.id.source.as_str() == source && task.id.native.as_str() == record.id
+                    })
+                }
+                None => read.tasks.get(id).or_else(|| {
+                    read.tasks.values().find(|task| {
+                        task.item
+                            .metadata
+                            .get(crate::taskgraph::NODE_KEY)
+                            .and_then(serde_json::Value::as_str)
+                            == Some(id)
+                    })
+                }),
+            }
+            .ok_or_else(|| {
+                Error::Refused(format!(
+                    "drop: node '{id}' has no stored task to record its withdrawal"
+                ))
+            })?;
+            let mut metadata: serde_json::Map<String, serde_json::Value> =
+                task.item.metadata.clone().into_iter().collect();
+            crate::continuation::validate_withdrawal_metadata(id, &metadata)?;
+            if let Some(settlement) = state.board_settlements.get(id) {
+                metadata.insert(
+                    crate::taskgraph::SETTLEMENT_KEY.into(),
+                    serde_json::Value::Object(settlement.clone()),
+                );
+            }
+            let mut settlement = metadata
+                .get(crate::taskgraph::SETTLEMENT_KEY)
+                .and_then(serde_json::Value::as_object)
+                .cloned();
+            let landed = state.landings.get(id) == Some(&crate::graph::Landing::Landed)
+                || settlement.as_ref().is_some_and(|settled| {
+                    settled.get("landing").and_then(serde_json::Value::as_str) == Some("landed")
+                });
+            let recorded_url = state
+                .known_change_url(id)
+                .or_else(|| {
+                    state
+                        .sessions
+                        .get(id)
+                        .and_then(|session| crate::vcs::change_opened_in(session.token()))
+                })
+                .or_else(|| {
+                    settlement
+                        .as_ref()
+                        .and_then(|settled| settled.get("change_url"))
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(crate::vcs::usable)
+                })
+                .or_else(|| {
+                    metadata
+                        .get(crate::taskgraph::CHANGE_URL_KEY)
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(crate::vcs::usable)
+                });
+            let change_url = if landed || recorded_url.is_some() {
+                recorded_url
+            } else if node
+                .repo
+                .as_deref()
+                .map(|repo| {
+                    onevcs::resolve_repository(&onevcs::Providers::real(), repo)
+                        .map(|resolved| {
+                            resolved.policy.publication == onevcs::MergePolicy::LocalDirect
+                        })
+                        .map_err(|why| Error::Refused(why.to_string()))
+                })
+                .transpose()?
+                .unwrap_or(false)
+            {
+                None
+            } else if let Some(session) = state.sessions.get(id) {
+                let discovered = crate::vcs::session_change(session.token()).map_err(|why| Error::Refused(format!(
+                    "drop: node '{id}': its change request cannot be established: {why}; no anchor was removed; retry when the host answers"
+                )))?;
+                discovered.map(|change| {
+                    references.push((
+                        crate::taskgraph::QualifiedId::from(&task.id),
+                        change.url.clone(),
+                    ));
+                    change.url.to_string()
+                })
+            // llmlint: ignore[changed_behavior_has_e2e] only a legacy or manually edited journal can carry a settled branch without the dispatch session every current lifecycle records. A synthetic end-to-end run deleting that session would duplicate DispatchSession's checkpoint validation at the cost of another repository lifecycle; the branch is conservatively refused, and the real cancelled-publication journey proves the current session-based recovery.
+            } else if state.branches.contains_key(id) {
+                return Err(Error::Refused(format!(
+                    "drop: node '{id}': its recorded branch has no session or change request reference; its change request cannot be established; restore the session reference before retrying; no anchor was removed"
+                )));
+            } else {
+                None
+            };
+            if let Some(change_url) = change_url {
+                let settled = settlement.get_or_insert_with(|| {
+                    serde_json::Map::from_iter([("status".into(), serde_json::json!("cancelled"))])
+                });
+                settled.insert("change_url".into(), serde_json::json!(change_url));
+                metadata.insert(
+                    crate::taskgraph::SETTLEMENT_KEY.into(),
+                    serde_json::Value::Object(settled.clone()),
+                );
+            }
+            tasks.push(crate::taskgraph::WithdrawnTask {
+                id: crate::taskgraph::QualifiedId::from(&task.id),
+                node: Some(id.to_owned()),
+                repo: node.repo.clone(),
+                metadata,
+                position: tasks.len(),
+            });
+        }
+    }
+    let withdrawing = crate::continuation::withdrawing_tasks(&tasks)?;
+    Ok(crate::engine::Staged::DropWithdrawal(Box::new(
+        DropWithdrawal {
+            operations,
+            launch,
+            withdrawing,
+            store,
+            references,
+            scope: crate::boundary::of_run(&crate::boundary::plan_now(state)).scope,
+        },
+    )))
+}
+
+impl DropWithdrawal {
+    pub(crate) fn apply(self) -> crate::error::Result<Vec<crate::edits::Operation>> {
+        use crate::error::Error;
+        let run = crate::publicid::on_store(&self.launch);
+        // Save a discovery before closing: after a timeout the host may no longer list the
+        // draft, and retry still needs its URL to clean the branch and record withdrawal.
+        for (task, change) in &self.references {
+            crate::review::failpoint("withdrawal-reference")?;
+            self.store.set_task_metadata_within(
+                task,
+                crate::taskgraph::CHANGE_URL_KEY,
+                &serde_json::json!(change),
+                crate::timescale::scaled(RECORD_DEADLINE),
+                &self.scope,
+            )?;
+        }
+        for task in &self.withdrawing {
+            match close_one(&self.launch.project, &run, task, &|request| {
+                onevcs::close_change(&onevcs::Providers::real(), request)
+            }) {
+                Closing::Landed(_) => {},
+                Closing::Closed { record, .. } => {
+                    record_on_task(&self.store, &task.task, &record, &self.scope)
+                        .map_err(|why| Error::Refused(format!(
+                            "drop: draft of '{}' closed but withdrawal recording failed: {why}; \
+                             graph anchors retained; retry the drop", task.node
+                        )))?;
+                }
+                Closing::Refused { node, change_url, why } => return Err(Error::Refused(format!(
+                    "drop: cannot withdraw '{node}' ({change_url}) in run '{}': {why}; graph anchors retained; retry the same drop to finish closing and recording the selection", self.launch.run_id
+                ))),
+            }
+        }
+        Ok(self.operations)
+    }
+}
+
+/// Record a successful close using the same stored shape and deadline for launches and edits.
+pub(crate) fn record_on_task(
+    store: &crate::taskgraph::Store,
+    task: &crate::taskgraph::QualifiedId,
+    record: &WithdrawalRecord,
+    scope: &[String],
+) -> crate::error::Result<()> {
+    crate::review::failpoint("withdrawal-record")?;
+    let value = serde_json::to_value(record)
+        .map_err(|why| crate::error::Error::Invalid(why.to_string()))?;
+    store.set_task_metadata_within(
+        task,
+        crate::taskgraph::WITHDRAWAL_KEY,
+        &value,
+        crate::timescale::scaled(RECORD_DEADLINE),
+        scope,
+    )
+}
+
 /// What closing one withdrawn node's change request came to.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Closing {

@@ -1577,6 +1577,10 @@ fn pull(args: &[String], dir: &Path, path: &str) -> ExitCode {
 /// listing `onevcs` 0.69.0 asks where it asked `gh pr list` before, and answered for
 /// the reason [`list`] gives.
 fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
+    if let Some(why) = fake::node_script(dir, "gh", "change-read.fail") {
+        eprintln!("HTTP 403: {why}");
+        return ExitCode::from(1);
+    }
     if let Err(refusal) = included(args, path) {
         return refusal;
     }
@@ -4099,8 +4103,14 @@ const CLOSE_COMMENTS: &str = "gh.close-comments.jsonl";
 /// holds, before anything is written.
 fn close_comment(dir: &Path, path: &str, text: &str) -> ExitCode {
     if let Some(said) = fake::node_script(dir, "gh", "close.fail") {
-        eprintln!("{said}");
-        return ExitCode::from(1);
+        let selected = fake::node_script(dir, "gh", "close.fail-number");
+        if selected
+            .as_deref()
+            .is_none_or(|number| path.split('/').nth(4) == Some(number.trim()))
+        {
+            eprintln!("{said}");
+            return ExitCode::from(1);
+        }
     }
     let line = serde_json::json!({"route": path, "body": text}).to_string();
     let mut held = std::fs::read_to_string(dir.join(CLOSE_COMMENTS)).unwrap_or_default();
@@ -4158,6 +4168,12 @@ fn patch_pull(args: &[String], dir: &Path, path: &str) -> ExitCode {
             _ => return fake::refuse(&format!("pull request {number} is not open")),
         };
         record(dir, &id, closed);
+        if fake::node_script(dir, "gh", "close.timeout-number")
+            .is_some_and(|selected| selected.trim() == number.to_string())
+        {
+            eprintln!("request timed out after the host closed the change");
+            return ExitCode::from(1);
+        }
     } else if let Some(open) = fields.get("state") {
         if *open != "open" || fields.len() != 1 {
             return fake::refuse("a reopen writes state=open alone");

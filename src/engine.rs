@@ -6659,6 +6659,8 @@ pub(crate) enum Staged {
     /// whole disposition validation could settle, because no live attempt will be
     /// made for it.
     Compiled(Vec<edits::Operation>),
+    /// An explicit drop whose withdrawals are validated before any close is attempted.
+    DropWithdrawal(Box<crate::withdrawals::DropWithdrawal>),
     /// A manager note with a conversation to be offered to, composed and offered
     /// to nothing yet.
     Note(Box<ValidatedNote>),
@@ -7056,6 +7058,7 @@ impl Staged {
     pub(crate) fn staged(&self) -> std::borrow::Cow<'_, [edits::Operation]> {
         match self {
             Self::Compiled(operations) => operations.into(),
+            Self::DropWithdrawal(drop) => drop.operations.as_slice().into(),
             Self::Note(_) => (&[] as &[edits::Operation]).into(),
             Self::Retitle(retitle) => retitle.compiled.as_slice().into(),
             Self::Decline(decline) => vec![decline.staged()].into(),
@@ -7084,6 +7087,7 @@ impl Staged {
 pub(crate) fn commits_of(step: Staged) -> Result<Vec<edits::Operation>> {
     match step {
         Staged::Compiled(operations) => Ok(operations),
+        Staged::DropWithdrawal(drop) => drop.apply(),
         Staged::Note(note) => deliver_manager_note(&note),
         // llmlint: ignore[changed_behavior_has_e2e] the residue — this write taken by the
         // host and a later command of the same envelope then refused at delivery — needs that
@@ -8537,6 +8541,15 @@ fn validate_command(
     };
     let mut candidate = state.graph.clone();
     let operations = edits::compile(&mut candidate, &frontier, author, command)?;
+    if matches!(
+        command,
+        Command::Drop {
+            close_change_request: true,
+            ..
+        }
+    ) {
+        return crate::withdrawals::stage_drop(paths, state, &frontier, &candidate, operations);
+    }
     if let Command::Retitle { id, .. } = command {
         let subject = in_flight.get(id).map(|dispatch| dispatch.subject.clone());
         return Ok(staged_retitle(operations, state, id, subject));
@@ -17524,7 +17537,8 @@ mod tests {
             cancelled_by(&Command::Drop {
                 id: "a".into(),
                 dependents: crate::channel::Dependents::Detach,
-                reason: None
+                reason: None,
+                close_change_request: false,
             }),
             vec!["a".to_string()]
         );

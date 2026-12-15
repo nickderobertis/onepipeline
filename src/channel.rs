@@ -414,6 +414,9 @@ pub enum Command {
         /// states none is the drop it always was; stated blank, it is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// Close unlanded drafts and remove their branches using launch withdrawal semantics.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        close_change_request: bool,
     },
     /// Replace an unstarted node's dependencies — or those of a `kind: human`
     /// node waiting for an attestation it has not had, whose wait is then
@@ -3033,6 +3036,12 @@ mod tests {
                     }))
                     .expect("an image-bearing added node"),
                 },
+                Command::Drop {
+                    id: "withdrawn".into(),
+                    dependents: Dependents::Detach,
+                    reason: None,
+                    close_change_request: true,
+                },
             ],
             ..Reply::default()
         }
@@ -3505,6 +3514,7 @@ mod tests {
                 id: "sign-off".into(),
                 dependents: Dependents::Detach,
                 reason: Some("superseded".into()),
+                close_change_request: false,
             }]
         );
         assert_eq!(
@@ -3516,6 +3526,7 @@ mod tests {
             id: "sign-off".into(),
             dependents: Dependents::Drop,
             reason: None,
+            close_change_request: false,
         };
         assert_eq!(
             serde_json::to_value(&without).expect("serialises"),
