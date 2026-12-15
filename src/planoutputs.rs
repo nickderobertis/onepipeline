@@ -11,8 +11,8 @@
 //! change to any of them leaves the review standing as `plan-changed`, and a write-back, a copy,
 //! a status move or another record's attestation leaves it valid. Each state is the one the
 //! store's own document attestation check answers, so an approval a hosted document holds only
-//! as a comment is read as `onetaskgraph document attestation check` reads it: one check per
-//! output per kind, the kinds being those its metadata records and those the caller names. A
+//! as a comment is read as `onetaskgraph document attestation check` reads it: one batch across
+//! outputs and kinds, the kinds being those its metadata records and those the caller names. A
 //! kind held only in comments that no caller names is not seen: the store offers no read of every
 //! attestation on a document (`docs/contract-divergences.md`, entry 187).
 
@@ -66,6 +66,16 @@ pub(crate) fn outputs_of(registry: &Registry, documents: Vec<Qualified<Document>
         .collect();
     outputs.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
     outputs
+}
+
+/// Distinct registered template names, so a batch never checks unrelated documents.
+pub(crate) fn output_templates(outputs: &[Output]) -> Vec<String> {
+    outputs
+        .iter()
+        .map(|output| output.registered.name.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// The digest of the plan as `read` holds it, `sha256:<hex>`: every task but a cancelled one, and
@@ -236,24 +246,6 @@ fn kinds_of(document: &Document, asked: &[AttestationKind]) -> Vec<AttestationKi
     kinds.into_iter().collect()
 }
 
-/// Each record of `kinds` the store holds for `output` — in its metadata, or as an approval
-/// comment its source keeps — with the check the store answered of it under no bar, in kind
-/// order. A kind it holds no record of is left out.
-fn checked(
-    checking: &Checking,
-    output: &Output,
-    asked: &[AttestationKind],
-) -> Result<Vec<(Attestation, AttestationCheck)>> {
-    let mut held = Vec::new();
-    for kind in kinds_of(&output.document, asked) {
-        let check = checking.document(&output.id, &kind)?;
-        if let Some(record) = check.record.clone() {
-            held.push((record, check));
-        }
-    }
-    Ok(held)
-}
-
 /// `plan outputs`: every output of `project` with each attestation's state, the `kind` record
 /// held to the review bar `bar` bound to the plan's current digest where `asked` names them.
 ///
@@ -299,17 +291,46 @@ pub(crate) fn list(
     let store = Store::discovered()?;
     let (held, documents) = store.documents(&project)?;
     let outputs = outputs_of(&registry, documents);
-    let checking = if outputs.is_empty() {
-        None
+    let batch_kinds: std::collections::BTreeSet<_> = outputs
+        .iter()
+        .flat_map(|output| kinds_of(&output.document, &kinds))
+        .collect();
+    let recorded: Vec<Vec<(Attestation, AttestationCheck)>> = if batch_kinds.is_empty() {
+        vec![Vec::new(); outputs.len()]
     } else {
-        Some(Checking::of(&store)?)
-    };
-    let recorded: Vec<Vec<(Attestation, AttestationCheck)>> = match &checking {
-        Some(checking) => outputs
+        let checked = Checking::of(&store)?.project(
+            &project,
+            &batch_kinds.into_iter().collect::<Vec<_>>(),
+            &output_templates(&outputs),
+        )?;
+        outputs
             .iter()
-            .map(|output| checked(checking, output, &kinds))
-            .collect::<Result<_>>()?,
-        None => Vec::new(),
+            .map(|output| {
+                let selected = kinds_of(&output.document, &kinds);
+                checked
+                    .entries
+                    .iter()
+                    .filter(|entry| {
+                        entry.record == onetaskgraph_core::attestation::AttestationRecord::Document
+                            && entry.id == output.id.global()
+                            && selected.contains(&entry.kind)
+                    })
+                    .filter_map(|entry| {
+                        entry.attestation.clone().map(|record| {
+                            (
+                                record,
+                                AttestationCheck {
+                                    kind: entry.kind.clone(),
+                                    state: entry.state,
+                                    reason: entry.reason,
+                                    record: entry.attestation.clone(),
+                                },
+                            )
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
     };
     // The plan is read only when a state turns on its digest: a review bar asked about, or a
     // review some output records.

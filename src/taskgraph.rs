@@ -828,34 +828,23 @@ impl Attesting {
         self.valid(onetaskgraph_plugin_api::MetadataRecord::Task, task)
     }
 
-    /// Whether document `id`'s record of the kind — an approval comment its source holds it as
-    /// included — holds under `bar`: an output's review is checked under the review's bar bound
-    /// to the plan, not the review's own.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Sibling`] for a store that cannot answer.
-    pub(crate) fn document_valid(
+    /// Check the project and its outputs in batches by template, with content judged by the store and
+    /// each record held to its own review bar by the caller.
+    pub(crate) fn project_checks(
         &self,
-        id: &QualifiedId,
-        bar: &onetaskgraph_core::attestation::AttestationLabel,
-    ) -> Result<bool> {
-        self.runtime
-            .block_on(self.engine.check_attestation(
-                onetaskgraph_plugin_api::MetadataRecord::Document,
-                &id.global(),
-                &self.kind,
-                Some(bar),
-            ))
-            .map(|checked| checked.is_valid())
-            .map_err(|error| failed("attestation check", id.as_str(), &error))
+        project: &QualifiedId,
+        templates: &[String],
+    ) -> Result<onetaskgraph_core::attestation::ProjectAttestationBatch> {
+        batch_checks(
+            &self.runtime,
+            &self.engine,
+            project,
+            std::slice::from_ref(&self.kind),
+            templates,
+        )
     }
 
-    /// Whether the project's own record of the kind holds under the bar.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Sibling`] for a store that cannot answer.
+    /// Check only the project when outputs were explicitly left out of the review.
     pub(crate) fn project_valid(&self, project: &QualifiedId) -> Result<bool> {
         self.valid(onetaskgraph_plugin_api::MetadataRecord::Project, project)
     }
@@ -949,26 +938,57 @@ impl Checking {
         })
     }
 
-    /// What the store's own check answers of document `id`'s record of `kind`, under no bar.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Sibling`] for a store that cannot answer, and for a hosted document holding
-    /// more than one approval comment of the kind.
-    pub(crate) fn document(
+    /// Check every requested kind in one store batch per output template.
+    pub(crate) fn project(
         &self,
-        id: &QualifiedId,
-        kind: &onetaskgraph_core::attestation::AttestationKind,
-    ) -> Result<onetaskgraph_core::attestation::AttestationCheck> {
-        self.runtime
-            .block_on(self.engine.check_attestation(
-                onetaskgraph_plugin_api::MetadataRecord::Document,
-                &id.global(),
-                kind,
-                None,
-            ))
-            .map_err(|error| failed("attestation check", id.as_str(), &error))
+        project: &QualifiedId,
+        kinds: &[onetaskgraph_core::attestation::AttestationKind],
+        templates: &[String],
+    ) -> Result<onetaskgraph_core::attestation::ProjectAttestationBatch> {
+        batch_checks(&self.runtime, &self.engine, project, kinds, templates)
     }
+}
+
+fn batch_checks(
+    runtime: &tokio::runtime::Runtime,
+    engine: &Engine,
+    project: &QualifiedId,
+    kinds: &[onetaskgraph_core::attestation::AttestationKind],
+    templates: &[String],
+) -> Result<onetaskgraph_core::attestation::ProjectAttestationBatch> {
+    let requirements: Vec<_> = kinds
+        .iter()
+        .map(
+            |kind| onetaskgraph_core::attestation::AttestationRequirement {
+                kind: kind.clone(),
+                bar: None,
+            },
+        )
+        .collect();
+    let mut entries = Vec::new();
+    // The released batch accepts ANDed metadata predicates, so one call per template
+    // keeps unrelated documents (and their possibly ambiguous approvals) out of the check.
+    for template in templates {
+        let predicate = onetaskgraph_plugin_api::MetadataMatch::new(
+            MetadataKey::TEMPLATE_KEY,
+            vec!["template".to_owned()],
+            format!("onepipeline:{template}"),
+        )
+        .map_err(Error::Invalid)?;
+        let checked = runtime
+            .block_on(engine.check_project_attestations_batch(
+                &project.global(),
+                &requirements,
+                &onetaskgraph_core::attestation::TaskCheckFilter::default(),
+                &[predicate],
+            ))
+            .map_err(|error| failed("attestation check", project.as_str(), &error))?;
+        entries.extend(checked.entries);
+    }
+    Ok(onetaskgraph_core::attestation::ProjectAttestationBatch {
+        project: project.global(),
+        entries,
+    })
 }
 
 /// One engine, built from configuration for one logical command, and the page size that
