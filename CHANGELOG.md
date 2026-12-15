@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.136.3](https://github.com/nickderobertis/onepipeline/compare/v0.136.2...v0.136.3) - 2026-12-15
+
+### Performance
+
+- *(plan)* check a plan's outputs through onetaskgraph's batched attestation check ([#2097](https://github.com/nickderobertis/onepipeline/pull/2097))
+
 ## [0.136.2](https://github.com/nickderobertis/onepipeline/compare/v0.136.1...v0.136.2) - 2026-12-14
 
 ### Performance
