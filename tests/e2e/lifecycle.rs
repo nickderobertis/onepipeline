@@ -3282,11 +3282,11 @@ fn a_verdict_that_never_says_landed_leaves_the_dependents_held_and_settles() {
         ],
     );
     drop(backoffs);
-    // Every ask after the publication came on the one-second backoff this run names, passed
-    // on the journey's clock.
+    // The wait is the time left until the next read: a slow host can pass its
+    // deadline before scheduling it, leaving zero milliseconds to wait.
     let asks = world.clock().waits_for("wait:merge-path-read");
     assert!(
-        !asks.is_empty() && asks.iter().all(|ask| (1..=1_000).contains(&ask.ms)),
+        asks.iter().any(|ask| ask.ms > 0) && asks.iter().all(|ask| ask.ms <= 1_000),
         "the asks were not paced by the one-second backoff: {asks:?}"
     );
     let result = world.run_json(&run, "result.json");
