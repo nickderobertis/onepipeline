@@ -1852,3 +1852,44 @@ fn explicit_drop_of_a_retry_records_withdrawal_on_its_original_task() {
         }
     }
 }
+
+#[test]
+fn explicit_drop_preserves_work_landed_from_evidence_even_when_the_store_is_stale() {
+    let name = "explicit-evidence";
+    let world = crate::continuation::team_world(name);
+    world.script("a.work-anew", "a's change");
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[])]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    let branch = stored["a"]["branch"].as_str().expect("draft branch");
+    let number = crate::continuation::changes_from(&world, branch)[0]["number"].clone();
+    let checkout = world.root.join("service");
+    crate::harness::git(&world, &checkout, &["fetch", "origin", branch]);
+    crate::harness::git(
+        &world,
+        &checkout,
+        &["cherry-pick", "--no-commit", "FETCH_HEAD"],
+    );
+    crate::harness::git(
+        &world,
+        &checkout,
+        &["commit", "-m", "feat: land a outside its draft"],
+    );
+    crate::harness::git(&world, &checkout, &["push", "origin", "main"]);
+    let commit = crate::harness::git(&world, &checkout, &["rev-parse", "HEAD"]);
+    world.run_with_stdin(&["reply", name], &json!({"version":4,"commands":[{
+        "op":"settle", "id":"a", "outcome":"done", "evidence":"a's work was cherry-picked onto main", "landing":commit.trim()
+    }]}).to_string()).exited(0);
+    assert_eq!(
+        task_metadata(&world, &project, "a")["onepipeline.settlement"]["landing"],
+        "unlanded",
+        "the journey needs the store to lag the journal's landing"
+    );
+    explicit_drop(&world, name, "a", "detach", Some(true)).exited(0);
+    assert_eq!(host_state(&world, &number), "draft");
+    assert!(!world.fakes.join("gh.close-comments.jsonl").exists());
+    assert!(holds_branch(&world, &world.root.join("origin.git"), branch));
+    assert!(task_metadata(&world, &project, "a")
+        .get("onepipeline.withdrawal")
+        .is_none());
+}

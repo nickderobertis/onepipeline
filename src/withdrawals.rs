@@ -203,6 +203,12 @@ pub(crate) fn stage_drop(
                     serde_json::Map::from_iter([("status".into(), serde_json::json!("cancelled"))])
                 });
                 settled.insert("change_url".into(), serde_json::json!(change_url));
+                if landed {
+                    settled.insert(
+                        "landing".into(),
+                        serde_json::json!(crate::graph::Landing::Landed.as_str()),
+                    );
+                }
                 metadata.insert(
                     crate::taskgraph::SETTLEMENT_KEY.into(),
                     serde_json::Value::Object(settled.clone()),
