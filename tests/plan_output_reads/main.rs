@@ -139,6 +139,7 @@ fn run_hosted(world: &World, launch: &Path, binary: &Path, args: &[&str]) -> har
 #[test]
 fn output_and_review_reads_reuse_the_plan_for_one_two_and_three_outputs() {
     use crate::linear_loopback::Operation;
+    let mut fixed_reads = std::collections::BTreeMap::new();
     for count in 1..=3 {
         let world =
             World::new(&format!("output-read-counts-{count}")).with_env(KEY_ENV, "a-loopback-key");
@@ -162,6 +163,7 @@ fn output_and_review_reads_reuse_the_plan_for_one_two_and_three_outputs() {
             "--json",
         ];
         run(&review_args).exited(0);
+        let mut one_kind_reads = std::collections::BTreeMap::new();
         for kinds in 1..=2 {
             if kinds == 2 {
                 // The design has an additional kind; all outputs already hold plan-review.
@@ -210,6 +212,29 @@ fn output_and_review_reads_reuse_the_plan_for_one_two_and_three_outputs() {
                 result.exited(0);
                 let log = hosted.linear.log();
                 let log = &log[start..];
+                let mut all_reads = std::collections::BTreeMap::new();
+                for request in log {
+                    *all_reads.entry(request.operation).or_insert(0_usize) += 1;
+                }
+                if kinds == 1 {
+                    one_kind_reads.insert(review, all_reads.clone());
+                } else {
+                    assert_eq!(
+                        all_reads, one_kind_reads[&review],
+                        "no store operation grows with attestation kinds"
+                    );
+                }
+                let mut fixed = all_reads;
+                fixed.remove(&Operation::Document);
+                fixed.remove(&Operation::DocumentComments);
+                if let Some(expected) = fixed_reads.get(&review) {
+                    assert_eq!(
+                        &fixed, expected,
+                        "only Linear's document/comment fallback grows with outputs"
+                    );
+                } else {
+                    fixed_reads.insert(review, fixed);
+                }
                 let reads = |op| log.iter().filter(|request| request.operation == op).count();
                 let counts = (
                     reads(Operation::Project),
@@ -309,6 +334,41 @@ fn unrelated_ambiguous_approvals_leave_output_verdicts_and_review_bars_intact() 
             "{report}"
         );
     };
+    // With no held or requested kind there is nothing to check. A comment-store
+    // failure must remain unobserved until a caller actually requests a kind.
+    hosted.linear.fail_next(
+        linear_loopback::Operation::DocumentComments,
+        linear_loopback::Fault::Refuse,
+    );
+    let root_flag = root.display().to_string();
+    let bare = run(&[
+        "plan",
+        "outputs",
+        &hosted.project,
+        "--template-root",
+        &root_flag,
+        "--json",
+    ]);
+    bare.exited(0);
+    assert_eq!(bare.json()["outputs"][0]["attestations"], json!([]));
+    let requested = run(&[
+        "plan",
+        "outputs",
+        &hosted.project,
+        "--template-root",
+        &root_flag,
+        "--kind",
+        KIND,
+        "--bar",
+        BAR,
+        "--json",
+    ]);
+    requested.exited(2);
+    assert!(
+        requested.stderr.contains("DocumentComments"),
+        "{}",
+        requested.stderr
+    );
     assert_eq!(review(BAR)["records"].as_array().unwrap().len(), 3);
     assert_eq!(review(BAR)["already_valid"], 3);
     listed("valid", serde_json::Value::Null);

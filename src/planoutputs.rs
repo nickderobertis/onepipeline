@@ -291,13 +291,13 @@ pub(crate) fn list(
     let store = Store::discovered()?;
     let (held, documents) = store.documents(&project)?;
     let outputs = outputs_of(&registry, documents);
-    let recorded: Vec<Vec<(Attestation, AttestationCheck)>> = if outputs.is_empty() {
-        Vec::new()
+    let batch_kinds: std::collections::BTreeSet<_> = outputs
+        .iter()
+        .flat_map(|output| kinds_of(&output.document, &kinds))
+        .collect();
+    let recorded: Vec<Vec<(Attestation, AttestationCheck)>> = if batch_kinds.is_empty() {
+        vec![Vec::new(); outputs.len()]
     } else {
-        let batch_kinds: std::collections::BTreeSet<_> = outputs
-            .iter()
-            .flat_map(|output| kinds_of(&output.document, &kinds))
-            .collect();
         let checked = Checking::of(&store)?.project(
             &project,
             &batch_kinds.into_iter().collect::<Vec<_>>(),
