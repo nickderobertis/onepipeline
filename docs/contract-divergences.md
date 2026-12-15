@@ -15213,9 +15213,9 @@ planner who owns the contract.
 ```
 
 
-## 188. Drop explicitly opts into launch withdrawal — RULED
+## 188. Drop explicitly opts into launch withdrawal — RESOLVED
 
-Manager ruling `c0.0` authorizes `Command::Drop::close_change_request`: an optional boolean,
+**Ruling:** manager ruling `c0.0` authorizes `Command::Drop::close_change_request`: an optional boolean,
 default false and omitted when false. Omitted and false preserve publication; true reuses
 launch withdrawal validation, closure and task recording, including retry and restoration.
 The public Rust enum field is a pre-1.0 minor interface break.

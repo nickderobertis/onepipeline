@@ -8587,6 +8587,7 @@ const RULINGS: &[(&str, &str)] = &[
     ("159.", "Step outputs and the items that quote them"),
     // The 0.11.2 link: the marked bus copy is re-decided against it, wording kept.
     ("167.", "decided against `onemessagebus` 0.11.2"),
+    ("188.", "close_change_request"),
 ];
 
 /// A plan spanning sources, as the contract's block states it: the store's own two member
