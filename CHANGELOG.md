@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.137.0](https://github.com/nickderobertis/onepipeline/compare/v0.136.3...v0.137.0) - 2026-12-15
+
+### Added
+
+- [**breaking**] allow explicit draft closure when dropping plan work ([#2096](https://github.com/nickderobertis/onepipeline/pull/2096))
+
 ## [0.136.3](https://github.com/nickderobertis/onepipeline/compare/v0.136.2...v0.136.3) - 2026-12-15
 
 ### Performance
