@@ -3591,6 +3591,7 @@ pub fn request_for(node: &crate::plan::Node) -> Option<SessionRequest> {
     let mut request = request_as_authored(node)?;
     request.execution_checkout = request
         .execution_checkout
+        // llmlint: ignore[changed_behavior_has_e2e] Only a registry that becomes unreadable between the preflight (`an_unreadable_registry_leaves_the_repositories_unchecked` drives that one) and this session open reaches the listing's failure here, a race no journey stages deterministically; the open then reads the same registry and fails on it, whichever alias is asked for.
         .filter(|alias| crate::checkouts::registered_alias(alias));
     Some(request)
 }

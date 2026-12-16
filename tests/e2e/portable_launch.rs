@@ -1200,6 +1200,48 @@ pub(crate) mod checkout_preflight {
         assert_eq!(ours, theirs);
     }
 
+    /// **A registry this host cannot read is a check that could not be run, never a missing
+    /// repository.** With the host's `onevcs` registry unreadable, `plan check` of a node that
+    /// prefers no execution checkout answers that
+    /// the repositories could not be checked — naming the registry — rather than refusing
+    /// them as unregistered, and `start` is refused with no run.
+    #[test]
+    fn an_unreadable_registry_leaves_the_repositories_unchecked() {
+        let hosts = hosts("portable-registry");
+        let a = &hosts.a;
+        // No preferred checkout, so nothing but the repository itself asks the registry.
+        let mut api = node("api", &[]);
+        api["execution_checkout"] = Value::Null;
+        let project = a.plan("registry", &plan_of("registry", vec![api]));
+        std::fs::write(a.onevcs_home().join("registry.json"), "not a registry")
+            .expect("the registry is overwritten");
+        let run = a.run(&["plan", "check", &project, "--json"]);
+        run.exited(NOT_ANSWERED)
+            .err_lacks("is not registered on this host");
+        let answer: Value = serde_json::from_str(run.stdout.trim()).expect("one object");
+        let unrunnable = answer["unrunnable"].as_array().expect("unrunnable");
+        assert!(
+            unrunnable.iter().any(|check| check["check"] == "onevcs"
+                && check["stderr"].as_str().is_some_and(|said| {
+                    said.starts_with("this host's onevcs registry could not be listed: ")
+                        && said.contains("registry.json")
+                })),
+            "{answer}"
+        );
+        assert!(
+            answer["refusals"]
+                .as_array()
+                .expect("refusals")
+                .iter()
+                .all(|refusal| refusal["field"] != "repo"),
+            "{answer}"
+        );
+        a.run(&["start", &project, "--attach"])
+            .exited(REFUSED)
+            .err_has("this host's onevcs registry could not be listed");
+        assert_eq!(runs(a), Vec::<String>::new(), "a launch went ahead");
+    }
+
     /// **An item no raise would take makes the check's answer unreadable.** A check supplying
     /// an item with no title could not be raised, so its whole answer is one this build
     /// cannot read, and the check is reported as one that could not be run.

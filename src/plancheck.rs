@@ -395,9 +395,7 @@ pub(crate) enum Verb {
 
 /// What one preflight evaluates.
 pub(crate) struct Inputs<'a> {
-    /// The loaded plan.
     pub(crate) read: &'a crate::taskgraph::Read,
-    /// The project it was loaded from.
     pub(crate) project: &'a QualifiedId,
     /// The host's template root and rendered-only check.
     pub(crate) templates: &'a crate::templates::Launch,
@@ -409,7 +407,6 @@ pub(crate) struct Inputs<'a> {
     pub(crate) checks: &'a [Registered],
     /// How far the plan's claims to the user's words are held.
     pub(crate) user_words: crate::user_words::Claims,
-    /// The verb asking.
     pub(crate) verb: Verb,
 }
 

@@ -28,18 +28,15 @@ use crate::refusal::Refusal;
 /// checkout its sessions are cloned from instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Fallback {
-    /// The node.
     pub(crate) node: String,
     /// The alias the plan prefers, which this host has not registered.
     pub(crate) alias: String,
     /// The alias of the publication checkout `onevcs` resolves the repository to.
     pub(crate) publication_alias: String,
-    /// Where that checkout is.
     pub(crate) publication: PathBuf,
 }
 
 impl Fallback {
-    /// The line the launch says it on.
     pub(crate) fn notice(&self) -> String {
         format!(
             "onepipeline: node '{}': execution checkout '{}' is not registered on this host, so \
@@ -65,13 +62,20 @@ pub(crate) struct Resolved {
 /// Resolve every repository the plan's nodes name, and each node's preferred
 /// execution checkout, on this host.
 ///
+/// The registry is listed before any repository is resolved, so a registry that
+/// cannot be read is never mistaken for one that lacks a repository.
+///
 /// # Errors
 ///
-/// The registry could not be listed at all, which leaves every execution checkout
-/// unanswered rather than refused or accepted.
+/// The registry could not be listed at all, which leaves every repository and
+/// execution checkout unanswered rather than refused or accepted.
 pub(crate) fn resolve(plan: &Plan) -> Result<Resolved, String> {
-    let providers = onevcs::Providers::real();
     let mut resolved = Resolved::default();
+    if !plan.tasks.iter().any(|node| node.repo.is_some()) {
+        return Ok(resolved);
+    }
+    let providers = onevcs::Providers::real();
+    let aliases = aliases(&providers)?;
     let mut repositories: BTreeMap<&str, Option<onevcs::ResolvedRepository>> = BTreeMap::new();
     for node in &plan.tasks {
         let Some(repo) = node.repo.as_deref() else {
@@ -101,14 +105,6 @@ pub(crate) fn resolve(plan: &Plan) -> Result<Resolved, String> {
             }
         }
     }
-    if !plan
-        .tasks
-        .iter()
-        .any(|node| node.repo.is_some() && node.execution_checkout.is_some())
-    {
-        return Ok(resolved);
-    }
-    let aliases = aliases(&providers)?;
     for node in &plan.tasks {
         let (Some(repo), Some(alias)) = (node.repo.as_deref(), node.execution_checkout.as_deref())
         else {
