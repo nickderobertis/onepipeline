@@ -169,6 +169,7 @@ pub(crate) fn registered_alias(alias: &str) -> bool {
 /// The identity a repository spelling names, as `onevcs` keys a hosted origin —
 /// `host/owner/name`, with no scheme, user or `.git` — and any other
 /// spelling as it was written.
+// llmlint: ignore[code_lands_in_the_domain_that_owns_it] onevcs 0.73.7 publishes no normalizer (`store::normalize` is in a private module) and its one resolver refuses an unregistered spelling, which is the only one named here; `an_unregistered_repository_is_named_by_the_identity_onevcs_registers_it_under` holds this reading to the identity onevcs itself registers, and publishing the normalizer is drafted as a follow-up to onevcs.
 fn normalized(repo: &str) -> String {
     let trimmed = repo.trim();
     let rest = match trimmed.split_once("://") {

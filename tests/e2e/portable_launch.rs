@@ -393,8 +393,9 @@ fn checkout_state(world: &World, checkout: &Path) -> (String, String, String) {
 }
 
 /// The plan host A authors: two nodes, the second depending on the first, quoting the user,
-/// with a design document; reviewed, its quotes verified where they were said, its design
-/// approved. Answers its project id on host A's source.
+/// with a design document; reviewed, its quotes verified where they were said, and its
+/// design at `v1`, which each journey approves where it needs to. Answers its project id
+/// on host A's source.
 fn authored(hosts: &Hosts, name: &str) -> String {
     let a = &hosts.a;
     let project = a.plan(
@@ -420,7 +421,7 @@ pub(crate) mod board_launch {
     /// the repository, accepts the copy under the host's check and launches it: the launch
     /// names the alias it falls back from and the checkout it clones from, each node is
     /// worked in a per-run clone and lands on the origin, and host B's publication checkout
-    /// is exactly as it was.
+    /// keeps its branches and a clean tree, its head only fast-forwarded to what landed.
     #[test]
     fn a_reviewed_board_plan_launches_on_a_host_with_none_of_its_authoring_state() {
         let hosts = hosts("portable-board-launch");
