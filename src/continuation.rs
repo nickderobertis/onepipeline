@@ -184,6 +184,17 @@ const CLAIM_KEYS: [&str; 8] = [
 const RECORD_VERSION_KEY: &str = "record_version";
 const RELEASED_KEY: &str = "released";
 
+/// A versioned claim cannot be repaired by an older reader taking it over: its
+/// refusal requires updating the reader or repairing the partial record first.
+pub(crate) fn has_versioned_claim(metadata: &BTreeMap<String, Value>) -> bool {
+    metadata
+        .get(DRIVER_KEY)
+        .and_then(Value::as_object)
+        .is_some_and(|claim| {
+            claim.contains_key(RECORD_VERSION_KEY) || claim.contains_key(RELEASED_KEY)
+        })
+}
+
 /// The keys a claim's `lease` carries, and the only ones.
 const LEASE_KEYS: [&str; 2] = ["interval_seconds", "cancel_grace_seconds"];
 

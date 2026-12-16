@@ -1,5 +1,5 @@
 {
-  "version": "2.15.0",
+  "version": "2.16.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -5419,6 +5419,14 @@
                   }
                 ],
                 "description": "The terms the claiming driver's host was given, whose cancel grace a run taking the\nproject over waits out; absent from a claim written by a build that kept no lease."
+              },
+              "record_version": {
+                "$ref": "#/$defs/RecordVersion",
+                "description": "The record's shape: `1`, the only one this build reads."
+              },
+              "released": {
+                "type": "boolean",
+                "description": "`false` while the driver holds the project, `true` once it has let it go."
               }
             },
             "required": [
@@ -5450,6 +5458,10 @@
               "cancel_grace_seconds"
             ],
             "description": "The terms a claiming driver's host was given: its claim interval, which paces how often a\ntakeover reads the claim, and its cancel grace, which a run taking the project over waits\nout before it starts without an acknowledgement."
+          },
+          "RecordVersion": {
+            "type": "integer",
+            "const": 1
           }
         }
       }
@@ -5509,6 +5521,14 @@
                   }
                 ],
                 "description": "The terms the claiming driver's host was given, whose cancel grace a run taking the\nproject over waits out; absent from a claim written by a build that kept no lease."
+              },
+              "record_version": {
+                "$ref": "#/$defs/RecordVersion",
+                "description": "The record's shape: `1`, the only one this build reads."
+              },
+              "released": {
+                "type": "boolean",
+                "description": "`false` while the driver holds the project, `true` once it has let it go."
               }
             },
             "required": [
@@ -5540,6 +5560,10 @@
               "cancel_grace_seconds"
             ],
             "description": "The terms a claiming driver's host was given: its claim interval, which paces how often a\ntakeover reads the claim, and its cancel grace, which a run taking the project over waits\nout before it starts without an acknowledgement."
+          },
+          "RecordVersion": {
+            "type": "integer",
+            "const": 1
           }
         }
       }

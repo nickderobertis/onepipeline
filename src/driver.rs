@@ -1752,7 +1752,10 @@ fn start(args: &StartArgs) -> Result<i32> {
     let found = match crate::continuation::claim_of(project.as_str(), &read.project_metadata) {
         Ok(Some(claim)) => Found::Claim(claim),
         Ok(None) => Found::Nothing,
-        Err(refused) if args.take_over => {
+        Err(refused)
+            if args.take_over
+                && !crate::continuation::has_versioned_claim(&read.project_metadata) =>
+        {
             eprintln!("onepipeline: --take-over passes a claim that is not one: {refused}");
             Found::NotAClaim
         }

@@ -3596,6 +3596,43 @@ fn a_settlement_dispatch_or_claim_that_is_not_one_refuses_the_launch() {
     graceless["lease"] = json!({"interval_seconds": 5, "cancel_grace_seconds": 0});
     let mut padded = claim.clone();
     padded["lease"] = json!({"interval_seconds": 5, "cancel_grace_seconds": 1, "slack": 9});
+    for (fields, says) in [
+        (
+            json!({"record_version": 2, "released": false}),
+            "update onepipeline",
+        ),
+        (json!({"record_version": 1}), "without `released`"),
+        (json!({"released": true}), "without `record_version`"),
+        (
+            json!({"record_version": 1, "released": "yes"}),
+            "not true or false",
+        ),
+        (
+            json!({"record_version": "1", "released": false}),
+            "not a whole number",
+        ),
+    ] {
+        let mut bad = claim.clone();
+        bad.as_object_mut()
+            .expect("claim")
+            .extend(fields.as_object().expect("fields").clone());
+        let key = onetaskgraph_plugin_api::MetadataKey::new("onepipeline.driver".to_owned())
+            .expect("key");
+        let id: onetaskgraph_core::GlobalId = project.parse().expect("project");
+        world
+            .store_call(|engine| async move { engine.set_project_metadata(&id, &key, &bad).await })
+            .expect("write claim");
+        for takeover in [false, true] {
+            let mut args = vec!["start", project.as_str(), "--attach"];
+            if takeover {
+                args.push("--take-over");
+            }
+            let output = world.run_from(&world.project, &args);
+            output.exited(2);
+            assert!(output.stderr.contains(says), "{}", output.stderr);
+            assert!(!world.run_file(&format!("{run}-2"), "launch.json").exists());
+        }
+    }
     let claims = [
         (json!({"run": "elsewhere"}), "missing field"),
         (unnamed, "`host`"),

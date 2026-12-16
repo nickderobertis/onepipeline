@@ -15273,3 +15273,28 @@ departs from, and what this build decided beyond it:
 `tests/contract.rs` drives the amendment's example through `HumanItemInput`, the switch through
 the parser, and the README's plan-check passage against both paragraphs;
 `tests/e2e/portable_launch.rs` drives every journey through the binary.
+
+
+## 190. Released projects retain their last driver's identity — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`.** The cold-host continuation task
+requires `onepipeline.driver` to retain its existing identity and optional acknowledgement
+on release. Its authoritative declaration remains `src/payload.rs::DriverClaim`.
+`record_version: 1` and `released: boolean` occur together; neither means a legacy active
+claim. Null or absence names no owner and proves no supersession. Unknown versions require
+an engine update; partial versioned records refuse even explicit takeover. A released
+identity does not lock a launch, but still supersedes the different run/host it replaced.
+The journal bundle rises to `2.16.0` for these optional payload fields. The stored agreement
+is incompatible with old drivers: operators must stop old drivers and update onepipeline on
+every machine before takeover, and must not downgrade an active plan. This change requires
+a breaking pre-1.0 minor release.
+
+```json
+{
+  "driver": {
+    "run": "last-run", "host": "old-host", "session": null, "pid": 7,
+    "claimed_at": "2026-12-16T00:00:00Z", "record_version": 1, "released": true
+  },
+  "bundle_versions": {"events": "2.16.0"}
+}
+```
