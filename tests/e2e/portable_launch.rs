@@ -1150,11 +1150,12 @@ pub(crate) mod checkout_preflight {
         assert_eq!(runs(a), Vec::<String>::new(), "a refused plan launched");
     }
 
-    /// **A registered repository `onevcs` cannot resolve is never called unregistered.** One
-    /// node names a repository this host registered whose own declaration cannot be read,
-    /// another one this host never registered: only the second is refused as unregistered
-    /// with the registration step, and the first is left to `onevcs`'s own reason, which the
-    /// run already refuses its node on before dispatch.
+    /// **A registered repository `onevcs` cannot resolve is never called unregistered.** Nodes
+    /// name a repository this host registered whose own declaration cannot be read — by its
+    /// identity, its checkout's alias, its checkout's path and a path that only names the
+    /// checkout once resolved — and another node one this host never registered: only the last
+    /// is refused as unregistered with the registration step, and the others are left to
+    /// `onevcs`'s own reason, which the run already refuses their nodes on before dispatch.
     #[test]
     fn a_registered_repository_that_cannot_be_resolved_is_not_refused_as_unregistered() {
         let hosts = hosts("portable-unresolvable");
@@ -1165,16 +1166,31 @@ pub(crate) mod checkout_preflight {
             "schema_version = 2\n\n[policy]\npublication = \"sideways\"\n",
         )
         .expect("the declaration is written");
-        let mut unresolvable = node("unresolvable", &[]);
-        unresolvable["repo"] = json!("github.com/owner/broken");
-        unresolvable["execution_checkout"] = Value::Null;
-        let mut absent = node("absent", &[]);
-        absent["repo"] = json!("github.com/owner/absent");
-        absent["execution_checkout"] = Value::Null;
-        let project = a.plan(
-            "unresolvable",
-            &plan_of("unresolvable", vec![unresolvable, absent]),
-        );
+        let checkout = broken.checkout.to_string_lossy().into_owned();
+        let unresolved = broken
+            .checkout
+            .join("..")
+            .join("broken")
+            .to_string_lossy()
+            .into_owned();
+        let spellings = [
+            "github.com/owner/broken",
+            "broken",
+            checkout.as_str(),
+            unresolved.as_str(),
+            "github.com/owner/absent",
+        ];
+        let nodes = spellings
+            .iter()
+            .enumerate()
+            .map(|(index, spelling)| {
+                let mut spelled = node(&format!("spelled-{index}"), &[]);
+                spelled["repo"] = json!(spelling);
+                spelled["execution_checkout"] = Value::Null;
+                spelled
+            })
+            .collect();
+        let project = a.plan("unresolvable", &plan_of("unresolvable", nodes));
         let run = a.run(&["plan", "check", &project, "--json"]);
         run.exited(HAS_REFUSALS);
         let answer: Value = serde_json::from_str(run.stdout.trim()).expect("one object");
@@ -1195,7 +1211,10 @@ pub(crate) mod checkout_preflight {
         a.run(&["start", &project, "--attach"])
             .exited(REFUSED)
             .err_has("repository 'github.com/owner/absent' is not registered on this host")
-            .err_lacks("repository 'github.com/owner/broken' is not registered");
+            .err_lacks("repository 'github.com/owner/broken' is not registered")
+            .err_lacks("repository 'broken' is not registered")
+            .err_lacks(&format!("repository '{checkout}' is not registered"))
+            .err_lacks(&format!("repository '{unresolved}' is not registered"));
         assert_eq!(runs(a), Vec::<String>::new(), "a refused plan launched");
     }
 
