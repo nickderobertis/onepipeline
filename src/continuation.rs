@@ -255,7 +255,7 @@ pub(crate) fn publishing_of(
             .nodes
             .iter()
             .any(|node| crate::vcs::usable(node).is_none())
-        || crate::projection::millis_of(&read.at).is_none()
+        || chrono::DateTime::parse_from_rfc3339(&read.at).is_err()
     {
         return Err(refused(format!(
             "it names {:?} on {:?} publishing {:?} at {:?}, not a run, a host, the nodes \
@@ -266,22 +266,7 @@ pub(crate) fn publishing_of(
     Ok(Some(read))
 }
 
-/// A displaced driver's acknowledgement of the claim that displaced it: it has stopped
-/// starting dispatches and publications, and none of its own is in progress.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Acknowledgement {
-    // llmlint: ignore-block[invalid_states_unrepresentable] a store document's fields, as the
-    // claim beside them spells them: a run, a host and an RFC 3339 instant are strings on the
-    // store, and `stored_claim_of` refuses one that is not each.
-    /// The run that was displaced.
-    pub(crate) run: String,
-    /// The host it was driven on.
-    pub(crate) host: String,
-    /// When it acknowledged, RFC 3339.
-    pub(crate) at: String,
-    // llmlint: ignore-end[invalid_states_unrepresentable]
-}
+pub(crate) use crate::payload::Acknowledgement;
 
 /// The project's claim, out of its metadata: `None` where the key is absent or `null` —
 /// the two read the same, because a release writes `null` — and a refusal naming the key
@@ -291,6 +276,11 @@ pub(crate) fn claim_of(
     metadata: &BTreeMap<String, Value>,
 ) -> Result<Option<DriverClaim>> {
     Ok(stored_claim_of(project, metadata)?.map(|(claim, _)| claim))
+}
+
+/// Ownership names are printable text, rather than git reference names.
+fn claim_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(char::is_control)
 }
 
 /// The claim to write where the run `run` on `host`, letting go of its project with nothing
@@ -330,24 +320,6 @@ fn stored_claim_of(
         None | Some(Value::Null) => Ok(None),
         Some(Value::Object(claim)) => {
             let mut claim = claim.clone();
-            let acknowledged = match claim.remove(ACKNOWLEDGED_KEY) {
-                None => None,
-                Some(written) => {
-                    let read: Acknowledgement = serde_json::from_value(written)
-                        .map_err(|why| refused(format!("its `{ACKNOWLEDGED_KEY}`: {why}")))?;
-                    if crate::vcs::usable(&read.run).is_none()
-                        || crate::vcs::usable(&read.host).is_none()
-                        || crate::projection::millis_of(&read.at).is_none()
-                    {
-                        return Err(refused(format!(
-                            "its `{ACKNOWLEDGED_KEY}` names {:?} on {:?} at {:?}, not a run, a \
-                             host and an instant",
-                            read.run, read.host, read.at
-                        )));
-                    }
-                    Some(read)
-                }
-            };
             // A version this build does not know is a newer build's record, said as such so
             // the host is updated rather than the record rewritten.
             if let Some(version) = claim.get(RECORD_VERSION_KEY) {
@@ -369,6 +341,24 @@ fn stored_claim_of(
                     }
                 }
             }
+            let acknowledged = match claim.remove(ACKNOWLEDGED_KEY) {
+                None => None,
+                Some(written) => {
+                    let read: Acknowledgement = serde_json::from_value(written)
+                        .map_err(|why| refused(format!("its `{ACKNOWLEDGED_KEY}`: {why}")))?;
+                    if !claim_name(&read.run)
+                        || !claim_name(&read.host)
+                        || chrono::DateTime::parse_from_rfc3339(&read.at).is_err()
+                    {
+                        return Err(refused(format!(
+                            "its `{ACKNOWLEDGED_KEY}` names {:?} on {:?} at {:?}, not a run, a \
+                             host and an instant",
+                            read.run, read.host, read.at
+                        )));
+                    }
+                    Some(read)
+                }
+            };
             if let Some(key) = claim.keys().find(|key| !CLAIM_KEYS.contains(&key.as_str())) {
                 return Err(refused(format!("it carries `{key}`, which no claim does")));
             }
@@ -400,21 +390,18 @@ fn stored_claim_of(
                     )));
                 }
             }
-            let claim: DriverClaim = serde_json::from_value(Value::Object(claim))
+            let mut claim: DriverClaim = serde_json::from_value(Value::Object(claim))
                 .map_err(|why| refused(why.to_string()))?;
             // Each name is printed on a refusal's line and compared as an identity, so it has
             // to be one a line can carry: not empty, nothing but what prints.
-            for (field, name) in [("run", Some(&claim.run)), ("host", Some(&claim.host))]
-                .into_iter()
-                .chain([("session", claim.session.as_ref())])
-            {
-                if let Some(name) = name.filter(|name| crate::vcs::usable(name).is_none()) {
+            for (field, name) in [("run", &claim.run), ("host", &claim.host)] {
+                if !claim_name(name) {
                     return Err(refused(format!(
                         "its `{field}` is {name:?}, not a name a line can carry"
                     )));
                 }
             }
-            if crate::projection::millis_of(&claim.claimed_at).is_none() {
+            if chrono::DateTime::parse_from_rfc3339(&claim.claimed_at).is_err() {
                 return Err(refused(format!(
                     "its `claimed_at` is {:?}, not an RFC 3339 instant",
                     claim.claimed_at
@@ -431,6 +418,7 @@ fn stored_claim_of(
                     MAX_CLAIM_INTERVAL.as_secs()
                 )));
             }
+            claim.acknowledged = acknowledged.clone();
             Ok(Some((claim, acknowledged)))
         }
         Some(other) => Err(refused(format!("it holds {other}, not a mapping"))),
@@ -2037,6 +2025,7 @@ impl ClaimWatch {
             claimed_at: claimed_at.to_owned(),
             lease: Some(lease_terms()),
             record: None,
+            acknowledged: None,
         }
         .held()
     }
@@ -3184,6 +3173,7 @@ mod tests {
         let mut documented = properties::<DriverClaim>();
         // Flattened, so serde names them at the claim's top level and the document under it.
         documented.extend(properties::<crate::payload::ClaimRecord>());
+        documented.remove(ACKNOWLEDGED_KEY);
         assert_eq!(claim, documented);
         let lease: std::collections::BTreeSet<String> =
             LEASE_KEYS.iter().map(|key| (*key).to_owned()).collect();

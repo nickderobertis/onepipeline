@@ -1847,6 +1847,8 @@ name = "onepipeline"
 path = "src/lib.rs"
 
 [dependencies]
+# Stored ownership instants accept RFC 3339 offsets and fractional precision.
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # The selective journal read (`src/journal_selected.rs`) walks every line of a 100 MB
 # journal and a whole first screen waits on it; already in the tree through serde_json.
 memchr = "2"

@@ -5427,6 +5427,17 @@
               "released": {
                 "type": "boolean",
                 "description": "`false` while the driver holds the project, `true` once it has let it go."
+              },
+              "acknowledged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Acknowledgement"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The displaced driver's acknowledgement, retained on release."
               }
             },
             "required": [
@@ -5462,6 +5473,30 @@
           "RecordVersion": {
             "type": "integer",
             "const": 1
+          },
+          "Acknowledgement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "run": {
+                "type": "string",
+                "description": "The run that was displaced."
+              },
+              "host": {
+                "type": "string",
+                "description": "The host it was driven on."
+              },
+              "at": {
+                "type": "string",
+                "description": "When it acknowledged, RFC 3339."
+              }
+            },
+            "required": [
+              "run",
+              "host",
+              "at"
+            ],
+            "description": "A displaced driver's acknowledgement of the claim that displaced it: it has stopped\nstarting dispatches and publications, and none of its own is in progress."
           }
         }
       }
@@ -5529,6 +5564,17 @@
               "released": {
                 "type": "boolean",
                 "description": "`false` while the driver holds the project, `true` once it has let it go."
+              },
+              "acknowledged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Acknowledgement"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The displaced driver's acknowledgement, retained on release."
               }
             },
             "required": [
@@ -5564,6 +5610,30 @@
           "RecordVersion": {
             "type": "integer",
             "const": 1
+          },
+          "Acknowledgement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "run": {
+                "type": "string",
+                "description": "The run that was displaced."
+              },
+              "host": {
+                "type": "string",
+                "description": "The host it was driven on."
+              },
+              "at": {
+                "type": "string",
+                "description": "When it acknowledged, RFC 3339."
+              }
+            },
+            "required": [
+              "run",
+              "host",
+              "at"
+            ],
+            "description": "A displaced driver's acknowledgement of the claim that displaced it: it has stopped\nstarting dispatches and publications, and none of its own is in progress."
           }
         }
       }

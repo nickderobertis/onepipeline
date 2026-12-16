@@ -2162,6 +2162,7 @@ fn start(args: &StartArgs) -> Result<i32> {
             claimed_at: sys::now_rfc3339(),
             lease: Some(crate::continuation::lease_terms()),
             record: None,
+            acknowledged: None,
         }
         .held();
         crate::continuation::hand_over(

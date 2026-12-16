@@ -15293,7 +15293,8 @@ a breaking pre-1.0 minor release.
 {
   "driver": {
     "run": "last-run", "host": "old-host", "session": null, "pid": 7,
-    "claimed_at": "2026-12-16T00:00:00Z", "record_version": 1, "released": true
+    "claimed_at": "2026-12-16T00:00:00Z", "record_version": 1, "released": true,
+    "acknowledged": {"run": "displaced-run", "host": "older-host", "at": "2026-12-16T00:00:01Z"}
   },
   "bundle_versions": {"events": "2.16.0"}
 }

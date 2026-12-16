@@ -726,8 +726,30 @@ pub(crate) struct DriverClaim {
     /// identity of the project's last driver, so a driver it replaced still learns of it.
     #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
     pub(crate) record: Option<ClaimRecord>,
+    /// The displaced driver's acknowledgement, retained on release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) acknowledged: Option<Acknowledgement>,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// A displaced driver's acknowledgement of the claim that displaced it: it has stopped
+/// starting dispatches and publications, and none of its own is in progress.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Acknowledgement {
+    // llmlint: ignore-block[invalid_states_unrepresentable] a store document's fields, as the
+    // claim beside them spells them: a run, a host and an RFC 3339 instant are strings on the
+    // store, and `stored_claim_of` refuses one that is not each.
+    /// The run that was displaced.
+    pub(crate) run: String,
+    /// The host it was driven on.
+    pub(crate) host: String,
+    /// When it acknowledged, RFC 3339.
+    pub(crate) at: String,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
+}
 
 /// The versioned half of a stored claim: `record_version` and `released`, written together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

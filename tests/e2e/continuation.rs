@@ -841,12 +841,23 @@ fn the_claim_is_held_while_a_run_drives_and_released_at_closeout_and_at_stop() {
 
     world.script("stopped.wait", "hold");
     let stopped = launch_detached(&world, "stopped", vec![agent("stopped", &[])]);
-    until_claimed_by(&world, &stopped, "stopped");
+    let mut acknowledged = until_claimed_by(&world, &stopped, "stopped");
+    let answer = json!({"run": "older", "host": "old-host", "at": "2026-12-16T00:00:00Z"});
+    acknowledged["acknowledged"] = answer.clone();
+    let key =
+        onetaskgraph_plugin_api::MetadataKey::new("onepipeline.driver".to_owned()).expect("key");
+    let id: onetaskgraph_core::GlobalId = stopped.parse().expect("project");
+    world
+        .store_call(
+            |engine| async move { engine.set_project_metadata(&id, &key, &acknowledged).await },
+        )
+        .expect("acknowledge");
     world.run(&["stop", "stopped"]).exited(0);
     assert!(
         let_go(&stored_claim(&world, &stopped)),
         "the stop left the claim standing"
     );
+    assert_eq!(stored_claim(&world, &stopped)["acknowledged"], answer);
 }
 
 /// A run whose driver a shutdown ended keeps its claim, so it stays the run to adopt; a reply
@@ -1919,6 +1930,85 @@ fn a_fence_still_naming_a_settled_publication_holds_the_takeover_as_the_exact_on
     assert!(dispatched(&successor, run).is_empty());
     one_change_request_per_branch(&world);
     drop(successor);
+}
+
+/// The fence left by a killed driver expires on the taking host's clock, even
+/// when its timestamp names the future. A changed fence starts a fresh bound.
+#[test]
+fn a_dead_hosts_publication_fence_expires_after_its_bound() {
+    abandoned_fence("takeover-abandoned", false);
+}
+
+#[test]
+fn a_changed_publication_fence_starts_the_abandonment_bound_again() {
+    abandoned_fence("takeover-changing-fence", true);
+}
+
+fn abandoned_fence(name: &str, changes: bool) {
+    let world = takeover_world(name, 8).on_journey_clock();
+    world.script("x.work", "x's change\n");
+    let y = world.rendezvous("y");
+    let run = "abandoned";
+    let project = author(
+        &world,
+        run,
+        vec![lifecycle("x", &[]), lifecycle("y", &["x"])],
+    );
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    let old = y.arrived();
+    world.until("x's settlement on the store", |world| {
+        stored_settlements(world, &project).contains_key("x")
+    });
+    let old_host = stored_claim(&world, &project)["host"]
+        .as_str()
+        .expect("old host")
+        .to_owned();
+    let mut fence = stored_publishing(&world, &project);
+    assert_eq!(fence["nodes"], json!(["x"]), "{fence}");
+    crate::harness::end_driver(&world, run);
+    drop(old);
+    // A remote timestamp cannot extend a wait measured on this host's clock.
+    fence["at"] = json!("2099-01-01T00:00:00Z");
+    restate_publishing(&world, &project, fence.clone());
+    let successor = world.on_host("host-b");
+    let taking = take_over_in_background(&successor, &project);
+    until_claimed_on(&world, &project, "host-b");
+    past_the_takeover_wait(&world, 2);
+    let clock = world.clock();
+    let first = clock.last_for("takeover-fence");
+    assert!(!successor.run_file(run, "launch.json").exists());
+    if changes {
+        fence["at"] = json!("2099-01-01T00:00:01Z");
+        restate_publishing(&world, &project, fence);
+        clock.pass(&["wait:takeover"]);
+        world.until("the changed fence to schedule a fresh bound", |_| {
+            clock.waits_for("takeover-fence").len() == 2
+        });
+        let renewed = clock.last_for("takeover-fence");
+        assert!(renewed.due_ms() > first.due_ms());
+        clock.advance_to(first.due_ms());
+        clock.pass(&["wait:takeover"]);
+        assert!(!successor.run_file(run, "launch.json").exists());
+        clock.advance_to(renewed.due_ms());
+    } else {
+        clock.advance_to(first.due_ms());
+    }
+    clock.settle();
+    let said = launched_over(taking);
+    assert!(
+        said.contains(&old_host) && said.contains("judged abandoned") && said.contains("at most"),
+        "{said}"
+    );
+    assert_eq!(stored_publishing(&world, &project), Value::Null);
+    let resumed = y.arrived();
+    resumed.release();
+    successor.until("the adopter to finish", |world| {
+        world.run_file(run, "result.json").exists()
+    });
+    assert_eq!(dispatched(&successor, run), vec!["y".to_owned()]);
+    one_change_request_per_branch(&world);
 }
 
 /// How a journey keeps the displaced driver's settlement of `x` off the store.
@@ -3577,7 +3667,7 @@ fn a_settlement_dispatch_or_claim_that_is_not_one_refuses_the_launch() {
     let mut unrun = claim.clone();
     unrun["run"] = json!("else\nwhere");
     let mut unsessioned = claim.clone();
-    unsessioned["session"] = json!("two words");
+    unsessioned["session"] = json!(17);
     let mut unacknowledged = claim.clone();
     unacknowledged["acknowledged"] = json!({"run": "older"});
     let mut untimely = claim.clone();
@@ -3597,6 +3687,10 @@ fn a_settlement_dispatch_or_claim_that_is_not_one_refuses_the_launch() {
     let mut padded = claim.clone();
     padded["lease"] = json!({"interval_seconds": 5, "cancel_grace_seconds": 1, "slack": 9});
     for (fields, says) in [
+        (
+            json!({"record_version": 2, "released": false, "acknowledged": {"new_shape": true}}),
+            "update onepipeline",
+        ),
         (
             json!({"record_version": 2, "released": false}),
             "update onepipeline",
@@ -3637,7 +3731,7 @@ fn a_settlement_dispatch_or_claim_that_is_not_one_refuses_the_launch() {
         (json!({"run": "elsewhere"}), "missing field"),
         (unnamed, "`host`"),
         (unrun, "`run`"),
-        (unsessioned, "`session`"),
+        (unsessioned, "invalid type"),
         (json!("elsewhere"), "not a mapping"),
         (leased, "its `lease` is 30, not a mapping"),
         (instant, "expected a nonzero"),
@@ -4521,4 +4615,33 @@ fn a_takeover_dispatches_past_a_finished_node_its_answers_no_longer_render() {
         Relaunch::TakingOver,
         Finished::Unrenderable,
     );
+}
+
+/// Ownership identities are printable text; session strings and RFC 3339
+/// offsets survive the store boundary without being treated as git references.
+#[test]
+fn a_legacy_claim_reports_printable_names_and_the_exact_takeover_command() {
+    let world = World::new("claim-printable");
+    let project = author(&world, "printable", vec![agent("x", &[])]);
+    let claim = json!({
+        "run": "run with spaces", "host": "old host", "session": "session with spaces",
+        "pid": 7, "claimed_at": "2026-12-16T01:00:00+01:00"
+    });
+    let key =
+        onetaskgraph_plugin_api::MetadataKey::new("onepipeline.driver".to_owned()).expect("key");
+    let id: onetaskgraph_core::GlobalId = project.parse().expect("project");
+    world
+        .store_call(|engine| async move { engine.set_project_metadata(&id, &key, &claim).await })
+        .expect("claim");
+    let output = world.run_from(&world.project, &["start", &project, "--detach"]);
+    output.exited(2);
+    for expected in [
+        "old host",
+        "run with spaces",
+        "2026-12-16T01:00:00+01:00",
+        &format!(" start {project} --detach --take-over"),
+    ] {
+        assert!(output.stderr.contains(expected), "{}", output.stderr);
+    }
+    assert!(!world.run_file("printable", "launch.json").exists());
 }
