@@ -280,7 +280,8 @@ fn items(world: &World, dir: &Path) -> Vec<Value> {
 fn raised_events(world: &World) -> usize {
     std::fs::read_to_string(world.runs.join("human-items/events.ndjson"))
         .unwrap_or_default()
-        .matches("human-item-raised")
+        .lines()
+        .filter(|line| line.contains("\"kind\":\"human-item-raised\""))
         .count()
 }
 
@@ -587,4 +588,543 @@ fn edit_task(world: &World, project: &str, node: &str, flags: &[&str]) {
     let mut args = vec!["task", "update", id.as_str()];
     args.extend(flags);
     crate::templates::otg(world, &args, None);
+}
+
+pub(crate) mod quote_verification {
+    //! Plan quote verification and board review journeys.
+    use super::*;
+    use crate::harness::agent;
+
+    /// A plan of two agent nodes quoting the user, written on host A.
+    fn quoted(hosts: &Hosts, name: &str) -> String {
+        hosts.a.plan(
+            name,
+            &quoting(
+                &hosts.a,
+                name,
+                vec![agent("build", &[]), agent("verify", &["build"])],
+            ),
+        )
+    }
+
+    /// **Only the planning check reads a session's history.** Host A, whose session heard the
+    /// user, verifies the plan's quotes; host B, which never saw that session, checks and
+    /// launches the same plan without reading any history, and refuses it only when asked to
+    /// verify the quotes itself — naming the quote it does not hold. A quote changed after
+    /// planning is refused by the planning check on host A, naming the changed quote, while
+    /// an ordinary check still reads only its shape.
+    #[test]
+    fn ordinary_checks_and_starts_read_no_history_and_the_planning_check_verifies_quotes() {
+        let hosts = hosts("portable-quotes");
+        let project = quoted(&hosts, "quoted");
+        let (a, b) = (&hosts.a, &hosts.b);
+        a.run(&["plan", "check", &project, "--verify-user-words"])
+            .exited(0);
+        b.run(&["plan", "check", &project]).exited(0);
+        b.run(&["plan", "check", &project, "--verify-user-words"])
+            .exited(HAS_REFUSALS)
+            .out_has(&format!(
+                "session {}'s recorded user turns hold no verbatim excerpt matching {SAID:?}",
+                a.session
+            ));
+
+        let changed = "Ship the export endpoint, and document it in the README.";
+        crate::templates::otg(
+            a,
+            &[
+                "project",
+                "metadata",
+                "set",
+                &project,
+                "onepipeline.user_words",
+                &json!({"session": a.session, "quotes": [changed]}).to_string(),
+            ],
+            None,
+        );
+        a.run(&["plan", "check", &project, "--verify-user-words"])
+            .exited(HAS_REFUSALS)
+            .out_has(&format!("{changed:?}"))
+            .out_lacks(&format!("{SAID:?}"));
+        a.run(&["plan", "check", &project]).exited(0);
+
+        b.run(&["start", &project, "--attach"]).exited(0);
+        assert_eq!(runs(b).len(), 1, "host B did not launch the plan");
+    }
+
+    /// **What is recorded as the user's words live is still held to the acting session.** On
+    /// host B, whose history never heard them, a reply `--as user` quoting what the user said
+    /// on host A and an item answer `--as user` with that text are both refused, nothing
+    /// appended and the item left open; on host A, whose session holds them, the same answer
+    /// is recorded.
+    #[test]
+    fn live_reply_and_item_answer_attribution_is_still_held_to_the_acting_session() {
+        let hosts = hosts("portable-live-words");
+        let (a, b) = (&hosts.a, &hosts.b);
+        b.script("slow.turn-open", "");
+        b.script("slow.wait", "hold");
+        let project = b.plan(
+            "heldrun",
+            &plan_of(
+                "heldrun",
+                vec![agent("slow", &[]), agent("later", &["slow"])],
+            ),
+        );
+        b.run(&["start", &project, "--detach"]).exited(0);
+        let run = only_run(b);
+        b.until("the held node to be running", |world| {
+            world
+                .run(&["status", &run])
+                .stdout
+                .contains("slow: running")
+        });
+        let replies = b.run_file(&run, "channel/replies.jsonl");
+        let before = std::fs::read_to_string(&replies).unwrap_or_default();
+        b.run_with_stdin(
+            &["reply", &run, "--as", "user"],
+            &json!({"completion": false, "message": SAID}).to_string(),
+        )
+        .exited(REFUSED)
+        .err_has(SAID);
+        assert_eq!(
+            std::fs::read_to_string(&replies).unwrap_or_default(),
+            before,
+            "a reply the acting session does not hold was appended"
+        );
+
+        let config = a.root.join("xdg/onepipeline");
+        std::fs::create_dir_all(&config).expect("the configuration");
+        std::fs::write(
+            config.join("config.yaml"),
+            "human_items:\n  enabled: true\n",
+        )
+        .expect("human items are on");
+        for (world, held) in [(b, false), (a, true)] {
+            let input = world.root.join(format!("question-{held}.json"));
+            std::fs::write(
+                &input,
+                json!({
+                    "schema_version": 1, "dedup_key": format!("words-{held}"), "kind": "question",
+                    "title": "Which endpoint ships first?", "body": "Pick one.",
+                    "priority": "high", "approval": null,
+                    "owner": {"session": world.session, "run": null, "plan": null},
+                    "block": {"scope": "nothing"},
+                    "choices": [
+                        {"id": "export", "title": "Export", "description": "The export endpoint."},
+                        {"id": "import", "title": "Import", "description": "The import endpoint."}
+                    ]
+                })
+                .to_string(),
+            )
+            .expect("the question");
+            let raised = world.run(&["human-items", "raise", "--input", &input.to_string_lossy()]);
+            raised.exited(0);
+            let id = raised.json()["item"]["item"]["id"]
+                .as_str()
+                .expect("an id")
+                .to_owned();
+            let answered =
+                world.run(&["human-items", "answer", &id, "--text", SAID, "--as", "user"]);
+            let shown = world.run(&["human-items", "show", &id, "--json"]);
+            shown.exited(0);
+            if held {
+                answered.exited(0);
+                assert_ne!(shown.json()["item"]["state"], "open", "{}", shown.stdout);
+            } else {
+                answered.exited(REFUSED).err_has(SAID);
+                assert_eq!(shown.json()["item"]["state"], "open", "{}", shown.stdout);
+            }
+        }
+    }
+
+    /// **A legacy board plan is reviewed afresh and launched with no authoring state.** A plan
+    /// copied to the board with no review, no template answers and no run behind it is refused
+    /// by host B's check for its missing review; host B reviews it directly, and it launches.
+    #[test]
+    fn a_legacy_board_plan_is_freshly_reviewed_and_launched_without_authoring_answers() {
+        let hosts = hosts("portable-legacy");
+        let (a, b) = (&hosts.a, &hosts.b);
+        let project = quoted(&hosts, "legacy");
+        let copy = copy_to_board(a, &project);
+        design_at(a, "v1");
+        approved_elsewhere(a, &copy, "v1");
+        let dir = launch_dir(b, "launch-legacy");
+        let check = host_check(b);
+        let (run, answer) = checked(b, &dir, &copy, &check);
+        run.exited(HAS_REFUSALS);
+        assert_eq!(
+            answer["refusals"]
+                .as_array()
+                .expect("refusals")
+                .iter()
+                .map(|refusal| refusal["reason"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            vec![
+                "a record of the plan holds no valid review under the host bar; review it again \
+                 before it launches"
+            ],
+            "{answer}"
+        );
+        start(b, &dir, &copy, &check).exited(REFUSED);
+        assert_eq!(runs(b), Vec::<String>::new(), "an unreviewed plan launched");
+
+        review(b, &copy, &passing_hook(b)).exited(0);
+        checked(b, &dir, &copy, &check).0.exited(0);
+        start(b, &dir, &copy, &check).exited(0);
+        assert_eq!(runs(b).len(), 1, "the reviewed legacy plan did not launch");
+    }
+}
+
+pub(crate) mod aggregated_refusal {
+    //! Registered check approval and aggregated refusal journeys.
+    use super::*;
+    use crate::harness::agent;
+
+    /// A registered check refusing `node` for the host's own reason, with no item.
+    fn budget_check(world: &World) -> PathBuf {
+        posix_script(
+            &world.root,
+            "budget-check",
+            "cat > /dev/null\nprintf '{\"refusals\":[{\"node\":\"api\",\"field\":\"task\",\"reason\":\"api is over the host budget\"}]}'",
+        )
+    }
+
+    /// A registered check that cannot answer.
+    fn broken_check(world: &World) -> PathBuf {
+        posix_script(
+            &world.root,
+            "broken-check",
+            "cat > /dev/null\necho 'the budget ledger is unreachable' >&2\nexit 3",
+        )
+    }
+
+    /// `args` from `dir`, each `--check` named.
+    fn with_checks(world: &World, dir: &Path, verb: &[&str], checks: &[&Path]) -> Run {
+        let mut args: Vec<String> = verb.iter().map(|word| (*word).to_owned()).collect();
+        for check in checks {
+            args.push("--check".to_owned());
+            args.push(check.to_string_lossy().into_owned());
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        world.run_from(dir, &args)
+    }
+
+    /// **Every independent defect is reported together, and a check raises nothing.** An
+    /// unreviewed plan whose design has no approval, one of whose nodes names a repository
+    /// this host never registered, under a check refusing it for the host's budget and one
+    /// that cannot answer: `plan check` reports every one of them in one answer, the
+    /// approval refusal carrying its item, and raises nothing. A refused `start` reports the
+    /// same, raises the item once, and a second refused `start` asks nothing again.
+    #[test]
+    fn every_independent_defect_is_reported_together_and_only_a_refused_start_raises() {
+        let hosts = hosts("portable-aggregate");
+        let a = &hosts.a;
+        let mut absent = node("absent", &[]);
+        absent["repo"] = json!("https://github.com/owner/absent.git");
+        absent["execution_checkout"] = Value::Null;
+        let project = a.plan(
+            "aggregate",
+            &plan_of("aggregate", vec![node("api", &[]), absent]),
+        );
+        design_at(a, "v1");
+        let dir = launch_dir(a, "launch-aggregate");
+        let checks = [host_check(a), budget_check(a), broken_check(a)];
+        let checks: Vec<&Path> = checks.iter().map(PathBuf::as_path).collect();
+
+        let checked = with_checks(a, &dir, &["plan", "check", &project, "--json"], &checks);
+        checked.exited(NOT_ANSWERED);
+        let answer: Value = serde_json::from_str(checked.stdout.trim()).expect("one object");
+        let refusals = answer["refusals"].as_array().expect("refusals");
+        let reasons: Vec<&str> = refusals
+            .iter()
+            .map(|refusal| refusal["reason"].as_str().unwrap_or_default())
+            .collect();
+        for said in [
+            "repository 'github.com/owner/absent' is not registered on this host",
+            "holds no valid review under the host bar",
+            "the design document at v1 has no recorded approval",
+            "api is over the host budget",
+        ] {
+            assert!(
+                reasons.iter().any(|reason| reason.contains(said)),
+                "{said:?} is not among {reasons:?}"
+            );
+        }
+        let with_items: Vec<&Value> = refusals
+            .iter()
+            .filter(|refusal| refusal.get("human_item").is_some())
+            .collect();
+        assert_eq!(with_items.len(), 1, "{answer}");
+        assert_eq!(
+            with_items[0]["human_item"]["dedup_key"],
+            json!(format!("design-approval:{project}:v1")),
+            "{answer}"
+        );
+        let unrunnable = answer["unrunnable"].as_array().expect("unrunnable");
+        assert_eq!(unrunnable.len(), 1, "{answer}");
+        assert_eq!(unrunnable[0]["exit_code"], json!(3), "{answer}");
+        assert!(items(a, &dir).is_empty(), "plan check raised an item");
+        assert_eq!(raised_events(a), 0, "plan check raised an item");
+
+        for attempt in 0..2 {
+            let refused = with_checks(a, &dir, &["start", &project, "--attach"], &checks);
+            refused
+                .exited(REFUSED)
+                .err_has("was refused before any run was started")
+                .err_has("repository 'github.com/owner/absent' is not registered on this host")
+                .err_has("holds no valid review under the host bar")
+                .err_has("api is over the host budget")
+                .err_has("could not be run (exit 3): the budget ledger is unreachable")
+                .err_has(&format!(
+                    "('design-approval:{project}:v1'): Approve the design at v1?"
+                ));
+            assert_eq!(runs(a), Vec::<String>::new(), "attempt {attempt} launched");
+            let raised = items(a, &dir);
+            assert_eq!(raised.len(), 1, "attempt {attempt}: {raised:?}");
+            assert_eq!(
+                raised_events(a),
+                1,
+                "attempt {attempt} raised the question again"
+            );
+        }
+    }
+
+    /// **An approval recorded through the host's adapter lets the retry launch, and only for
+    /// the version it approved.** Host A's refused starts raise a question for each version of
+    /// the design they met; host B's raises its own for the version it meets, and does not
+    /// raise it twice. An answer to a question about an edited-away version is refused and
+    /// approves nothing, the question dismissed for the document it no longer reads; host B's
+    /// answer for the current version is recorded by the authority, and host B's retry
+    /// launches. Host A's own question for that version stays open until it is answered, and
+    /// then approves what is already approved and records nothing more.
+    #[test]
+    fn an_adapter_approval_lets_the_retry_launch_and_a_stale_question_cannot_approve() {
+        let hosts = hosts("portable-approval");
+        let (a, b) = (&hosts.a, &hosts.b);
+        let project = a.plan(
+            "approval",
+            &plan_of(
+                "approval",
+                vec![agent("build", &[]), agent("verify", &["build"])],
+            ),
+        );
+        review(a, &project, &passing_hook(a)).exited(0);
+        let copy = copy_to_board(a, &project);
+        let (dir_a, dir_b) = (launch_dir(a, "launch-a"), launch_dir(b, "launch-b"));
+        let (check_a, check_b) = (host_check(a), host_check(b));
+        let question = |world: &World, dir: &Path, version: &str| -> String {
+            let key = format!("design-approval:{copy}:{version}");
+            items(world, dir)
+                .into_iter()
+                .find(|item| item["item"]["dedup_key"] == key.as_str())
+                .and_then(|item| item["item"]["id"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| panic!("no question for {version}"))
+        };
+        let shown = |world: &World, dir: &Path, id: &str| -> Value {
+            let shown = world.run_from(dir, &["human-items", "show", id, "--json"]);
+            shown.exited(0);
+            shown.json()["item"].clone()
+        };
+
+        design_at(a, "v1");
+        start(a, &dir_a, &copy, &check_a).exited(REFUSED);
+        let a_v1 = question(a, &dir_a, "v1");
+        design_at(a, "v2");
+        start(a, &dir_a, &copy, &check_a).exited(REFUSED);
+        let a_v2 = question(a, &dir_a, "v2");
+        for _ in 0..2 {
+            start(b, &dir_b, &copy, &check_b)
+                .exited(REFUSED)
+                .err_has("the design document at v2 has no recorded approval");
+        }
+        assert_eq!(items(b, &dir_b).len(), 1, "host B asked twice");
+        assert_eq!(raised_events(b), 1, "host B raised its question twice");
+        let b_v2 = question(b, &dir_b, "v2");
+
+        a.run_from(
+            &dir_a,
+            &["human-items", "answer", &a_v1, "--choice", "approve"],
+        )
+        .exited(REFUSED)
+        .err_has(onepipeline::human_items::REREAD);
+        // The existing approval machinery's answer to a moved document: nothing approved, and
+        // the stale question dismissed for the document it no longer reads.
+        let stale = shown(a, &dir_a, &a_v1);
+        assert_eq!(stale["state"], "dismissed", "{stale}");
+        assert_eq!(
+            stale["resolution"]["reason"],
+            onepipeline::human_items::REREAD,
+            "{stale}"
+        );
+        assert_eq!(
+            approvals(a),
+            Vec::<String>::new(),
+            "a stale question approved"
+        );
+
+        b.run_from(
+            &dir_b,
+            &["human-items", "answer", &b_v2, "--choice", "approve"],
+        )
+        .exited(0);
+        assert_eq!(approvals(b), vec![format!("{copy} v2")]);
+        start(b, &dir_b, &copy, &check_b).exited(0);
+        assert_eq!(runs(b).len(), 1, "host B's retry did not launch");
+        // Host A's question for the version host B approved was never answered, and stays
+        // open until somebody answers it.
+        assert_eq!(shown(a, &dir_a, &a_v2)["state"], "open");
+
+        a.run_from(
+            &dir_a,
+            &["human-items", "answer", &a_v2, "--choice", "approve"],
+        )
+        .exited(0);
+        assert_eq!(
+            approvals(a),
+            vec![format!("{copy} v2")],
+            "a second answer for the same version recorded another approval"
+        );
+        assert_ne!(shown(a, &dir_a, &a_v2)["state"], "open");
+    }
+
+    /// **An item that could not be raised is said, and the launch stays refused.** Where the
+    /// launch directory has no human items configured, the refusal names every defect and
+    /// says the item could not be raised, and no run starts.
+    #[test]
+    fn an_item_that_cannot_be_raised_is_said_and_the_launch_stays_refused() {
+        let hosts = hosts("portable-unraised");
+        let a = &hosts.a;
+        let project = a.plan("unraised", &plan_of("unraised", vec![agent("build", &[])]));
+        review(a, &project, &passing_hook(a)).exited(0);
+        design_at(a, "v1");
+        let plain = a.root.join("unconfigured");
+        std::fs::create_dir_all(&plain).expect("a launch directory");
+        start(a, &plain, &project, &host_check(a))
+            .exited(REFUSED)
+            .err_has("the design document at v1 has no recorded approval")
+            .err_has(&format!(
+                "human item 'design-approval:{project}:v1' could not be raised: human-items \
+                 unavailable against live state"
+            ));
+        assert_eq!(runs(a), Vec::<String>::new(), "a launch went ahead");
+        assert_eq!(raised_events(a), 0);
+    }
+}
+
+pub(crate) mod checkout_preflight {
+    //! Portable checkout preflight journeys.
+    use super::*;
+
+    /// **An alias registered for the node's own repository is used as it is, and one this host
+    /// does not have is named with the checkout it falls back to.** Host A, whose alias the
+    /// plan prefers, checks and launches it saying nothing of a fallback; host B's check names
+    /// the alias it lacks and the publication checkout its sessions clone from instead.
+    #[test]
+    fn a_matching_alias_is_used_and_a_missing_one_names_its_fallback() {
+        let hosts = hosts("portable-alias");
+        let (a, b) = (&hosts.a, &hosts.b);
+        let project = a.plan("alias", &plan_of("alias", vec![node("api", &[])]));
+        let fallback = format!(
+            "onepipeline: node 'api': execution checkout '{ALIAS_A}' is not registered on this \
+             host, so its sessions are cloned from the publication checkout '{ALIAS_B}' at {} \
+             instead",
+            hosts.b_checkout.display()
+        );
+        b.run(&["plan", "check", &project])
+            .exited(0)
+            .err_has(&fallback);
+        a.run(&["plan", "check", &project])
+            .exited(0)
+            .err_lacks("is not registered on this host");
+        a.script("api.work", "the export endpoint\n");
+        a.run(&["start", &project, "--attach"])
+            .exited(0)
+            .err_lacks("is not registered on this host");
+        let result = a.run_json(&only_run(a), "result.json");
+        assert_eq!(result["nodes"][0]["status"], "done", "{result}");
+    }
+
+    /// **An alias of another repository refuses, and so does a repository this host never
+    /// registered, each beside every other defect.** A node preferring a checkout this host
+    /// registered for another identity, a node naming an unregistered repository, and a
+    /// registered check answering as checks did before items existed are all reported in one
+    /// answer and one refused launch; the check's refusal carries no `human_item`.
+    #[test]
+    fn a_wrong_identity_alias_and_an_unregistered_repository_are_refused_beside_each_other() {
+        let hosts = hosts("portable-wrong-alias");
+        let a = &hosts.a;
+        a.extra_repository("other");
+        let mut api = node("api", &[]);
+        api["execution_checkout"] = json!("other");
+        let mut absent = node("absent", &[]);
+        absent["repo"] = json!("github.com/owner/absent");
+        absent["execution_checkout"] = Value::Null;
+        let project = a.plan("wrongalias", &plan_of("wrongalias", vec![api, absent]));
+        let legacy = posix_script(
+            &a.root,
+            "legacy-check",
+            "cat > /dev/null\nprintf '{\"refusals\":[{\"node\":null,\"field\":null,\"reason\":\"the plan names no owner\"}]}'",
+        );
+        let (run, answer) = checked(a, &a.project, &project, &legacy);
+        run.exited(HAS_REFUSALS);
+        assert_eq!(
+            answer["refusals"],
+            json!([
+                {
+                    "source": "engine", "node": null, "field": "repo",
+                    "reason": format!(
+                        "repository 'github.com/owner/absent' is not registered on this host, so \
+                         no session can be cloned for it: register a local checkout of it with \
+                         `onevcs register <PATH>` (invalid input: \"github.com/owner/absent\" is \
+                         not a registered repository; register it with `onevcs register PATH`. \
+                         Known checkouts: other, service)"
+                    ),
+                },
+                {
+                    "source": "engine", "node": "api", "field": "execution_checkout",
+                    "reason": format!(
+                        "node 'api': execution checkout 'other' is registered on this host for \
+                         repository 'github.com/owner/other', not for '{IDENTITY}': name a \
+                         checkout of '{IDENTITY}' or none"
+                    ),
+                },
+                {
+                    "source": legacy.to_string_lossy(), "node": null, "field": null,
+                    "reason": "the plan names no owner",
+                },
+            ]),
+            "{answer}"
+        );
+        start(a, &a.project, &project, &legacy)
+            .exited(REFUSED)
+            .err_has("repository 'github.com/owner/absent' is not registered on this host")
+            .err_has("execution checkout 'other' is registered on this host for repository")
+            .err_has("the plan names no owner");
+        assert_eq!(runs(a), Vec::<String>::new(), "a refused plan launched");
+    }
+
+    /// **An item no raise would take makes the check's answer unreadable.** A check supplying
+    /// an item with no title could not be raised, so its whole answer is one this build
+    /// cannot read, and the check is reported as one that could not be run.
+    #[test]
+    fn a_check_supplying_an_item_no_raise_takes_could_not_be_read() {
+        let hosts = hosts("portable-bad-item");
+        let a = &hosts.a;
+        let project = a.plan("baditem", &plan_of("baditem", vec![node("api", &[])]));
+        let check = posix_script(
+            &a.root,
+            "bad-item-check",
+            "cat > /dev/null\nprintf '{\"refusals\":[{\"node\":null,\"field\":null,\"reason\":\"approve it\",\"human_item\":{\"schema_version\":1,\"dedup_key\":\"k\",\"kind\":\"task\",\"title\":\" \",\"body\":\"b\",\"priority\":\"high\",\"owner\":{\"session\":\"s\",\"run\":null,\"plan\":null},\"block\":{\"scope\":\"nothing\"},\"approval\":null}}]}'",
+        );
+        let (run, answer) = checked(a, &a.project, &project, &check);
+        run.exited(NOT_ANSWERED);
+        assert_eq!(answer["refusals"], json!([]), "{answer}");
+        let unrunnable = answer["unrunnable"].as_array().expect("unrunnable");
+        assert_eq!(unrunnable.len(), 1, "{answer}");
+        assert!(
+            unrunnable[0]["stderr"]
+                .as_str()
+                .is_some_and(|said| said.contains("answered with something this build cannot read")),
+            "{answer}"
+        );
+    }
 }
