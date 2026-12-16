@@ -7,8 +7,9 @@
 //!
 //! - [`Turns`]: the user turns of one session, which every text a manager
 //!   records as the user's words is held to ([`Turns::verifies`]).
-//! - [`plan_claims`]: a plan's own `onepipeline.user_words` claims, each checked
-//!   against the session it names before anything launches.
+//! - [`plan_claims`]: a plan's own `onepipeline.user_words` claims, held to their
+//!   shape at every load and, only when a planning check asks for it
+//!   ([`Claims::Verified`]), against the session each names.
 //! - [`record_answer`]: a user's answer to an action item, appended as turns to
 //!   the history of every session the item concerns.
 
@@ -175,6 +176,22 @@ pub fn not_verbatim(what: &str, session: &str, unverified: &[&str]) -> String {
     )
 }
 
+/// How far a load holds a plan's claims to the user's words.
+///
+/// A claim is verified once, where it is written: the planning session that
+/// quoted the user asks `plan check --verify-user-words` on the host whose history
+/// holds those words, and the plan's review then seals the quotes with the rest of
+/// its content. Every other load — `start` and an ordinary `plan check`, on any
+/// host — reads only the claim's shape, so a reviewed plan launches on a host that
+/// never saw the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Claims {
+    /// The claim's shape alone: no history is read.
+    Shaped,
+    /// The shape, and every quote against the user turns of the session it names.
+    Verified,
+}
+
 /// Which record of a plan states a claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Record {
@@ -183,6 +200,20 @@ enum Record {
     /// A task, by its node id.
     Task(String),
 }
+
+impl Record {
+    /// The refusal that names this record: a task's is about its node.
+    fn refusal(&self, message: String) -> crate::refusal::Refusal {
+        let refusal = match self {
+            Self::Project(_) => crate::refusal::Refusal::plain(message),
+            Self::Task(node) => crate::refusal::Refusal::about(node, message),
+        };
+        refusal.field(FIELD)
+    }
+}
+
+/// The plan field a claim is stated under, which a refusal of one names.
+const FIELD: &str = "user_words";
 
 impl std::fmt::Display for Record {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -262,24 +293,26 @@ fn claim(record: Record, value: &Value) -> Result<Claim, String> {
     })
 }
 
-/// Hold every `onepipeline.user_words` claim of a loaded plan — its project's
-/// and every task's — to the user turns of the session each names.
+/// Every defect of the `onepipeline.user_words` claims of a loaded plan — its
+/// project's and every task's — as one refusal each: a claim that is not the stated
+/// shape, and, under [`Claims::Verified`], each quote the session it names does not
+/// hold.
 ///
 /// # Errors
 ///
-/// [`crate::error::Error::Refused`] naming each malformed record, and each quote
-/// with its record and session, that does not hold; could-not-check where the
-/// history directory cannot be read. A plan that claims nothing is never read
-/// against any store.
+/// Could-not-check where verification needs a history directory that cannot be
+/// read. A plan that claims nothing, and any load under [`Claims::Shaped`], is
+/// never read against any store.
 pub(crate) fn plan_claims(
     read: &crate::taskgraph::Read,
     project: &str,
-) -> crate::error::Result<()> {
+    held_to: Claims,
+) -> crate::error::Result<Vec<crate::refusal::Refusal>> {
     let mut claims = Vec::new();
     let mut refusals = Vec::new();
-    let mut stated = |record: Record, value: &Value| match claim(record, value) {
+    let mut stated = |record: Record, value: &Value| match claim(record.clone(), value) {
         Ok(claim) => claims.push(claim),
-        Err(why) => refusals.push(why),
+        Err(why) => refusals.push(record.refusal(why)),
     };
     if let Some(value) = read.project_metadata.get(PLAN_KEY) {
         stated(Record::Project(project.to_owned()), value);
@@ -289,10 +322,7 @@ pub(crate) fn plan_claims(
             stated(Record::Task(node.clone()), value);
         }
     }
-    if claims.is_empty() && refusals.is_empty() {
-        return Ok(());
-    }
-    if !claims.is_empty() {
+    if held_to == Claims::Verified && !claims.is_empty() {
         let dir = history_dir()?;
         let mut sessions: BTreeMap<&str, Turns> = BTreeMap::new();
         for claim in &claims {
@@ -302,22 +332,15 @@ pub(crate) fn plan_claims(
             }
             let turns = &sessions[session];
             for quote in turns.unverified(claim.quotes()) {
-                refusals.push(format!(
+                refusals.push(claim.record.refusal(format!(
                     "{}: session {}'s recorded user turns hold no verbatim excerpt matching \
                      {quote:?}",
                     claim.record, session
-                ));
+                )));
             }
         }
     }
-    if refusals.is_empty() {
-        return Ok(());
-    }
-    Err(crate::error::Error::Refused(format!(
-        "{project} claims the user's words (`{PLAN_KEY}`) that its named session does not hold, \
-         so nothing was launched:\n{}",
-        refusals.join("\n")
-    )))
+    Ok(refusals)
 }
 
 /// The texts a reply envelope carries as the user's words: its verdict's

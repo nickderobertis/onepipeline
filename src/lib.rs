@@ -82,6 +82,7 @@ mod appendstamp;
 mod ask;
 mod boundary;
 mod changes;
+mod checkouts;
 mod checkpoint;
 mod checkwatch;
 mod closures;

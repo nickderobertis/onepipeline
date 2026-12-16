@@ -19,6 +19,8 @@ use oneharness_core::io::history::{read_user_turns, record_payload, record_user_
 use serde_json::{json, Value};
 
 const REFUSED: i32 = 2;
+/// What `plan check` exits with when the plan holds a refusal.
+const HAS_REFUSALS: i32 = 1;
 
 /// S's first prompt: two lines, so a quote spanning the break is one with
 /// different whitespace.
@@ -873,9 +875,9 @@ fn a_human_item_action_on_the_users_behalf_records_only_their_verbatim_words() {
             "user_words": {"session": s, "quotes": ["Option two of uw-items-answer"]},
             "tasks": [agent("build", &[])]}),
     );
-    run(&world, &["plan", "check", &path])
-        .exited(REFUSED)
-        .err_has("Option two of uw-items-answer");
+    run(&world, &["plan", "check", &path, "--verify-user-words"])
+        .exited(HAS_REFUSALS)
+        .out_has("Option two of uw-items-answer");
 
     // A batch entry, a dismissal's reason and a note are held to the same rule.
     let batched = raised("uw-items-batch");
@@ -963,7 +965,12 @@ fn a_human_item_action_on_the_users_behalf_records_only_their_verbatim_words() {
     .exited(0);
 }
 
-/// **A plan's claim to the user's words holds only verbatim quotes of the named session.**
+/// **The planning check holds a claim to the user's words to verbatim quotes of the named
+/// session.** `plan check --verify-user-words` accepts an excerpt across a line break, a
+/// picked and a typed answer and an item answer, and refuses a paraphrase, another case,
+/// a blank quote, another session's words and a run's prompt — each as an engine refusal
+/// naming the record, the quote and the session. With no store every quote is refused, and
+/// a store that cannot be read is could-not-check.
 #[test]
 fn plan_check_holds_a_claim_to_the_named_sessions_user_turns() {
     let world = World::new("uw-plan-check");
@@ -987,6 +994,7 @@ fn plan_check_holds_a_claim_to_the_named_sessions_user_turns() {
                 "tasks": [agent("build", &[])]}),
         )
     };
+    let verify = |path: &str| run(&world, &["plan", "check", path, "--verify-user-words"]);
     let across_the_break = "to   ship-it. Keep\tthe old";
     for (name, quote) in [
         ("uwexcerpt", across_the_break),
@@ -994,7 +1002,7 @@ fn plan_check_holds_a_claim_to_the_named_sessions_user_turns() {
         ("uwtyped", TYPED),
         ("uwitem", "Answered on the item page."),
     ] {
-        run(&world, &["plan", "check", &claimed(name, &[quote])]).exited(0);
+        verify(&claimed(name, &[quote])).exited(0);
     }
     for (name, quote) in [
         ("uwparaphrase", "Rename the flag to ship-it."),
@@ -1004,37 +1012,45 @@ fn plan_check_holds_a_claim_to_the_named_sessions_user_turns() {
         ("uwlaunched", "Build the dispatch"),
     ] {
         let path = claimed(name, &[quote]);
-        let refused = run(&world, &["plan", "check", &path]);
-        refused.exited(REFUSED).err_has(&format!("project {path}"));
+        let refused = verify(&path);
+        refused
+            .exited(HAS_REFUSALS)
+            .out_has(&format!("engine: `user_words`: project {path}"));
         // A blank quote is refused as a claim of the wrong shape; any other as unheld.
         if !quote.trim().is_empty() {
-            refused.err_has(quote).err_has(&s);
+            refused.out_has(&format!("{quote:?}")).out_has(&s);
         }
     }
     // With no store every quote is refused, and an unreadable one is could-not-check.
     let path = claimed("uwnostore", &[PICKED]);
-    let mut absent = world.cmd(&["plan", "check", &path]);
+    let mut absent = world.cmd(&["plan", "check", &path, "--verify-user-words"]);
     absent.env("ONEHARNESS_HISTORY_DIR", world.root.join("no-store"));
     world
         .run_on(absent, "plan check")
-        .exited(REFUSED)
-        .err_has(PICKED);
+        .exited(HAS_REFUSALS)
+        .out_has(&format!("{PICKED:?}"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let dir = history(&world);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let unreadable = run(&world, &["plan", "check", &path]);
+        let unreadable = verify(&path);
+        // Without the switch nothing reads the store, so it cannot fail to be read.
+        let ordinary = run(&world, &["plan", "check", &path]);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         unreadable
             .exited(REFUSED)
             .err_has(&dir.display().to_string());
+        ordinary.exited(0);
     }
 }
 
-/// **`plan check` and `start` refuse a malformed or unheld claim, on the project or a
-/// task, under any launch config, and launch the same plan once every quote is held —
-/// from another launching session too.**
+/// **`plan check` and `start` hold a claim to its shape, and only the planning check holds
+/// it to a session's history.** A malformed claim on the project or a task is refused by
+/// both, under any launch config, with no history store at all. A claim whose quotes no
+/// session on this host holds — the host that launches a plan planned elsewhere — passes
+/// `plan check` and launches, and `plan check --verify-user-words` alone refuses it, naming
+/// every quote it does not hold.
 #[test]
 fn plan_check_and_start_refuse_a_claim_its_session_does_not_hold() {
     let world = World::new("uw-start");
@@ -1042,19 +1058,14 @@ fn plan_check_and_start_refuse_a_claim_its_session_does_not_hold() {
     seed_s(&world, &s);
     let schema = onepipeline::plan::PLAN_SCHEMA_VERSION;
     let claim = |quotes: Value| json!({"session": s, "quotes": quotes});
+    // No history store: what a shape is held to needs none.
+    let without_history = |args: &[&str]| {
+        let mut command = world.cmd(args);
+        command.env("ONEHARNESS_HISTORY_DIR", world.root.join("no-history-here"));
+        world.run_on(command, &args.join(" "))
+    };
     let cases = [
-        (
-            "uwbadproject",
-            Some(claim(json!(["Not said."]))),
-            None,
-            "Not said.",
-        ),
-        (
-            "uwbadtask",
-            None,
-            Some(claim(json!(["Not said."]))),
-            "task build",
-        ),
+        ("uwbadtask", None, Some(claim(json!([]))), "task build"),
         ("uwnoquotes", Some(claim(json!([]))), None, "is not"),
         (
             "uwnosession",
@@ -1097,10 +1108,10 @@ fn plan_check_and_start_refuse_a_claim_its_session_does_not_hold() {
             plan["user_words"] = project;
         }
         let path = world.plan(name, &plan);
-        run(&world, &["plan", "check", &path])
-            .exited(REFUSED)
-            .err_has(said);
-        run(&world, &["start", &path, "--attach"])
+        without_history(&["plan", "check", &path])
+            .exited(HAS_REFUSALS)
+            .out_has(said);
+        without_history(&["start", &path, "--attach"])
             .exited(REFUSED)
             .err_has(said);
         assert!(
@@ -1108,7 +1119,10 @@ fn plan_check_and_start_refuse_a_claim_its_session_does_not_hold() {
             "{name} launched"
         );
     }
-    // A refusal names every quote no claim's session holds, on the project and on a task.
+
+    // Quotes no session on this host holds: the shape is sound, so the ordinary check
+    // accepts and the launch goes ahead, under a launch config too, and the planning check
+    // alone names every quote it does not hold, on the project and on a task.
     let mut node = agent("build", &[]);
     node["user_words"] = claim(json!([PICKED, "Never typed three."]));
     let several = world.plan(
@@ -1117,43 +1131,34 @@ fn plan_check_and_start_refuse_a_claim_its_session_does_not_hold() {
             "user_words": claim(json!(["Never typed one.", TYPED, "Never typed two."])),
             "tasks": [node]}),
     );
-    let refused = run(&world, &["plan", "check", &several]);
-    refused.exited(REFUSED);
+    let refused = run(&world, &["plan", "check", &several, "--verify-user-words"]);
+    refused.exited(HAS_REFUSALS);
     for (record, quote) in [
         (format!("project {several}"), "Never typed one."),
         (format!("project {several}"), "Never typed two."),
         ("task build".to_owned(), "Never typed three."),
     ] {
-        refused.err_has(&format!(
+        refused.out_has(&format!(
             "{record}: session {s}'s recorded user turns hold no verbatim excerpt matching {quote:?}"
         ));
     }
     refused
-        .err_lacks(&format!("{TYPED:?}"))
-        .err_lacks(&format!("{PICKED:?}"));
-
-    // A launch config registering no checks refuses it too.
+        .out_lacks(&format!("{TYPED:?}"))
+        .out_lacks(&format!("{PICKED:?}"));
+    without_history(&["plan", "check", &several]).exited(0);
     let config = world.root.join("launch.yaml");
     std::fs::write(&config, "schema_version: 11\n").unwrap();
-    let path = world.plan(
-        "uwconfig",
-        &json!({"schema_version": schema, "name": "uwconfig",
-            "user_words": claim(json!(["Not said."])), "tasks": [agent("build", &[])]}),
-    );
-    run(
-        &world,
-        &[
-            "start",
-            &path,
-            "--attach",
-            "--launch-config",
-            config.to_str().unwrap(),
-        ],
-    )
-    .exited(REFUSED)
-    .err_has("Not said.");
+    without_history(&[
+        "start",
+        &several,
+        "--attach",
+        "--launch-config",
+        config.to_str().unwrap(),
+    ])
+    .exited(0);
+    assert!(world.run_file("uwseveral", "launch.json").exists());
 
-    // Held, it launches — from another session too, checked against the named one.
+    // Held, the planning check accepts it — and it launches from another session too.
     let mut node = agent("build", &[]);
     node["user_words"] = claim(json!([TYPED]));
     let held = world.plan(
@@ -1161,13 +1166,13 @@ fn plan_check_and_start_refuse_a_claim_its_session_does_not_hold() {
         &json!({"schema_version": schema, "name": "uwheld",
             "user_words": claim(json!([PICKED, "the old spelling"])), "tasks": [node]}),
     );
-    run(&world, &["plan", "check", &held]).exited(0);
+    run(&world, &["plan", "check", &held, "--verify-user-words"]).exited(0);
     let mut start = cmd(&world, &["start", &held, "--attach"]);
     start.env("ONEPIPELINE_LAUNCHER_SESSION", "session-uw-elsewhere");
     world.run_on(start, "start").exited(0);
     assert!(world.run_file("uwheld", "launch.json").exists());
     let plain = world.plan("uwplain", &plan_of("uwplain", vec![agent("build", &[])]));
-    run(&world, &["plan", "check", &plain]).exited(0);
+    run(&world, &["plan", "check", &plain, "--verify-user-words"]).exited(0);
     run(&world, &["start", &plain, "--attach"]).exited(0);
 }
 

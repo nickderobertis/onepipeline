@@ -1319,7 +1319,7 @@ fn a_drafting_graph_the_launch_directory_cannot_produce_is_refused_before_a_run_
 fn an_unresolvable_repository_is_refused_before_a_run_starts() {
     let world = World::new("lifecycle-nosession");
     // No repository registered, so the node names one `onevcs` has never heard
-    // of. The holders preflight is now the first `onevcs` boundary, so the
+    // of. The launch preflight resolves every repository through `onevcs`, so the
     // launcher refuses before creating a run or dispatching an agent.
     let path = world.plan(
         "nosession",
@@ -1328,12 +1328,12 @@ fn an_unresolvable_repository_is_refused_before_a_run_starts() {
     world
         .run(&["start", &path, "--attach"])
         .exited(2)
-        // The sibling's own refusal, reaching the operator whole: the interlock
-        // calls `onevcs::session_holders` rather than spawning the verb, so what
-        // comes back is that library's message — which names the repository, why
-        // it cannot be resolved, and the command that would fix it — instead of
-        // an argv this crate composed.
-        .err_has("cannot read the session holders of service")
+        // The sibling's own refusal, reaching the operator whole beside the
+        // engine's: the preflight calls `onevcs::resolve_repository` rather than
+        // spawning the verb, so what comes back is that library's message — which
+        // names the repository, why it cannot be resolved, and the command that
+        // would fix it — instead of an argv this crate composed.
+        .err_has("repository 'service' is not registered on this host")
         .err_has("not a registered repository")
         .err_has("onevcs register PATH");
     assert!(!world.run_file("nosession", "launch.json").exists());

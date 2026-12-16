@@ -25,8 +25,10 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::checkouts::Fallback;
 use crate::cli::PlanCheckArgs;
 use crate::error::{Result, EXIT_QUEUED, EXIT_REFUSED, EXIT_SUCCESS};
+use crate::human_items::HumanItemInput;
 use crate::refusal::Refusal;
 use crate::taskgraph::{Load, QualifiedId, Store};
 
@@ -111,6 +113,12 @@ struct Reported {
     /// composed here, and a check's is [`Reason`], which refuses a blank one
     /// where it arrives.
     reason: Reason,
+    /// The action item a registered check supplied beside this refusal: the one type a
+    /// raise takes, so a host states it exactly as it would raise it. A check result is
+    /// an observation, so nothing here raises it — only a refused `start` does. Omitted
+    /// where the check supplied none, and on every engine refusal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    human_item: Option<HumanItemInput>,
 }
 
 /// One registered check this verb **started** and could not read an answer from.
@@ -168,12 +176,19 @@ struct Answer {
 /// `node` and `field` are `Option` because their **value** may be null, not
 /// because the key may be absent: [`absent_key`] holds every one of the three to
 /// being *there*, which is what the contract says of each.
+///
+/// `human_item` is the one key that may be absent, and absent is none: a check that
+/// supplies no item answers exactly as it did before the key existed. One that is there
+/// is decoded as the raise input it is, so an item no raise would take makes the whole
+/// answer one this build cannot read.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AnswerRefusal {
     node: Option<String>,
     field: Option<String>,
     reason: Reason,
+    #[serde(default)]
+    human_item: Option<HumanItemInput>,
 }
 
 /// A refusal's own words, which are never empty.
@@ -282,11 +297,11 @@ fn check_node_sets(plan: &crate::plan::Plan) -> std::result::Result<(), Refusal>
     Ok(())
 }
 
-/// Run the loader, and then every registered check it leaves something to hand.
+/// Read the project, and evaluate everything a launch of it would refuse.
 ///
-/// It **spawns** each of those checks, which is the half of this verb that is
-/// not a read at all. `Err` is the project not being readable, which is a
-/// different answer from a plan the schema refuses: see [`Load`].
+/// It **spawns** each registered check, which is the half of this verb that is not a
+/// read at all. `Err` is the project not being readable, which is a different answer
+/// from a plan the schema refuses: see [`Load`].
 fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
     let store = Store::discovered()?;
     let project: QualifiedId = args.project.parse()?;
@@ -305,142 +320,244 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
         require_rendered: crate::templates::resolve_require_rendered(args.require_rendered, None)?,
     };
 
-    // A check is handed the *loaded* plan, so a loader refusal leaves nothing to
-    // hand it. Reporting each as not run is the whole point: a check that never
-    // ran has said nothing, and reading its silence as an accept is what a
+    // A check is handed the *loaded* plan, so a store that refuses to load it leaves
+    // nothing to hand one. Reporting each as not run is the whole point: a check that
+    // never ran has said nothing, and reading its silence as an accept is what a
     // drifting re-implementation already did once.
-    let refusal = match store.read_plan(&project) {
+    let read = match store.read_plan(&project) {
         Err(Load::Unreadable(error)) => return Err(error),
-        Err(Load::Refused(refusal)) => refusal,
-        Ok(read) => {
-            // A claim to the user's words that its named session does not hold refuses
-            // the plan before any rule or check reads it, exiting 2 as `start` does.
-            crate::user_words::plan_claims(&read, &args.project)?;
-            // A node the read could not ask a private source about loads, and `start` holds
-            // it: said here as `start` says it, on stderr, so this verb's stdout stays the one
-            // document a consumer parses.
-            if let Some(notice) = crate::unanswered::notice(&crate::unanswered::launched(
-                &read.plan,
-                &read.unanswered,
-            )) {
-                eprintln!("{notice}");
+        Err(Load::Refused(refusal)) => {
+            return Ok(Answered::LoaderRefused {
+                refusals: vec![engine_refusal(refusal)],
+                stopped: stopped(args),
+            })
+        }
+        Ok(read) => read,
+    };
+    // A node the read could not ask a private source about loads, and `start` holds
+    // it: said here as `start` says it, on stderr, so this verb's stdout stays the one
+    // document a consumer parses.
+    if let Some(notice) =
+        crate::unanswered::notice(&crate::unanswered::launched(&read.plan, &read.unanswered))
+    {
+        eprintln!("{notice}");
+    }
+    let mut checks = Vec::with_capacity(args.checks.len());
+    let mut unregistrable = Vec::new();
+    for path in &args.checks {
+        match Registered::path(path) {
+            Ok(check) => checks.push(check),
+            Err(why) => unregistrable.push(Unrunnable {
+                check: path.display().to_string(),
+                exit_code: None,
+                stderr: why.to_string(),
+            }),
+        }
+    }
+    let evaluated = preflight(&Inputs {
+        read: &read,
+        project: &project,
+        templates: &templates,
+        launch_dir: &working_dir,
+        inherited: &std::collections::BTreeSet::new(),
+        checks: &checks,
+        user_words: if args.verify_user_words {
+            crate::user_words::Claims::Verified
+        } else {
+            crate::user_words::Claims::Shaped
+        },
+        verb: Verb::Check,
+    })?;
+    evaluated.notify();
+    let Preflight {
+        refusals,
+        mut unrunnable,
+        ..
+    } = evaluated;
+    unrunnable.splice(0..0, unregistrable);
+    Ok(Answered::Evaluated {
+        refusals,
+        unrunnable,
+    })
+}
+
+/// Which verb a preflight is evaluated for: the two differ only in what `start` checks
+/// elsewhere, against what its own launch states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verb {
+    /// `plan check`, which also holds each node's graph overrides to the default
+    /// graphs and asks whether each merge-path-verified criterion names a check its
+    /// merge path runs.
+    Check,
+    /// `start`, which resolves graph overrides against its own launch's sets.
+    Start,
+}
+
+/// What one preflight evaluates.
+pub(crate) struct Inputs<'a> {
+    /// The loaded plan.
+    pub(crate) read: &'a crate::taskgraph::Read,
+    /// The project it was loaded from.
+    pub(crate) project: &'a QualifiedId,
+    /// The host's template root and rendered-only check.
+    pub(crate) templates: &'a crate::templates::Launch,
+    /// Where the launch runs from.
+    pub(crate) launch_dir: &'a Path,
+    /// The nodes the launch carries on as settled, which it never dispatches again.
+    pub(crate) inherited: &'a std::collections::BTreeSet<&'a str>,
+    /// Every registered check, in order.
+    pub(crate) checks: &'a [Registered],
+    /// How far the plan's claims to the user's words are held.
+    pub(crate) user_words: crate::user_words::Claims,
+    /// The verb asking.
+    pub(crate) verb: Verb,
+}
+
+/// Every defect a launch of one plan would be refused for, gathered in one pass.
+#[derive(Debug, Default)]
+pub(crate) struct Preflight {
+    /// Each refusal: the engine's, then `onevcs`'s, then each check's in order.
+    refusals: Vec<Reported>,
+    /// Every check that was started and could not answer.
+    unrunnable: Vec<Unrunnable>,
+    /// Every preferred execution checkout this host does not have.
+    fallbacks: Vec<Fallback>,
+}
+
+impl Preflight {
+    /// Nothing refused the plan and every check answered.
+    pub(crate) fn accepted(&self) -> bool {
+        self.refusals.is_empty() && self.unrunnable.is_empty()
+    }
+
+    /// Say, on stderr, each execution checkout a launch falls back from.
+    pub(crate) fn notify(&self) {
+        for fallback in &self.fallbacks {
+            eprintln!("{}", fallback.notice());
+        }
+    }
+
+    /// Each item the checks supplied, once per dedup key, in the order they were
+    /// supplied: the first refusal to name a key is the one whose item is raised.
+    fn items(&self) -> Vec<&HumanItemInput> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.refusals
+            .iter()
+            .filter_map(|refusal| refusal.human_item.as_ref())
+            .filter(|item| seen.insert(item.dedup_key.as_str()))
+            .collect()
+    }
+}
+
+/// Evaluate everything `start` refuses before any run exists, gathering every defect
+/// rather than stopping at the first: the plan's own rules, its claims to the user's
+/// words, its templates, its repositories on this host, its release adoptions and every
+/// registered check — each of which needs only the loaded plan, so none waits on
+/// another. `plan check` and `start` both ask this, so the plan one accepts under a set
+/// of checks is the plan the other launches.
+///
+/// # Errors
+///
+/// Only a claim to the user's words that could not be checked at all, which is
+/// could-not-check rather than any answer about the plan.
+pub(crate) fn preflight(inputs: &Inputs<'_>) -> Result<Preflight> {
+    let read = inputs.read;
+    let plan = &read.plan;
+    let mut found = Preflight::default();
+    let mut engine: Vec<Refusal> = Vec::new();
+    engine.extend(crate::graph::check(plan).err());
+    if inputs.verb == Verb::Check {
+        engine.extend(check_node_sets(plan).err());
+    }
+    engine.extend(crate::user_words::plan_claims(
+        read,
+        inputs.project.as_str(),
+        inputs.user_words,
+    )?);
+    engine.extend(
+        crate::templates::check_plan(inputs.templates, read, inputs.launch_dir, inputs.inherited)
+            .err(),
+    );
+    match crate::checkouts::resolve(plan) {
+        Ok(resolved) => {
+            engine.extend(resolved.refusals);
+            found.fallbacks = resolved.fallbacks;
+        }
+        Err(why) => found.unrunnable.push(Unrunnable {
+            check: crate::adoptable::SOURCE.to_owned(),
+            exit_code: None,
+            stderr: why,
+        }),
+    }
+    found
+        .refusals
+        .extend(engine.into_iter().map(engine_refusal));
+    // Whether each release adoption can ever complete, which is onevcs's to say. Every
+    // `never-completes` rule is its own refusal; an unanswered one is a notice on stderr
+    // and refuses nothing.
+    let adoptions = crate::adoptable::ask(plan, |_| true);
+    adoptions.report_unanswered();
+    found
+        .refusals
+        .extend(adoptions.refused.iter().map(|refused| Reported {
+            source: Source::Onevcs,
+            node: Some(refused.node.clone()),
+            field: Some(refused.field().to_owned()),
+            reason: Reason(refused.detail()),
+            human_item: None,
+        }));
+    if inputs.verb == Verb::Check {
+        // Whether every merge-path-verified criterion names a check its repository's
+        // merge path runs, as the linked onevcs answers it: each refusal is the
+        // engine's, and a host that could not answer leaves the node not answered —
+        // neither an accept nor a refusal.
+        let stated: Vec<crate::merge_path::Stated> = plan
+            .tasks
+            .iter()
+            .flat_map(|node| crate::merge_path::stated(node, crate::merge_path::Scope::Whole))
+            .collect();
+        for finding in crate::merge_path::check(&stated) {
+            if finding.verdict == crate::merge_path::Verdict::Refused {
+                found.refusals.push(Reported {
+                    source: Source::Engine,
+                    node: Some(finding.node),
+                    field: Some(finding.field.as_str().to_owned()),
+                    reason: Reason(finding.reason),
+                    human_item: None,
+                });
+            } else {
+                found.unrunnable.push(Unrunnable {
+                    check: crate::adoptable::SOURCE.to_owned(),
+                    exit_code: None,
+                    stderr: format!("node '{}': not answered: {}", finding.node, finding.reason),
+                });
             }
-            match crate::graph::check(&read.plan)
-                .and_then(|()| check_node_sets(&read.plan))
-                .and_then(|()| {
-                    crate::templates::check_plan(
-                        &templates,
-                        &read,
-                        &working_dir,
-                        &std::collections::BTreeSet::new(),
-                    )
-                }) {
-                Err(refusal) => refusal,
-                Ok(()) => {
-                    // Last of the loader's refusals, as `start` makes it: whether each
-                    // release adoption can ever complete, which is onevcs's to say. Every
-                    // `never-completes` rule is its own refusal; an unanswered one is a
-                    // notice on stderr and refuses nothing.
-                    let adoptions = crate::adoptable::ask(&read.plan, |_| true);
-                    adoptions.report_unanswered();
-                    if !adoptions.refused.is_empty() {
-                        return Ok(Answered::LoaderRefused {
-                            refusals: adoptions
-                                .refused
-                                .iter()
-                                .map(|refused| Reported {
-                                    source: Source::Onevcs,
-                                    node: Some(refused.node.clone()),
-                                    field: Some(refused.field().to_owned()),
-                                    reason: Reason(refused.detail()),
-                                })
-                                .collect(),
-                            stopped: stopped(args),
-                        });
-                    }
-                    // Then whether every merge-path-verified criterion names a check its
-                    // repository's merge path runs, as the linked onevcs answers it: each
-                    // refusal is the engine's, and a host that could not answer leaves the
-                    // node not answered — neither an accept nor a refusal.
-                    let stated: Vec<crate::merge_path::Stated> = read
-                        .plan
-                        .tasks
-                        .iter()
-                        .flat_map(|node| {
-                            crate::merge_path::stated(node, crate::merge_path::Scope::Whole)
-                        })
-                        .collect();
-                    let (answered, unanswered): (Vec<_>, Vec<_>) =
-                        crate::merge_path::check(&stated)
-                            .into_iter()
-                            .partition(|finding| {
-                                finding.verdict == crate::merge_path::Verdict::Refused
-                            });
-                    if !answered.is_empty() {
-                        return Ok(Answered::LoaderRefused {
-                            refusals: answered
-                                .into_iter()
-                                .map(|finding| Reported {
-                                    source: Source::Engine,
-                                    node: Some(finding.node),
-                                    field: Some(finding.field.as_str().to_owned()),
-                                    reason: Reason(finding.reason),
-                                })
-                                .collect(),
-                            stopped: stopped(args),
-                        });
-                    }
-                    let mut refusals = Vec::new();
-                    let mut unrunnable: Vec<Unrunnable> = unanswered
-                        .into_iter()
-                        .map(|finding| Unrunnable {
-                            check: crate::adoptable::SOURCE.to_owned(),
-                            exit_code: None,
-                            stderr: format!(
-                                "node '{}': not answered: {}",
-                                finding.node, finding.reason
-                            ),
-                        })
-                        .collect();
-                    // A document this build cannot write is one no check can be
-                    // handed, so every registered check is one that could not be run
-                    // rather than one handed a plan with a node missing from it.
-                    // Where none is registered there is nobody it could not be handed
-                    // to, and the loader's acceptance stands on its own.
-                    match document(&read, &project) {
-                        Ok(document) => {
-                            for path in &args.checks {
-                                let answered = Registered::path(path)
-                                    .map_err(|why| Unrunnable {
-                                        check: path.display().to_string(),
-                                        exit_code: None,
-                                        stderr: why.to_string(),
-                                    })
-                                    .and_then(|check| offer(&check, &document));
-                                match answered {
-                                    Ok(answered) => refusals.extend(answered),
-                                    Err(why) => unrunnable.push(why),
-                                }
-                            }
-                        }
-                        Err(why) => unrunnable.extend(args.checks.iter().map(|path| Unrunnable {
-                            check: path.display().to_string(),
-                            exit_code: None,
-                            stderr: why.clone(),
-                        })),
-                    }
-                    return Ok(Answered::Checked {
-                        refusals,
-                        unrunnable,
-                    });
+        }
+    }
+    if inputs.checks.is_empty() {
+        return Ok(found);
+    }
+    // A document this build cannot write is one no check can be handed, so every
+    // registered check is one that could not be run rather than one handed a plan with
+    // a node missing from it.
+    match document(read, inputs.project) {
+        Ok(document) => {
+            for check in inputs.checks {
+                match offer(check, &document) {
+                    Ok(answered) => found.refusals.extend(answered),
+                    Err(why) => found.unrunnable.push(why),
                 }
             }
         }
-    };
-    Ok(Answered::LoaderRefused {
-        refusals: vec![engine_refusal(refusal)],
-        stopped: stopped(args),
-    })
+        Err(why) => found
+            .unrunnable
+            .extend(inputs.checks.iter().map(|check| Unrunnable {
+                check: check.named.clone(),
+                exit_code: None,
+                stderr: why.clone(),
+            })),
+    }
+    Ok(found)
 }
 
 /// Every registered check, in flag order, by the path it was given as.
@@ -464,20 +581,20 @@ enum Answered {
     /// The project could not be read at all, so nothing was loaded, nothing was
     /// checked, and nothing accepted it.
     Unreadable,
-    /// The loader refused, which is where it stops: the loader's refusals, and no
-    /// loaded plan to hand a check.
+    /// The store refused to load the plan, which is where it stops: that refusal, and
+    /// no loaded plan to hand a check.
     LoaderRefused {
-        /// The loader's own — one engine refusal, or every adoption onevcs says can
-        /// never complete — which are the only refusals this case can hold.
+        /// The loader's own refusal, which is the only one this case can hold.
         refusals: Vec<Reported>,
         /// Every registered check, in flag order, by the path it was given as.
         /// None of them ran, and none of them can carry an exit status.
         stopped: Vec<String>,
     },
-    /// The loader accepted, so every registered check was offered the plan.
-    /// Nothing here is the engine's: past its own loader it has nothing to say.
-    Checked {
-        /// Each check's refusals, in the order its flag was given.
+    /// The plan loaded, so everything a launch refuses was evaluated: the engine's
+    /// refusals, `onevcs`'s, and every registered check's, together.
+    Evaluated {
+        /// Every refusal: the engine's, then `onevcs`'s, then each check's in the order
+        /// its flag was given.
         refusals: Vec<Reported>,
         /// Every check this verb started and could not read an answer from.
         unrunnable: Vec<Unrunnable>,
@@ -489,7 +606,7 @@ impl Answered {
     fn accepted(&self) -> bool {
         matches!(
             self,
-            Self::Checked {
+            Self::Evaluated {
                 refusals,
                 unrunnable,
             } if refusals.is_empty() && unrunnable.is_empty()
@@ -500,7 +617,7 @@ impl Answered {
         match self {
             Self::Unreadable => &[],
             Self::LoaderRefused { refusals, .. } => refusals,
-            Self::Checked { refusals, .. } => refusals,
+            Self::Evaluated { refusals, .. } => refusals,
         }
     }
 
@@ -516,7 +633,7 @@ impl Answered {
                     stderr: STOPPED_BY_THE_LOADER,
                 })
                 .collect(),
-            Self::Checked { unrunnable, .. } => unrunnable
+            Self::Evaluated { unrunnable, .. } => unrunnable
                 .iter()
                 .map(|report| NotRun {
                     check: &report.check,
@@ -537,7 +654,7 @@ impl Answered {
             // A check this verb *started* and could not read is the exit-2 case
             // instead: what it would have said is unknown, and nothing else in
             // the answer stands in for it.
-            Self::Checked {
+            Self::Evaluated {
                 refusals,
                 unrunnable,
             } => {
@@ -637,6 +754,7 @@ fn engine_refusal(refusal: Refusal) -> Reported {
         node: refusal.node,
         field: refusal.field,
         reason: Reason(refusal.message),
+        human_item: None,
     }
 }
 
@@ -841,6 +959,7 @@ fn offer(check: &Registered, document: &[u8]) -> std::result::Result<Vec<Reporte
             node: refusal.node,
             field: refusal.field,
             reason: refusal.reason,
+            human_item: refusal.human_item,
         })
         .collect())
 }
@@ -948,61 +1067,57 @@ impl Registered {
     }
 }
 
-/// Offer the loaded plan to every check a launch registered, in order, and refuse the
-/// launch where any refused it or could not be run.
+/// The refusal of a `start` its preflight did not accept, after raising every item its
+/// registered checks supplied.
 ///
-/// Exactly what `plan check` does past its loader — the same document on stdin, the same
-/// environment, the same order and the same reading of each check's exit status — so a
-/// plan `plan check` accepts under the same checks is a plan this accepts. A refusal is
-/// [`Error::Refused`](crate::error::Error::Refused), carrying the report `plan check`
-/// prints: each refusal on its own line naming its source, then each check that could
-/// not be run.
-///
-/// # Errors
-///
-/// The refusal above, before anything of a run exists.
-pub(crate) fn launch(
-    read: &crate::taskgraph::Read,
+/// Each item is raised once per dedup key through the host's human-item store under
+/// `runs_root`, configured from `launch_dir`; raising one again finds the item already
+/// there, so repeated starts ask nothing twice. An item that could not be raised is said
+/// beside the defects it was supplied for, and never lets the launch go ahead: what is
+/// returned is always a refusal (exit 2), carrying the report `plan check` prints — each
+/// refusal naming its source, node, field and reason, then each check that could not be
+/// run — then each item raised and each that could not be.
+pub(crate) fn refuse_start(
+    preflight: &Preflight,
     project: &str,
-    checks: &[Registered],
-) -> Result<()> {
-    if checks.is_empty() {
-        return Ok(());
-    }
-    let mut refusals = Vec::new();
-    let mut unrunnable = Vec::new();
-    let qualified: QualifiedId = project.parse()?;
-    match document(read, &qualified) {
-        Ok(document) => {
-            for check in checks {
-                match offer(check, &document) {
-                    Ok(answered) => refusals.extend(answered),
-                    Err(why) => unrunnable.push(why),
+    runs_root: &Path,
+    launch_dir: &Path,
+) -> crate::error::Error {
+    let answered = Answered::Evaluated {
+        refusals: preflight.refusals.clone(),
+        unrunnable: preflight.unrunnable.clone(),
+    };
+    let (said, diagnosed) = rendered(project, &answered);
+    let mut report = said;
+    report.extend(diagnosed);
+    let items = preflight.items();
+    if !items.is_empty() {
+        match crate::human_items::HumanItems::open(runs_root, launch_dir) {
+            Err(why) => {
+                report.extend(items.iter().map(|item| {
+                    format!("human item '{}' could not be raised: {why}", item.dedup_key)
+                }))
+            }
+            Ok(store) => {
+                for item in items {
+                    match store.raise_supplied(item.clone()) {
+                        Ok(receipt) => report.push(format!(
+                            "raised human item {} ('{}'): {}",
+                            receipt.item.item.id, item.dedup_key, item.title
+                        )),
+                        Err(why) => report.push(format!(
+                            "human item '{}' could not be raised: {why}",
+                            item.dedup_key
+                        )),
+                    }
                 }
             }
         }
-        Err(why) => unrunnable.extend(checks.iter().map(|check| Unrunnable {
-            check: check.named.clone(),
-            exit_code: None,
-            stderr: why.clone(),
-        })),
     }
-    let answered = Answered::Checked {
-        refusals,
-        unrunnable,
-    };
-    if answered.accepted() {
-        return Ok(());
-    }
-    let (said, diagnosed) = rendered(project, &answered);
-    let report = said
-        .into_iter()
-        .chain(diagnosed)
-        .collect::<Vec<_>>()
-        .join("\n");
-    Err(crate::error::Error::Refused(format!(
-        "the launch's registered checks refused {project}, so no run was started:\n{report}"
-    )))
+    crate::error::Error::Refused(format!(
+        "{project} was refused before any run was started:\n{}",
+        report.join("\n")
+    ))
 }
 
 /// A relative path against the working directory; anything else as it was given.

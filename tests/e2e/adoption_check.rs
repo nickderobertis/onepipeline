@@ -250,9 +250,10 @@ fn a_plan_onevcs_says_can_never_complete_is_refused_at_load_and_loads_once_repai
 
 /// A plan breaking several of onevcs's rules is refused once per rule, each in the
 /// loader's place: every refusal is reported, and a check registered beside them is
-/// reported as not run and is never spawned, since no plan loaded to hand it.
+/// still handed the loaded plan and answers in the same report, so one answer names
+/// every defect.
 #[test]
-fn every_rule_a_plan_breaks_is_reported_and_stops_the_registered_checks() {
+fn every_rule_a_plan_breaks_is_reported_beside_the_registered_checks() {
     let (world, _, _) = world("adoption-check-several", false);
     let published = one_rule(&world, &["--adoption", "published"], "published-no-target");
     let undeclared = one_rule(
@@ -274,7 +275,7 @@ fn every_rule_a_plan_breaks_is_reported_and_stops_the_registered_checks() {
     let ran = world.root.join("check-ran");
     let check = posix_script(
         &world.root,
-        "never-asked",
+        "beside-them",
         &format!(
             "touch '{}'\nprintf '{{\"refusals\": []}}'",
             shell_path(&ran)
@@ -303,17 +304,8 @@ fn every_rule_a_plan_breaks_is_reported_and_stops_the_registered_checks() {
         ]),
         "{answer}"
     );
-    let unrunnable = answer["unrunnable"].as_array().expect("a list");
-    assert_eq!(unrunnable.len(), 1, "{answer}");
-    assert_eq!(unrunnable[0]["check"], json!(check), "{answer}");
-    assert_eq!(unrunnable[0]["exit_code"], Value::Null, "{answer}");
-    assert!(
-        unrunnable[0]["stderr"]
-            .as_str()
-            .is_some_and(|said| said.contains("did not run")),
-        "{answer}"
-    );
-    assert!(!ran.exists(), "a check ran with no loaded plan to hand it");
+    assert_eq!(answer["unrunnable"], json!([]), "{answer}");
+    assert!(ran.exists(), "the check was not handed the loaded plan");
 
     world
         .run(&["start", &project, "--detach"])
@@ -535,9 +527,9 @@ fn a_never_completes_verdict_about_a_producer_releasing_nothing_is_set_aside() {
 /// An adoption onevcs cannot answer about refuses nothing, and says why it went
 /// unchecked.
 ///
-/// A producer registered nowhere is one such: `plan check` accepts its plan with the
-/// notice. (`start` refuses that plan before this check matters, as it always has,
-/// because the session-holder interlock cannot read an unregistered repository.) A
+/// A producer registered nowhere is one such: the adoption refuses nothing and is a
+/// notice, and what `plan check` refuses that plan for is the repository itself, which
+/// this host has not registered — the engine's refusal, never onevcs's adoption rule. A
 /// registered producer whose own `release-targets.toml` does not read is another: that
 /// plan launches with the notice, a live edit adding another such consumer is applied
 /// with it, and adopting the run raises no surface and drives it on.
@@ -563,9 +555,13 @@ fn an_adoption_onevcs_cannot_answer_is_a_notice_and_the_plan_launches() {
     );
     world
         .run(&["plan", "check", &project])
-        .exited(0)
+        .exited(HAS_REFUSALS)
         .err_has(&notice("elsewhere"))
         .err_has("is not a registered repository")
+        .out_has(
+            "engine: `repo`: repository 'github.com/owner/unregistered' is not registered on \
+             this host",
+        )
         .out_lacks("onevcs:");
 
     // The producer's own declaration is not one onevcs can read, so what it releases

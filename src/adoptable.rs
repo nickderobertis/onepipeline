@@ -217,20 +217,3 @@ pub(crate) fn ask(plan: &Plan, asked: impl Fn(&Node) -> bool) -> Asked {
     }
     found
 }
-
-/// The loader's ask: every lifecycle node, refused as one invalid plan where onevcs
-/// says any adoption can never complete. Unanswered ones are said on stderr.
-///
-/// # Errors
-///
-/// [`Error::Invalid`](crate::error::Error::Invalid) naming each refusal, one per line.
-pub(crate) fn load(plan: &Plan) -> crate::error::Result<()> {
-    let asked = ask(plan, |_| true);
-    asked.report_unanswered();
-    match asked.refusal() {
-        Some(lines) => Err(crate::error::Error::Invalid(format!(
-            "onevcs says a release adoption this plan states can never complete:\n{lines}"
-        ))),
-        None => Ok(()),
-    }
-}

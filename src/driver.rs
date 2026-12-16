@@ -1738,7 +1738,8 @@ fn start(args: &StartArgs) -> Result<i32> {
     // from this one read, so its first projection reads nothing the launch has just read.
     let mut read = store.read_plan(&project).map_err(Error::from)?;
     let mut project_origin = crate::labels::origin(&read.project_metadata)?;
-    graph::validate(&read.plan)?;
+    // The plan's own rules are held below, beside every other defect the preflight finds,
+    // so a launch is refused once with all of them rather than with the first.
     // Who drives the project, off that same read: a read that failed has already refused
     // the launch above, so a claim is never defaulted to none.
     // A claim that is not one refuses the launch, unless the launch takes the project over:
@@ -1976,23 +1977,8 @@ fn start(args: &StartArgs) -> Result<i32> {
             declared.require_rendered,
         )?,
     };
-    // Only what this launch can dispatch: a node the continuation carries on as settled is
-    // never dispatched again, so a template that moved on since it settled refuses nothing.
-    crate::templates::check_plan(&templates, &read, &launch_dir, &continuation.inherited())?;
-
-    // Whether each release adoption the plan states can ever complete, as the linked onevcs
-    // answers it: a plan onevcs says can never complete is refused here, before any run
-    // exists, with onevcs's rule and reason; one it could not answer about is a notice.
-    crate::adoptable::load(&read.plan)?;
-
-    // Every claim the plan makes to the user's words, held to the session it names,
-    // whatever this launch config registers.
-    crate::user_words::plan_claims(&read, &args.project)?;
-
     // The checks this launch registered — the config's, then each `--check` — offered the
-    // loaded plan exactly as `plan check --check` offers it, after the engine's own loader
-    // and before any run exists: a refusal, or a check that could not be run, refuses the
-    // launch with the report `plan check` prints and mints nothing. `adopt` runs none.
+    // loaded plan exactly as `plan check --check` offers it. `adopt` runs none.
     let mut registered: Vec<crate::plancheck::Registered> = declared
         .checks
         .iter()
@@ -2001,7 +1987,34 @@ fn start(args: &StartArgs) -> Result<i32> {
     for path in &args.checks {
         registered.push(crate::plancheck::Registered::path(path)?);
     }
-    crate::plancheck::launch(&read, &args.project, &registered)?;
+    // Everything the launch is refused for, evaluated together before any run exists:
+    // the plan's own rules, the shape of its claims to the user's words — verified once,
+    // where it was planned, and sealed by its review, so no session history is read here —
+    // its templates (only what this launch can dispatch: a node the continuation carries
+    // on as settled is never dispatched again, so a template that moved on since it settled
+    // refuses nothing), its repositories and execution checkouts on this host, whether
+    // each release adoption can ever complete, and every registered check. A refusal
+    // raises each item a check supplied, once per dedup key, and mints nothing.
+    let inherited = continuation.inherited();
+    let preflight = crate::plancheck::preflight(&crate::plancheck::Inputs {
+        read: &read,
+        project: &project,
+        templates: &templates,
+        launch_dir: &launch_dir,
+        inherited: &inherited,
+        checks: &registered,
+        user_words: crate::user_words::Claims::Shaped,
+        verb: crate::plancheck::Verb::Start,
+    })?;
+    preflight.notify();
+    if !preflight.accepted() {
+        return Err(crate::plancheck::refuse_start(
+            &preflight,
+            &args.project,
+            &ledger::runs_root(),
+            &launch_dir,
+        ));
+    }
 
     // The write-back's per-item budget, by the same three rungs. Every rung is *read*
     // rather than merely present: zero is no budget at all, and each rung refuses it by

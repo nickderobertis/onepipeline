@@ -1,0 +1,215 @@
+//! Which local checkout each repository a plan names resolves to on this host.
+//!
+//! A plan is written on one host and may be launched on another, so what it states
+//! about repositories is portable — a repository identity, and optionally the alias
+//! of a checkout its sessions should be cloned from — while which checkouts exist is
+//! each host's own. Everything here is asked of the linked `onevcs` through its
+//! public registry interfaces ([`onevcs::resolve_repository`] and
+//! [`onevcs::repositories`]); its storage is never read.
+//!
+//! - A repository this host has not registered refuses the plan, naming the identity
+//!   and the registration step.
+//! - A node's `execution_checkout` is a **preference**: an alias registered here for
+//!   the node's own identity is kept; an alias registered here for **another**
+//!   identity refuses the plan; an alias not registered here at all is left out of
+//!   the session request ([`registered_alias`]), so `onevcs` clones the session from
+//!   the identity's publication checkout instead, and the launch says so
+//!   ([`Fallback`]). Only the request is changed — the authored task, and so its
+//!   review, is untouched — and the publication checkout is only ever cloned from:
+//!   each session still works in its own per-run clone and isolated worktree.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::plan::Plan;
+use crate::refusal::Refusal;
+
+/// A node whose preferred execution checkout is not registered on this host, and the
+/// checkout its sessions are cloned from instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Fallback {
+    /// The node.
+    pub(crate) node: String,
+    /// The alias the plan prefers, which this host has not registered.
+    pub(crate) alias: String,
+    /// The alias of the publication checkout `onevcs` resolves the repository to.
+    pub(crate) publication_alias: String,
+    /// Where that checkout is.
+    pub(crate) publication: PathBuf,
+}
+
+impl Fallback {
+    /// The line the launch says it on.
+    pub(crate) fn notice(&self) -> String {
+        format!(
+            "onepipeline: node '{}': execution checkout '{}' is not registered on this host, so \
+             its sessions are cloned from the publication checkout '{}' at {} instead",
+            self.node,
+            self.alias,
+            self.publication_alias,
+            self.publication.display()
+        )
+    }
+}
+
+/// What resolving a plan's repositories on this host found.
+#[derive(Debug, Default)]
+pub(crate) struct Resolved {
+    /// One refusal per repository this host has not registered and per execution
+    /// checkout registered here for another identity.
+    pub(crate) refusals: Vec<Refusal>,
+    /// Every preferred execution checkout this host does not have.
+    pub(crate) fallbacks: Vec<Fallback>,
+}
+
+/// Resolve every repository the plan's nodes name, and each node's preferred
+/// execution checkout, on this host.
+///
+/// # Errors
+///
+/// The registry could not be listed at all, which leaves every execution checkout
+/// unanswered rather than refused or accepted.
+pub(crate) fn resolve(plan: &Plan) -> Result<Resolved, String> {
+    let providers = onevcs::Providers::real();
+    let mut resolved = Resolved::default();
+    let mut repositories: BTreeMap<&str, Option<onevcs::ResolvedRepository>> = BTreeMap::new();
+    for node in &plan.tasks {
+        let Some(repo) = node.repo.as_deref() else {
+            continue;
+        };
+        if repositories.contains_key(repo) {
+            continue;
+        }
+        let answer = crate::spans::within("onevcs:resolve_repository", || {
+            onevcs::resolve_repository(&providers, repo)
+        });
+        match answer {
+            Ok(found) => {
+                repositories.insert(repo, Some(found));
+            }
+            Err(error) => {
+                repositories.insert(repo, None);
+                resolved.refusals.push(
+                    Refusal::plain(format!(
+                        "repository '{}' is not registered on this host, so no session can be \
+                         cloned for it: register a local checkout of it with `onevcs register \
+                         <PATH>` ({error})",
+                        normalized(repo)
+                    ))
+                    .field("repo"),
+                );
+            }
+        }
+    }
+    if !plan
+        .tasks
+        .iter()
+        .any(|node| node.repo.is_some() && node.execution_checkout.is_some())
+    {
+        return Ok(resolved);
+    }
+    let aliases = aliases(&providers)?;
+    for node in &plan.tasks {
+        let (Some(repo), Some(alias)) = (node.repo.as_deref(), node.execution_checkout.as_deref())
+        else {
+            continue;
+        };
+        // An unregistered repository is refused above, and an alias of it has nothing
+        // to be compared with.
+        let Some(Some(repository)) = repositories.get(repo) else {
+            continue;
+        };
+        match aliases.get(alias) {
+            Some(identity) if *identity == repository.identity => {}
+            Some(identity) => resolved.refusals.push(
+                Refusal::node(
+                    &node.id,
+                    format!(
+                        "execution checkout '{alias}' is registered on this host for repository \
+                         '{identity}', not for '{}': name a checkout of '{}' or none",
+                        repository.identity, repository.identity
+                    ),
+                )
+                .field("execution_checkout"),
+            ),
+            None => resolved.fallbacks.push(Fallback {
+                node: node.id.clone(),
+                alias: alias.to_owned(),
+                publication_alias: repository.alias.clone(),
+                publication: repository.publication_checkout.clone(),
+            }),
+        }
+    }
+    Ok(resolved)
+}
+
+/// Every checkout alias this host has registered, with the identity it belongs to.
+fn aliases(providers: &onevcs::Providers<'_>) -> Result<BTreeMap<String, String>, String> {
+    let listed = crate::spans::within("onevcs:repositories", || {
+        onevcs::repositories(providers, onevcs::GateAudit::Skipped)
+    })
+    .map_err(|error| format!("this host's onevcs registry could not be listed: {error}"))?;
+    Ok(listed
+        .into_iter()
+        .flat_map(|repository| {
+            let identity = repository.identity;
+            repository
+                .checkouts
+                .into_iter()
+                .map(move |checkout| (checkout.alias, identity.clone()))
+        })
+        .collect())
+}
+
+/// Whether `alias` names a checkout this host has registered — the one question a
+/// session request asks of a node's preferred execution checkout.
+///
+/// A registry that cannot be listed answers `true`: the alias is then handed to
+/// `onevcs` as the plan states it, and the session open reports what it finds.
+pub(crate) fn registered_alias(alias: &str) -> bool {
+    aliases(&onevcs::Providers::real()).map_or(true, |aliases| aliases.contains_key(alias))
+}
+
+/// The identity a repository spelling names, as `onevcs` keys a hosted origin —
+/// `host/owner/name`, with no scheme, user, `.git` or trailing slash — and any other
+/// spelling as it was written.
+fn normalized(repo: &str) -> String {
+    let trimmed = repo.trim();
+    let rest = match trimmed.split_once("://") {
+        Some((_, rest)) => rest.to_owned(),
+        None => match trimmed.split_once('@') {
+            Some((_, host_path)) if !trimmed.starts_with('/') => host_path.replacen(':', "/", 1),
+            _ => trimmed.to_owned(),
+        },
+    };
+    let rest = rest
+        .rsplit_once('@')
+        .map_or(rest.as_str(), |(_, after)| after);
+    rest.trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalized;
+
+    #[test]
+    fn a_hosted_origin_is_named_by_the_identity_onevcs_keys_it_under() {
+        for spelling in [
+            "https://github.com/owner/service.git",
+            "git@github.com:owner/service.git",
+            "ssh://git@github.com/owner/service",
+            "github.com/owner/service/",
+            "github.com/owner/service",
+        ] {
+            assert_eq!(
+                normalized(spelling),
+                "github.com/owner/service",
+                "{spelling}"
+            );
+        }
+        assert_eq!(normalized("/srv/service"), "/srv/service");
+        assert_eq!(normalized("service"), "service");
+    }
+}

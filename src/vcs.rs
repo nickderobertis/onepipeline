@@ -3581,8 +3581,23 @@ pub fn landing_commit_of(event: &crate::event::Envelope) -> Option<String> {
     usable(event.payload.get("sha")?.as_str()?)
 }
 
-/// The session a lifecycle node asks for.
+/// The session a lifecycle node asks for on this host.
+///
+/// Its authored fields, [`request_as_authored`], with its preferred execution checkout
+/// left out where this host has registered no checkout of that alias: `onevcs` then
+/// clones the session from the identity's publication checkout, which `start` names
+/// when it launches. The node itself is never changed, so neither is its task.
 pub fn request_for(node: &crate::plan::Node) -> Option<SessionRequest> {
+    let mut request = request_as_authored(node)?;
+    request.execution_checkout = request
+        .execution_checkout
+        .filter(|alias| crate::checkouts::registered_alias(alias));
+    Some(request)
+}
+
+/// The session a lifecycle node's own fields describe, before anything of this host
+/// is asked.
+pub(crate) fn request_as_authored(node: &crate::plan::Node) -> Option<SessionRequest> {
     Some(SessionRequest {
         placement: Default::default(),
         resume_bundle: None,
@@ -4409,7 +4424,7 @@ mod tests {
             task: Some("## What\nship".into()),
             ..Node::default()
         };
-        let request = request_for(&node).expect("a lifecycle node asks for a session");
+        let request = request_as_authored(&node).expect("a lifecycle node asks for a session");
         assert_eq!(request.repo, "owner/repo");
         assert_eq!(request.branch.as_deref(), Some("feature"));
         assert_eq!(request.base.as_deref(), Some("main"));
@@ -4424,7 +4439,8 @@ mod tests {
             overflow: Some(onevcs::Bound::Unlimited),
             ..node
         };
-        let request = request_for(&overriding).expect("a lifecycle node asks for a session");
+        let request =
+            request_as_authored(&overriding).expect("a lifecycle node asks for a session");
         assert_eq!(request.pool, Some(0));
         assert_eq!(request.overflow, Some(onevcs::Bound::Unlimited));
         // A landing node asks for no label of its own; a preserve node says it keeps its work.
@@ -4433,7 +4449,7 @@ mod tests {
             publish: crate::plan::Publish::Preserve,
             ..overriding
         };
-        let request = request_for(&keeping).expect("a lifecycle node asks for a session");
+        let request = request_as_authored(&keeping).expect("a lifecycle node asks for a session");
         assert_eq!(
             request.labels,
             std::collections::BTreeMap::from([("publish".to_owned(), "preserve".to_owned())])
@@ -4459,7 +4475,8 @@ mod tests {
             repo: Some("owner/repo".into()),
             ..Node::default()
         };
-        let asked = |node: &Node| request_for(node).expect("a lifecycle node opens a session");
+        let asked =
+            |node: &Node| request_as_authored(node).expect("a lifecycle node opens a session");
         let request =
             opening_for(asked(&cut), &cut, Some(&Ok(naming.clone()))).expect("the default renders");
         assert_eq!(request.branch_name.as_deref(), Some("demo/service"));

@@ -304,6 +304,13 @@ mod plan_edit_hook;
 mod plan_outputs;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 mod plan_review;
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] a plan launched on a
+// second host exercises the launch preflight in `plancheck` through `driver`'s `start`,
+// `checkouts` and `vcs` over the linked `onevcs`, `user_words`, `planreview` and the
+// human-item store together, so the crate is the narrowest edge these journeys can honestly
+// sit behind, as `plan_review`'s above. Each is a few short local runs with no wait.
+mod portable_launch;
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] what these journeys
 // prove is the record every test in this binary writes — the harness's constructor and
 // teardown and `onepipeline_testfakes::profile` behind them — so they run this binary's own
