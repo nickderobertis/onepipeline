@@ -141,7 +141,8 @@ pub(crate) fn resolve(plan: &Plan) -> Result<Resolved, String> {
                 node: node.id.clone(),
                 alias: alias.to_owned(),
                 publication_alias: repository.alias.clone(),
-                publication: repository.publication_checkout.clone(),
+                // onevcs answers the canonical path, which Windows spells verbatim (`\\?\`).
+                publication: crate::templates::plain(repository.publication_checkout.clone()),
             }),
         }
     }
