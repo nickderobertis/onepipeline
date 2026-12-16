@@ -15260,7 +15260,12 @@ departs from, and what this build decided beyond it:
   repeated start ask nothing twice. A key under an engine prefix is refused there as a raise is.
 - **Repositories are resolved at preflight, through `onevcs`'s public registry.** An unregistered
   repository was refused only when a session was requested; it is now a `repo` refusal naming
-  `onevcs register <PATH>`. An `execution_checkout` alias this host has not registered is left out
+  `onevcs register <PATH>`, in `plan check` as in `start`. That is a visible change for anyone
+  checking plans on a host without the checkout: `plan check` used to load such a plan with a note
+  that the repository's checks had not run, and now refuses it (exit `1`). Registered-ness is the
+  registry listing's answer, so a registered repository `onevcs` cannot resolve for another
+  reason — an unreadable declaration, say — is no `repo` refusal, and a host whose `onevcs`
+  cannot be started still loads the plan with the note. An `execution_checkout` alias this host has not registered is left out
   of the session request — `onevcs` then clones from the publication checkout — and is said on
   stderr; an alias registered for another identity is refused. The authored task is unchanged, so
   its review stands.

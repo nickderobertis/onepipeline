@@ -8,7 +8,10 @@
 //! [`onevcs::repositories`]); its storage is never read.
 //!
 //! - A repository this host has not registered refuses the plan, naming the identity
-//!   and the registration step.
+//!   and the registration step. Whether it is registered is the registry listing's
+//!   answer: a registered repository `onevcs` cannot resolve for another reason (an
+//!   unreadable declaration, say) is not refused here, and the run refuses its nodes
+//!   before dispatch with `onevcs`'s own reason, as it always has.
 //! - A node's `execution_checkout` is a **preference**: an alias registered here for
 //!   the node's own identity is kept; an alias registered here for **another**
 //!   identity refuses the plan; an alias not registered here at all is left out of
@@ -75,7 +78,8 @@ pub(crate) fn resolve(plan: &Plan) -> Result<Resolved, String> {
         return Ok(resolved);
     }
     let providers = onevcs::Providers::real();
-    let aliases = aliases(&providers)?;
+    let listed = listing(&providers)?;
+    let aliases = aliases(&listed);
     let mut repositories: BTreeMap<&str, Option<onevcs::ResolvedRepository>> = BTreeMap::new();
     for node in &plan.tasks {
         let Some(repo) = node.repo.as_deref() else {
@@ -90,6 +94,11 @@ pub(crate) fn resolve(plan: &Plan) -> Result<Resolved, String> {
         match answer {
             Ok(found) => {
                 repositories.insert(repo, Some(found));
+            }
+            Err(_) if registered(&listed, repo) => {
+                // Registered, and unresolvable for a reason of its own: not this
+                // preflight's to answer, and never advice to register it again.
+                repositories.insert(repo, None);
             }
             Err(error) => {
                 repositories.insert(repo, None);
@@ -139,22 +148,41 @@ pub(crate) fn resolve(plan: &Plan) -> Result<Resolved, String> {
     Ok(resolved)
 }
 
-/// Every checkout alias this host has registered, with the identity it belongs to.
-fn aliases(providers: &onevcs::Providers<'_>) -> Result<BTreeMap<String, String>, String> {
-    let listed = crate::spans::within("onevcs:repositories", || {
+/// This host's registry, as `onevcs` lists it without auditing anything.
+fn listing(providers: &onevcs::Providers<'_>) -> Result<Vec<onevcs::RegisteredRepository>, String> {
+    crate::spans::within("onevcs:repositories", || {
         onevcs::repositories(providers, onevcs::GateAudit::Skipped)
     })
-    .map_err(|error| format!("this host's onevcs registry could not be listed: {error}"))?;
-    Ok(listed
-        .into_iter()
+    .map_err(|error| format!("this host's onevcs registry could not be listed: {error}"))
+}
+
+/// Every checkout alias this host has registered, with the identity it belongs to.
+fn aliases(listed: &[onevcs::RegisteredRepository]) -> BTreeMap<String, String> {
+    listed
+        .iter()
         .flat_map(|repository| {
-            let identity = repository.identity;
             repository
                 .checkouts
-                .into_iter()
-                .map(move |checkout| (checkout.alias, identity.clone()))
+                .iter()
+                .map(|checkout| (checkout.alias.clone(), repository.identity.clone()))
         })
-        .collect())
+        .collect()
+}
+
+/// Whether the registry lists `repo` under any spelling `onevcs` resolves one by: its
+/// identity, a checkout's alias, or a checkout's path.
+fn registered(listed: &[onevcs::RegisteredRepository], repo: &str) -> bool {
+    let identity = normalized(repo);
+    let path = std::path::Path::new(repo.trim());
+    let canonical = path.canonicalize().ok();
+    listed.iter().any(|repository| {
+        repository.identity == identity
+            || repository.checkouts.iter().any(|checkout| {
+                checkout.alias == repo.trim()
+                    || checkout.path == path
+                    || canonical.as_deref() == Some(checkout.path.as_path())
+            })
+    })
 }
 
 /// Whether `alias` names a checkout this host has registered — the one question a
@@ -163,7 +191,7 @@ fn aliases(providers: &onevcs::Providers<'_>) -> Result<BTreeMap<String, String>
 /// A registry that cannot be listed registers nothing. That answer decides nothing:
 /// the session open this request goes to reads the same registry, and refuses on it.
 pub(crate) fn registered_alias(alias: &str) -> bool {
-    aliases(&onevcs::Providers::real()).is_ok_and(|aliases| aliases.contains_key(alias))
+    listing(&onevcs::Providers::real()).is_ok_and(|listed| aliases(&listed).contains_key(alias))
 }
 
 /// The identity a repository spelling names, as `onevcs` keys a hosted origin —

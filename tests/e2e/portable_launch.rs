@@ -1150,6 +1150,55 @@ pub(crate) mod checkout_preflight {
         assert_eq!(runs(a), Vec::<String>::new(), "a refused plan launched");
     }
 
+    /// **A registered repository `onevcs` cannot resolve is never called unregistered.** One
+    /// node names a repository this host registered whose own declaration cannot be read,
+    /// another one this host never registered: only the second is refused as unregistered
+    /// with the registration step, and the first is left to `onevcs`'s own reason, which the
+    /// run already refuses its node on before dispatch.
+    #[test]
+    fn a_registered_repository_that_cannot_be_resolved_is_not_refused_as_unregistered() {
+        let hosts = hosts("portable-unresolvable");
+        let a = &hosts.a;
+        let broken = a.extra_repository("broken");
+        std::fs::write(
+            broken.checkout.join("onevcs.toml"),
+            "schema_version = 2\n\n[policy]\npublication = \"sideways\"\n",
+        )
+        .expect("the declaration is written");
+        let mut unresolvable = node("unresolvable", &[]);
+        unresolvable["repo"] = json!("github.com/owner/broken");
+        unresolvable["execution_checkout"] = Value::Null;
+        let mut absent = node("absent", &[]);
+        absent["repo"] = json!("github.com/owner/absent");
+        absent["execution_checkout"] = Value::Null;
+        let project = a.plan(
+            "unresolvable",
+            &plan_of("unresolvable", vec![unresolvable, absent]),
+        );
+        let run = a.run(&["plan", "check", &project, "--json"]);
+        run.exited(HAS_REFUSALS);
+        let answer: Value = serde_json::from_str(run.stdout.trim()).expect("one object");
+        let unregistered: Vec<&str> = answer["refusals"]
+            .as_array()
+            .expect("refusals")
+            .iter()
+            .filter(|refusal| refusal["field"] == "repo")
+            .filter_map(|refusal| refusal["reason"].as_str())
+            .collect();
+        assert_eq!(unregistered.len(), 1, "{answer}");
+        assert!(
+            unregistered[0]
+                .starts_with("repository 'github.com/owner/absent' is not registered on this host")
+                && unregistered[0].contains("`onevcs register <PATH>`"),
+            "{answer}"
+        );
+        a.run(&["start", &project, "--attach"])
+            .exited(REFUSED)
+            .err_has("repository 'github.com/owner/absent' is not registered on this host")
+            .err_lacks("repository 'github.com/owner/broken' is not registered");
+        assert_eq!(runs(a), Vec::<String>::new(), "a refused plan launched");
+    }
+
     /// **An unregistered repository is named by the identity `onevcs` registers it under.**
     /// Each spelling of one hosted origin a plan may write is refused, while unregistered, by
     /// the identity this crate names it with; once a checkout of that origin is registered,
