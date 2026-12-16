@@ -792,8 +792,12 @@ fn supersede(
     if let Some(writeback) = writeback {
         // A publication this driver fenced holds the run that took over until its settlement
         // is on the store, so that run is writing nothing yet: the settlement is projected
-        // even by a driver that owes no acknowledgement.
-        if fenced || drove == Drove::Started {
+        // even by a driver that owes no acknowledgement. A released record's run waits on
+        // nobody — it finished, and the board holds what it settled — so this driver writes
+        // nothing more at all.
+        if by.is_released() {
+            writeback.retire(by);
+        } else if fenced || drove == Drove::Started {
             writeback.hand_over();
         } else {
             writeback.retire(by);
@@ -2171,11 +2175,12 @@ fn converge(
                 .as_mut()
                 .and_then(crate::continuation::ClaimWatch::adoption_read)
             {
+                let owed = drove == Drove::Started && !by.is_released();
                 let fenced = !publishing.is_empty() || !unlanded.is_empty();
                 supersede(paths, journal, writeback.as_ref(), &by, drove, fenced)?;
                 superseded_by = Some(Superseded {
                     by,
-                    owed: drove == Drove::Started,
+                    owed,
                     waited: false,
                 });
             }
@@ -2209,9 +2214,10 @@ fn converge(
             let by = by.clone();
             let fenced = !publishing.is_empty() || !unlanded.is_empty();
             supersede(paths, journal, writeback.as_ref(), &by, drove, fenced)?;
+            let owed = drove == Drove::Started && !by.is_released();
             superseded_by = Some(Superseded {
                 by,
-                owed: drove == Drove::Started,
+                owed,
                 waited: false,
             });
             for due in starting.drain(..) {

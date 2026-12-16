@@ -2808,6 +2808,7 @@ fn the_continuation_is_what_the_divergence_record_names() {
         run: claim["run"].as_str().expect("a run").to_owned(),
         host: claim["host"].as_str().expect("a host").to_owned(),
         claimed_at: claim["claimed_at"].as_str().expect("a time").to_owned(),
+        command: "onepipeline start drafts:plan --take-over".to_owned(),
     };
     assert_eq!(refused.exit_code(), EXIT_REFUSED);
     assert!(

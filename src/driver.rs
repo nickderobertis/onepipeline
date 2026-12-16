@@ -1371,7 +1371,7 @@ pub(crate) fn authored_values(authored: &Plan, resolved: &Plan) -> Result<ledger
 enum Found {
     /// No claim: nobody drives the project.
     Nothing,
-    /// A claim, naming the run that drives it.
+    /// A claim, naming the run that drives it — or, released, the run that last did.
     Claim(crate::payload::DriverClaim),
     /// Something that is not a claim, which only a takeover passes.
     NotAClaim,
@@ -1389,7 +1389,12 @@ impl Found {
     /// Whether a driver may still stand behind what was found: a claim that is not one may
     /// be standing over a driver too, and a takeover waits on it as on any other.
     fn may_stand_over_a_driver(&self) -> bool {
-        !matches!(self, Self::Nothing)
+        match self {
+            Self::Nothing => false,
+            // A released record's driver has let the project go: nothing stands behind it.
+            Self::Claim(claim) => !claim.is_released(),
+            Self::NotAClaim => true,
+        }
     }
 }
 
@@ -2106,6 +2111,22 @@ fn start(args: &StartArgs) -> Result<i32> {
     // take the project over, and `--fresh` is refused while running afresh would open a
     // second change request beside one nothing has landed.
     crate::continuation::admit(claim.as_ref(), args.take_over)?;
+    // What a run keeps on its own host — the questions it asked and the answers it was given,
+    // and the follow-up drafts it relayed — is not on the store, so a takeover starts without
+    // it: said once, naming where it stayed.
+    if let Some(previous) = claim
+        .as_ref()
+        .filter(|previous| args.take_over && !previous.is_released())
+    {
+        eprintln!(
+            "onepipeline: --take-over continues {} from run '{}' on host '{}': that run's \
+             questions, answers and follow-up drafts stay on host '{}' and were not carried over",
+            project.as_str(),
+            previous.run,
+            previous.host,
+            previous.host
+        );
+    }
     let root = ledger::runs_root();
     // A takeover of a driver of this host's must not mint the name that driver's claim holds,
     // whichever runs root it drives from.
@@ -2137,7 +2158,9 @@ fn start(args: &StartArgs) -> Result<i32> {
             pid: sys::pid(),
             claimed_at: sys::now_rfc3339(),
             lease: Some(crate::continuation::lease_terms()),
-        };
+            record: None,
+        }
+        .held();
         crate::continuation::hand_over(
             &store,
             &project,

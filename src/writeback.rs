@@ -3706,8 +3706,38 @@ fn carry_the_difference(
             // Read as the launch reads it: a claim that is not one is nobody's this run may
             // release, so it is left as it stands.
             let read = crate::continuation::claim_of(snapshot.project.as_str(), &metadata);
-            let ours = matches!(&read, Ok(Some(claim)) if claim.names(run, host));
-            if !ours {
+            let ours = match &read {
+                Ok(Some(claim)) if claim.names(run, host) && !claim.is_released() => {
+                    Some(claim.clone())
+                }
+                _ => None,
+            };
+            if let Some(claim) = ours {
+                // Released at once, beside the read that found it still this run's: the
+                // window between the two is the one a successor's claim could fall into, and
+                // a status the store refuses further down must not leave the claim standing.
+                // The record keeps this driver's whole identity, marked released.
+                let released = serde_json::to_value(claim.released())
+                    .map_err(|why| Failed::from(format!("project key '{DRIVER_KEY}': {why}")))?;
+                let named = MetadataKey::new(DRIVER_KEY.to_owned())
+                    .map_err(|why| Failed::from(format!("project key '{DRIVER_KEY}': {why}")))?;
+                attempt
+                    .call(
+                        StoreCall::ProjectMetadataSet,
+                        Deadline::Floor,
+                        attempt.engine.set_project_metadata(
+                            &snapshot.project.global(),
+                            &named,
+                            &released,
+                        ),
+                    )?
+                    .map_err(|error| Failed::engine(PROJECT_METADATA_SET, &error))?;
+                baseline
+                    .landed
+                    .project_metadata
+                    .insert(DRIVER_KEY.into(), released);
+                baseline.save();
+            } else {
                 let successor = !matches!(read, Ok(None));
                 // A run letting go has nothing of its own in progress, so it acknowledges the
                 // claim that took the project over where nothing has yet: a takeover waiting on
@@ -3757,28 +3787,6 @@ fn carry_the_difference(
                         delivered: Vec::new(),
                     });
                 }
-            } else {
-                // Released at once, beside the read that found it still this run's: the
-                // window between the two is the one a successor's claim could fall into, and
-                // a status the store refuses further down must not leave the claim standing.
-                let named = MetadataKey::new(DRIVER_KEY.to_owned())
-                    .map_err(|why| Failed::from(format!("project key '{DRIVER_KEY}': {why}")))?;
-                attempt
-                    .call(
-                        StoreCall::ProjectMetadataSet,
-                        Deadline::Floor,
-                        attempt.engine.set_project_metadata(
-                            &snapshot.project.global(),
-                            &named,
-                            &Value::Null,
-                        ),
-                    )?
-                    .map_err(|error| Failed::engine(PROJECT_METADATA_SET, &error))?;
-                baseline
-                    .landed
-                    .project_metadata
-                    .insert(DRIVER_KEY.into(), Value::Null);
-                baseline.save();
             }
         }
     }
@@ -3926,14 +3934,14 @@ fn carry_the_difference(
     // llmlint: ignore-end[changed_behavior_has_e2e]
     // A claim to hold, last, after the work it claims has landed, wherever what landed is not
     // this driver's claim. A release was made at the attempt's start, beside its read; what
-    // is left of one here is only a baseline that still names this run, written `null`.
+    // is left of one here is only a baseline that still holds this run's claim, marked released.
     let claimed = match &snapshot.driver {
         DriverWrite::Hold(claim) => serde_json::to_value(claim)
             .ok()
             .filter(|claim| baseline.landed.project_metadata.get(DRIVER_KEY) != Some(claim)),
-        DriverWrite::Release { run, host } => {
-            baseline.holds_claim_of(run, host).then_some(Value::Null)
-        }
+        DriverWrite::Release { run, host } => baseline
+            .held_claim_of(run, host)
+            .and_then(|claim| serde_json::to_value(claim.released()).ok()),
         DriverWrite::Leave => None,
     };
     if let Some(value) = claimed {
@@ -4802,15 +4810,20 @@ impl Baseline {
         }
     }
 
-    /// Whether what landed of the project's claim names `run` on `host`.
+    /// Whether what landed of the project's claim names `run` on `host`, still held.
     fn holds_claim_of(&self, run: &str, host: &str) -> bool {
+        self.held_claim_of(run, host).is_some()
+    }
+
+    /// What landed of the project's claim, where it names `run` on `host` and is still held.
+    fn held_claim_of(&self, run: &str, host: &str) -> Option<crate::payload::DriverClaim> {
         self.landed
             .project_metadata
             .get(DRIVER_KEY)
             .and_then(|claim| {
                 serde_json::from_value::<crate::payload::DriverClaim>(claim.clone()).ok()
             })
-            .is_some_and(|claim| claim.names(run, host))
+            .filter(|claim| claim.names(run, host) && !claim.is_released())
     }
 
     /// Rewrite the file atomically. Best effort, like the projection it records: a file that

@@ -168,7 +168,21 @@ pub(crate) const ACKNOWLEDGED_KEY: &str = "acknowledged";
 
 /// The keys a claim carries, and the only ones: the store's copy is external input. A
 /// claim a displaced driver acknowledged carries [`ACKNOWLEDGED_KEY`] beside them.
-const CLAIM_KEYS: [&str; 6] = ["run", "host", "session", "pid", "claimed_at", "lease"];
+const CLAIM_KEYS: [&str; 8] = [
+    "run",
+    "host",
+    "session",
+    "pid",
+    "claimed_at",
+    "lease",
+    RECORD_VERSION_KEY,
+    RELEASED_KEY,
+];
+
+/// The key naming a stored claim's record version, and the key beside it saying whether its
+/// driver let the project go: both or neither, since a legacy claim carries neither.
+const RECORD_VERSION_KEY: &str = "record_version";
+const RELEASED_KEY: &str = "released";
 
 /// The keys a claim's `lease` carries, and the only ones.
 const LEASE_KEYS: [&str; 2] = ["interval_seconds", "cancel_grace_seconds"];
@@ -281,7 +295,8 @@ pub(crate) fn acknowledgement_over(
     let Ok(Some((claim, None))) = stored_claim_of(project, metadata) else {
         return None;
     };
-    if claim.names(run, host) {
+    // A released record's driver waits on nobody: there is no takeover to acknowledge.
+    if claim.names(run, host) || claim.is_released() {
         return None;
     }
     let mut written = serde_json::to_value(&claim).ok()?;
@@ -322,8 +337,47 @@ fn stored_claim_of(
                     Some(read)
                 }
             };
+            // A version this build does not know is a newer build's record, said as such so
+            // the host is updated rather than the record rewritten.
+            if let Some(version) = claim.get(RECORD_VERSION_KEY) {
+                match version.as_u64() {
+                    Some(1) => {}
+                    Some(newer) => {
+                        return Err(Error::Invalid(format!(
+                            "{project}: `{DRIVER_KEY}` is a record of version {newer}, which \
+                             this onepipeline ({}) cannot read: update onepipeline on this host \
+                             to the release every other host driving the project runs, and \
+                             launch again",
+                            env!("CARGO_PKG_VERSION")
+                        )))
+                    }
+                    None => {
+                        return Err(refused(format!(
+                            "its `{RECORD_VERSION_KEY}` is {version}, not a whole number"
+                        )))
+                    }
+                }
+            }
             if let Some(key) = claim.keys().find(|key| !CLAIM_KEYS.contains(&key.as_str())) {
                 return Err(refused(format!("it carries `{key}`, which no claim does")));
+            }
+            match (claim.get(RECORD_VERSION_KEY), claim.get(RELEASED_KEY)) {
+                (None, None) | (Some(_), Some(Value::Bool(_))) => {}
+                (Some(_), Some(released)) => {
+                    return Err(refused(format!(
+                        "its `{RELEASED_KEY}` is {released}, not true or false"
+                    )))
+                }
+                (Some(_), None) => {
+                    return Err(refused(format!(
+                        "it carries `{RECORD_VERSION_KEY}` without `{RELEASED_KEY}`"
+                    )))
+                }
+                (None, Some(_)) => {
+                    return Err(refused(format!(
+                        "it carries `{RELEASED_KEY}` without `{RECORD_VERSION_KEY}`"
+                    )))
+                }
             }
             if let Some(lease) = claim.get("lease") {
                 let Some(lease) = lease.as_object() else {
@@ -723,21 +777,45 @@ impl KeptBecause {
     }
 }
 
-/// Whether a launch may go ahead over the claim its read found: any claim refuses it, by
-/// [`Error::ProjectDriven`], unless the launch takes the project over.
+/// Whether a launch may go ahead over the claim its read found: any claim its driver still
+/// holds refuses it, by [`Error::ProjectDriven`], unless the launch takes the project over. A
+/// released record names the project's last driver and holds nothing: a launch starts over it.
 ///
-/// Every claim, this host's own included: a run of this host is the one to `adopt`, live or
+/// Every held claim, this host's own included: a run of this host is the one to `adopt`, live or
 /// not, rather than to start a second run beside — and a live one is driving the project
 /// now. The refusal says which, out of the host it names.
 pub(crate) fn admit(claim: Option<&DriverClaim>, take_over: bool) -> Result<()> {
     match claim {
-        Some(claim) if !take_over => Err(Error::ProjectDriven {
+        Some(claim) if !take_over && !claim.is_released() => Err(Error::ProjectDriven {
             run: claim.run.clone(),
             host: claim.host.clone(),
             claimed_at: claim.claimed_at.clone(),
+            command: take_over_command(),
         }),
         _ => Ok(()),
     }
+}
+
+/// The command that launches the project over its claim: this invocation's own words, as they
+/// were given, with `--take-over` after them, each quoted where a shell would split it.
+pub(crate) fn take_over_command() -> String {
+    let quoted = |word: String| {
+        let plain = !word.is_empty()
+            && word.chars().all(|character| {
+                character.is_ascii_alphanumeric() || "_./:=@%+,-".contains(character)
+            });
+        if plain {
+            word
+        } else {
+            format!("'{}'", word.replace('\'', "'\\''"))
+        }
+    };
+    std::env::args()
+        .filter(|word| word != "--take-over")
+        .chain(["--take-over".to_owned()])
+        .map(quoted)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Refuse a `--fresh` launch while a lifecycle node's settlement holds a change request
@@ -1947,7 +2025,9 @@ impl ClaimWatch {
             pid: crate::sys::pid(),
             claimed_at: claimed_at.to_owned(),
             lease: Some(lease_terms()),
+            record: None,
         }
+        .held()
     }
 
     /// How long until the adoption's first read is due: now, where it is still to be made
@@ -2432,6 +2512,7 @@ pub(crate) fn hand_over(
                     run: other.run,
                     host: other.host,
                     claimed_at: other.claimed_at,
+                    command: take_over_command(),
                 })
             }
             // Cleared by somebody else: no answer, and the wait goes on to its end.
@@ -2540,8 +2621,8 @@ pub(crate) fn release_ended(
     release_stored(paths, launch, term_scope, None);
 }
 
-/// Write `null` over the project's stored claim where it names this run on this host — and,
-/// given `landed`, only where the write-back's record of what landed names it too.
+/// Mark the project's stored claim released where it is this run's on this host and still
+/// held — and, given `landed`, only where the write-back's record of what landed names it too.
 fn release_stored(
     paths: &crate::ledger::RunPaths,
     launch: &crate::ledger::LaunchRecord,
@@ -2555,13 +2636,11 @@ fn release_stored(
     // llmlint: ignore[changed_behavior_has_e2e] the name every release uses, `publicid::on_store`; `public_id::a_claim_naming_the_public_id_is_read_back_taken_over_and_released` drives it through the closeout's and the stop's releases, and `continuation::a_reply_ending_a_run_nothing_drives_releases_its_claim_on_the_project` through a reply's.
     let run = crate::publicid::on_store(launch);
     // Both read as the launch reads a claim: one that is not one is nobody's to release.
-    let ours = |metadata: &BTreeMap<String, Value>| {
-        matches!(
-            claim_of(project.as_str(), metadata),
-            Ok(Some(claim)) if claim.names(&run, &host)
-        )
+    let ours = |metadata: &BTreeMap<String, Value>| match claim_of(project.as_str(), metadata) {
+        Ok(Some(claim)) if claim.names(&run, &host) && !claim.is_released() => Some(claim),
+        _ => None,
     };
-    if landed.is_some_and(|landed| !ours(landed))
+    if landed.is_some_and(|landed| ours(landed).is_none())
         || crate::writeback::store_asked_to_wait(&paths.dir)
     {
         return;
@@ -2570,13 +2649,17 @@ fn release_stored(
     let released = store
         .project_metadata_within(&project, crate::timescale::scaled(CLAIM_READ_DEADLINE))
         .and_then(|metadata| {
-            if !ours(&metadata) {
+            let Some(claim) = ours(&metadata) else {
                 return Ok(());
-            }
+            };
+            // The whole identity stays, marked released: a driver this run replaced reads it
+            // as the run that superseded it, where a cleared claim would say nobody had.
+            let released = serde_json::to_value(claim.released())
+                .map_err(|why| Error::Invalid(why.to_string()))?;
             store.set_project_metadata_within(
                 &project,
                 DRIVER_KEY,
-                &Value::Null,
+                &released,
                 crate::timescale::scaled(CLAIM_READ_DEADLINE),
                 term_scope,
             )
@@ -2944,6 +3027,65 @@ mod tests {
         }
     }
 
+    /// A claim of record version 1 carries `released` beside it; a legacy claim carries
+    /// neither and reads as held. A version this build does not know refuses with update
+    /// guidance, and half of the versioned shape refuses rather than reading as legacy.
+    #[test]
+    fn a_versioned_claim_reads_held_or_released_and_anything_else_refuses() {
+        let read =
+            |stored: Value| claim_of("p", &BTreeMap::from([(DRIVER_KEY.to_owned(), stored)]));
+        let legacy = read(claim("ship", "builder"))
+            .expect("legacy")
+            .expect("a claim");
+        assert!(!legacy.is_released());
+        assert_eq!(legacy.record, None);
+        let mut held = claim("ship", "builder");
+        held["record_version"] = json!(1);
+        held["released"] = json!(false);
+        let held = read(held).expect("held").expect("a claim");
+        assert!(!held.is_released());
+        assert_eq!(
+            serde_json::to_value(held.clone().released()).expect("a value")["released"],
+            json!(true)
+        );
+        let mut released = claim("ship", "builder");
+        released["record_version"] = json!(1);
+        released["released"] = json!(true);
+        let released = read(released).expect("released").expect("a claim");
+        assert!(released.is_released());
+        assert!(released.names("ship", "builder"));
+        assert!(admit(Some(&released), false).is_ok());
+        assert!(admit(Some(&held), false).is_err());
+        let mut newer = claim("ship", "builder");
+        newer["record_version"] = json!(2);
+        newer["released"] = json!(false);
+        newer["owner_epoch"] = json!(3);
+        let refused = read(newer).expect_err("refused").to_string();
+        assert!(
+            refused.contains("record of version 2") && refused.contains("update onepipeline"),
+            "{refused}"
+        );
+        for (fields, says) in [
+            (json!({"record_version": 1}), "without `released`"),
+            (json!({"released": true}), "without `record_version`"),
+            (
+                json!({"record_version": 1, "released": "yes"}),
+                "not true or false",
+            ),
+            (
+                json!({"record_version": "1", "released": true}),
+                "not a whole number",
+            ),
+        ] {
+            let mut partial = claim("ship", "builder");
+            for (key, value) in fields.as_object().expect("fields") {
+                partial[key] = value.clone();
+            }
+            let refused = read(partial).expect_err("refused").to_string();
+            assert!(refused.contains(says), "{refused}");
+        }
+    }
+
     #[test]
     fn any_claim_refuses_a_launch_that_does_not_take_the_project_over() {
         let held: DriverClaim = serde_json::from_value(claim("ship", "builder")).expect("a claim");
@@ -2972,7 +3114,10 @@ mod tests {
     fn the_store_boundary_admits_exactly_the_keys_the_documents_name() {
         let claim: std::collections::BTreeSet<String> =
             CLAIM_KEYS.iter().map(|key| (*key).to_owned()).collect();
-        assert_eq!(claim, properties::<DriverClaim>());
+        let mut documented = properties::<DriverClaim>();
+        // Flattened, so serde names them at the claim's top level and the document under it.
+        documented.extend(properties::<crate::payload::ClaimRecord>());
+        assert_eq!(claim, documented);
         let lease: std::collections::BTreeSet<String> =
             LEASE_KEYS.iter().map(|key| (*key).to_owned()).collect();
         assert_eq!(lease, properties::<ClaimLease>());

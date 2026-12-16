@@ -111,6 +111,12 @@ pub(crate) fn stored_claim(world: &World, project: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Whether `claim` is a released record: its driver let the project go, and the record keeps
+/// that driver's identity rather than clearing it.
+pub(crate) fn let_go(claim: &Value) -> bool {
+    claim["record_version"] == 1 && claim["released"] == true && claim["run"].is_string()
+}
+
 /// Every `gh pr create` the shared host was asked, by head branch.
 pub(crate) fn created_from(world: &World) -> Vec<String> {
     world
@@ -236,9 +242,8 @@ fn a_cold_host_continues_a_drafted_stack_from_the_store_and_dispatches_none_of_i
             "{stored:#?}"
         );
     }
-    assert_eq!(
-        stored_claim(&world, &project),
-        Value::Null,
+    assert!(
+        let_go(&stored_claim(&world, &project)),
         "the closeout left the claim standing"
     );
     let created = created_from(&world);
@@ -764,7 +769,7 @@ fn an_in_flight_dispatch_left_on_the_store_is_continued_by_a_host_that_takes_the
         "b's settlement left its dispatch on the board: {item}"
     );
     assert_eq!(item["onepipeline.settlement"]["status"], "done", "{item}");
-    assert_eq!(stored_claim(&world, &project), Value::Null);
+    assert!(let_go(&stored_claim(&world, &project)));
     drop(cold);
 }
 
@@ -831,16 +836,15 @@ fn the_claim_is_held_while_a_run_drives_and_released_at_closeout_and_at_stop() {
         world.run_file("closes", "result.json").is_file()
     });
     world.until("the closeout to release the claim", |world| {
-        stored_claim(world, &closes) == Value::Null
+        let_go(&stored_claim(world, &closes))
     });
 
     world.script("stopped.wait", "hold");
     let stopped = launch_detached(&world, "stopped", vec![agent("stopped", &[])]);
     until_claimed_by(&world, &stopped, "stopped");
     world.run(&["stop", "stopped"]).exited(0);
-    assert_eq!(
-        stored_claim(&world, &stopped),
-        Value::Null,
+    assert!(
+        let_go(&stored_claim(&world, &stopped)),
         "the stop left the claim standing"
     );
 }
@@ -872,9 +876,8 @@ fn a_reply_ending_a_run_nothing_drives_releases_its_claim_on_the_project() {
             .to_string(),
         )
         .exited(0);
-    assert_eq!(
-        stored_claim(&world, &project),
-        Value::Null,
+    assert!(
+        let_go(&stored_claim(&world, &project)),
         "the reply that ended the run left its claim standing"
     );
     world.unscript("work.wait");
@@ -938,7 +941,7 @@ fn a_claim_of_this_hosts_own_run_refuses_a_launch_naming_adopt_live_or_gone() {
     assert_eq!(taken.len(), 1, "{taken:?}");
     assert_eq!(taken[0]["payload"]["previous"], claim);
     assert_eq!(world.run_json("mine-2", "result.json")["state"], "complete");
-    assert_eq!(stored_claim(&world, &project), Value::Null);
+    assert!(let_go(&stored_claim(&world, &project)));
 }
 
 /// A store that cannot be read refuses the launch rather than reading it as unclaimed.
@@ -1025,7 +1028,7 @@ fn a_successors_claim_survives_the_closeout_and_the_stop_of_the_run_it_took_over
     });
     assert!(dispatched(&successor, "closes").is_empty());
     world.until("the successor to release its claim", |world| {
-        stored_claim(world, &closes) == Value::Null
+        let_go(&stored_claim(world, &closes))
     });
     drop(third);
     drop(successor);
@@ -1072,7 +1075,7 @@ fn a_successors_claim_survives_the_closeout_and_the_stop_of_the_run_it_took_over
         world.run_file("stops", "result.json").is_file()
     });
     world.until("the successor to release its claim", |world| {
-        stored_claim(world, &stops) == Value::Null
+        let_go(&stored_claim(world, &stops))
     });
     drop(successor);
 }
@@ -3824,7 +3827,7 @@ fn a_closeout_still_releasing_when_its_window_ends_releases_the_claim_itself() {
     // Landed before the clock moves, since moving it past the retry's deadline moves it past
     // the driver's write's too.
     world.until("the driver's release to land", |world| {
-        stored_claim(world, &project) == Value::Null
+        let_go(&stored_claim(world, &project))
     });
     // The closeout's retries, where one wrote before the driver did, are held past the
     // driver's release and given up on at their deadline, moved to on the journey's clock.
@@ -3836,9 +3839,8 @@ fn a_closeout_still_releasing_when_its_window_ends_releases_the_claim_itself() {
         world.run_file("slowclose", "result.json").is_file()
     });
     drop(retried);
-    assert_eq!(
-        stored_claim(&world, &project),
-        Value::Null,
+    assert!(
+        let_go(&stored_claim(&world, &project)),
         "the run let go with its claim standing again"
     );
     world.store_stops_holding("get_project");
@@ -3980,7 +3982,7 @@ fn a_closeout_over_a_cleared_or_mangled_claim_writes_no_claim_of_its_own() {
     world.until("the closeout to reach the board", |_| {
         statuses(&cleared) == vec![json!("done")]
     });
-    assert_eq!(stored_claim(&world, &cleared), Value::Null);
+    assert!(let_go(&stored_claim(&world, &cleared)));
 
     world.script("mangled.wait", "hold");
     let mangled = launch_detached(&world, "mangled", vec![agent("mangled", &[])]);

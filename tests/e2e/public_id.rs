@@ -468,7 +468,7 @@ fn a_claim_naming_the_public_id_is_read_back_taken_over_and_released() {
         world.run_file(&successor, "result.json").is_file()
     });
     world.until("the successor's closeout to release its claim", |world| {
-        stored_claim(world, &project) == Value::Null
+        crate::continuation::let_go(&stored_claim(world, &project))
     });
 
     // A run whose driver is gone: the takeover finds it by the public id its claim names, so
@@ -502,7 +502,7 @@ fn a_claim_naming_the_public_id_is_read_back_taken_over_and_released() {
     let taken = world.events_of(&adopter, "driver-taken-over");
     assert_eq!(taken.len(), 1, "{taken:?}\n{said}");
     assert_eq!(taken[0]["payload"]["previous"], claim);
-    assert_eq!(stored_claim(&world, &project), Value::Null);
+    assert!(crate::continuation::let_go(&stored_claim(&world, &project)));
 
     // A record is a run's own only in the directory it names: a gone run whose directory was
     // moved is not this host's run by its public id, so the takeover claims the project and
@@ -536,9 +536,8 @@ fn a_claim_naming_the_public_id_is_read_back_taken_over_and_released() {
     let project = world.plan(stopped, &plan_of(stopped, vec![agent("stopped", &[])]));
     held_and_claimed(&world, &project, stopped, "stopped");
     world.run(&["stop", stopped]).exited(0);
-    assert_eq!(
-        stored_claim(&world, &project),
-        Value::Null,
+    assert!(
+        crate::continuation::let_go(&stored_claim(&world, &project)),
         "the stop left the claim standing"
     );
 }
