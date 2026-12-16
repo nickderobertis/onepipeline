@@ -534,7 +534,7 @@ fn a_never_completes_verdict_about_a_producer_releasing_nothing_is_set_aside() {
 /// plan launches with the notice, a live edit adding another such consumer is applied
 /// with it, and adopting the run raises no surface and drives it on.
 #[test]
-fn an_adoption_onevcs_cannot_answer_is_a_notice_and_the_plan_launches() {
+fn an_adoption_onevcs_cannot_answer_is_only_a_notice() {
     let (world, _, engine_repo) = world("adoption-check-unanswered", true);
     let notice_of = |node: &str, dependency: &str| {
         format!(

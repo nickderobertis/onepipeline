@@ -986,6 +986,53 @@ pub(crate) mod aggregated_refusal {
         assert_ne!(shown(a, &dir_a, &a_v2)["state"], "open");
     }
 
+    /// **One key is raised once per answer, from its first refusal, and an engine key is
+    /// refused beside the defects.** A check refusing the plan three times — twice supplying
+    /// items under one dedup key, worded differently, and once under the engine's own `host:`
+    /// prefix — makes a refused `start` raise the first wording alone and say the engine key
+    /// could not be raised, with no item under it and no run started.
+    #[test]
+    fn a_repeated_key_raises_its_first_item_and_an_engine_key_is_refused() {
+        let hosts = hosts("portable-keys");
+        let a = &hosts.a;
+        let project = a.plan("keys", &plan_of("keys", vec![node("api", &[])]));
+        let item = |key: &str, title: &str| {
+            json!({
+                "schema_version": 1, "dedup_key": key, "kind": "task", "title": title,
+                "body": "Settle it before the plan launches.", "priority": "high",
+                "owner": {"session": "s", "run": null, "plan": project}, "block": {"scope": "nothing"},
+                "approval": null,
+            })
+        };
+        let answer = json!({"refusals": [
+            {"node": null, "field": null, "reason": "first", "human_item": item("budget:api", "the first wording")},
+            {"node": null, "field": null, "reason": "second", "human_item": item("budget:api", "the second wording")},
+            {"node": null, "field": null, "reason": "third", "human_item": item("host:disk", "the engine's wording")},
+        ]});
+        let written = a.root.join("keys-answer.json");
+        std::fs::write(&written, answer.to_string()).expect("the check's answer");
+        let check = posix_script(
+            &a.root,
+            "keys-check",
+            &format!("cat > /dev/null\ncat '{}'", shell_path(&written)),
+        );
+        let dir = launch_dir(a, "launch-keys");
+        start(a, &dir, &project, &check)
+            .exited(REFUSED)
+            .err_has("('budget:api'): the first wording")
+            .err_lacks("the second wording")
+            .err_has(
+                "human item 'host:disk' could not be raised: dedup keys beginning \"host:\" are \
+                 the engine's own; raise under another key",
+            );
+        let titles: Vec<Value> = items(a, &dir)
+            .iter()
+            .map(|item| item["item"]["title"].clone())
+            .collect();
+        assert_eq!(titles, vec![json!("the first wording")]);
+        assert_eq!(runs(a), Vec::<String>::new(), "a refused plan launched");
+    }
+
     /// **An item that could not be raised is said, and the launch stays refused.** Where the
     /// launch directory has no human items configured, the refusal names every defect and
     /// says the item could not be raised, and no run starts.
@@ -1100,6 +1147,57 @@ pub(crate) mod checkout_preflight {
             .err_has("execution checkout 'other' is registered on this host for repository")
             .err_has("the plan names no owner");
         assert_eq!(runs(a), Vec::<String>::new(), "a refused plan launched");
+    }
+
+    /// **An unregistered repository is named by the identity `onevcs` registers it under.**
+    /// Each spelling of one hosted origin a plan may write is refused, while unregistered, by
+    /// the identity this crate names it with; once a checkout of that origin is registered,
+    /// the same nodes are resolved by `onevcs` itself, and the identity it answers for each —
+    /// which their alias of another repository is refused against — is the one named before.
+    /// So the name the refusal gives is the identity `onevcs register` keys, never one this
+    /// crate's own reading of an origin has drifted to.
+    #[test]
+    fn an_unregistered_repository_is_named_by_the_identity_onevcs_registers_it_under() {
+        const SPELLINGS: [&str; 4] = [
+            "https://github.com/owner/later.git",
+            "git@github.com:owner/later.git",
+            "ssh://git@github.com/owner/later",
+            "github.com/owner/later",
+        ];
+        let hosts = hosts("portable-identity");
+        let a = &hosts.a;
+        let nodes = SPELLINGS
+            .iter()
+            .enumerate()
+            .map(|(index, spelling)| {
+                let mut spelled = node(&format!("spelled-{index}"), &[]);
+                spelled["repo"] = json!(spelling);
+                spelled
+            })
+            .collect();
+        let project = a.plan("identity", &plan_of("identity", nodes));
+        let named = |field: &str, before: &str, after: &str| -> Vec<String> {
+            let run = a.run(&["plan", "check", &project, "--json"]);
+            run.exited(HAS_REFUSALS);
+            let answer: Value = serde_json::from_str(run.stdout.trim()).expect("one object");
+            answer["refusals"]
+                .as_array()
+                .expect("refusals")
+                .iter()
+                .filter(|refusal| refusal["field"] == field)
+                .map(|refusal| {
+                    let reason = refusal["reason"].as_str().expect("a reason");
+                    let (_, rest) = reason.split_once(before).expect("the identity is named");
+                    rest.split_once(after).expect("and closed").0.to_owned()
+                })
+                .collect()
+        };
+
+        let ours = named("repo", "repository '", "' is not registered on this host");
+        a.extra_repository("later");
+        let theirs = named("execution_checkout", ", not for '", "': name a checkout");
+        assert_eq!(ours.len(), SPELLINGS.len(), "{ours:?}");
+        assert_eq!(ours, theirs);
     }
 
     /// **An item no raise would take makes the check's answer unreadable.** A check supplying

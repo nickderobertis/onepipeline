@@ -1052,7 +1052,7 @@ fn plan_check_holds_a_claim_to_the_named_sessions_user_turns() {
 /// `plan check` and launches, and `plan check --verify-user-words` alone refuses it, naming
 /// every quote it does not hold.
 #[test]
-fn plan_check_and_start_refuse_a_claim_its_session_does_not_hold() {
+fn plan_check_and_start_hold_a_claim_to_its_shape_and_verify_quotes_only_on_request() {
     let world = World::new("uw-start");
     let s = world.session.clone();
     seed_s(&world, &s);

@@ -164,14 +164,14 @@ fn aliases(providers: &onevcs::Providers<'_>) -> Result<BTreeMap<String, String>
 /// Whether `alias` names a checkout this host has registered — the one question a
 /// session request asks of a node's preferred execution checkout.
 ///
-/// A registry that cannot be listed answers `true`: the alias is then handed to
-/// `onevcs` as the plan states it, and the session open reports what it finds.
+/// A registry that cannot be listed registers nothing. That answer decides nothing:
+/// the session open this request goes to reads the same registry, and refuses on it.
 pub(crate) fn registered_alias(alias: &str) -> bool {
-    aliases(&onevcs::Providers::real()).map_or(true, |aliases| aliases.contains_key(alias))
+    aliases(&onevcs::Providers::real()).is_ok_and(|aliases| aliases.contains_key(alias))
 }
 
 /// The identity a repository spelling names, as `onevcs` keys a hosted origin —
-/// `host/owner/name`, with no scheme, user, `.git` or trailing slash — and any other
+/// `host/owner/name`, with no scheme, user or `.git` — and any other
 /// spelling as it was written.
 fn normalized(repo: &str) -> String {
     let trimmed = repo.trim();
@@ -185,9 +185,7 @@ fn normalized(repo: &str) -> String {
     let rest = rest
         .rsplit_once('@')
         .map_or(rest.as_str(), |(_, after)| after);
-    rest.trim_end_matches('/')
-        .trim_end_matches(".git")
-        .to_owned()
+    rest.trim_end_matches(".git").to_owned()
 }
 
 #[cfg(test)]
@@ -200,7 +198,6 @@ mod tests {
             "https://github.com/owner/service.git",
             "git@github.com:owner/service.git",
             "ssh://git@github.com/owner/service",
-            "github.com/owner/service/",
             "github.com/owner/service",
         ] {
             assert_eq!(
