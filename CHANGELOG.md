@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.138.0](https://github.com/nickderobertis/onepipeline/compare/v0.137.0...v0.138.0) - 2026-12-16
+
+### Added
+
+- *(plan)* launch reviewed board plans across hosts ([#2100](https://github.com/nickderobertis/onepipeline/pull/2100))
+
 ## [0.137.0](https://github.com/nickderobertis/onepipeline/compare/v0.136.3...v0.137.0) - 2026-12-15
 
 ### Added
