@@ -2383,6 +2383,19 @@ pub(crate) enum HandedOver {
     /// Nothing answered within [`takeover_wait`], and the project named none of the
     /// displaced driver's publications under way.
     WaitedOut,
+    /// Nothing answered, and the displaced driver's fence named the same publications for
+    /// the whole of [`abandoned_fence_bound`] past the wait: judged abandoned, and cleared.
+    FenceAbandoned(Publishing),
+}
+
+/// How long past its [`takeover_wait`] a takeover lets an unchanged fence of the displaced
+/// driver hold it, on this host's own clock from the read that first found that fence: the
+/// claim interval and the takeover wait the displaced driver's own claim states — this
+/// build's own terms where its claim states none. Past it the fence is judged abandoned,
+/// since a live driver's publication writes its fence again with each one it starts.
+pub(crate) fn abandoned_fence_bound(terms: Option<ClaimLease>) -> Duration {
+    let terms = terms.unwrap_or_else(lease_terms);
+    Duration::from_secs(terms.interval_seconds.get()).saturating_add(takeover_wait(terms))
 }
 
 /// Take the project over from the driver its claim named: write `mine`, then start nothing
@@ -2463,6 +2476,10 @@ pub(crate) fn hand_over(
     }
     // What has been said of the displaced driver's publications, so each is said once.
     let mut said: Option<std::result::Result<Publishing, String>> = None;
+    // The fence this takeover is waiting out, and when — on this host's clock — it first read
+    // it: a change to it is a driver still acting, and starts the bound again.
+    let mut abandoning: Option<(Publishing, Instant)> = None;
+    let bound = abandoned_fence_bound(displaced.and_then(|claim| claim.lease));
     loop {
         let left = wait.map_or(every, |wait| {
             wait.saturating_sub(crate::timescale::since(written))
@@ -2553,22 +2570,52 @@ pub(crate) fn hand_over(
                 );
                 return Ok(HandedOver::WaitedOut);
             }
+            Some(Ok(fence))
+                if abandoning.as_ref().is_some_and(|(seen, since)| {
+                    *seen == fence && crate::timescale::since(*since) >= bound
+                }) =>
+            {
+                eprintln!(
+                    "onepipeline: {whom}'s publication fence on {} has named {} unchanged for \
+                     {}s past the wait, so it is judged abandoned: run '{}' starts, and settles \
+                     each fenced node from what its origin holds before dispatching it",
+                    project.as_str(),
+                    quoted_nodes(&fence.nodes),
+                    bound.as_secs(),
+                    mine.run
+                );
+                if let Err(why) = store.set_project_metadata_within(
+                    project,
+                    PUBLISHING_KEY,
+                    &Value::Null,
+                    crate::timescale::scaled(CLAIM_READ_DEADLINE),
+                    term_scope,
+                ) {
+                    eprintln!(
+                        "onepipeline: --take-over could not clear the abandoned fence on {}: \
+                         {why}; this run's own first publication replaces it",
+                        project.as_str()
+                    );
+                }
+                return Ok(HandedOver::FenceAbandoned(fence));
+            }
             Some(standing) if said.as_ref() != Some(&standing) => {
                 match &standing {
-                    Ok(publishing) => eprintln!(
-                        "onepipeline: {whom} has not acknowledged in {}s, and its publication \
-                         fence still names {}, set at {}: run '{}' starts once that fence \
-                         clears, or once {whom} acknowledges",
-                        wait.as_secs(),
-                        publishing
-                            .nodes
-                            .iter()
-                            .map(|node| format!("'{node}'"))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        publishing.at,
-                        mine.run
-                    ),
+                    Ok(publishing) => {
+                        abandoning = Some((publishing.clone(), crate::timescale::now()));
+                        crate::timescale::scheduled("takeover-fence", bound);
+                        eprintln!(
+                            "onepipeline: {whom} has not acknowledged in {}s, and its \
+                             publication fence still names {}, set at {}: run '{}' starts once \
+                             that fence clears, or once {whom} acknowledges, or — the fence \
+                             unchanged — in at most {}s, when it is judged abandoned",
+                            wait.as_secs(),
+                            quoted_nodes(&publishing.nodes),
+                            publishing.at,
+                            mine.run,
+                            bound.as_secs()
+                        );
+                    }
                     Err(why) => eprintln!(
                         "onepipeline: {whom} has not acknowledged in {}s, and {why}, so a \
                          publication of its may be under way: run '{}' starts once {whom} \
@@ -2582,6 +2629,15 @@ pub(crate) fn hand_over(
             Some(_) => {}
         }
     }
+}
+
+/// Node ids as a line names them: each quoted, comma-separated.
+fn quoted_nodes(nodes: &[String]) -> String {
+    nodes
+        .iter()
+        .map(|node| format!("'{node}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Release this run's claim on its project directly, where the closeout's own projection —
