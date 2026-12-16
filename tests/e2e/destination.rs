@@ -377,22 +377,22 @@ fn a_draft_on_a_repository_that_opens_no_change_request_is_refused_before_any_di
     world.run(&["plan", "check", &project]).exited(0);
 }
 
-/// An identity this host cannot resolve is **not** a refusal — and not a silent
-/// pass either: the plan loads and the loader says the check never ran.
+/// An identity this host has not registered is **refused**, naming the identity and
+/// the registration step — and what `onevcs` itself said is still carried, so the
+/// refusal is never a silent stand-in for the check that could not run.
 ///
-/// Both halves matter. Refusing here would refuse every plan for a repository
-/// this host has not registered, which is a plan that launches correctly today;
-/// loading in silence would let it load looking as though it had cleared a bar
-/// nobody applied.
+/// A plan may be written on one host and checked on another, so a repository this
+/// host lacks is a defect of the launch here: `plan check` refuses it as `start`
+/// does, beside every other defect, rather than loading it with a note that only
+/// `start` would later turn into a refusal.
 ///
 /// This is also the journey over the arm where the verb **started and turned the
 /// identity down** — a real `onevcs resolve` exits non-zero on a repository it
 /// does not hold — which is a different answer from the neighbour below, where
-/// the executable is not there to start. So it asserts on that arm's own word
-/// rather than on the note alone: the two arms end in the same note, and a
-/// journey that read only the note could not tell which of them had answered.
+/// the executable is not there to start, and which still loads with the note. So
+/// it asserts on that arm's own word as well as on the refusal.
 #[test]
-fn a_node_whose_identity_this_host_cannot_resolve_loads_and_says_it_was_not_checked() {
+fn a_node_whose_identity_this_host_has_not_registered_is_refused_naming_registration() {
     let world = World::new("destination-unresolvable");
 
     let mut node = lifecycle("tidy", &[]);
@@ -407,9 +407,12 @@ fn a_node_whose_identity_this_host_cannot_resolve_loads_and_says_it_was_not_chec
 
     let asked = world.run(&["plan", "check", &project]);
     asked
-        .exited(0)
+        .exited(1)
+        .out_has(
+            "repository 'github.com/owner/nobody-registered-this' is not registered on this host",
+        )
+        .out_has("`onevcs register <PATH>`")
         .err_has("node 'tidy'")
-        .err_has("github.com/owner/nobody-registered-this")
         .err_has("refused:")
         .err_has("the plan loaded without that check having run");
 

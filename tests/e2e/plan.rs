@@ -125,6 +125,8 @@ fn a_node_dispatches_under_the_agent_graph_it_names() {
 #[test]
 fn node_sets_are_refused_against_each_effective_step_graph_before_dispatch() {
     let world = World::new("plan-step-sets-refusal");
+    // Registered so the node's repository is no defect beside the sets.
+    world.repository("local-direct", &[]);
     world.write_graphs();
     let other = world.root.join("other-member.yaml");
     std::fs::write(

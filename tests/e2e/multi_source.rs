@@ -1495,6 +1495,8 @@ fn a_reference_style_budget_link_lands_on_its_section_at_a_private_destination()
     let world = a_world_with_members_and_draft("multi-source-private-budget-link")
         .with_env("ONETASKGRAPH_SOURCES__DRAFT__VISIBILITY", "private")
         .with_env("ONETASKGRAPH_SOURCES__PLANS__VISIBILITY", "private");
+    // Registered so the plan names a repository this host has.
+    let _service = world.repository("local-direct", &[]);
     let name = "budgeted";
     let project = project_id(name);
     // The destination already holds another plan under the draft's own id, so its copy of this

@@ -126,6 +126,8 @@ fn start_and_plan_check_refuse_each_rule_naming_the_node_and_create_no_run() {
 #[test]
 fn a_steps_task_is_refused_naming_the_step_and_a_human_step_is_exempt() {
     let world = World::new("c6b-steps");
+    // Registered so the plan that loads names a repository this host has.
+    world.repository("local-direct", &[]);
     for (index, (task, rule)) in BROKEN.iter().enumerate() {
         let name = format!("steps{index}");
         let project = world.plan(&name, &plan_of(&name, vec![stepped("ship", task, &[])]));

@@ -468,8 +468,8 @@ fn formatted(id: &str) -> Value {
     node
 }
 
-/// Every record a review attests carries the versioned canonical-Markdown digest — version 2 —
-/// and reads valid to the linked engine's check; a tracker that rewrites only each task's Markdown
+/// Every record a review attests carries the versioned canonical-Markdown digest — version 3,
+/// the one the linked engine writes — and reads valid to the linked engine's check; a tracker that rewrites only each task's Markdown
 /// presentation (its bullet characters and its fence) leaves every record valid, so a second
 /// review judges none of them again.
 #[test]
@@ -491,8 +491,8 @@ fn a_review_records_canonical_digests_and_a_presentation_rewrite_is_judged_again
     ] {
         assert_eq!(
             checked_version(&world, record, &held),
-            ("valid".to_owned(), Some(2)),
-            "{held}'s review is not a valid version-2 record"
+            ("valid".to_owned(), Some(3)),
+            "{held}'s review is not a valid version-3 record"
         );
     }
 
@@ -544,7 +544,7 @@ fn a_review_records_canonical_digests_and_a_presentation_rewrite_is_judged_again
     for node in ["route", "docs"] {
         assert_eq!(
             checked_version(&world, MetadataRecord::Task, &id(node)),
-            ("valid".to_owned(), Some(2)),
+            ("valid".to_owned(), Some(3)),
             "{node}"
         );
     }
