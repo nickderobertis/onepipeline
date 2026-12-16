@@ -943,6 +943,28 @@ impl HumanItems {
         Ok(self.read_with(Runs::None)?.0.items)
     }
 
+    /// Raise an item a host's registered check supplied beside a refusal of `start`.
+    ///
+    /// The host's own item, so the engine's reserved key prefixes are refused as a raise
+    /// through [`apply`](Self::apply) refuses them; an approval reference is accepted,
+    /// because the check is the host's own configured authority and the item binds one of
+    /// the host's adapters by name. Raising one dedup key again is the existing raise's:
+    /// an unchanged item is the same item, so repeated starts ask nothing twice.
+    pub(crate) fn raise_supplied(
+        &self,
+        input: HumanItemInput,
+    ) -> Result<HumanItemReceipt, HumanItemRefusal> {
+        if let Some(reserved) = ENGINE_KEYS
+            .iter()
+            .find(|prefix| input.dedup_key.starts_with(*prefix))
+        {
+            return Err(conflict(format!(
+                "dedup keys beginning {reserved:?} are the engine's own; raise under another key"
+            )));
+        }
+        self.raise_engine(input)
+    }
+
     /// Raise an item under one of the engine's own keys: a run's human step.
     pub(crate) fn raise_engine(
         &self,
@@ -2652,7 +2674,8 @@ pub(crate) fn state_word(state: HumanItemState) -> &'static str {
     }
 }
 
-fn validate_input(input: &HumanItemInput) -> Result<(), HumanItemRefusal> {
+/// Every check a raise holds its input to before it touches the store.
+pub(crate) fn validate_input(input: &HumanItemInput) -> Result<(), HumanItemRefusal> {
     input.validate().map_err(conflict)?;
     if input.dedup_key.trim().is_empty() {
         return Err(conflict("dedup_key must not be blank"));

@@ -9177,6 +9177,73 @@ fn the_plan_check_verb_is_the_one_the_contract_spells() {
     );
 }
 
+/// A registered check's refusal may carry the item a refused `start` raises, and
+/// that item is the very `HumanItemInput` `human-items raise --input` takes: the
+/// contract's example decodes and validates as one, survives a round trip, and its
+/// keys are exactly the four the amendment names. The same amendment's switch,
+/// `--verify-user-words`, is one the parser offers, absent by default.
+#[test]
+fn a_check_refusal_carries_a_raisable_human_item() {
+    use onepipeline::human_items::HumanItemInput;
+    let answer: serde_json::Value = serde_json::from_str(&fenced_block_naming(
+        "json plan-check-human-item",
+        "human_item",
+    ))
+    .expect("the example is JSON");
+    let refusals = answer["refusals"]
+        .as_array()
+        .expect("an answer carries refusals");
+    let mut carried = 0;
+    for refusal in refusals {
+        let keys: BTreeSet<&str> = refusal
+            .as_object()
+            .expect("a refusal is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(
+            keys.is_subset(&BTreeSet::from(["node", "field", "reason", "human_item"])),
+            "{keys:?}"
+        );
+        let Some(item) = refusal.get("human_item") else {
+            continue;
+        };
+        let decoded: HumanItemInput =
+            serde_json::from_value(item.clone()).expect("the item is a raisable HumanItemInput");
+        assert_eq!(serde_json::to_value(&decoded).expect("it encodes"), *item);
+        carried += 1;
+    }
+    assert_eq!(
+        carried, 1,
+        "the example shows one refusal with and one without"
+    );
+    assert_eq!(refusals.len(), 2);
+
+    let mut stale = refusals[0]["human_item"].clone();
+    stale["schema_version"] = serde_json::json!(2);
+    assert!(serde_json::from_value::<HumanItemInput>(stale).is_err());
+
+    let contract = CONTRACT.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        contract.contains("`plan check` gains `--verify-user-words`, a switch absent by default")
+    );
+    let parse = |extra: &[&str]| {
+        let argv = [
+            &["onepipeline", "plan", "check", "otg:plan-store"][..],
+            extra,
+        ]
+        .concat();
+        let Command::Plan(onepipeline::cli::PlanCommand::Check(args)) =
+            Cli::parse_from(argv).command
+        else {
+            panic!("`plan check` did not parse as itself");
+        };
+        args.verify_user_words
+    };
+    assert!(!parse(&[]));
+    assert!(parse(&["--verify-user-words"]));
+}
+
 /// The README's own copy of the `plan check` interface, reconciled clause by
 /// clause with the contract it copies.
 ///
@@ -9191,20 +9258,30 @@ fn the_plan_check_verb_is_the_one_the_contract_spells() {
 /// contract, the flags against the argument parser that offers them, and the
 /// example it shows against the parser that has to accept it.
 ///
-/// The contract side is that one paragraph rather than the whole document: a
-/// token this passage uses is only licensed by the passage it is a copy of.
+/// The contract side is that paragraph and the amendment that changed what the
+/// verb gathers and offers, rather than the whole document: a token this passage
+/// uses is only licensed by the passages it is a copy of.
 #[test]
 fn the_readmes_plan_check_passage_is_a_gated_copy_of_the_contract() {
     let raw = std::fs::read_to_string(repo_root().join("README.md")).expect("the README ships");
     // Wrapped prose on both sides, so match on words rather than line breaks.
     let readme = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let contract = CONTRACT
-        .lines()
-        .find(|line| line.contains("**A plan is checkable without launching it"))
-        .expect("the contract has a plan-check paragraph")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let paragraph = |opening: &str| {
+        CONTRACT
+            .lines()
+            .find(|line| line.contains(opening))
+            .unwrap_or_else(|| panic!("the contract has a paragraph opening {opening:?}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let contract = format!(
+        "{} {}",
+        paragraph("**A plan is checkable without launching it"),
+        paragraph(
+            "**A plan launches on any host, and its preflight reports every defect at once.**"
+        )
+    );
     let passage = readme
         .split_once("A plan is checkable before it is launched")
         .expect("the README has a plan-check passage")
@@ -9309,8 +9386,29 @@ fn the_readmes_plan_check_passage_is_a_gated_copy_of_the_contract() {
         ),
         ("never read as an accept", "is never read as an accept"),
         (
-            "A loader refusal short-circuits: there is no loaded plan to hand a check, so each is reported as not run",
-            "there is no loaded plan to hand it: the registered checks do **not** run, and each is reported as not run",
+            "Only a plan the store cannot load short-circuits: there is no loaded plan to hand a check, so each is reported as not run",
+            "Only a plan the store refuses to load leaves the registered checks not run, each reported so",
+        ),
+        (
+            "every other refusal is gathered beside the checks' own in the one answer",
+            "it gathers, without stopping at the first, every refusal",
+        ),
+        (
+            "A registered check's refusal may carry `human_item`, the item a refused `start` raises once per dedup key",
+            "A registered check's refusal may carry `human_item`",
+        ),
+        (
+            "the item a refused `start` raises once per dedup key",
+            "A refused `start` raises each supplied item",
+        ),
+        ("`plan check` raises nothing", "`plan check` raises nothing"),
+        (
+            "claims are checked for shape alone",
+            "refuses a claim not of the stated shape and reads no session history",
+        ),
+        (
+            "unless `--verify-user-words` holds each to the session it names",
+            "only with it is each quote of the plan's claims held to the user turns of the session it names",
         ),
     ] {
         assert!(

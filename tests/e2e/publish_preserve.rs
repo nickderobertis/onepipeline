@@ -1516,7 +1516,15 @@ fn repository_aliases_stack_and_unreadable_unequal_spellings_are_refused() {
     let mut a = kept("A", &["H"]);
     a["repo"] = json!("unregistered");
     let path = world.plan("same-unreadable", &plan_of("same-unreadable", vec![h, a]));
-    world.run(&["plan", "check", &path]).exited(0);
+    // One unregistered spelling read the same way twice is no conflict: what is refused
+    // is only that this host has not registered it.
+    world
+        .run(&["plan", "check", &path])
+        .exited(HAS_REFUSALS)
+        .out_has("repository 'unregistered' is not registered on this host")
+        .out_has("`onevcs register <PATH>`")
+        .out_lacks("cannot both be read")
+        .out_lacks("two answers");
     let mut conflicting = kept("A", &["H"]);
     conflicting["repo"] = json!("unregistered");
     conflicting["base_branch"] = json!("main");

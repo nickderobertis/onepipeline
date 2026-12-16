@@ -307,6 +307,9 @@ fn a_plan_the_loader_takes_and_no_check_refuses_exits_zero() {
 #[test]
 fn a_registered_check_is_handed_the_loaded_plan_and_each_tasks_own_metadata() {
     let world = World::new("plancheck-handed");
+    // The repository `build` names is registered on this host, as one a launch can
+    // clone a session for: an unregistered one is a defect of its own.
+    world.repository("local-direct", &[]);
     // Written as the store's own documents, because the key this journey is
     // about is one no plan field answers to.
     world.write_store_item(

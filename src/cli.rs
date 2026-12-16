@@ -646,6 +646,15 @@ pub struct PlanCheckArgs {
     /// config's `require_rendered`; `false` where none says.
     #[arg(long, value_name = "true|false", action = clap::ArgAction::Set)]
     pub require_rendered: Option<bool>,
+    /// Also hold every quote of the plan's `onepipeline.user_words` claims to the
+    /// recorded user turns of the session each claim names, on this host.
+    ///
+    /// The planning check a host runs before the plan is reviewed, where the session
+    /// that heard the user is recorded; the review then seals the quotes. Without it —
+    /// and on every `start` — only each claim's shape is checked and no history is read,
+    /// so a reviewed plan launches on a host that never saw that session.
+    #[arg(long)]
+    pub verify_user_words: bool,
 }
 
 /// `onepipeline start`.

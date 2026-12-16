@@ -243,6 +243,7 @@
         "tests/e2e/configured_host.rs",
         "tests/e2e/human_items_expiry.rs",
         "tests/e2e/user_words.rs",
+        "tests/e2e/portable_launch.rs",
         "tests/fixtures/human-items-v0.115/**"
       ],
       "crates": [
@@ -290,7 +291,8 @@
         "hook_migration",
         "plan_outputs",
         "plan_review",
-        "configured_host"
+        "configured_host",
+        "portable_launch"
       ]
     },
     "e2e-views": {
