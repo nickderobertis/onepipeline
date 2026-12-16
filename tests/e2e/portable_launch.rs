@@ -1243,29 +1243,50 @@ pub(crate) mod checkout_preflight {
         assert_eq!(runs(a), Vec::<String>::new(), "a launch went ahead");
     }
 
-    /// **An item no raise would take makes the check's answer unreadable.** A check supplying
-    /// an item with no title could not be raised, so its whole answer is one this build
+    /// **An item no raise would take makes the check's answer unreadable.** A check
+    /// supplying an item with a blank title, a blank dedup key, a blank owning session or a
+    /// plan block naming no plan could not be raised, so each whole answer is one this build
     /// cannot read, and the check is reported as one that could not be run.
     #[test]
     fn a_check_supplying_an_item_no_raise_takes_could_not_be_read() {
         let hosts = hosts("portable-bad-item");
         let a = &hosts.a;
         let project = a.plan("baditem", &plan_of("baditem", vec![node("api", &[])]));
-        let check = posix_script(
-            &a.root,
-            "bad-item-check",
-            "cat > /dev/null\nprintf '{\"refusals\":[{\"node\":null,\"field\":null,\"reason\":\"approve it\",\"human_item\":{\"schema_version\":1,\"dedup_key\":\"k\",\"kind\":\"task\",\"title\":\" \",\"body\":\"b\",\"priority\":\"high\",\"owner\":{\"session\":\"s\",\"run\":null,\"plan\":null},\"block\":{\"scope\":\"nothing\"},\"approval\":null}}]}'",
-        );
-        let (run, answer) = checked(a, &a.project, &project, &check);
-        run.exited(NOT_ANSWERED);
-        assert_eq!(answer["refusals"], json!([]), "{answer}");
-        let unrunnable = answer["unrunnable"].as_array().expect("unrunnable");
-        assert_eq!(unrunnable.len(), 1, "{answer}");
-        assert!(
-            unrunnable[0]["stderr"]
-                .as_str()
-                .is_some_and(|said| said.contains("answered with something this build cannot read")),
-            "{answer}"
-        );
+        let item = json!({
+            "schema_version": 1, "dedup_key": "k", "kind": "task", "title": "t", "body": "b",
+            "priority": "high", "owner": {"session": "s", "run": null, "plan": null},
+            "block": {"scope": "nothing"}, "approval": null,
+        });
+        let unraisable: [(&str, Value); 4] = [
+            ("/title", json!(" ")),
+            ("/dedup_key", json!(" ")),
+            ("/owner/session", json!(" ")),
+            ("/block", json!({"scope": "plan", "plan": " "})),
+        ];
+        for (index, (pointer, blank)) in unraisable.into_iter().enumerate() {
+            let mut supplied = item.clone();
+            *supplied.pointer_mut(pointer).expect("a key of the item") = blank;
+            let written = a.root.join(format!("bad-item-{index}.json"));
+            let answer = json!({"refusals": [
+                {"node": null, "field": null, "reason": "approve it", "human_item": supplied},
+            ]});
+            std::fs::write(&written, answer.to_string()).expect("the check's answer");
+            let check = posix_script(
+                &a.root,
+                &format!("bad-item-check-{index}"),
+                &format!("cat > /dev/null\ncat '{}'", shell_path(&written)),
+            );
+            let (run, answer) = checked(a, &a.project, &project, &check);
+            run.exited(NOT_ANSWERED);
+            assert_eq!(answer["refusals"], json!([]), "{pointer}: {answer}");
+            let unrunnable = answer["unrunnable"].as_array().expect("unrunnable");
+            assert_eq!(unrunnable.len(), 1, "{pointer}: {answer}");
+            assert!(
+                unrunnable[0]["stderr"].as_str().is_some_and(
+                    |said| said.contains("answered with something this build cannot read")
+                ),
+                "{pointer}: {answer}"
+            );
+        }
     }
 }

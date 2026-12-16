@@ -11,6 +11,7 @@ pub(crate) mod projection;
 pub(crate) mod quote;
 pub(crate) mod runtime;
 pub use approval::REREAD;
+pub(crate) use live::validate_input;
 pub use live::{item_id_for, Actor, HumanItems, ReadMode, ReadTelemetry, RUN_ENDED, TELEMETRY_ENV};
 /// The store priority vocabulary; human-item boundaries reject None.
 pub use onetaskgraph_plugin_api::Priority;

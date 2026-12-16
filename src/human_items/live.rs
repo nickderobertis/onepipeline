@@ -2674,7 +2674,8 @@ pub(crate) fn state_word(state: HumanItemState) -> &'static str {
     }
 }
 
-fn validate_input(input: &HumanItemInput) -> Result<(), HumanItemRefusal> {
+/// Every check a raise holds its input to before it touches the store.
+pub(crate) fn validate_input(input: &HumanItemInput) -> Result<(), HumanItemRefusal> {
     input.validate().map_err(conflict)?;
     if input.dedup_key.trim().is_empty() {
         return Err(conflict("dedup_key must not be blank"));

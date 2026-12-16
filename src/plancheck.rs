@@ -179,16 +179,26 @@ struct Answer {
 ///
 /// `human_item` is the one key that may be absent, and absent is none: a check that
 /// supplies no item answers exactly as it did before the key existed. One that is there
-/// is decoded as the raise input it is, so an item no raise would take makes the whole
-/// answer one this build cannot read.
+/// is decoded as the raise input it is and held to the raise's own checks, so an item no
+/// raise would take makes the whole answer one this build cannot read.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AnswerRefusal {
     node: Option<String>,
     field: Option<String>,
     reason: Reason,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "raisable")]
     human_item: Option<HumanItemInput>,
+}
+
+fn raisable<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<HumanItemInput>, D::Error> {
+    let Some(item) = Option::<HumanItemInput>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    crate::human_items::validate_input(&item).map_err(serde::de::Error::custom)?;
+    Ok(Some(item))
 }
 
 /// A refusal's own words, which are never empty.
