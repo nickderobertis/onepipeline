@@ -15235,3 +15235,36 @@ its recorded publication or its session; an unanswered lookup retains its anchor
   "bundle_versions": {"planner_channel": "3.3.0"}
 }
 ```
+
+## 189. A plan launches on any host, and its preflight reports every defect at once — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`.** The amendment *A plan launches on any
+host, and its preflight reports every defect at once* is recorded on the task of node
+`portable-launch` of the plan *plans written on one machine, launch on another*, on its manager
+rulings `a0` and `a1`, with every approved paragraph unedited. It awaits the planner. What it
+departs from, and what this build decided beyond it:
+
+- **The plan-check paragraph's short circuit narrows.** The approved paragraph runs no registered
+  check after any loader refusal; this build stops them only when the store refuses to load the
+  plan. Every other engine refusal — the plan's own rules, its templates, its repositories, its
+  release adoptions — is reported beside the checks' own, so one answer names every defect. The
+  exit statuses are the approved ones.
+- **The user's-words amendment's `Plans.` clause narrows.** It holds every `start` and every
+  `plan check` to the named session's history; this build reads that history only under
+  `plan check --verify-user-words`, and otherwise refuses only a claim of the wrong shape. A
+  plan's review already seals its quotes, so a host that never saw the planning session would
+  refuse a reviewed plan for a reason it cannot fix. Replies and item answers are unchanged.
+- **A refusal key beside the approved three.** `human_item` is the existing `HumanItemInput`,
+  decoded and validated as a raise takes it, and omitted when absent; `plan check` never raises
+  it, and a refused `start` raises it through the existing writer, whose dedup key already makes a
+  repeated start ask nothing twice. A key under an engine prefix is refused there as a raise is.
+- **Repositories are resolved at preflight, through `onevcs`'s public registry.** An unregistered
+  repository was refused only when a session was requested; it is now a `repo` refusal naming
+  `onevcs register <PATH>`. An `execution_checkout` alias this host has not registered is left out
+  of the session request — `onevcs` then clones from the publication checkout — and is said on
+  stderr; an alias registered for another identity is refused. The authored task is unchanged, so
+  its review stands.
+
+`tests/contract.rs` drives the amendment's example through `HumanItemInput`, the switch through
+the parser, and the README's plan-check passage against both paragraphs;
+`tests/e2e/portable_launch.rs` drives every journey through the binary.

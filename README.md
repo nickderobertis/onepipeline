@@ -230,8 +230,13 @@ carrying `project`, `accepted`, `refusals` and `unrunnable`, always all four.
 Exit `0` is the loader and every check accepting, `1` is at least one refusal
 from either source, and `2` is a project that could not be read or a check that
 could not be run — which is reported separately from a refusal and never read as
-an accept. A loader refusal short-circuits: there is no loaded plan to hand a
-check, so each is reported as not run.
+an accept. Only a plan the store cannot load short-circuits: there is no loaded
+plan to hand a check, so each is reported as not run, and every other refusal is
+gathered beside the checks' own in the one answer. A registered check's refusal
+may carry `human_item`, the item a refused `start` raises once per dedup key;
+`plan check` raises nothing. The quotes of a plan's `onepipeline.user_words`
+claims are checked for shape alone, so a plan planned on one host launches on
+another, unless `--verify-user-words` holds each to the session it names.
 
 `--template-root` names the host's template root and `--require-rendered` turns
 on the rendered-only check, each read by its flag and then its environment
