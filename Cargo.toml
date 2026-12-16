@@ -1727,17 +1727,20 @@ onevcs-testing = "=0.23.8"
 # **0.20.1 batches attestation checks across output documents and requested kinds.**
 # `plan outputs` and `plan review` use its project batch, filtered per output template so
 # unrelated approvals cannot change a verdict. `tests/plan_output_reads` holds the read counts.
+# **0.20.3 keeps a valid review across a private board copy** (`portable-reviews`, onetaskgraph
+# #4222), so a plan reviewed on one host and copied privately to another keeps its review
+# there and starts without being reviewed again.
 # `privateterms`, which builds the publication-boundary matcher each `onepipeline start` runs, is
 # no requirement here: it arrives through this crate's and `onevcs`'s own caret requirements, so a
 # release of it is taken by moving `Cargo.lock` alone.
-onetaskgraph-core = "=0.20.1"
-onetaskgraph-plugin-api = "=0.20.1"
-onetaskgraph-local-md = "=0.20.1"
+onetaskgraph-core = "=0.20.3"
+onetaskgraph-plugin-api = "=0.20.3"
+onetaskgraph-local-md = "=0.20.3"
 # Test-support only: the Linear plugin the store links through its `linear` feature, named
 # directly so `tests/e2e/linear_loopback.rs` drives its public `TaskSource` and reads the
 # GraphQL documents it sends (`onetaskgraph_linear::graphql`) — the one statement of what
 # the loopback Linear answers. Exact and at the family's one release, like the three above.
-onetaskgraph-linear = "=0.20.1"
+onetaskgraph-linear = "=0.20.3"
 # Test-support only: the budget checker's own library, at exactly the release `justfile`'s
 # `onebudgetspec-version` installs. Pinned here so `just engines-current` reads its pin.
 onebudgetspec-core = "=0.2.0"
