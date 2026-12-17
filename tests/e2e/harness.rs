@@ -1078,7 +1078,7 @@ pub fn resolved(path: &Path) -> PathBuf {
 /// launch record, and `SetCurrentDirectory` does not even accept it. Removing
 /// the prefix is what leaves one directory with one spelling. No other platform
 /// produces the prefix, where this is the identity.
-fn plain(path: &Path) -> PathBuf {
+pub fn plain(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{share}"));

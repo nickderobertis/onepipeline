@@ -4670,8 +4670,15 @@ fn cold_worker_loss(name: &str, saved: bool, policy: &str) {
                 "diverges from origin"
             } else {
                 "checked out"
-            }) && output.stderr.contains(&local.display().to_string()),
+            }) && output
+                .stderr
+                .contains(&crate::harness::plain(&local).display().to_string()),
             "{}",
+            output.stderr
+        );
+        assert!(
+            !output.stderr.contains(r"\\?\"),
+            "a recovery diagnostic printed a verbatim path: {}",
             output.stderr
         );
         assert_eq!(

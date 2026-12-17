@@ -192,6 +192,7 @@ fn materialize_continuation(
     branch: &str,
     remote: &str,
 ) -> std::result::Result<(), String> {
+    let checkout = crate::templates::plain(repo.publication_checkout.clone());
     let local = format!("refs/heads/{branch}");
     let origin = continuation_git(repo, &["rev-parse", remote])?;
     let found = std::process::Command::new("git")
@@ -209,7 +210,7 @@ fn materialize_continuation(
     if !found.status.success() {
         return Err(format!(
             "local branch '{branch}' in {} could not be read: {}",
-            repo.publication_checkout.display(),
+            checkout.display(),
             String::from_utf8_lossy(&found.stderr)
         ));
     }
@@ -218,14 +219,14 @@ fn materialize_continuation(
         return Ok(());
     }
     if !continuation_ancestor(repo, &local_tip, &origin)? {
-        return Err(format!("local branch '{branch}' at {local_tip} diverges from origin at {origin}; both tips are kept in {}; reconcile them before continuing", repo.publication_checkout.display()));
+        return Err(format!("local branch '{branch}' at {local_tip} diverges from origin at {origin}; both tips are kept in {}; reconcile them before continuing", checkout.display()));
     }
     let worktrees = continuation_git(repo, &["worktree", "list", "--porcelain"])?;
     if worktrees
         .lines()
         .any(|line| line == format!("branch {local}"))
     {
-        return Err(format!("local branch '{branch}' at {local_tip} is checked out; origin is at {origin}; both tips are kept in {}; finish that worktree before continuing", repo.publication_checkout.display()));
+        return Err(format!("local branch '{branch}' at {local_tip} is checked out; origin is at {origin}; both tips are kept in {}; finish that worktree before continuing", checkout.display()));
     }
     continuation_git(repo, &["update-ref", &local, &origin, &local_tip]).map(|_| ())
 }
