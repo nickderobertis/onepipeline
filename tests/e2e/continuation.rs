@@ -5874,3 +5874,192 @@ fn direct_publication_fence(killed: bool) {
     );
     later.run(&["stop", run]).exited(0);
 }
+
+#[test]
+fn a_missing_recovery_checkout_leaves_only_its_recorded_work_undecided() {
+    refused_origin_read("missing-checkout");
+}
+
+#[test]
+fn a_failed_recovery_fetch_leaves_only_its_recorded_work_undecided() {
+    refused_origin_read("failed-fetch");
+}
+
+#[test]
+fn an_unavailable_default_base_leaves_legacy_recorded_work_undecided() {
+    refused_origin_read("missing-default-base");
+}
+
+fn refused_origin_read(failure: &str) {
+    let run = "refused-origin";
+    let (world, project, stored) = a_failed_draft(failure, run);
+    if failure == "missing-default-base" {
+        let mut legacy = stored["b"].clone();
+        legacy.as_object_mut().expect("settlement").remove("base");
+        restate(&world, &project, "b", "onepipeline.settlement", legacy);
+    }
+    let cold = world.on_host("host-b");
+    let checkout = cold
+        .on_onevcs(|| onevcs::resolve_repository(&onevcs::Providers::real(), "service"))
+        .expect("registered checkout")
+        .publication_checkout;
+    let expected = match failure {
+        "missing-checkout" => {
+            std::fs::rename(&checkout, cold.root.join("unavailable-checkout"))
+                .expect("checkout taken offline");
+            "publication checkout"
+        }
+        "failed-fetch" => {
+            std::fs::rename(
+                world.root.join("origin.git"),
+                world.root.join("offline-origin.git"),
+            )
+            .expect("origin taken offline");
+            "fetch --prune origin failed"
+        }
+        "missing-default-base" => {
+            crate::harness::git(
+                &cold,
+                &checkout,
+                &["config", "remote.origin.followRemoteHEAD", "never"],
+            );
+            crate::harness::git(
+                &cold,
+                &checkout,
+                &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+            );
+            "symbolic-ref --short refs/remotes/origin/HEAD failed"
+        }
+        _ => unreachable!("the journey names its refusal"),
+    };
+    cold.run_from(
+        &cold.project,
+        &["start", &project, "--detach", "--take-over"],
+    )
+    .exited(0)
+    .err_has(expected);
+    cold.until("the unaffected settlement to remain done", |world| {
+        settled(world, run, "a")["status"] == "done"
+    });
+    assert_eq!(settled(&cold, run, "b")["outcome"], "origin-unanswered");
+    assert!(dispatched(&cold, run).is_empty());
+    assert_eq!(created_from(&world).len(), 2, "no second delivery");
+    cold.run(&["stop", run]).exited(0);
+}
+
+/// A task can disappear from a successful board listing while a run closes out.
+/// Restoring it later must use a fresh plan read and repair its stale status.
+#[test]
+fn an_omitted_settled_task_is_reported_and_a_fresh_read_repairs_it() {
+    let gate = crate::harness::Rendezvous::failpoint();
+    let world = World::new("repair-omitted-task")
+        .through_scripted_source()
+        .on_journey_clock()
+        .with_env(
+            "ONEPIPELINE_TEST_STATUS_REPAIR_CLOSEOUT_GATE",
+            &gate.address(),
+        );
+    let run = "omitted-task";
+    let project = author(&world, run, vec![agent("x", &[])]);
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    let closing = gate.arrived_within_a_step(&world, "closeout before the board listing");
+    world.until("x's settlement to reach the board", |world| {
+        stored_settlements(world, &project)
+            .get("x")
+            .is_some_and(|settled| settled["status"] == "done")
+    });
+    let task = world.store_tasks(&project).pop().expect("x");
+    let id: onetaskgraph_core::GlobalId = task["id"]
+        .as_str()
+        .expect("id")
+        .parse()
+        .expect("qualified id");
+    let file = world
+        .store()
+        .join("tasks")
+        .join(format!("{}.md", id.native));
+    let update = onetaskgraph_plugin_api::TaskUpdate {
+        status: Some(onetaskgraph_plugin_api::Status {
+            category: onetaskgraph_plugin_api::StatusCategory::Queued,
+            name: "queued".into(),
+        }),
+        ..Default::default()
+    };
+    world
+        .store_call(|engine| async move { engine.update_task(&id, &update).await })
+        .expect("late queued status");
+    let hidden = world.root.join("temporarily-unlisted.md");
+    std::fs::rename(&file, &hidden).expect("task removed from the real board's listing");
+    closing.release();
+    let clock = world.clock();
+    clock.last_for("wait:status-repair");
+    clock.pass(&["deadline:close-out"]);
+    world.until("closeout to report its outstanding discrepancy", |world| {
+        !world.events_of(run, "driver-exited").is_empty()
+    });
+    assert!(world
+        .events_of(run, "planner-surface-queued")
+        .iter()
+        .any(|event| event["payload"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("source 'plans'")
+                && message.contains("did not answer task"))));
+    std::fs::rename(&hidden, &file).expect("task visible on the board again");
+    let later = world
+        .on_host("host-b")
+        .with_env("ONEPIPELINE_TEST_STATUS_REPAIR_CLOSEOUT_GATE", "");
+    launch(&later, run, &project, &[]).exited(0);
+    assert_eq!(
+        later.store_tasks(&project)[0]["item"]["status"]["category"],
+        "done"
+    );
+    assert!(dispatched(&later, run).is_empty());
+    let operations: Vec<Value> =
+        std::fs::read_to_string(later.run_file(run, "store-operations.jsonl"))
+            .expect("telemetry")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("record"))
+            .collect();
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|record| record["phase"] == "launch" && record["operation"] == "tasks")
+            .count(),
+        1,
+        "a fresh source read"
+    );
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|record| record["item"] == "status-repair-launch"
+                && record["operation"] == "task-update")
+            .count(),
+        1,
+        "one correction batch"
+    );
+}
+
+#[test]
+fn a_takeover_adopts_a_recorded_open_change_against_its_recorded_base() {
+    let run = "recorded-base";
+    let (world, project, stored) = a_failed_draft("takeover-recorded-base", run);
+    let cold = world.on_host("host-b");
+    cold.run_from(
+        &cold.project,
+        &["start", &project, "--detach", "--take-over"],
+    )
+    .exited(0);
+    assert!(dispatched(&cold, run).is_empty());
+    assert_eq!(settled(&cold, run, "b")["status"], "done");
+    assert_eq!(settled(&cold, run, "b")["base"], stored["b"]["base"]);
+    assert_eq!(
+        settled(&cold, run, "b")["change_url"],
+        stored["b"]["change_url"]
+    );
+    assert_eq!(created_from(&world).len(), 2, "no second delivery");
+    cold.until("the adopted run to finish", |world| {
+        world.run_file(run, "result.json").is_file()
+    });
+}

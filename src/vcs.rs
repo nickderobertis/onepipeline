@@ -150,11 +150,13 @@ pub(crate) fn continuation_repository(
     repo: &str,
 ) -> std::result::Result<onevcs::ResolvedRepository, String> {
     let resolved = onevcs::resolve_repository(&providers(), repo).map_err(|why| why.to_string())?;
+    // llmlint: ignore-block[changed_behavior_has_e2e] onevcs reads checkout policy while resolving and already refuses an absent directory; the missing-checkout journey drives that boundary. This guard catches deletion between that successful read and is_dir. Placing that adjacent filesystem race deterministically would require a new private ordering hook or mocking onevcs; keep the fail-closed guard without that test-only mechanism.
     if !resolved.publication_checkout.is_dir() {
         return Err(format!(
             "repository '{repo}' has no materialized publication checkout"
         ));
     }
+    // llmlint: ignore-end[changed_behavior_has_e2e]
     if !std::path::Path::new(&resolved.identity).is_absolute() {
         continuation_git(&resolved, &["fetch", "--prune", "origin"])?;
     }
