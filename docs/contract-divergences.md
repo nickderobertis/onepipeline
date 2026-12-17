@@ -15330,7 +15330,10 @@ Successful corrections are not resent. A version-moved correction waits for the 
 read before it can be sent again. Closeout keeps its existing bound and reports discrepancies
 left for the next launch. The drafted onetaskgraph follow-up adds typed per-item failures and
 retry-after so this conservative fallback can be removed. A later launch also repairs admitted
-writes arriving after closeout. No new task key, persisted repair record or
+writes arriving after closeout. Under manager ruling a23, the boundary belongs to the release,
+not the process making it: a stop whose saved baseline already carries this run and host's
+released claim performs no second repair. A held baseline still gets the stop's repair;
+failed earlier corrections stay reported for the next launch. No new task key, persisted repair record or
 request budget is added. The existing `store-operations.jsonl` attributes boundary calls to
 `status-repair-launch` and `status-repair-closeout`, and the exceptional failed-write/resumption
 ownership read to phase `ownership-guard`. A one-source run adds at most four boundary

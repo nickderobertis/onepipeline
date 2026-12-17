@@ -2088,6 +2088,22 @@ pub(crate) fn release_stopped(paths: &RunPaths, launch: &LaunchRecord) {
         &plan_sources(&snapshot),
         || member_sources(&store, &snapshot.project),
     );
+    // A stop after natural closeout is the same release boundary. An unreadable
+    // local claim grants no reuse; the normal ownership read still validates the store.
+    if let DriverWrite::Release { run, host } = &snapshot.driver {
+        if crate::continuation::claim_of(
+            snapshot.project.as_str(),
+            &baseline.landed.project_metadata,
+        )
+        .is_ok_and(|claim| claim.is_some_and(|claim| claim.is_released() && claim.names(run, host)))
+        {
+            baseline.repaired.extend(
+                plan_sources(&snapshot)
+                    .into_iter()
+                    .map(|source| (Claim::Released, source)),
+            );
+        }
+    }
     let at = crate::sys::now_rfc3339();
     // On the clock its deadlines are measured on, so a record's duration agrees with them.
     let started = crate::timescale::deadline_now();
