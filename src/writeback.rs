@@ -2492,8 +2492,10 @@ fn worker(
                     &snapshot,
                     baseline,
                     Scope::Driven,
-                    &stretch,
-                    Some(&pending),
+                    ProjectionControl {
+                        stretch: &stretch,
+                        retirement: Some(&pending),
+                    },
                 )
             },
         );
@@ -3623,8 +3625,22 @@ fn project_within(
     stretch: &Stretch,
 ) -> Attempted {
     project_guarded(
-        store, retained, per_item, snapshot, baseline, scope, stretch, None,
+        store,
+        retained,
+        per_item,
+        snapshot,
+        baseline,
+        scope,
+        ProjectionControl {
+            stretch,
+            retirement: None,
+        },
     )
+}
+
+struct ProjectionControl<'a> {
+    stretch: &'a Stretch,
+    retirement: Option<&'a Arc<PendingProjection>>,
 }
 
 fn project_guarded(
@@ -3634,9 +3650,12 @@ fn project_guarded(
     snapshot: &Snapshot,
     baseline: &mut Baseline,
     scope: Scope,
-    stretch: &Stretch,
-    retirement: Option<&Arc<PendingProjection>>,
+    control: ProjectionControl<'_>,
 ) -> Attempted {
+    let ProjectionControl {
+        stretch,
+        retirement,
+    } = control;
     let mut items = Vec::new();
     // A review stop's word turns on whether the board has a review column, which only the
     // store can say: a store that already said is believed, and one that has not is asked
@@ -3722,6 +3741,7 @@ fn project_guarded(
         }
         Ok(()) => {
             let attempt = retained.as_ref().expect("the store was prepared");
+            attempt.last_call.set(None);
             *attempt.stretch.borrow_mut() = stretch.clone();
             *attempt.retirement.borrow_mut() = retirement.map(Arc::downgrade);
             // The first projection a store makes of a review stop asks it for the column, and

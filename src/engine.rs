@@ -2194,16 +2194,13 @@ fn converge(
                     .get(node)
                     .is_some_and(|outcome| outcome == "origin-unanswered")
         });
+        // Exceptional checks belong to the next guarded write on the worker's retained
+        // store; an already-due publication read can satisfy one without opening another.
         let before = match claims.as_mut() {
-            Some(watch)
-                if (!starting.is_empty() || sys::ownership_check_due())
-                    && watch.fence_retry_due() =>
-            {
+            Some(watch) if !starting.is_empty() && watch.fence_retry_due() => {
                 watch.before_publishing()
             }
-            Some(_) if !starting.is_empty() || sys::ownership_check_due() => {
-                crate::continuation::BeforePublishing::Wait
-            }
+            Some(_) if !starting.is_empty() => crate::continuation::BeforePublishing::Wait,
             _ => crate::continuation::BeforePublishing::Publish,
         };
         let fenced = before == crate::continuation::BeforePublishing::Publish
