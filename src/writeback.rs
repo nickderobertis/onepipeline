@@ -551,6 +551,7 @@ impl Lineages {
 /// record and the reconcile loop raises the surface.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Unprojected {
+    pub work: UnprojectedWork,
     /// The onetaskgraph project the projection could not reach.
     pub project: QualifiedId,
     /// The items it was carrying, by the plan node id each is the shadow of — a lineage's
@@ -566,6 +567,12 @@ pub(crate) struct Unprojected {
     pub reason: String,
     /// What the store classed the failure as, where it wrote a class this worker reads.
     pub classified: Option<Classified>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnprojectedWork {
+    Projection,
+    StatusRepair,
 }
 
 /// Whether asking the store again, unchanged, could change its answer — the store's own
@@ -2609,6 +2616,7 @@ fn worker(
                     state.standing_refusal = Some(failed.said());
                     if raise {
                         state.unprojected.push(Unprojected {
+                            work: UnprojectedWork::Projection,
                             project: snapshot.project.clone(),
                             items,
                             reason: failed.reason,
@@ -2689,6 +2697,7 @@ fn worker(
                 let Ok(mut state) = lock.lock() else { return };
                 if first {
                     state.unprojected.push(Unprojected {
+                        work: UnprojectedWork::Projection,
                         project: snapshot.project.clone(),
                         items,
                         reason: failed.reason,
@@ -4034,6 +4043,7 @@ fn carry_the_difference(
         {
             if let Ok(mut state) = pending.0.lock() {
                 state.unprojected.push(Unprojected {
+                    work: UnprojectedWork::StatusRepair,
                     project: snapshot.project.clone(),
                     items: snapshot.settlements.keys().cloned().collect(),
                     reason: failed.reason,

@@ -2355,6 +2355,11 @@ impl ClaimWatch {
             .is_none_or(|at| crate::timescale::since(at) >= crate::timescale::scaled(FENCE_RETRY))
     }
 
+    /// A refused fence write owes the event guard even when no publication is pending.
+    pub(crate) fn fence_retry_needs_ownership(&self) -> bool {
+        self.fence_refused.is_some() && crate::sys::ownership_check_due()
+    }
+
     /// How long until a write of this driver's publications the store refused, a read
     /// before a publication it did not answer, or the clearing of a fence left naming a
     /// settled publication, is due again.

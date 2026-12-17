@@ -2197,7 +2197,10 @@ fn converge(
         // Exceptional checks belong to the next guarded write on the worker's retained
         // store; an already-due publication read can satisfy one without opening another.
         let before = match claims.as_mut() {
-            Some(watch) if !starting.is_empty() && watch.fence_retry_due() => {
+            Some(watch)
+                if watch.fence_retry_due()
+                    && (!starting.is_empty() || watch.fence_retry_needs_ownership()) =>
+            {
                 watch.before_publishing()
             }
             Some(_) if !starting.is_empty() => crate::continuation::BeforePublishing::Wait,
@@ -13828,11 +13831,15 @@ fn unprojected_surface(failure: &crate::writeback::Unprojected) -> Surface {
         }
         Some(_) | None => "",
     };
-    Surface {
-        domain: None,
-        id: 0,
-        kind: crate::channel::SurfaceKind::FINDING.into(),
-        message: format!(
+    let message = match failure.work {
+        crate::writeback::UnprojectedWork::StatusRepair => format!(
+            "task status repair remains outstanding on onetaskgraph project '{}': {}.\n\
+             {classified}The run's recorded settlements remain authoritative; the next launch \
+             repairs any remaining status discrepancy.",
+            bounded(failure.project.as_str()),
+            bounded(&one_line(&failure.reason)),
+        ),
+        crate::writeback::UnprojectedWork::Projection => format!(
             "the onetaskgraph project '{project}' did not take this run's projection.\n\
              items: {items}\n\
              reason: {reason}\n\
@@ -13847,6 +13854,12 @@ fn unprojected_surface(failure: &crate::writeback::Unprojected) -> Surface {
             // the `next:` it ends with, which read as this surface's own advice.
             reason = bounded(&one_line(&failure.reason)),
         ),
+    };
+    Surface {
+        domain: None,
+        id: 0,
+        kind: crate::channel::SurfaceKind::FINDING.into(),
+        message,
         source: crate::channel::source::PROPOSAL.into(),
         blocking: false,
         queued_at: sys::now_millis(),

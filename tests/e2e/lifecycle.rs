@@ -2092,8 +2092,11 @@ fn a_push_the_merge_path_refuses_is_redispatched_carrying_what_the_remote_wrote(
         .find(|event| event["payload"]["branch"] == node["branch"])
         .and_then(|event| event["payload"]["sha"].as_str().map(str::to_string))
         .unwrap_or_else(|| panic!("onevcs recorded no commit\n{}", why(&world, &run)));
+    // The refused push's diagnostic names its attempted SHA; the recovery advice must
+    // never present that SHA as a commit the remote accepted.
     assert!(
-        !second.contains(&left),
+        !second.contains(&format!("published on its remote at `{left}`"))
+            && !second.contains(&format!("new commits on top of `{left}`")),
         "the re-dispatch named a commit the refused push never delivered:\n{second}"
     );
 
@@ -2170,7 +2173,8 @@ fn a_redispatch_after_a_refused_push_is_told_the_commit_the_remote_still_holds()
         "the third attempt was not told the commit the remote still holds:\n{third}"
     );
     assert!(
-        !third.contains(refused.as_str()),
+        !third.contains(&format!("published on its remote at `{refused}`"))
+            && !third.contains(&format!("new commits on top of `{refused}`")),
         "the third attempt was told a commit the refused push never delivered:\n{third}"
     );
 }

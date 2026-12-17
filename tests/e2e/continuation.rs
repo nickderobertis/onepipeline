@@ -3308,6 +3308,12 @@ fn a_lingering_fence_whose_clear_the_store_defers_is_cleared_once_it_takes_write
     world.until("the deferred clear to land while hold runs", |world| {
         stored_publishing(world, &project).is_null()
     });
+    let guards: Vec<_> = world
+        .store_operations(run)
+        .into_iter()
+        .filter(|record| record["phase"] == "ownership-guard" && record["operation"] == "project")
+        .collect();
+    assert_eq!(guards.len(), 1, "{guards:?}");
     assert!(
         !world.run_file(run, "result.json").is_file(),
         "the run ended before the fence was cleared"
@@ -5252,8 +5258,11 @@ fn boundary_status_repair(refused: bool) {
                 .iter()
                 .any(|event| event["payload"]["message"]
                     .as_str()
-                    .is_some_and(|message| message.contains("source 'plans'")
-                        && message.contains("status read quota spent"))),
+                    .is_some_and(
+                        |message| message.contains("status repair remains outstanding")
+                            && message.contains("source 'plans'")
+                            && message.contains("status read quota spent")
+                    )),
             "the outstanding discrepancy was not reported"
         );
     }

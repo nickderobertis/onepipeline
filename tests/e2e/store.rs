@@ -6747,7 +6747,7 @@ fn a_settled_project_launches_again_continuing_what_it_projected() {
     assert_eq!(continued.len(), 1, "{continued:?}");
     assert_eq!(
         continued[0]["payload"]["continued"],
-        json!({"source": "store", "run": null}),
+        json!({"source": "store", "run": "writeback-relaunch"}),
         "{continued:?}"
     );
 }
@@ -8594,7 +8594,29 @@ fn a_cache_enabled_github_store_reads_and_writes_like_an_uncached_store() {
         });
         let result = world.run_json(run, "result.json");
         assert_eq!(result["state"], "complete", "{result}");
-        let state = served.state();
+        let mut state = served.state();
+        // Retained claims differ by launch even when caching changes no store behavior.
+        // Verify those coordinates before normalizing only them for the cross-run comparison.
+        let claim = world.run_json(run, "writeback-landed.json")["project_metadata"]
+            ["onepipeline.driver"]
+            .clone();
+        let launch = world.run_json(run, "launch.json");
+        assert_eq!(claim["pid"], launch["pid"], "{claim}");
+        assert_eq!(claim["session"], world.session, "{claim}");
+        assert_eq!(claim["record_version"], 1, "{claim}");
+        assert_eq!(claim["released"], true, "{claim}");
+        chrono::DateTime::parse_from_rfc3339(claim["claimed_at"].as_str().expect("claim instant"))
+            .expect("the claim records an instant");
+        let mut comparable = claim.clone();
+        comparable["pid"] = json!(0);
+        comparable["session"] = json!("launch-session");
+        comparable["claimed_at"] = json!("launch-instant");
+        let body = state["issues"]["plan"]["body"]
+            .as_str()
+            .expect("project body");
+        assert!(body.contains(&claim.to_string()), "{body}");
+        state["issues"]["plan"]["body"] =
+            json!(body.replace(&claim.to_string(), &comparable.to_string()));
         (
             project_reads,
             state["issues"].clone(),
