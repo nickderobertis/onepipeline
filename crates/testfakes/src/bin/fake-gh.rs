@@ -2685,7 +2685,7 @@ fn edit(args: &[String], dir: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `gh pr merge ID --repo R --squash [--auto]`
+/// `gh pr merge ID --repo R --squash [--auto] [--match-head-commit SHA]`
 ///
 /// Whether the merge *lands* is the scripted part. Without `gh.merged` the host
 /// has accepted the request and not landed it, which is what a queued merge is —
@@ -2700,13 +2700,29 @@ fn merge(args: &[String], dir: &Path) -> ExitCode {
     } else {
         &["--squash"]
     };
-    if let Err(refusal) = shaped(args, "pr merge", 3, &[("--repo", Shape::Named)], bare) {
+    let matching = args.iter().position(|arg| arg == "--match-head-commit");
+    let mut flags = vec![("--repo", Shape::Named)];
+    if matching.is_some() {
+        flags.push(("--match-head-commit", Shape::Named));
+    }
+    if let Err(refusal) = shaped(args, "pr merge", 3, &flags, bare) {
         return refusal;
     }
     let opened = match addressed(args, dir) {
         Ok(opened) => opened,
         Err(refusal) => return refusal,
     };
+    if let Some(at) = matching {
+        let head = head_of(dir, &opened);
+        if !args[at + 1].eq_ignore_ascii_case(head.as_str()) {
+            eprintln!(
+                "change request head moved: expected {}, found {}",
+                args[at + 1],
+                head.as_str()
+            );
+            return ExitCode::from(1);
+        }
+    }
     let id = change_key(dir, &opened);
     if dir.join("gh.merged").exists() {
         merge_now(dir, &id);

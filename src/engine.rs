@@ -833,8 +833,6 @@ fn supersede(
 struct Superseded {
     by: crate::payload::DriverClaim,
     owed: bool,
-    /// Whether this driver has spent its one bounded wait for what it settled to land.
-    waited: bool,
 }
 
 /// Whether a driver has started anything, and so owes a run that takes its project over an
@@ -1794,7 +1792,7 @@ fn converge(
     // yet: each stays named on the fence until a projection carrying it has landed, so a run
     // taking the project over that finds it gone from the fence finds its settlement, and
     // continues it rather than dispatching it again.
-    let mut unlanded: BTreeSet<String> = BTreeSet::new();
+    let mut unlanded = crate::continuation::inherited_publications(paths)?;
     // Rework republications waiting on the standings read that continues their trigger.
     let mut reworks_due: Vec<ReworkDue> = Vec::new();
     let channel = ChannelState::of_run(paths, launch);
@@ -2175,11 +2173,7 @@ fn converge(
                 let owed = drove == Drove::Started && !by.is_released();
                 let fenced = !publishing.is_empty() || !unlanded.is_empty();
                 supersede(paths, journal, writeback.as_ref(), &by, drove, fenced)?;
-                superseded_by = Some(Superseded {
-                    by,
-                    owed,
-                    waited: false,
-                });
+                superseded_by = Some(Superseded { by, owed });
             }
         }
         let mut waiting = Vec::new();
@@ -2191,12 +2185,15 @@ fn converge(
                 starting.push(due);
             }
         }
-        // The project names this driver's publications under way before any of them starts,
-        // and stops naming each once it has settled: a run taking the project over that finds
-        // none named knows none is under way. One that cannot be named yet waits. Once the
-        // fence has landed, the claim is read — the one read a running driver makes — and a
-        // publication starts only on a read that answered without naming another run.
-        unlanded.retain(|node| settlement_unlanded(writeback.as_ref(), node));
+        // Ownership is checked before any fence effect. The store offers no atomic
+        // exclusion: an awake displaced driver stops at its next authorized check.
+        unlanded.retain(|node| {
+            settlement_unlanded(writeback.as_ref(), node)
+                || state
+                    .outcomes
+                    .get(node)
+                    .is_some_and(|outcome| outcome == "origin-unanswered")
+        });
         let before = match claims.as_mut() {
             Some(watch)
                 if (!starting.is_empty() || sys::ownership_check_due())
@@ -2221,11 +2218,7 @@ fn converge(
             let fenced = !publishing.is_empty() || !unlanded.is_empty();
             supersede(paths, journal, writeback.as_ref(), &by, drove, fenced)?;
             let owed = drove == Drove::Started && !by.is_released();
-            superseded_by = Some(Superseded {
-                by,
-                owed,
-                waited: false,
-            });
+            superseded_by = Some(Superseded { by, owed });
             for due in starting.drain(..) {
                 let _ = due.answer.send(PublicationVerdict::Withhold);
             }
@@ -2444,56 +2437,17 @@ fn converge(
         // runs are still driven, which is this drain proven.
         report_store_requests(paths, journal)?;
 
-        // A superseded driver ends once what it had in flight has settled: what is left of
-        // the project is the run that took it over's to drive. Before it goes it says so on
-        // that run's claim, once what it settled is on the board, which is what that run
-        // starts on.
-        if let Some(Superseded { by, owed, waited }) = superseded_by
+        // The successor reconciles accepted origin effects. An old projection is forbidden
+        // after supersession, so it cannot be a prerequisite of acknowledgement.
+        if let Some(Superseded { by, owed }) = superseded_by
             .as_mut()
             .filter(|superseded| superseded.owed && in_flight.is_empty())
         {
-            if let Some(writeback) = writeback
-                .as_ref()
-                .filter(|writeback| !writeback.is_retired())
-            {
-                writeback.publish(paths, launch, state, &statuses);
-                // The loop waits once, bounded, for the board to take it; past that it goes on
-                // passing, and the settlement's arrival wakes it.
-                if !*waited {
-                    writeback.wait_until_landed(crate::timescale::scaled(
-                        crate::continuation::SETTLEMENT_LANDING_WAIT,
-                    ));
-                }
+            *owed = false;
+            if let Some(watch) = claims.as_mut() {
+                watch.acknowledge(by);
             }
-            unlanded.retain(|node| settlement_unlanded(writeback.as_ref(), node));
-            if unlanded.is_empty() {
-                // What it settled is on the board: the run that took over continues it, so it
-                // writes nothing more there, names no publication of its, and lets that run go.
-                *owed = false;
-                if let Some(writeback) = &writeback {
-                    writeback.retire(by);
-                }
-                if let Some(watch) = claims.as_mut() {
-                    watch.fence(&publishing);
-                    watch.acknowledge(by);
-                }
-            } else if !*waited {
-                // A settlement the board has not taken would be dispatched again by a run that
-                // started without it, so the fence stands and nothing is acknowledged until it
-                // has.
-                eprintln!(
-                    "onepipeline: run '{}': the settlement of {} has not reached the store; it \
-                     acknowledges run '{}' on host '{}' once it has",
-                    paths.run,
-                    quoted(&unlanded),
-                    by.run,
-                    by.host
-                );
-            }
-            *waited = true;
         }
-        // A superseded driver still owing its acknowledgement waits for what it settled to
-        // land rather than closing out.
         let leaving = superseded_by.as_ref().map(|superseded| !superseded.owed);
         if in_flight.is_empty()
             && leaving.unwrap_or_else(|| watching_merge_paths.is_empty() && deliveries.idle())
@@ -2693,10 +2647,13 @@ fn converge(
                     return true;
                 }
                 // A settlement the fence still names has landed, so the fence can let it go.
-                if unlanded
-                    .iter()
-                    .any(|node| !settlement_unlanded(writeback.as_ref(), node))
-                {
+                if unlanded.iter().any(|node| {
+                    !settlement_unlanded(writeback.as_ref(), node)
+                        && !state
+                            .outcomes
+                            .get(node)
+                            .is_some_and(|outcome| outcome == "origin-unanswered")
+                }) {
                     return true;
                 }
                 if !has_upstreams || crate::timescale::since(upstream_looked) < UPSTREAM_EVERY {
@@ -3223,7 +3180,13 @@ fn converge(
     // the fence lets go of each that has landed since the last pass, and goes on naming one
     // that has not — a run that took the project over without it would dispatch it again.
     if !unlanded.is_empty() {
-        unlanded.retain(|node| settlement_unlanded(writeback.as_ref(), node));
+        unlanded.retain(|node| {
+            settlement_unlanded(writeback.as_ref(), node)
+                || state
+                    .outcomes
+                    .get(node)
+                    .is_some_and(|outcome| outcome == "origin-unanswered")
+        });
         if let Some(watch) = claims.as_mut() {
             let mut nodes = publishing.clone();
             nodes.extend(unlanded.iter().cloned());
@@ -3244,15 +3207,6 @@ fn converge(
     maintenance.close(paths, journal, &rx)?;
 
     Ok(graph::state_of(&statuses_of(&mut derived, state)))
-}
-
-/// `nodes`, each quoted, as a line names them.
-fn quoted(nodes: &BTreeSet<String>) -> String {
-    nodes
-        .iter()
-        .map(|node| format!("'{node}'"))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// Whether `node`'s settlement has yet to reach the store: until a projection carrying it has
@@ -3309,19 +3263,21 @@ fn close_out_and_drain(
         // what this run claimed and did not begin. A driver that goes on driving after an
         // edit found here publishes it `queued` again on its next pass.
         writeback.close_out(paths, launch, state, final_statuses);
-        if let Some(by) = writeback.unreported_replacement() {
-            supersede(paths, journal, Some(writeback), &by, Drove::Started, false)?;
-        }
         // A store slower than the closeout's window leaves the claim standing while the
         // closeout is still being attempted; the run releases it itself rather than
         // refusing the next host's launch over a run that is over. A closeout the store
         // answered — landed, refused or failed — is not asked about again here.
         if !writeback.is_retired() && writeback.still_landing() {
-            crate::continuation::release_left_standing(
+            if let Some(by) = crate::continuation::release_left_standing(
                 paths,
                 launch,
                 &crate::boundary::of_run(&crate::boundary::plan_now(state)).scope,
-            );
+            ) {
+                supersede(paths, journal, Some(writeback), &by, Drove::Started, false)?;
+            }
+        }
+        if let Some(by) = writeback.unreported_replacement() {
+            supersede(paths, journal, Some(writeback), &by, Drove::Started, false)?;
         }
         // The last thing this loop does, and the reason it is here rather than
         // only at the top: a run whose *terminal* projection failed is exactly

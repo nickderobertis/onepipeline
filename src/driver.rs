@@ -2177,11 +2177,14 @@ fn start(args: &StartArgs) -> Result<i32> {
         crate::templates::check_plan(&templates, &read, &launch_dir, &continuation.inherited())?;
         (plan, authored) = launched(&read, &continuation)?;
     }
-    if args.take_over && !args.fresh {
-        if let Some(previous) = claim.as_ref() {
-            crate::continuation::reconcile_origin(&mut continuation, &read, previous)?;
-            (plan, authored) = launched(&read, &continuation)?;
-        }
+    if !args.fresh {
+        crate::continuation::reconcile_origin(
+            &mut continuation,
+            &read,
+            claim.as_ref(),
+            args.take_over,
+        )?;
+        (plan, authored) = launched(&read, &continuation)?;
     }
     if args.fresh {
         crate::continuation::refuse_fresh_over_unlanded(project.as_str(), &read)?;

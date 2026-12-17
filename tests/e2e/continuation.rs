@@ -8,7 +8,9 @@
 //! Each journey drives the compiled binary over a real `local-md` store, the real linked
 //! `onevcs` over a real origin on disk, and GitHub at `onevcs`'s own `ONEVCS_GH` seam —
 //! the `fake-gh` double every host here shares, as every host shares the one GitHub. A
-//! second host is [`World::on_host`]: the same store, origin and GitHub, and nothing else.
+//! second host is [`World::on_host`]: the same store, origin and GitHub. Its independent
+//! repository registration is one-time host setup, as portable launch requires; it carries
+//! none of A's session, worktree or branch records, run ledgers, history or drafts (ruling a16).
 
 // llmlint: ignore-file[e2e_not_mocked] the crate under test is driven as a real compiled
 // binary over a real `local-md` store, and `onevcs` is the real library over real git and a
@@ -658,8 +660,8 @@ fn item_metadata(world: &World, project: &str, node: &str) -> Value {
 /// works — `onepipeline.dispatch` naming the branch and the base, its stale settlement gone,
 /// and the run's claim. A host shutdown leaves both on the board. A cold host is refused the
 /// claimed project, naming the run that holds it and `--take-over`; taking it over journals
-/// the claim it passed, pins `b` to the branch the dispatch key names, and publishes it onto
-/// the draft already open from it, opening nothing — and its own settlement removes the key.
+/// the claim it passed and adopts the draft already open from `b`, without another
+/// dispatch or delivery. Its adopted settlement removes the stale dispatch key.
 #[test]
 fn an_in_flight_dispatch_left_on_the_store_is_continued_by_a_host_that_takes_the_project_over() {
     let run = "inflight";
@@ -750,8 +752,8 @@ fn an_in_flight_dispatch_left_on_the_store_is_continued_by_a_host_that_takes_the
     let taken = cold.events_of(run, "driver-taken-over");
     assert_eq!(taken.len(), 1, "{taken:?}");
     assert_eq!(taken[0]["payload"]["previous"], claim);
-    assert_eq!(dispatched(&cold, run), vec!["b".to_owned()]);
-    assert_eq!(sessions_opened(&cold, run), vec![branch.clone()]);
+    assert!(dispatched(&cold, run).is_empty());
+    assert!(sessions_opened(&cold, run).is_empty());
     assert_eq!(created_from(&world), created, "a change request was opened");
     let opened = changes_from(&world, &branch);
     assert_eq!(opened.len(), 1, "{opened:?}");
@@ -760,7 +762,7 @@ fn an_in_flight_dispatch_left_on_the_store_is_continued_by_a_host_that_takes_the
     assert_eq!(b["outcome"], "change-review-draft", "{b}");
     // What it continued, it continued from the run whose claim it took over.
     cold.run(&["status", run]).exited(0).out_has(&format!(
-        "launched on this host from the store: 1 node continued from run '{held}', 1 node \
+        "launched on this host from the store: 2 nodes continued from run '{held}', 0 nodes \
          dispatched"
     ));
     let item = item_metadata(&world, &project, "b");
@@ -1944,11 +1946,6 @@ fn a_changed_publication_fence_starts_the_abandonment_bound_again() {
     abandoned_fence("takeover-changing-fence", true);
 }
 
-#[test]
-fn a_refused_abandoned_fence_clear_is_reported_and_the_next_publication_replaces_it() {
-    abandoned_fence("takeover-refused-fence-clear", false);
-}
-
 fn abandoned_fence(name: &str, changes: bool) {
     let world = takeover_world(name, 8)
         .through_scripted_source()
@@ -1977,7 +1974,7 @@ fn abandoned_fence(name: &str, changes: bool) {
     crate::harness::end_driver(&world, run);
     drop(old);
     // A remote timestamp cannot extend a wait measured on this host's clock.
-    fence["at"] = json!("2099-01-01T00:00:00Z");
+    fence["at"] = json!("2099-01-01T01:00:00.123456789+01:00");
     restate_publishing(&world, &project, fence.clone());
     let successor = world.on_host("host-b");
     let taking = take_over_in_background(&successor, &project);
@@ -1986,13 +1983,8 @@ fn abandoned_fence(name: &str, changes: bool) {
     let clock = world.clock();
     let first = clock.last_for("takeover-fence");
     assert!(!successor.run_file(run, "launch.json").exists());
-    let refuses_clear = name == "takeover-refused-fence-clear";
-    if refuses_clear {
-        world.store_refuses_once("set_project_metadata", &board_down());
-        world.script("y.work", "replacement publication\n");
-    }
     if changes {
-        fence["at"] = json!("2099-01-01T00:00:01Z");
+        fence["at"] = json!("2099-01-01T01:00:01.123456789+01:00");
         restate_publishing(&world, &project, fence);
         clock.pass(&["wait:takeover"]);
         world.until("the changed fence to schedule a fresh bound", |_| {
@@ -2013,63 +2005,36 @@ fn abandoned_fence(name: &str, changes: bool) {
         said.contains(&old_host) && said.contains("judged abandoned") && said.contains("at most"),
         "{said}"
     );
-    if refuses_clear {
-        assert!(
-            said.contains("could not clear the abandoned fence"),
-            "{said}"
-        );
-    } else {
-        assert_eq!(stored_publishing(&world, &project), Value::Null);
-    }
     let resumed = y.arrived();
     resumed.release();
     successor.until("the adopter to finish", |world| {
         world.run_file(run, "result.json").exists()
     });
     assert_eq!(dispatched(&successor, run), vec!["y".to_owned()]);
-    if refuses_clear {
-        successor.until("the replacement publication fence to clear", |world| {
-            stored_publishing(world, &project).is_null()
-        });
-        assert_eq!(created_from(&world).len(), 2);
-    }
     one_change_request_per_branch(&world);
 }
 
-/// How a journey keeps the displaced driver's settlement of `x` off the store.
+/// Hold the successor's adopted settlement before it reaches the store.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OffTheStore {
-    /// Its projection is held, and let through inside the displaced driver's one bounded
-    /// wait for it.
     Held,
-    /// Its projection is held past that wait, and let through after it.
     HeldPastTheWait,
 }
 
-/// A publication that settles while a takeover is past its whole wait leaves its fence
-/// standing until its settlement is on the store. The displaced driver has read the takeover
-/// before `z`'s publication — withholding it — while `x`'s was already under way; its
-/// projection of `x`'s settlement is held off the store, and the adopter's read inside that
-/// hold finds the fence and starts nothing; its read once the projection has landed finds `x`
-/// settled, so it continues `x` and dispatches `z` alone. A fence cleared ahead of the
-/// settlement would have had the read inside the hold find neither, and dispatch `x` again.
+/// The old driver acknowledges after publication ends, without projecting over its
+/// replacement. The successor adopts origin delivery and retains custody of the fence
+/// until its own settlement lands.
 #[test]
-fn a_takeover_reading_before_a_settled_publication_has_landed_waits_until_it_has() {
-    a_takeover_waits_for_a_settlement_off_the_store("takeover-unlanded", OffTheStore::Held);
+fn a_takeover_adopts_origin_delivery_while_its_settlement_projection_is_held() {
+    takeover_adopts_with_a_held_settlement("takeover-unlanded", OffTheStore::Held);
 }
 
-/// The same with the settlement's projection held past the superseded driver's one bounded
-/// wait for it: past that wait the driver neither clears its fence nor acknowledges, and the
-/// adopter starts nothing, until the projection has landed.
 #[test]
-fn a_settlement_held_past_the_displaced_drivers_wait_holds_the_takeover_until_it_lands() {
-    a_takeover_waits_for_a_settlement_off_the_store(
-        "takeover-unlanded-late",
-        OffTheStore::HeldPastTheWait,
-    );
+fn an_adopted_settlement_held_past_the_former_wait_keeps_its_fence_without_redispatch() {
+    takeover_adopts_with_a_held_settlement("takeover-unlanded-late", OffTheStore::HeldPastTheWait);
 }
 
-fn a_takeover_waits_for_a_settlement_off_the_store(name: &str, off: OffTheStore) {
+fn takeover_adopts_with_a_held_settlement(name: &str, off: OffTheStore) {
     let world = World::new(name)
         .with_env("ONEVCS_BRANCH_PREFIX", PREFIX)
         .with_env(CLAIM_INTERVAL_ENV, "5")
@@ -2082,16 +2047,9 @@ fn a_takeover_waits_for_a_settlement_off_the_store(name: &str, off: OffTheStore)
     world.script("x.work", "x's change\n");
     world.script("z.work", "z's change\n");
     let z = world.rendezvous("z");
-    // Each read the adopter makes once its wait has passed is held until this journey lets
-    // it go.
-    let polls = crate::harness::Rendezvous::failpoint();
+    let projecting = crate::harness::Rendezvous::failpoint();
     let successor = world
         .on_host("host-b")
-        .with_env("ONEPIPELINE_TEST_TAKEOVER_PAST_WAIT_GATE", &polls.address());
-    // The displaced driver's first projection carrying `x`'s settlement is held before it
-    // reaches the store.
-    let projecting = crate::harness::Rendezvous::failpoint();
-    let world = world
         .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "x")
         .with_env(
             "ONEPIPELINE_TEST_PROJECTION_SETTLED_GATE",
@@ -2106,92 +2064,40 @@ fn a_takeover_waits_for_a_settlement_off_the_store(name: &str, off: OffTheStore)
         .exited(0);
     let mine = z.arrived();
     world.until("x's publication to be under way", |_| held.holding());
-    assert_eq!(stored_publishing(&world, &project)["nodes"], json!(["x"]));
-
     let taking = take_over_in_background(&successor, &project);
     let claim = until_claimed_on(&world, &project, "host-b");
-    // `z` finishes, and the read before its publication finds the takeover: the driver is
-    // superseded with `x`'s publication still under way.
     mine.release();
     world.until("the displaced driver to read the takeover", |world| {
         !world.events_of(run, "driver-superseded").is_empty()
     });
     superseded_by(&world, run, &claim);
-    // The adopter is past its whole wait, and held before its next read.
-    let past = polls.arrived();
     held.release();
-    // `x`'s publication has settled, and its settlement is about to be projected.
     let projection = projecting.arrived();
-    if off == OffTheStore::HeldPastTheWait {
-        // Past the driver's one wait for the settlement, the driver says it is still owed,
-        // where one that had given up on it would have cleared its fence or acknowledged
-        // instead. That wait is the shipped twenty seconds at the suite's time scale, so it
-        // passes inside fifteen, which the shipped wait would not.
-        world.until_within(
-            std::time::Duration::from_secs(15),
-            "the displaced driver's wait for x's settlement to pass",
-            |world| {
-                std::fs::read_to_string(world.run_file(run, "driver.log"))
-                    .is_ok_and(|log| log.contains("has not reached the store; it acknowledges"))
-                    || stored_publishing(world, &project).is_null()
-                    || stored_claim(world, &project).get("acknowledged").is_some()
-            },
-        );
-    }
-    assert_eq!(
-        stored_publishing(&world, &project)["nodes"],
-        json!(["x"]),
-        "the fence was cleared before x's settlement reached the store"
-    );
-    assert!(
-        stored_claim(&world, &project).get("acknowledged").is_none(),
-        "the takeover was acknowledged before x's settlement reached the store"
-    );
-    // The adopter reads before the settlement has landed, finds the fence, and reads again
-    // rather than starting.
-    past.release();
-    let again = polls.arrived();
-    assert!(
-        successor.run_file(run, "launch.json").metadata().is_err(),
-        "the adopter minted its run before x's settlement had reached the store"
-    );
-    assert!(
-        dispatched(&successor, run).is_empty(),
-        "the adopter dispatched before x's settlement had reached the store"
-    );
-    // Once the settlement has landed the fence goes, and the adopter's next read starts it.
-    projection.release();
-    world.until(
-        "the fence to be cleared once x's settlement has landed",
-        |world| stored_publishing(world, &project).is_null(),
-    );
-    again.release();
     let said = launched_over(taking);
-    assert!(
-        said.contains("and its publication fence still names 'x', set at"),
-        "{said}"
-    );
+    assert!(said.contains("acknowledged the takeover"), "{said}");
+    assert!(successor.run_file(run, "launch.json").is_file());
+    assert_eq!(stored_publishing(&world, &project)["nodes"], json!(["x"]));
+    assert!(!stored_settlements(&world, &project).contains_key("x"));
+    if off == OffTheStore::HeldPastTheWait {
+        // The former twenty-second settlement wait cannot allow a duplicate dispatch.
+        onepipeline_testfakes::profile::thread::sleep(shipped_scaled(21));
+        assert_eq!(stored_publishing(&world, &project)["nodes"], json!(["x"]));
+    }
+    assert!(!dispatched(&successor, run).contains(&"x".to_owned()));
+    projection.release();
     z.arrived().release();
-    let x = settled(&world, run, "x");
-    assert_eq!(x["outcome"], "change-review-draft", "{x}");
     successor.until("the adopter to settle", |world| {
         world.run_file(run, "result.json").is_file()
     });
-    let mut theirs = dispatched(&world, run);
-    theirs.sort();
-    assert_eq!(theirs, vec!["x".to_owned(), "z".to_owned()]);
     assert_eq!(dispatched(&successor, run), vec!["z".to_owned()]);
+    assert_eq!(settled(&successor, run, "x")["status"], "done");
     assert_eq!(
         settled(&successor, run, "x")["continued"]["source"],
         "store"
     );
-    assert_eq!(settled(&successor, run, "x")["change_url"], x["change_url"]);
-    in_turn(&world, &successor, run);
     one_change_request_per_branch(&world);
     assert_eq!(created_from(&world).len(), 2);
     assert_eq!(stored_publishing(&world, &project), Value::Null);
-    drop(successor);
-    drop(held);
 }
 
 /// Write `value` as the project's `onepipeline.publishing`, as somebody other than a driver
@@ -2407,65 +2313,6 @@ fn a_takeover_waits_until_a_fence_it_cannot_read_is_cleared(
     drop(successor);
 }
 
-/// A superseded driver whose read before it clears its fence the board refuses leaves the
-/// fence for that pass, says so, and still acknowledges once its publication has settled;
-/// the adopter starts on that, and its own fence replaces the one left standing.
-///
-/// The driver reads the takeover before `z`'s publication, withholding it, while `x`'s was
-/// already under way: it is `x`'s settling that leaves it a fence to clear.
-#[test]
-fn a_superseded_driver_whose_read_before_clearing_its_fence_fails_still_hands_over() {
-    let world = World::new("fence-clear-unread")
-        .through_scripted_source()
-        .with_env("ONEVCS_BRANCH_PREFIX", PREFIX)
-        .with_env(CLAIM_INTERVAL_ENV, "5")
-        .with_env(crate::harness::CANCEL_GRACE_ENV, &PATIENT_GRACE.to_string());
-    let go = world.fakes.join("push.go");
-    let held = held_publication(&world, &go);
-    world.repository("change-open", &held.argv());
-    rules(&world, "change-open", "required", None);
-    world.script("gh.checks", GREEN);
-    world.script("x.work", "x's change\n");
-    world.script("z.work", "z's change\n");
-    let z = world.rendezvous("z");
-    let successor = world.on_host("host-b");
-    let run = "clear-unread";
-    let mut plan = plan_of(run, vec![lifecycle("x", &[]), lifecycle("z", &[])]);
-    plan["concurrency"] = json!(2);
-    let project = world.plan(run, &plan);
-    world
-        .run_from(&world.project, &["start", &project, "--detach"])
-        .exited(0);
-    let mine = z.arrived();
-    world.until("x's publication to be under way", |_| held.holding());
-    let taking = take_over_in_background(&successor, &project);
-    let claim = until_claimed_on(&world, &project, "host-b");
-    mine.release();
-    world.until("the displaced driver to read the takeover", |world| {
-        !world.events_of(run, "driver-superseded").is_empty()
-    });
-    superseded_by(&world, run, &claim);
-    world.store_refuses("get_project", &board_down());
-    held.release();
-    world.until_run_file_holds(run, "driver.log", "could not read its publications");
-    world.store_stops_refusing("get_project");
-    let said = launched_over(taking);
-    assert!(said.contains("acknowledged the takeover"), "{said}");
-    z.arrived().release();
-    successor.until("the adopter to settle", |world| {
-        world.run_file(run, "result.json").is_file()
-    });
-    let mut theirs = dispatched(&world, run);
-    theirs.sort();
-    assert_eq!(theirs, vec!["x".to_owned(), "z".to_owned()]);
-    assert_eq!(dispatched(&successor, run), vec!["z".to_owned()]);
-    in_turn(&world, &successor, run);
-    one_change_request_per_branch(&world);
-    assert_eq!(stored_publishing(&world, &project), Value::Null);
-    drop(successor);
-    drop(held);
-}
-
 /// A claim stating no lease — as a build that kept none wrote it — names a driver whose
 /// fence this build cannot vouch for, so its takeover starts only on that driver's
 /// acknowledgement: well past the wait the adopter's own terms would give, while the
@@ -2618,16 +2465,14 @@ fn a_displaced_driver_that_has_not_read_the_takeover_publishes_nothing_it_starts
     drop(successor);
 }
 
-/// A takeover recorded once a displaced driver's fence has landed and before its read ahead
-/// of that publication — the ordering a Windows run of
-/// `rework::a_takeover_before_a_reworks_push_leaves_the_restack_it_owes_unpublished` reached
-/// — publishes nothing of the displaced driver's, though the board does not answer that read:
+/// A takeover recorded before the displaced driver's ownership read starts no fence or
+/// publication, even when the board does not answer that read:
 /// the publication waits for a read that is answered, which finds the takeover.
 #[test]
 fn a_takeover_recorded_before_an_unanswered_read_ahead_of_a_publication_publishes_nothing_of_the_displaced_driver(
 ) {
     // llmlint: ignore-block[tests_mirror_real_usage] only holds the real driver between its
-    // real fence write and its claim read while the real takeover lands its claim. No user
+    // publication becoming ready and its claim read while the real takeover lands its claim. No user
     // input fixes this interleaving; what each driver publishes is asserted through both
     // binaries' journals and the store's and host's own records.
     let gate = crate::harness::Rendezvous::failpoint();
@@ -2649,7 +2494,11 @@ fn a_takeover_recorded_before_an_unanswered_read_ahead_of_a_publication_publishe
     until_claimed_by(&world, &project, run);
     theirs.release();
     let reading = gate.arrived_within("x's publication to reach its claim read", || world.dump());
-    assert_eq!(stored_publishing(&world, &project)["nodes"], json!(["x"]));
+    assert_eq!(
+        stored_publishing(&world, &project),
+        Value::Null,
+        "ownership is read before writing a publication fence"
+    );
 
     // The takeover is recorded before the displaced driver's read, which the board then
     // does not answer.
@@ -2898,17 +2747,15 @@ fn a_takeover_waits_out_a_board_that_refuses_a_poll_and_the_acknowledgement() {
         .with_env(crate::harness::CANCEL_GRACE_ENV, "1");
     // llmlint: ignore-block[tests_mirror_real_usage] the property is the displaced driver's
     // acknowledgement failing, which only a board refusing that one write shows, and no
-    // user-facing input places a refusal on it: the failpoint holds the projection the
-    // acknowledgement waits for while the refusal is arranged. It only orders the real binary
+    // user-facing input places a refusal on it: the failpoint holds the ownership read
+    // before acknowledgement while the refusal is arranged. It only orders the real binary
     // over the real store, origin and GitHub double, and every outcome is asserted on the
     // binary's own records.
     let projecting = crate::harness::Rendezvous::failpoint();
-    let world = base
-        .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "x")
-        .with_env(
-            "ONEPIPELINE_TEST_PROJECTION_SETTLED_GATE",
-            &projecting.address(),
-        );
+    let world = base.with_env(
+        "ONEPIPELINE_TEST_BEFORE_PUBLICATION_CLAIM_GATE",
+        &projecting.address(),
+    );
     // llmlint: ignore-end[tests_mirror_real_usage]
     let x = world.rendezvous("x");
     let run = "unanswered";
@@ -2924,17 +2771,14 @@ fn a_takeover_waits_out_a_board_that_refuses_a_poll_and_the_acknowledgement() {
     world.until("the takeover's poll to be refused", |world| {
         !refusal_pending(world, "get_project")
     });
-    // x finishes, the read before its publication finds the takeover, and x is withheld;
-    // its settlement's projection, which the acknowledgement waits on, is held while the
-    // board is set to refuse that acknowledgement.
+    // The next metadata write after this read is the acknowledgement; the retired
+    // writer neither projects its withheld settlement nor writes a publication fence.
     mine.release();
-    let projection = projecting.arrived();
-    superseded_by(&world, run, &claim);
-    world.until("the fence to be cleared", |world| {
-        stored_publishing(world, &project).is_null()
-    });
+    let reading = projecting.arrived();
+    assert_eq!(stored_publishing(&world, &project), Value::Null);
     world.store_refuses_once("set_project_metadata", &board_down());
-    projection.release();
+    reading.release();
+    superseded_by(&world, run, &claim);
     world.until_run_file_holds(run, "driver.log", "could not acknowledge run 'unanswered'");
     // No acknowledgement comes, so the takeover sits out its whole wait — on the journey's
     // clock, moved to the end of the wait it scheduled.
@@ -4633,7 +4477,8 @@ fn a_legacy_claim_reports_printable_names_and_the_exact_takeover_command() {
     let project = author(&world, "printable", vec![agent("x", &[])]);
     let claim = json!({
         "run": "run with spaces", "host": "old host", "session": "session with spaces",
-        "pid": 7, "claimed_at": "2026-12-16T01:00:00+01:00"
+        "pid": 7, "claimed_at": "2026-12-16T01:00:00+01:00",
+        "acknowledged": {"run": "previous run", "host": "older host", "at": "2026-12-16T01:00:00.123456789+01:00"}
     });
     let key =
         onetaskgraph_plugin_api::MetadataKey::new("onepipeline.driver".to_owned()).expect("key");
@@ -4918,6 +4763,16 @@ fn a_cold_takeover_recognizes_a_surviving_squash_merge_from_base_history() {
 }
 
 #[test]
+fn a_cold_takeover_adopts_squash_history_without_a_host_lookup() {
+    accepted_origin_delivery("cold-trailer-squash", true, false, false);
+}
+
+#[test]
+fn a_cold_takeover_keeps_extra_commits_after_history_proves_partial_landing() {
+    accepted_origin_delivery("cold-trailer-extra", true, false, false);
+}
+
+#[test]
 fn a_cold_takeover_keeps_extra_commits_after_an_accepted_squash_merge() {
     accepted_origin_delivery("cold-squash-extra", true, false, false);
 }
@@ -4995,6 +4850,24 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
         .find(|change| change["number"] == number)
         .expect("opened change");
     let branch = change["head"].as_str().expect("branch").to_owned();
+    if name == "cold-surviving-squash" {
+        let refused = std::process::Command::new(crate::harness::double("fake-gh"))
+            .args([
+                "pr",
+                "merge",
+                &number.to_string(),
+                "--repo",
+                "owner/service",
+                "--squash",
+                "--match-head-commit",
+                &"0".repeat(40),
+            ])
+            .env(onepipeline_testfakes::SCRIPT_DIR_ENV, &world.fakes)
+            .output()
+            .expect("merge with displaced head");
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("head moved"));
+    }
     if known {
         restate(
             &world,
@@ -5037,6 +4910,29 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
             String::from_utf8_lossy(&result.stderr)
         );
     }
+    if name.starts_with("cold-trailer-") {
+        // The external host's squash commit carries onevcs's durable landing trailer.
+        // B has no A records and must recognize this from fetched base history alone.
+        let head = crate::harness::git(&world, &origin, &["rev-parse", &branch]);
+        let checkout = world.root.join("host-landing");
+        crate::harness::git(
+            &world,
+            &world.root,
+            &["clone", "origin.git", "host-landing"],
+        );
+        let body = crate::harness::git(&world, &checkout, &["log", "-1", "--format=%B"]);
+        crate::harness::git(
+            &world,
+            &checkout,
+            &[
+                "commit",
+                "--amend",
+                "-m",
+                &format!("{}\n\nOnevcs-Landed-Commit: {}", body.trim(), head.trim()),
+            ],
+        );
+        crate::harness::git(&world, &checkout, &["push", "--force", "origin", "main"]);
+    }
     if matches!(name, "cold-missing-evidence" | "cold-inconsistent-evidence") {
         let commit = crate::harness::git(&world, &origin, &["rev-parse", "main"]);
         let response = if name == "cold-missing-evidence" {
@@ -5073,7 +4969,7 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
                 format!("repos/owner/service/pulls?head=owner:{branch}&base=main&state=open&per_page=100")
             };
             let result = std::process::Command::new(crate::harness::double("fake-gh"))
-                .args(["api", &path])
+                .args(["api", &path, "--include"])
                 .env(onepipeline_testfakes::SCRIPT_DIR_ENV, &world.fakes)
                 .output()
                 .expect("host list");
@@ -5082,7 +4978,11 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
                 "{}",
                 String::from_utf8_lossy(&result.stderr)
             );
-            let mut pulls: Vec<Value> = serde_json::from_slice(&result.stdout).expect("host pulls");
+            let answer = std::str::from_utf8(&result.stdout).expect("host response text");
+            let (_, body) = answer
+                .split_once("\r\n\r\n")
+                .expect("included response headers");
+            let mut pulls: Vec<Value> = serde_json::from_str(body).expect("host pulls");
             assert_eq!(pulls.len(), 1);
             pulls.push(pulls[0].clone());
             json!(pulls)
@@ -5098,7 +4998,7 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
             &response.to_string(),
         );
     }
-    if name == "cold-squash-extra" {
+    if matches!(name, "cold-squash-extra" | "cold-trailer-extra") {
         let extra = world.root.join("extra-work");
         crate::harness::git(&world, &world.root, &["clone", "origin.git", "extra-work"]);
         let checkout = &extra;
@@ -5132,7 +5032,7 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
     clock.settle();
     let said = launched_over(taking);
     assert!(said.contains("judged abandoned"), "{said}");
-    if name == "cold-squash-extra" {
+    if matches!(name, "cold-squash-extra" | "cold-trailer-extra") {
         assert!(said.contains("extra commits remain on origin"), "{said}");
         let origin = world.root.join("origin.git");
         assert!(
@@ -5145,6 +5045,11 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
             said.contains("remains undecided") && said.contains(&branch),
             "{said}"
         );
+        unrelated_gate
+            .as_ref()
+            .expect("unrelated gate")
+            .arrived_within_a_step(&cold, "replacement unrelated worker")
+            .release();
         cold.until("unrelated work to finish", |world| {
             world.events_of(run, "node-settled").iter().any(|event| {
                 event["labels"]["node"] == "unrelated" && event["payload"]["status"] == "done"
@@ -5190,7 +5095,11 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
         .iter()
         .filter(|call| call["tool"] == "gh" && call["args"].to_string().contains("state=closed"))
         .count();
-    assert_eq!(lookups, usize::from(!known), "evidence precedence");
+    assert_eq!(
+        lookups,
+        usize::from(!known && !name.starts_with("cold-trailer-")),
+        "evidence precedence"
+    );
     one_change_request_per_branch(&world);
 }
 
@@ -5413,10 +5322,11 @@ fn a_reviewed_partial_plan_keeps_its_reviews_and_authored_tampering_voids_them()
         .run_from(&world.project, &["start", &project, "--detach"])
         .exited(0);
     let old = worker.arrived();
-    world.until("the partial dispatch to reach the board", |world| {
-        item_metadata(world, &project, "working")
-            .get("onepipeline.dispatch")
-            .is_some()
+    world.until("the partial status to reach the board", |world| {
+        world.store_tasks(&project).iter().any(|task| {
+            task["item"]["metadata"]["onepipeline.id"] == "working"
+                && task["item"]["status"]["category"] == "in-progress"
+        })
     });
     assert_eq!(
         crate::plan_review::checked(&world, MetadataRecord::Project, &project),
@@ -5672,4 +5582,295 @@ fn a_partial_status_batch_retries_only_failed_items_at_the_ceiling_without_holdi
     cold.until("the run to close out", |world| {
         stored_claim(world, &project)["released"] == true
     });
+}
+
+#[test]
+fn an_unregistered_takeover_changes_nothing_then_runs_after_repository_registration() {
+    let a = World::new("takeover-unregistered")
+        .with_env("ONEVCS_BRANCH_PREFIX", PREFIX)
+        .with_env(CLAIM_INTERVAL_ENV, "1")
+        .with_env(crate::harness::CANCEL_GRACE_ENV, "1")
+        .on_journey_clock();
+    let b = a.on_host("host-b");
+    team_repository(&a);
+    a.script("gh.checks", GREEN);
+    a.script("x.work", "accepted publication\n");
+    let y = a.rendezvous("y");
+    let run = "unregistered-takeover";
+    let mut nodes = vec![lifecycle("x", &[]), lifecycle("y", &["x"])];
+    for node in &mut nodes {
+        node["repo"] = json!("github.com/owner/service");
+    }
+    let project = author(&a, run, nodes);
+    a.run_from(&a.project, &["start", &project, "--detach"])
+        .exited(0);
+    let old = y.arrived_within_a_step(&a, "host A's unfinished task");
+    a.until(
+        "the accepted settlement and dispatch to reach the board",
+        |world| {
+            stored_settlements(world, &project).contains_key("x")
+                && item_metadata(world, &project, "y")
+                    .get("onepipeline.dispatch")
+                    .is_some()
+        },
+    );
+    crate::harness::end_driver(&a, run);
+    crate::harness::end_process(old.pid);
+    drop(old);
+    let owner = stored_claim(&a, &project);
+    let fence = stored_publishing(&a, &project);
+    assert_eq!(fence["nodes"], json!(["x"]));
+    let tasks = a.store_tasks(&project);
+    let refusal = b.run_from(&b.project, &["start", &project, "--take-over", "--detach"]);
+    refusal.exited(2).err_has("onevcs register <PATH>");
+    assert_eq!(stored_claim(&a, &project), owner);
+    assert_eq!(stored_publishing(&a, &project), fence);
+    assert_eq!(
+        a.store_tasks(&project),
+        tasks,
+        "preflight changed task or status state"
+    );
+    assert!(!b.run_file(run, "launch.json").exists());
+    let checkout = a.root.join("hosts/host-b/service-b");
+    crate::harness::git(
+        &b,
+        checkout.parent().expect("host directory"),
+        &[
+            "clone",
+            &a.root.join("origin.git").display().to_string(),
+            "service-b",
+        ],
+    );
+    b.register(&checkout, Some("https://github.com/owner/service.git"));
+    std::fs::copy(
+        a.onevcs_home().join("rules.yml"),
+        b.onevcs_home().join("rules.yml"),
+    )
+    .expect("host policy setup");
+    let taking = take_over_in_background(&b, &project);
+    until_claimed_on(&a, &project, "host-b");
+    past_the_takeover_wait(&a, 2);
+    let clock = a.clock();
+    clock.advance_to(clock.last_for("takeover-fence").due_ms());
+    clock.settle();
+    launched_over(taking);
+    y.arrived_within_a_step(&b, "the registered host's continuation")
+        .release();
+    b.until("the registered takeover to finish", |world| {
+        world.run_file(run, "result.json").exists()
+    });
+    assert_eq!(dispatched(&b, run), vec!["y"]);
+    assert_eq!(created_from(&a).len(), 1);
+    one_change_request_per_branch(&a);
+}
+
+/// A refused home-source read cannot prevent a routed member source from repairing
+/// its own stale statuses. A later launch uses its already loaded state to repair home.
+#[test]
+fn status_repair_is_batched_per_source_and_a_refusal_holds_only_its_source() {
+    use crate::multi_source::{a_routed_world, filed, on, read_plan_tasks, HOME, ROUTED};
+    let gate = crate::harness::Rendezvous::failpoint();
+    let world = a_routed_world("repair-multiple-sources")
+        .through_scripted_source()
+        .with_env(
+            "ONEPIPELINE_TEST_STATUS_REPAIR_CLOSEOUT_GATE",
+            &gate.address(),
+        );
+    world.repository("local-direct", &[]);
+    world.extra_repository("engine");
+    world.script("home.work", "home source delivered work\n");
+    world.script("member.work", "member source delivered work\n");
+    let run = "repair-sources";
+    let project = filed(
+        &world,
+        run,
+        &plan_of(
+            run,
+            vec![on(HOME, "home", &[]), on(ROUTED, "member", &["home"])],
+        ),
+    );
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    let closeout = gate.arrived_within_a_step(&world, "multi-source closeout");
+    world.until("both source settlements on the store", |world| {
+        read_plan_tasks(world, &project)
+            .expect("tasks")
+            .values()
+            .all(|task| task["item"]["metadata"]["onepipeline.settlement"]["status"] == "done")
+    });
+    for task in read_plan_tasks(&world, &project).expect("tasks").values() {
+        let id: onetaskgraph_core::GlobalId = task["id"]
+            .as_str()
+            .expect("task id")
+            .parse()
+            .expect("qualified task");
+        let update = onetaskgraph_plugin_api::TaskUpdate {
+            status: Some(onetaskgraph_plugin_api::Status {
+                category: onetaskgraph_plugin_api::StatusCategory::Queued,
+                name: "queued".into(),
+            }),
+            ..Default::default()
+        };
+        world
+            .store_call(|engine| async move { engine.update_task(&id, &update).await })
+            .expect("admitted stale status");
+    }
+    world.store_refuses_once("query_tasks", &json!({"kind":"rate-limited", "retry_after_seconds":600, "message":"home repair quota spent"}));
+    closeout.release();
+    world.until("the multi-source driver to exit", |world| {
+        !world.events_of(run, "driver-exited").is_empty()
+    });
+    let tasks = read_plan_tasks(&world, &project).expect("tasks");
+    assert_eq!(tasks["home"]["item"]["status"]["category"], "queued");
+    assert_eq!(tasks["member"]["item"]["status"]["category"], "done");
+    assert!(world
+        .events_of(run, "planner-surface-queued")
+        .iter()
+        .any(|event| event["payload"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("source 'plans'")
+                && message.contains("home repair quota spent"))));
+    let records: Vec<Value> =
+        std::fs::read_to_string(world.run_file(run, "store-operations.jsonl"))
+            .expect("telemetry")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("record"))
+            .filter(|record: &Value| record["item"] == "status-repair-closeout")
+            .collect();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["operation"] == "tasks")
+            .count(),
+        2,
+        "{records:?}"
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["operation"] == "task-update")
+            .count(),
+        1,
+        "{records:?}"
+    );
+    remove_the_runs_root(&world);
+    let later = world.with_env("ONEPIPELINE_TEST_STATUS_REPAIR_CLOSEOUT_GATE", "");
+    launch(&later, run, &project, &[]).exited(0);
+    assert!(read_plan_tasks(&later, &project)
+        .expect("tasks")
+        .values()
+        .all(|task| task["item"]["status"]["category"] == "done"));
+    assert!(dispatched(&later, run).is_empty());
+}
+
+#[test]
+fn a_live_direct_publication_finishing_after_takeover_is_not_delivered_again() {
+    direct_publication_fence(false);
+}
+
+#[test]
+fn a_direct_publication_killed_before_its_board_write_is_not_delivered_again() {
+    direct_publication_fence(true);
+}
+
+fn direct_publication_fence(killed: bool) {
+    let world = World::new("direct-publication-fence")
+        .on_journey_clock()
+        .with_env("ONEVCS_BRANCH_PREFIX", PREFIX)
+        .with_env(CLAIM_INTERVAL_ENV, "1")
+        .with_env(crate::harness::CANCEL_GRACE_ENV, "1");
+    let held = held_publication(&world, &world.fakes.join("direct-push.go"));
+    world.repository("local-direct", &held.argv());
+    world.script("x.work", "directly accepted work\n");
+    world.script("z.work", "withheld work\n");
+    let z = world.rendezvous("z");
+    let projection = crate::harness::Rendezvous::failpoint();
+    let world = if killed {
+        world
+            .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "x")
+            .with_env(
+                "ONEPIPELINE_TEST_PROJECTION_SETTLED_GATE",
+                &projection.address(),
+            )
+    } else {
+        world
+    };
+    let run = "direct-fence";
+    let mut nodes = vec![lifecycle("x", &[])];
+    if !killed {
+        nodes.push(lifecycle("z", &[]));
+    }
+    let mut plan = plan_of(run, nodes);
+    plan["concurrency"] = json!(2);
+    let project = world.plan(run, &plan);
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    world.until("direct publication under way", |_| held.holding());
+    let old_z = (!killed).then(|| z.arrived());
+    let cold = world
+        .on_host("host-b")
+        .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "");
+    let taking;
+    if killed {
+        held.release();
+        let pending = projection.arrived_within_a_step(
+            &world,
+            "accepted direct publication before board projection",
+        );
+        crate::harness::end_driver(&world, run);
+        drop(pending);
+        taking = take_over_in_background(&cold, &project);
+        until_claimed_on(&world, &project, "host-b");
+        past_the_takeover_wait(&world, 2);
+        let clock = world.clock();
+        clock.advance_to(clock.last_for("takeover-fence").due_ms());
+        clock.settle();
+    } else {
+        taking = take_over_in_background(&cold, &project);
+        until_claimed_on(&world, &project, "host-b");
+        old_z.expect("old z").release();
+        world.until(
+            "old driver retired before direct delivery finishes",
+            |world| !world.events_of(run, "driver-superseded").is_empty(),
+        );
+        held.release();
+    }
+    let said = launched_over(taking);
+    assert!(!dispatched(&cold, run).contains(&"x".to_owned()));
+    let x = settled(&cold, run, "x");
+    assert_eq!(x["outcome"], "origin-unanswered", "{x}\n{said}");
+    for guidance in ["host", "repository", "base", "change title"] {
+        assert!(said.contains(guidance), "{said}");
+    }
+    assert_eq!(stored_publishing(&world, &project)["nodes"], json!(["x"]));
+    assert!(created_from(&world).is_empty());
+    let origin = world.root.join("origin.git");
+    let accepted = crate::harness::git(&world, &origin, &["log", "main", "--format=%s"]);
+    assert!(accepted.contains("x"), "{accepted}");
+    if !killed {
+        z.arrived_within_a_step(&cold, "unrelated replacement task")
+            .release();
+        cold.until("the unrelated replacement settlement to land", |world| {
+            stored_settlements(world, &project)
+                .get("z")
+                .is_some_and(|settled| settled["status"] == "done")
+        });
+    }
+    cold.run(&["stop", run]).exited(0);
+    let later = cold.on_host("host-c");
+    later
+        .run_from(&later.project, &["start", &project, "--detach"])
+        .exited(0);
+    assert!(!dispatched(&later, run).contains(&"x".to_owned()));
+    assert_eq!(settled(&later, run, "x")["outcome"], "origin-unanswered");
+    assert!(
+        stored_publishing(&world, &project)["nodes"]
+            .as_array()
+            .expect("retained fence")
+            .contains(&json!("x")),
+        "an undecided direct publication lost its fence"
+    );
+    later.run(&["stop", run]).exited(0);
 }

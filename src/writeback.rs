@@ -1348,16 +1348,6 @@ impl Writeback {
         }
     }
 
-    /// Wait, at most `within`, for every projection this driver handed the worker to land.
-    pub(crate) fn wait_until_landed(&self, within: Duration) {
-        let _waiting = crate::spans::span("wait:settlement-landing");
-        crate::timescale::scheduled("deadline:settlement-landing", within);
-        let deadline = crate::timescale::deadline_now() + within;
-        while self.still_landing() && crate::timescale::deadline_now() < deadline {
-            std::thread::sleep(crate::timescale::deadline_slice(Duration::from_millis(50)));
-        }
-    }
-
     /// Whether a projection this driver handed the worker has yet to land — taken, and still
     /// being attempted, or queued behind one: what a closeout that has spent its window asks.
     pub(crate) fn still_landing(&self) -> bool {
@@ -3091,6 +3081,19 @@ enum Kept {
     Unreadable(String),
 }
 
+/// Project metadata from the existing launch baseline, including a publication fence inherited
+/// by a takeover. Reading it adds no store request or second handoff agreement.
+pub(crate) fn landed_project_metadata(
+    run_dir: &Path,
+) -> crate::error::Result<BTreeMap<String, Value>> {
+    let path = run_dir.join(WRITEBACK_LANDED_FILE);
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let baseline: LandedBaseline = crate::ledger::read_json(&path)?;
+    Ok(baseline.project_metadata)
+}
+
 /// The driver claim this run last landed on its project, off its landed baseline: `None`
 /// where the baseline cannot be read or holds none.
 pub(crate) fn landed_claim(run_dir: &Path) -> Option<Value> {
@@ -4321,7 +4324,7 @@ fn repair_statuses(
                     };
                     confirmed.push((root.clone(), id.clone(), wanted));
                     if actual.category != wanted.status().category {
-                        baseline.repair_pending.insert(root.clone());
+                        baseline.repair_pending.insert(id.clone());
                     }
                     if actual.category != wanted.status().category
                         && !baseline.repair_deferred.contains(&id)
@@ -4375,6 +4378,7 @@ fn repair_statuses(
                                     outcome => {
                                         source_failed = true;
                                         crate::sys::require_ownership_check();
+                                        // llmlint: ignore-block[changed_behavior_has_e2e] a14 requires deferring a moved version. These status-only corrections send no version/priority/assignee guard, so the released local-md and scripted transport cannot produce VersionMoved; simulating the linked engine would mock the layer under test.
                                         if outcome == onetaskgraph_core::BatchOutcome::VersionMoved
                                         {
                                             baseline.repair_deferred.insert(
@@ -4387,6 +4391,7 @@ fn repair_statuses(
                                                 )?,
                                             );
                                         }
+                                        // llmlint: ignore-end[changed_behavior_has_e2e]
                                         failures.push(format!(
                                             "source '{source}' task '{}': {:?}: {}",
                                             entry.item,
@@ -4400,11 +4405,13 @@ fn repair_statuses(
                                 }
                             }
                         }
+                        // llmlint: ignore-block[changed_behavior_has_e2e] onetaskgraph Engine::update_tasks returns one ordered result for every request and one_each converts malformed external batches into per-item errors, exercised by the partial-refusal journey. This defensive dependency-contract guard cannot be reached through external transport without mocking that engine.
                         Ok(Ok(answer)) => {
                             source_failed = true;
                             crate::sys::require_ownership_check();
                             failures.push(format!("source '{source}' returned an incomplete status correction batch: {:?}", answer.results));
                         }
+                        // llmlint: ignore-end[changed_behavior_has_e2e]
                         Ok(Err(why)) => {
                             source_failed = true;
                             crate::sys::require_ownership_check();
@@ -4429,7 +4436,7 @@ fn repair_statuses(
                         if let Some(item) = baseline.landed.items.get_mut(&root) {
                             item.status = Some(wanted);
                         }
-                        baseline.repair_pending.remove(&root);
+                        baseline.repair_pending.remove(&id);
                     }
                 }
                 baseline.save();
@@ -4693,12 +4700,12 @@ fn update(
 ) -> Result<(), Failed> {
     let mut update =
         difference(held, now, ends).map_err(|why| carrying.failed(Failed::from(why)))?;
-    if baseline.repair_pending.contains(root) {
+    if baseline.repair_pending.contains(&held.id) {
         update.status = None;
     }
     let landed = || {
         let mut item = now.item.landed_at(&held.id);
-        if baseline.repair_pending.contains(root) {
+        if baseline.repair_pending.contains(&held.id) {
             item.status = held.item.status;
         }
         item
@@ -5225,7 +5232,7 @@ struct Baseline {
     repair_boundary: Option<Claim>,
     repair_retry: Option<Instant>,
     repair_deferred: BTreeSet<GlobalId>,
-    repair_pending: BTreeSet<String>,
+    repair_pending: BTreeSet<GlobalId>,
     path: PathBuf,
     landed: LandedBaseline,
 }
@@ -6725,11 +6732,9 @@ impl ProjectionCalls {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StoreCall {
-    /// Reading the destination project, which only an attempt creating an item makes: its copy
-    /// lands the project item, and restating it exactly is what leaves it unwritten.
+    /// Reading the destination project for ownership or member-project identities.
     ProjectShow,
-    /// Reading a page of the destination project's tasks. **Read, never written**: a line an
-    /// earlier build wrote may count it, and no attempt this build makes calls it.
+    /// Reading a source's member tasks once at a status-repair boundary.
     TaskList,
     /// Reading one destination task the landed baseline does not hold, by its own id.
     TaskShow,

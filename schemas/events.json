@@ -5372,6 +5372,13 @@
           "previous": {
             "$ref": "#/$defs/DriverClaim",
             "description": "The claim the project carried when the launch read it."
+          },
+          "restarting": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tasks explicitly restarted from their base after the takeover origin read."
           }
         },
         "required": [

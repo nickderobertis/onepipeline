@@ -11627,6 +11627,13 @@ and the publication hold (`c-9e201e02a82f09b267b00cf621fdfd24`).
 
 ### When a driver reads its claim
 
+**Current amendment:** entry 190 and manager ruling a17 replace the historical
+ordering below: ownership is read before writing a publication fence; suspension
+or a failed board write requires one guarded read before the next board effect.
+A superseded writer retires immediately and acknowledges after its in-flight
+work ends, without projecting settlements or clearing its fence. The successor
+reconciles and retains that fence as entry 129 records.
+
 A running driver reads its project's claim in two places only. **An adoption reads it on
 its first pass**, before it claims anything, as before. **A driver reads it once
 immediately before each publication starts**, after the fence naming that publication has
@@ -11787,11 +11794,10 @@ its next look, which is the safe end of that race.
   "claim_interval_seconds": 300,
   "max_claim_interval_seconds": 86400,
   "claim_read_deadline_seconds": 20,
-  "claim_reads": {"timed": false, "before_dispatch": false, "adoption": "its first pass", "before_publication": "once, after its fence has landed"},
+  "claim_reads": {"timed": false, "before_dispatch": false, "adoption": "its first pass", "before_publication": "once, before writing its fence"},
   "unanswered_read_before_publication": {"holds": "that publication", "retry_seconds": 5, "rate_limited": "waits out the wait the store named"},
   "takeover_wait": {"cancel_grace": "ONEPIPELINE_CANCEL_GRACE_SECONDS", "slack_seconds": 10, "terms": "the displaced claim's lease", "without_terms": "acknowledgement only"},
   "takeover_poll": {"per_interval": 10, "min_seconds": 1, "max_seconds": 30},
-  "settlement_landing_wait_seconds": 20,
   "acknowledged_key": "acknowledged",
   "driver": {
     "run": "drafts-2",
@@ -11883,53 +11889,27 @@ displaced claim's own grace, the poll's bounds, the acknowledged claim's shape a
 refusals, a claim's `lease` and a driver's publications and their refusals, and the block
 above against the constants, the claim boundary and the README.
 
-## 129. Entry 128's bounds let a takeover start before what the displaced driver settled was on the store — OPEN
+## 129. Publication custody after supersession — RULED
 
-**Proposal, for the planner who owns the contract, whose ruling kept the deferred
-acknowledgement below: entry 128 promises that a takeover "reads the project again, and
-continues and pins from that read — so what the displaced driver settled while it was being
-taken over is continued rather than dispatched again". Two of its other rules let the
-adopter start before that settlement was on the store, so that read missed it and the
-adopter dispatched a published node again. This build keeps the continuation promise and
-departs from those two rules as follows. Entry 128's wording is unchanged until this is
-ruled on.**
+Manager ruling a17 supersedes the former settlement-landing wait. A superseded
+writer is retired and sends no further task, status, settlement or fence writes.
+Once none of its own work is in flight it acknowledges the exact successor claim
+it read, without waiting for a board projection. That acknowledgement is its only
+permitted write. It never clears or rewrites the publication fence.
 
-- **The fence lets go of a settled publication only once its settlement has landed.**
-  Entry 128 has the driver rewrite `onepipeline.publishing` without a node "once a
-  publication has settled". This build drops the node only once a projection carrying the
-  node's settlement has landed on the store. Before that, an adopter past its wait that
-  found no fence started without the settlement. That was the Windows failure of
-  `a_publication_held_past_the_whole_takeover_wait_holds_the_takeover_until_it_has_finished`,
-  and `a_takeover_reading_before_a_settled_publication_has_landed_waits_until_it_has`
-  drives it.
-- **A superseded driver acknowledges only once what it settled has landed.** Entry 128
-  first said it acknowledges once nothing of its own is in progress "and that projection
-  has landed (waited for at most one interval)"; that wait is now 20 seconds. Read
-  literally, a projection held longer than that one wait is acknowledged anyway: the adopter starts on the acknowledgement, reads
-  the project without the settlement, and dispatches the node twice.
-  `a_settlement_held_past_the_displaced_drivers_wait_holds_the_takeover_until_it_lands`
-  is the evidence: it fails on the literal bound with the fence cleared and the takeover
-  acknowledged. This build keeps the one bounded wait. Past it, the driver goes on passing,
-  saying on standard error that the settlement "has not reached the store" and that it
-  acknowledges once it has. It does not clear its fence, acknowledge, retire its write-back
-  or close out until a projection carrying the settlement has landed.
-- **A superseded driver that owes no acknowledgement still projects a settlement its
-  fence holds the adopter for.** Entry 128 first had a driver whose lease had lapsed
-  project nothing more, because the adopter "may be writing to the board already"; with no
-  lease, the driver that owes none is an adoption whose first read found the takeover. An
-  adopter held by that driver's fence has started nothing, so it writes nothing that
-  projection could overwrite.
-- **A run closing out with a settlement that has not landed leaves its fence naming it.**
-  A later takeover then waits for an acknowledgement, as it does for a driver that died
-  mid-publication.
+After acknowledgement or the abandonment bound in entry 128, the successor reads
+the fence and reconciles its nodes before dispatch. It retains the fence until
+its adopted settlements have landed, so a crash during reconciliation leaves the
+same evidence for the next takeover. An unanswered fenced node keeps its fence.
+For direct publication without a change request, a negative lookup or surviving
+branch is insufficient to authorize another delivery: positive landing/change
+evidence is adopted; otherwise only that task stays undecided, with the old host,
+repository, base and change-title guidance.
 
-Refused projections are untouched: entry 72 still attempts a refused snapshot again only
-when the run's graph next changes, and republishing the same snapshot attempts nothing. A
-settlement the store refuses is therefore not on the store, and the fence and the
-acknowledgement wait for it like any other. If the graph never changes, the takeover waits
-until somebody clears the fence, or until the displaced host's own records prove its run
-gone. It never starts without the settlement. That remaining case is a follow-up, not part
-of this record.
+The two held-settlement journeys retain their inputs: takeover now starts and
+adopts delivery while the successor's projection is held, without redispatching
+the task, and the fence remains until that projection lands. The former
+superseded-driver settlement wait and fence-clear read no longer occur.
 
 ## 130. A reviewer was never answered where they left a comment — OPEN
 
