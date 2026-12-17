@@ -1363,6 +1363,19 @@ fn view(args: &[String], dir: &Path) -> ExitCode {
         Ok(opened) => opened,
         Err(refusal) => return refusal,
     };
+    if matches!(
+        fields,
+        "state,mergeCommit,headRefOid,closingIssuesReferences"
+            | "state,mergeCommit,closingIssuesReferences"
+    ) {
+        if let Some(script) = fake::node_script(dir, "gh", "merge-evidence") {
+            return match serde_json::from_str::<serde_json::Value>(&script) {
+                Ok(value) => answered(&value),
+                Err(why) => fake::refuse(&format!("invalid merge-evidence script: {why}")),
+            };
+        }
+    }
+
     let id = change_key(dir, &opened);
     land_armed(dir, &id);
     let state = state_of_opened(dir, &opened);
@@ -1634,15 +1647,19 @@ fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
     if head.is_empty() || base.is_empty() {
         return fake::refuse(&format!("gh api {path} names an empty head or base"));
     }
-    if closed {
-        if let Some(script) = fake::node_script(dir, "gh", "closed-pulls") {
+    {
+        if let Some(script) = fake::node_script(
+            dir,
+            "gh",
+            if closed { "closed-pulls" } else { "open-pulls" },
+        ) {
             return match serde_json::from_str::<serde_json::Value>(&script) {
                 Ok(value) => answered(&value),
                 Err(why) => fake::refuse(&format!("invalid closed-pulls script: {why}")),
             };
         }
     }
-    let open: Vec<serde_json::Value> = opened_changes(dir)
+    let pulls: Vec<serde_json::Value> = opened_changes(dir)
         .into_iter()
         .filter(|change| change.repo == repo && change.head == head && change.base == base)
         .filter_map(|change| {
@@ -1655,7 +1672,7 @@ fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
             .then(|| report_pull(dir, &change, state))
         })
         .collect();
-    answered(&serde_json::json!(open))
+    answered(&serde_json::json!(pulls))
 }
 
 /// A query string's `key=value` pairs in order, each decoded as `application/x-www-form-urlencoded`

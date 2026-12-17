@@ -1287,6 +1287,11 @@ impl World {
     /// through. It shares this world's scratch root and removes only its own directory under
     /// it when it is dropped, so the world it was made from is whole until that one goes.
     pub fn on_host(&self, host: &str) -> Self {
+        self.on_host_with_identity(host, "https://github.com/owner/service.git")
+    }
+
+    /// A different host whose repository is registered under a different hosting identity.
+    pub fn on_host_with_identity(&self, host: &str, identity: &str) -> Self {
         let _fixture = profile::span(profile::Category::Fixture);
         *live() += 1;
         let at = self.root.join("hosts").join(host);
@@ -1318,10 +1323,7 @@ impl World {
                 &at,
                 &["clone", &origin.to_string_lossy(), "service"],
             );
-            world.register(
-                &at.join("service"),
-                Some("https://github.com/owner/service.git"),
-            );
+            world.register(&at.join("service"), Some(identity));
         }
         world
     }

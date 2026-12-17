@@ -142,6 +142,8 @@ pub(crate) enum Scope<'a> {
     /// snapshot that attempt projects carries the settlement of the node the item stands for:
     /// what tells a settlement's write-back from a dispatch's that landed after it settled.
     Item { item: &'a str, settled: bool },
+    /// The one ownership read required by a resumption or failed board write.
+    OwnershipGuard,
     /// The check of an edit a planner sent.
     Edit,
 }
@@ -171,6 +173,7 @@ enum Context {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         settled: bool,
     },
+    OwnershipGuard,
     Edit,
 }
 
@@ -195,6 +198,7 @@ impl Context {
                 settled: false,
             },
             Scope::Edit => Self::Edit,
+            Scope::OwnershipGuard => Self::OwnershipGuard,
             Scope::Item { item, settled } => match outer? {
                 Self::WriteBack { projection_at, .. } => Self::WriteBack {
                     projection_at: projection_at.clone(),

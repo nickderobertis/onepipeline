@@ -250,12 +250,12 @@ fn host_attests(world: &World, record: MetadataRecord, id: &str, bar: &str) {
 
 /// What the linked `onetaskgraph` engine's check answers of `id`'s attestation under the bar:
 /// `valid`, `void` or `absent`.
-fn checked(world: &World, record: MetadataRecord, id: &str) -> String {
+pub(crate) fn checked(world: &World, record: MetadataRecord, id: &str) -> String {
     checked_version(world, record, id).0
 }
 
 /// `plan review` over `project`, with `extra` flags.
-fn review(world: &World, project: &str, extra: &[&str]) -> crate::harness::Run {
+pub(crate) fn review(world: &World, project: &str, extra: &[&str]) -> crate::harness::Run {
     let mut args = vec![
         "plan", "review", project, "--kind", KIND, "--bar", BAR, "--by", BY,
     ];
@@ -264,7 +264,7 @@ fn review(world: &World, project: &str, extra: &[&str]) -> crate::harness::Run {
 }
 
 /// A launch config naming the hook.
-fn config(world: &World) -> String {
+pub(crate) fn config(world: &World) -> String {
     let path = world.root.join("review-launch.json");
     std::fs::write(
         &path,

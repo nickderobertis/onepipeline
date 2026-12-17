@@ -792,6 +792,7 @@ fn supersede(
     if let Some(writeback) = writeback {
         writeback.retire(by);
     }
+    crate::sys::ownership_checked();
     let _ = (drove, fenced);
     let message = format!(
         "driver-superseded: run '{}' on host '{}' claimed this project at {}, so this driver \
@@ -2197,10 +2198,15 @@ fn converge(
         // publication starts only on a read that answered without naming another run.
         unlanded.retain(|node| settlement_unlanded(writeback.as_ref(), node));
         let before = match claims.as_mut() {
-            Some(watch) if !starting.is_empty() && watch.fence_retry_due() => {
+            Some(watch)
+                if (!starting.is_empty() || sys::ownership_check_due())
+                    && watch.fence_retry_due() =>
+            {
                 watch.before_publishing()
             }
-            Some(_) if !starting.is_empty() => crate::continuation::BeforePublishing::Wait,
+            Some(_) if !starting.is_empty() || sys::ownership_check_due() => {
+                crate::continuation::BeforePublishing::Wait
+            }
             _ => crate::continuation::BeforePublishing::Publish,
         };
         let fenced = before == crate::continuation::BeforePublishing::Publish
@@ -3303,6 +3309,9 @@ fn close_out_and_drain(
         // what this run claimed and did not begin. A driver that goes on driving after an
         // edit found here publishes it `queued` again on its next pass.
         writeback.close_out(paths, launch, state, final_statuses);
+        if let Some(by) = writeback.unreported_replacement() {
+            supersede(paths, journal, Some(writeback), &by, Drove::Started, false)?;
+        }
         // A store slower than the closeout's window leaves the claim standing while the
         // closeout is still being attempted; the run releases it itself rather than
         // refusing the next host's launch over a run that is over. A closeout the store

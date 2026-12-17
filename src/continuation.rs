@@ -1352,6 +1352,14 @@ pub(crate) fn reconcile_origin(
             .map(|metadata| dispatch_of(&node.id, metadata))
             .transpose()?
             .flatten();
+        if settlement.is_none()
+            && dispatch.is_none()
+            && metadata
+                .and_then(|metadata| metadata.get(crate::taskgraph::CHANGE_URL_KEY))
+                .is_none()
+        {
+            continue;
+        }
         let branch = node
             .branch
             .clone()
@@ -1399,11 +1407,11 @@ pub(crate) fn reconcile_origin(
             }
             Ok(crate::vcs::OriginContinuation::Continue) => continue,
             Ok(crate::vcs::OriginContinuation::Delivered { change, head, landing }) => (
-                "done", if landing == crate::graph::Landing::Landed { "merged" } else { "change-review-draft" },
+                crate::payload::Status::Done, if landing == crate::graph::Landing::Landed { "merged" } else { "change-review-draft" },
                 format!("origin delivery of node '{}' was adopted from host '{}'; no worker or second delivery was started", node.id, previous.host),
                 Some((change, head, landing)),
             ),
-            Err(why) => ("parked", "origin-unanswered", format!("node '{}' from host '{}' remains undecided: {why}; check origin '{repo}' branch '{branch}'{} before another delivery", node.id, previous.host, change.map_or(String::new(), |url| format!(" and change {url}"))), None),
+            Err(why) => (crate::payload::Status::Parked, "origin-unanswered", format!("node '{}' from host '{}' remains undecided: {why}; check origin '{repo}' branch '{branch}'{} before another delivery", node.id, previous.host, change.map_or(String::new(), |url| format!(" and change {url}"))), None),
         };
         eprintln!("onepipeline: {detail}");
         let mut payload = settlement.map_or_else(Map::new, |stored| stored.fields);
@@ -2215,7 +2223,12 @@ impl ClaimWatch {
             self.read_unanswered = Some(crate::timescale::now());
             return BeforePublishing::Wait;
         }
-        match self.read() {
+        let answer = if crate::sys::ownership_check_due() {
+            crate::storeops::about(crate::storeops::Scope::OwnershipGuard, || self.read())
+        } else {
+            self.read()
+        };
+        match answer {
             Ok(Some(claim)) if self.supersedes(&claim) => {
                 self.read_unanswered = None;
                 self.standing = Standing::Superseded;
@@ -2379,6 +2392,9 @@ impl ClaimWatch {
         if self.fence_refused.is_some() && !self.until_fence_retry().is_zero() {
             return false;
         }
+        if crate::sys::ownership_check_due() {
+            return false;
+        }
         let written = if nodes.is_empty() {
             Ok(Value::Null)
         } else {
@@ -2408,6 +2424,7 @@ impl ClaimWatch {
                 true
             }
             Err(why) => {
+                crate::sys::require_ownership_check();
                 eprintln!(
                     "onepipeline: run '{}' could not write its publications under way on {}: \
                      {why}; it starts no publication until a write lands",
@@ -2489,8 +2506,8 @@ pub(crate) enum HandedOver {
 
 /// How long past its [`takeover_wait`] a takeover lets an unchanged fence of the displaced
 /// driver hold it, on this host's own clock from the read that first found that fence: the
-/// claim interval and the takeover wait the displaced driver's own claim states — this
-/// build's own terms where its claim states none. Past it the fence is judged abandoned,
+/// interval plus the takeover wait stated by the displaced claim. Past it the unchanged
+/// fence is judged abandoned,
 /// since a live driver's publication writes its fence again with each one it starts.
 pub(crate) fn abandoned_fence_bound(terms: ClaimLease) -> Duration {
     Duration::from_secs(terms.interval_seconds.get()).saturating_add(takeover_wait(terms))
@@ -2624,6 +2641,17 @@ pub(crate) fn hand_over(
                         project.as_str(),
                         mine.run
                     );
+                    if let Ok(Some(fence)) = &publishing {
+                        if displaced.is_some_and(|claim| claim.names(&fence.run, &fence.host)) {
+                            store.set_project_metadata_within(
+                                project,
+                                PUBLISHING_KEY,
+                                &Value::Null,
+                                crate::timescale::scaled(CLAIM_READ_DEADLINE),
+                                term_scope,
+                            )?;
+                        }
+                    }
                     return Ok(HandedOver::Acknowledged(acknowledged));
                 }
                 publishing

@@ -849,6 +849,7 @@ pub(crate) struct DriverTakenOver {
     /// The claim the project carried when the launch read it.
     pub(crate) previous: DriverClaim,
     /// Tasks explicitly restarted from their base after the takeover origin read.
+    // llmlint: ignore[invalid_states_unrepresentable] these are the validated plan's existing String node ids, copied from Continuation::restarting; the optional wire field is output-only guidance and introduces no independently maintained task identity type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) restarting: Vec<String>,
 }

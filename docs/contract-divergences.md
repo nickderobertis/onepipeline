@@ -15308,10 +15308,43 @@ The cold-host takeover amendment also adds optional `restarting` task ids to the
 `driver-taken-over` journal payload, omitted when empty; status repeats their old-host and
 transcript guidance. It adds no task metadata key or review exclusion. At takeover, origin
 evidence is known change URL first, fetched surviving branch through `landing_status(es)`
-second, and `RemoteHost::find_merged_changes` only for an unfinished missing branch without
-a recorded URL. Empty successful lookup permits the reported base restart; unanswered or
-ambiguous evidence leaves only that task undecided. Ruling c15.0 authorizes one narrow
+second, and `RemoteHost::find_merged_changes` for an interrupted unfinished task without
+a recorded URL whose branch is missing or whose surviving branch answers `No` or `Unknown`.
+Manager ruling a12 amends the earlier Unknown-only rule: `No` is a comparison of content,
+not proof that a branch with extra commits was never merged. `Yes` and `InPart` carry
+landing evidence and need no host lookup; the latter keeps and reports the extra commits.
+A lookup matching the tip adopts the delivery; a merged head ancestral to the tip adopts
+it while keeping and reporting the extra commits, never delivering them again. An unrelated
+head or multiple matches leaves the task undecided. A completed empty lookup continues a
+surviving branch through the existing open-change check, or permits the reported base restart
+for an absent branch. Unanswered evidence leaves only that task undecided.
+This exceptional read runs only at explicit takeover, once per interrupted task without a
+change URL, never for finished or never-started tasks; the abrupt-worker-loss journeys count
+that bound in their existing hosting transport records. Ruling c15.0 authorizes one narrow
 exception to the no-duplicate-resolution rule: until onevcs exposes its existing private
 `publish::change_host`, an exact three-segment `github.com/owner/name` identity is handed to
 `Hosting::for_repo` as `owner/name`. Other hosted identities are unanswered, never routed to
-GitHub. The producer follow-up removes this adapter when that public seam is released.
+GitHub. Manager ruling a13 also authorizes the temporary composition of fetch, branch
+materialization and history checks in `src/vcs.rs` pending the drafted onevcs public recovery
+read that replaces these helpers and the adapter together. Materialization creates an absent
+local branch with an expected-zero ref, preserves equal or ahead local tips, fast-forwards
+only an unchecked-out ancestor with its expected old tip, and leaves diverged tips unchanged
+with both tips and the checkout named in the task's diagnostic.
+
+Status repair at launch reuses the loaded task statuses beside their settlements. At closeout
+it reuses the required ownership read's member-project identities, reads each member source
+once and corrects discrepancies in one status batch per source. Successful reads and source
+corrections are retained within the boundary so a refused correction does not re-read another
+source or repeat its successful batch. Refusals name the source and outstanding discrepancy,
+honor a read's stated backoff. Manager ruling a14 handles the released batch API's untyped
+per-item failures: retry only failed corrections at the existing one-minute ceiling, honoring
+any longer typed wait, without holding dispatch, publication or normal settlement projection.
+Successful corrections are not resent. A version-moved correction waits for the next boundary
+read before it can be sent again. Closeout keeps its existing bound and reports discrepancies
+left for the next launch. The drafted onetaskgraph follow-up adds typed per-item failures and
+retry-after so this conservative fallback can be removed. A later launch also repairs admitted
+writes arriving after closeout. No new task key, persisted repair record or
+request budget is added. The existing `store-operations.jsonl` attributes boundary calls to
+`status-repair-launch` and `status-repair-closeout`, and the exceptional failed-write/resumption
+ownership read to phase `ownership-guard`. A one-source run adds at most four boundary
+operations (read and correction at each boundary), with the launch read reused in this build.
