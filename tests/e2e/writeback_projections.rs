@@ -918,6 +918,57 @@ fn a_landed_baseline_the_driver_cannot_read_is_said_and_each_item_read_by_its_id
     world.release("work.go");
 }
 
+#[test]
+fn a_malformed_baseline_does_not_end_adoption_or_prove_a_release() {
+    let run = "projections-malformed-baseline";
+    let (world, project) = a_run_projecting_through_a_recording_store(
+        "writeback-projections-malformed-baseline",
+        run,
+        vec![agent("work", &[])],
+        &["work"],
+    );
+    projected_until(
+        &world,
+        run,
+        &project,
+        "the running node to reach the board",
+        |tasks| board_word(tasks, "work").as_deref() == Some("in-progress"),
+    );
+    world.run(&["stop", run]).exited(0);
+    let path = world.run_file(run, &in_run_dir(&landed_block()["file"]));
+    // llmlint: ignore[tests_mirror_real_usage] a truncated local file is crash damage the CLI never deliberately writes; corrupt its saved baseline as a lost host would leave it.
+    std::fs::write(&path, "not JSON").expect("the baseline is damaged");
+    let mark = records(&world, run).len();
+    world.run(&["adopt", run, "--detach"]).exited(0);
+    world.until("adoption to recover the projection", |world| {
+        records(world, run).len() > mark && every_attempt_landed(world, run)
+    });
+    let log = std::fs::read_to_string(world.run_file(run, "driver.log")).expect("the log");
+    assert!(
+        log.contains("cannot read inherited publication baseline"),
+        "{log}"
+    );
+    assert!(
+        log.contains("no local publication evidence is trusted"),
+        "{log}"
+    );
+    let first = records(&world, run)[mark].clone();
+    assert_eq!(first["calls"]["task-show"], 1, "{first}");
+    let recovered = landed(&world, run);
+    let claim = &recovered["project_metadata"]["onepipeline.driver"];
+    assert_eq!(claim["run"], run, "{recovered}");
+    assert_eq!(claim["released"], false, "{recovered}");
+    projected_until(
+        &world,
+        run,
+        &project,
+        "the recovered worker to reach the board",
+        |tasks| board_word(tasks, "work").as_deref() == Some("in-progress"),
+    );
+    member_projections_read_pages_only_at_boundaries(&world, run);
+    world.release("work.go");
+}
+
 /// A run an older build started whose board already says everything the adopting driver would
 /// write — one node done, one parked, nothing left to start — is adopted with each lineage read
 /// once by its own id and nothing more: no project read, no copy, and a line naming no items.

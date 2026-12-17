@@ -732,11 +732,11 @@ fn a_stored_project_is_carried_on_by_a_cold_host_that_takes_it_over() {
         c["payload"]["base"], stored["b"]["branch"],
         "c was not placed on b's recorded branch"
     );
-    assert_eq!(
-        claim(&first, &project),
-        Value::Null,
-        "the second driver left its claim"
-    );
+    let released = claim(&first, &project);
+    assert_eq!(released["run"], run, "{released}");
+    assert_eq!(released["host"], "smoke-host-b", "{released}");
+    assert_eq!(released["record_version"], 1, "{released}");
+    assert_eq!(released["released"], true, "{released}");
 
     // Two hosts launch the drafted project at the same moment, with one more node to keep
     // each driving: neither publishes, so each reads the claim only as it lets go.

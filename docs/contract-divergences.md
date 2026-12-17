@@ -11889,7 +11889,11 @@ displaced claim's own grace, the poll's bounds, the acknowledged claim's shape a
 refusals, a claim's `lease` and a driver's publications and their refusals, and the block
 above against the constants, the claim boundary and the README.
 
-## 129. Publication custody after supersession — RULED
+## 129. Publication custody after supersession — OPEN
+
+**Proposal amendment to entry 128, for the planner who owns `docs/contract.md`.**
+The manager ruled the custody amendment below; incorporation into the approved
+contract remains open, as it does for entry 128.
 
 Manager ruling a17 supersedes the former settlement-landing wait. A superseded
 writer is retired and sends no further task, status, settlement or fence writes.

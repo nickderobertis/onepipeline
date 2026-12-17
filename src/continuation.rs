@@ -1495,7 +1495,15 @@ pub(crate) fn reconcile_origin(
 pub(crate) fn inherited_publications(
     paths: &crate::ledger::RunPaths,
 ) -> Result<std::collections::BTreeSet<String>> {
-    let metadata = crate::writeback::landed_project_metadata(&paths.dir)?;
+    let metadata = match crate::writeback::landed_project_metadata(&paths.dir) {
+        Ok(metadata) => metadata,
+        Err(why) => {
+            // A damaged local baseline is no ownership evidence. The writer reads the
+            // store afresh and still refuses projections whose rework provenance is lost.
+            eprintln!("onepipeline: cannot read inherited publication baseline: {why}; no local publication evidence is trusted");
+            BTreeMap::new()
+        }
+    };
     Ok(publishing_of(&paths.run, &metadata)?
         .map_or_else(std::collections::BTreeSet::new, |fence| {
             fence.nodes.into_iter().collect()
