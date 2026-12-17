@@ -2259,8 +2259,8 @@ fn a_takeover_finding_a_fence_naming_no_publication_waits_until_it_is_cleared() 
     });
 }
 
-/// Store the fence `stored` makes of the displaced driver's claim once a shutdown has
-/// ended that driver, and show a takeover starting nothing until it is cleared.
+/// After takeover has claimed a stopped driver, make its fence unreadable and show
+/// the already-waiting takeover starting nothing until the fence is cleared.
 fn a_takeover_waits_until_a_fence_it_cannot_read_is_cleared(
     name: &str,
     stored: impl FnOnce(&Value) -> Value,
@@ -2279,11 +2279,10 @@ fn a_takeover_waits_until_a_fence_it_cannot_read_is_cleared(
     assert!([0, 2].contains(&shutdown.code), "{}", shutdown.stderr);
     drop(mine);
     let fence = stored(&stored_claim(&world, &project));
-    restate_publishing(&world, &project, fence);
-
     let successor = world.on_host("host-b");
     let taking = take_over_in_background(&successor, &project);
     until_claimed_on(&world, &project, "host-b");
+    restate_publishing(&world, &project, fence);
     onepipeline_testfakes::profile::thread::sleep(
         takeover_wait(1) + std::time::Duration::from_secs(5),
     );
