@@ -1203,7 +1203,7 @@ fn a_journeys_onepipeline_runs_leave_their_span_records_with_it_and_the_report_f
 /// `stop` signals writes no record.
 /// The last two are waits a thread the verb started sits out, which the record carries with
 /// none of their time as the verb thread's own.
-const WAITED_ON: [(&str, &str); 10] = [
+const WAITED_ON: [(&str, &str); 9] = [
     (
         "time_scale::a_quiet_worker_is_reported_at_the_shipped_threshold_times_the_scale",
         "wait:stall",
@@ -1225,10 +1225,6 @@ const WAITED_ON: [(&str, &str); 10] = [
         "wait:fence",
     ),
     (
-        "continuation::a_withheld_publication_puts_its_branch_on_the_origin_when_nothing_else_has",
-        "wait:settlement-landing",
-    ),
-    (
         "delivers::every_task_and_every_delivered_ticket_reads_queued_at_the_first_dispatch",
         "wait:write-back-first-attempt",
     ),
@@ -1246,7 +1242,7 @@ const WAITED_ON: [(&str, &str); 10] = [
     ),
 ];
 
-// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this journey runs ten short
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this journey runs nine short
 // journeys again, profiled — about fifteen seconds — because the span a wait is recorded under
 // is written by the compiled binary at the end of each of their runs; its inputs are the whole
 // crate, and it lives beside the other profile journeys of this binary for that reason.

@@ -92,7 +92,7 @@ pub enum Error {
     /// effort**: the store offers no conditional write, so two launches on two hosts at
     /// the same moment are not prevented. `docs/contract-divergences.md` entry 119 says
     /// what it does and does not hold.
-    #[error("{}", project_driven(run, host, claimed_at))]
+    #[error("{}", project_driven(run, host, claimed_at, command))]
     ProjectDriven {
         /// The run the claim names.
         run: String,
@@ -100,6 +100,9 @@ pub enum Error {
         host: String,
         /// When its driver claimed the project, RFC 3339.
         claimed_at: String,
+        /// The command that takes the project over: the refused launch's own, with
+        /// `--take-over`.
+        command: String,
     },
     /// The ledger could not be read or written. Exits [`EXIT_REFUSED`].
     #[error("{path}: {source}")]
@@ -144,7 +147,7 @@ impl Error {
 /// What a launch refused for a claimed project is told: who claims it, and the two ways
 /// on — `--take-over` always, and `adopt` where the claim is this host's own run, which is
 /// the run to carry on rather than to start beside.
-fn project_driven(run: &str, host: &str, claimed_at: &str) -> String {
+fn project_driven(run: &str, host: &str, claimed_at: &str, command: &str) -> String {
     let said = format!(
         "project driven elsewhere refused: run '{run}' on host '{host}' has claimed this \
          project since {claimed_at}"
@@ -153,12 +156,12 @@ fn project_driven(run: &str, host: &str, claimed_at: &str) -> String {
         format!(
             "{said}, and that is this host: carry it on with `onepipeline adopt {run}` once \
              nothing drives it, or launch again with `--take-over` to drive the project from \
-             a new run"
+             a new run: `{command}`"
         )
     } else {
         format!(
             "{said}; launch again with `--take-over` to drive the project from here, and its \
-             driver stops at its next claim check"
+             driver stops at its next claim check: `{command}`"
         )
     }
 }
@@ -321,6 +324,7 @@ mod tests {
             run: "ship".into(),
             host: format!("not-{}", crate::sys::hostname()),
             claimed_at: "2026-10-11T00:00:00Z".into(),
+            command: "onepipeline start s:p --take-over".into(),
         };
         assert_eq!(elsewhere.exit_code(), EXIT_REFUSED);
         let said = elsewhere.to_string();
@@ -337,6 +341,7 @@ mod tests {
             run: "ship".into(),
             host: crate::sys::hostname(),
             claimed_at: "2026-10-11T00:00:00Z".into(),
+            command: "onepipeline start s:p --take-over".into(),
         }
         .to_string();
         assert!(

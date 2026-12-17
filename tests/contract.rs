@@ -1048,7 +1048,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("186.")["bundle_versions"]["events"],
+        divergence_block("190.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -2808,6 +2808,7 @@ fn the_continuation_is_what_the_divergence_record_names() {
         run: claim["run"].as_str().expect("a run").to_owned(),
         host: claim["host"].as_str().expect("a host").to_owned(),
         claimed_at: claim["claimed_at"].as_str().expect("a time").to_owned(),
+        command: "onepipeline start drafts:plan --take-over".to_owned(),
     };
     assert_eq!(refused.exit_code(), EXIT_REFUSED);
     assert!(
@@ -15608,4 +15609,20 @@ fn drop_closure_is_an_optional_boolean_defaulting_to_publication_preservation() 
         wire["close_change_request"] = invalid;
         assert!(serde_json::from_value::<Edit>(wire).is_err());
     }
+}
+
+/// The retained driver record supplements the approved legacy example without changing it.
+#[test]
+fn the_retained_driver_record_is_admitted_by_the_journal_contract() {
+    let entry = divergence_block("190.");
+    let previous = entry["driver"].clone();
+    let payload = serde_json::json!({"previous": previous});
+    onepipeline::payload::registry()
+        .check(
+            &onepipeline::payload::schema_of(onepipeline::event::PipelineKind::DriverTakenOver),
+            &payload,
+        )
+        .expect("the released identity is a journal claim");
+    assert_eq!(entry["driver"]["record_version"], 1);
+    assert_eq!(entry["driver"]["released"], true);
 }

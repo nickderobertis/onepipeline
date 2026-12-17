@@ -721,8 +721,80 @@ pub(crate) struct DriverClaim {
     /// project over waits out; absent from a claim written by a build that kept no lease.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) lease: Option<ClaimLease>,
+    /// Whether the claiming driver still holds the project, written with the record's version:
+    /// absent from a legacy claim, which reads as held. A released record keeps the whole
+    /// identity of the project's last driver, so a driver it replaced still learns of it.
+    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    pub(crate) record: Option<ClaimRecord>,
+    /// The displaced driver's acknowledgement, retained on release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) acknowledged: Option<Acknowledgement>,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// A displaced driver's acknowledgement of the claim that displaced it: it has stopped
+/// starting dispatches and publications, and none of its own is in progress.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Acknowledgement {
+    // llmlint: ignore-block[invalid_states_unrepresentable] a store document's fields, as the
+    // claim beside them spells them: a run, a host and an RFC 3339 instant are strings on the
+    // store, and `stored_claim_of` refuses one that is not each.
+    /// The run that was displaced.
+    pub(crate) run: String,
+    /// The host it was driven on.
+    pub(crate) host: String,
+    /// When it acknowledged, RFC 3339.
+    pub(crate) at: String,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
+}
+
+/// The versioned half of a stored claim: `record_version` and `released`, written together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct ClaimRecord {
+    /// The record's shape: `1`, the only one this build reads.
+    pub(crate) record_version: RecordVersion,
+    /// `false` while the driver holds the project, `true` once it has let it go.
+    // llmlint: ignore[invalid_states_unrepresentable] the stored agreement fixes this field as a JSON boolean, and the two states it names are exactly the two this value holds.
+    pub(crate) released: bool,
+}
+
+/// The one version of a stored claim's shape this build reads and writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
+pub(crate) enum RecordVersion {
+    /// `1`.
+    V1,
+}
+
+impl JsonSchema for RecordVersion {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "RecordVersion".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"type": "integer", "const": 1})
+    }
+}
+
+impl From<RecordVersion> for u64 {
+    fn from(_: RecordVersion) -> Self {
+        1
+    }
+}
+
+impl TryFrom<u64> for RecordVersion {
+    type Error = String;
+    fn try_from(version: u64) -> Result<Self, Self::Error> {
+        if version == 1 {
+            Ok(Self::V1)
+        } else {
+            Err(format!("record version {version} is not 1"))
+        }
+    }
+}
 
 /// The terms a claiming driver's host was given: its claim interval, which paces how often a
 /// takeover reads the claim, and its cancel grace, which a run taking the project over waits
@@ -743,6 +815,31 @@ impl DriverClaim {
     pub(crate) fn names(&self, run: &str, host: &str) -> bool {
         self.run == run && self.host == host
     }
+
+    /// Whether this record says its driver has let the project go: a launch is free to start
+    /// over it, while a driver it replaced still reads it as the run that superseded it.
+    pub(crate) fn is_released(&self) -> bool {
+        self.record.is_some_and(|record| record.released)
+    }
+
+    /// This claim as its driver writes it while it holds the project.
+    pub(crate) fn held(mut self) -> Self {
+        self.record = Some(ClaimRecord {
+            record_version: RecordVersion::V1,
+            released: false,
+        });
+        self
+    }
+
+    /// This claim as its driver writes it once it lets the project go: the same identity,
+    /// marked released.
+    pub(crate) fn released(mut self) -> Self {
+        self.record = Some(ClaimRecord {
+            record_version: RecordVersion::V1,
+            released: true,
+        });
+        self
+    }
 }
 
 /// `driver-taken-over`: the claim a `start --take-over` passed.
@@ -751,6 +848,10 @@ impl DriverClaim {
 pub(crate) struct DriverTakenOver {
     /// The claim the project carried when the launch read it.
     pub(crate) previous: DriverClaim,
+    /// Tasks explicitly restarted from their base after the takeover origin read.
+    // llmlint: ignore[invalid_states_unrepresentable] these are the validated plan's existing String node ids, copied from Continuation::restarting; the optional wire field is output-only guidance and introduces no independently maintained task identity type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) restarting: Vec<String>,
 }
 
 /// `driver-superseded`: the claim a driver found naming another run.

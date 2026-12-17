@@ -1078,7 +1078,7 @@ pub fn resolved(path: &Path) -> PathBuf {
 /// launch record, and `SetCurrentDirectory` does not even accept it. Removing
 /// the prefix is what leaves one directory with one spelling. No other platform
 /// produces the prefix, where this is the identity.
-fn plain(path: &Path) -> PathBuf {
+pub fn plain(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{share}"));
@@ -1287,6 +1287,11 @@ impl World {
     /// through. It shares this world's scratch root and removes only its own directory under
     /// it when it is dropped, so the world it was made from is whole until that one goes.
     pub fn on_host(&self, host: &str) -> Self {
+        self.on_host_with_identity(host, "https://github.com/owner/service.git")
+    }
+
+    /// A different host whose repository is registered under a different hosting identity.
+    pub fn on_host_with_identity(&self, host: &str, identity: &str) -> Self {
         let _fixture = profile::span(profile::Category::Fixture);
         *live() += 1;
         let at = self.root.join("hosts").join(host);
@@ -1318,10 +1323,7 @@ impl World {
                 &at,
                 &["clone", &origin.to_string_lossy(), "service"],
             );
-            world.register(
-                &at.join("service"),
-                Some("https://github.com/owner/service.git"),
-            );
+            world.register(&at.join("service"), Some(identity));
         }
         world
     }
@@ -8315,6 +8317,12 @@ pub fn end_process(pid: u32) {
     panic!("pid {pid} outlived the one ask no process can ignore");
 }
 
+/// End exactly the recorded process, preserving its children for recovery.
+#[cfg(windows)]
+pub fn end_process(pid: u32) {
+    end_driver_process(pid);
+}
+
 /// End the driver a run's launch record names, and wait until it is gone: the
 /// state an adoption recovers from, and the one way a journey makes a run whose
 /// driver is alive into one nothing is driving.
@@ -10936,4 +10944,10 @@ impl Flowing {
             .code()
             .unwrap_or(-1)
     }
+}
+
+/// Whether `claim` is a released record: its driver let the project go, and the record keeps
+/// that driver's identity rather than clearing it.
+pub(crate) fn let_go(claim: &Value) -> bool {
+    claim["record_version"] == 1 && claim["released"] == true && claim["run"].is_string()
 }

@@ -1054,7 +1054,8 @@ fn a_cold_host_restores_rework_provenance_from_the_store_without_review_state_ke
         .contains("502:"));
     review(&cold, run);
     assert_eq!(surfaces(&cold, run).len(), 1);
-    for host in [&cold, &cold.on_host("third-review-host")] {
+    let third = cold.on_host("third-review-host");
+    for host in [&cold, &third] {
         if host.session != cold.session {
             let output = host.run_from(&host.project, &["start", &project, "--attach"]);
             assert_eq!(output.code, 0, "{}", output.stderr);
@@ -1076,6 +1077,10 @@ fn a_cold_host_restores_rework_provenance_from_the_store_without_review_state_ke
             );
         }
     }
+    // Continue from the last claiming host: its released identity supersedes the earlier one.
+    review(&third, run);
+    assert_eq!(surfaces(&third, run).len(), 1);
+    let cold = third;
     world.script("a-rework-2.work", "the second rework\n");
     let output = reply(
         &cold,

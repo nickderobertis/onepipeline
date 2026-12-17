@@ -1,5 +1,5 @@
 {
-  "version": "2.15.0",
+  "version": "2.16.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -5372,6 +5372,13 @@
           "previous": {
             "$ref": "#/$defs/DriverClaim",
             "description": "The claim the project carried when the launch read it."
+          },
+          "restarting": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tasks explicitly restarted from their base after the takeover origin read."
           }
         },
         "required": [
@@ -5419,6 +5426,25 @@
                   }
                 ],
                 "description": "The terms the claiming driver's host was given, whose cancel grace a run taking the\nproject over waits out; absent from a claim written by a build that kept no lease."
+              },
+              "record_version": {
+                "$ref": "#/$defs/RecordVersion",
+                "description": "The record's shape: `1`, the only one this build reads."
+              },
+              "released": {
+                "type": "boolean",
+                "description": "`false` while the driver holds the project, `true` once it has let it go."
+              },
+              "acknowledged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Acknowledgement"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The displaced driver's acknowledgement, retained on release."
               }
             },
             "required": [
@@ -5450,6 +5476,34 @@
               "cancel_grace_seconds"
             ],
             "description": "The terms a claiming driver's host was given: its claim interval, which paces how often a\ntakeover reads the claim, and its cancel grace, which a run taking the project over waits\nout before it starts without an acknowledgement."
+          },
+          "RecordVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "Acknowledgement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "run": {
+                "type": "string",
+                "description": "The run that was displaced."
+              },
+              "host": {
+                "type": "string",
+                "description": "The host it was driven on."
+              },
+              "at": {
+                "type": "string",
+                "description": "When it acknowledged, RFC 3339."
+              }
+            },
+            "required": [
+              "run",
+              "host",
+              "at"
+            ],
+            "description": "A displaced driver's acknowledgement of the claim that displaced it: it has stopped\nstarting dispatches and publications, and none of its own is in progress."
           }
         }
       }
@@ -5509,6 +5563,25 @@
                   }
                 ],
                 "description": "The terms the claiming driver's host was given, whose cancel grace a run taking the\nproject over waits out; absent from a claim written by a build that kept no lease."
+              },
+              "record_version": {
+                "$ref": "#/$defs/RecordVersion",
+                "description": "The record's shape: `1`, the only one this build reads."
+              },
+              "released": {
+                "type": "boolean",
+                "description": "`false` while the driver holds the project, `true` once it has let it go."
+              },
+              "acknowledged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Acknowledgement"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The displaced driver's acknowledgement, retained on release."
               }
             },
             "required": [
@@ -5540,6 +5613,34 @@
               "cancel_grace_seconds"
             ],
             "description": "The terms a claiming driver's host was given: its claim interval, which paces how often a\ntakeover reads the claim, and its cancel grace, which a run taking the project over waits\nout before it starts without an acknowledgement."
+          },
+          "RecordVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "Acknowledgement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "run": {
+                "type": "string",
+                "description": "The run that was displaced."
+              },
+              "host": {
+                "type": "string",
+                "description": "The host it was driven on."
+              },
+              "at": {
+                "type": "string",
+                "description": "When it acknowledged, RFC 3339."
+              }
+            },
+            "required": [
+              "run",
+              "host",
+              "at"
+            ],
+            "description": "A displaced driver's acknowledgement of the claim that displaced it: it has stopped\nstarting dispatches and publications, and none of its own is in progress."
           }
         }
       }

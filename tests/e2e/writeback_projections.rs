@@ -494,20 +494,74 @@ fn a_runs_first_projection_carries_its_claim_by_member_and_a_later_transition_th
             .is_some_and(|items| !items.contains(&json!("work"))),
         "the adopted driver carried a lineage the previous driver had landed: {adopted_first}"
     );
-    no_record_is_whole_or_reads_a_page_of_tasks(&world, run);
+    member_projections_read_pages_only_at_boundaries(&world, run);
 }
 
-/// Every line the run recorded is a member projection whose calls name no page of tasks.
-fn no_record_is_whole_or_reads_a_page_of_tasks(world: &World, run: &str) {
+/// Telemetry identifies closeout repair reads. Each driver may read this sole source
+/// once at closeout; adoption's first projection must still reuse the loaded tasks.
+fn member_projections_read_pages_only_at_boundaries(world: &World, run: &str) {
     let recorded = records(world, run);
     assert!(!recorded.is_empty(), "the run recorded no projection");
-    for record in recorded {
+    let operations: Vec<Value> =
+        std::fs::read_to_string(world.run_file(run, "store-operations.jsonl"))
+            .expect("store telemetry reads")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("an operation is JSON"))
+            .collect();
+    let mut starts = world.events_of(run, "run-started");
+    starts.extend(world.events_of(run, "driver-adopted"));
+    let mut starts: Vec<_> = starts
+        .iter()
+        .map(|event| {
+            event["ts"]
+                .as_str()
+                .expect("driver start timestamp")
+                .parse::<onevcs::host_query::Timestamp>()
+                .expect("driver start is an instant")
+                .instant()
+        })
+        .collect();
+    starts.sort();
+    let mut closed = std::collections::BTreeSet::new();
+    for record in &recorded {
         assert_eq!(record["scope"], "members", "{record}");
         assert!(record["calls"].is_object(), "{record}");
-        assert!(
-            record["calls"].get("task-list").is_none(),
-            "an attempt read the project's page of tasks: {record}"
-        );
+        if record["calls"].get("task-list").is_some() {
+            let at = record["at"]
+                .as_str()
+                .expect("projection timestamp")
+                .parse::<onevcs::host_query::Timestamp>()
+                .expect("projection is an instant")
+                .instant();
+            let driver = starts
+                .iter()
+                .rposition(|start| *start <= at)
+                .expect("a driver started before its projection");
+            assert!(
+                closed.insert(driver),
+                "a driver read its source at closeout twice: {record}"
+            );
+            for (call, operation) in [("project-show", "project"), ("task-list", "tasks")] {
+                let reads = record["calls"][call].as_u64().unwrap_or(0);
+                assert!(
+                    reads <= 1,
+                    "a boundary read its sole source twice: {record}"
+                );
+                let attributed = operations
+                    .iter()
+                    .filter(|entry| {
+                        entry["projection_at"] == record["at"]
+                            && (entry["item"] == "status-repair-closeout"
+                                || (operation == "project" && entry["item"].is_null()))
+                            && entry["operation"] == operation
+                    })
+                    .count() as u64;
+                assert_eq!(
+                    reads, attributed,
+                    "a read was not boundary repair: {record}"
+                );
+            }
+        }
     }
 }
 
@@ -780,7 +834,7 @@ fn the_landed_baseline_is_seeded_at_launch_and_advanced_only_by_what_landed() {
             "not landed yet",
         )
     });
-    no_record_is_whole_or_reads_a_page_of_tasks(&world, run);
+    member_projections_read_pages_only_at_boundaries(&world, run);
     world.release("work.go");
 }
 
@@ -788,8 +842,8 @@ fn the_landed_baseline_is_seeded_at_launch_and_advanced_only_by_what_landed() {
 /// not own, which only a hand or another tool could have put there — is said on the driver's
 /// standard error, naming the file and why, and treated as absent: each lineage is read once by
 /// its own id — a lineage whose shadow document cannot be read either, said too, at the task it
-/// was launched from — nothing is copied whole, no page of tasks is read, and the file is written again
-/// in the shape this build reads once the projection lands.
+/// was launched from — nothing is copied whole, and only the stopped driver's closeout
+/// reads a page for status repair. The file is written again once the projection lands.
 #[test]
 fn a_landed_baseline_the_driver_cannot_read_is_said_and_each_item_read_by_its_id() {
     let run = "projections-unreadable-baseline";
@@ -864,7 +918,58 @@ fn a_landed_baseline_the_driver_cannot_read_is_said_and_each_item_read_by_its_id
         board_task(&world.store_tasks(&project), "later")["id"],
         "{rewritten}"
     );
-    no_record_is_whole_or_reads_a_page_of_tasks(&world, run);
+    member_projections_read_pages_only_at_boundaries(&world, run);
+    world.release("work.go");
+}
+
+#[test]
+fn a_malformed_baseline_does_not_end_adoption_or_prove_a_release() {
+    let run = "projections-malformed-baseline";
+    let (world, project) = a_run_projecting_through_a_recording_store(
+        "writeback-projections-malformed-baseline",
+        run,
+        vec![agent("work", &[])],
+        &["work"],
+    );
+    projected_until(
+        &world,
+        run,
+        &project,
+        "the running node to reach the board",
+        |tasks| board_word(tasks, "work").as_deref() == Some("in-progress"),
+    );
+    world.run(&["stop", run]).exited(0);
+    let path = world.run_file(run, &in_run_dir(&landed_block()["file"]));
+    // llmlint: ignore[tests_mirror_real_usage] a truncated local file is crash damage the CLI never deliberately writes; corrupt its saved baseline as a lost host would leave it.
+    std::fs::write(&path, "not JSON").expect("the baseline is damaged");
+    let mark = records(&world, run).len();
+    world.run(&["adopt", run, "--detach"]).exited(0);
+    world.until("adoption to recover the projection", |world| {
+        records(world, run).len() > mark && every_attempt_landed(world, run)
+    });
+    let log = std::fs::read_to_string(world.run_file(run, "driver.log")).expect("the log");
+    assert!(
+        log.contains("cannot read inherited publication baseline"),
+        "{log}"
+    );
+    assert!(
+        log.contains("no local publication evidence is trusted"),
+        "{log}"
+    );
+    let first = records(&world, run)[mark].clone();
+    assert_eq!(first["calls"]["task-show"], 1, "{first}");
+    let recovered = landed(&world, run);
+    let claim = &recovered["project_metadata"]["onepipeline.driver"];
+    assert_eq!(claim["run"], run, "{recovered}");
+    assert_eq!(claim["released"], false, "{recovered}");
+    projected_until(
+        &world,
+        run,
+        &project,
+        "the recovered worker to reach the board",
+        |tasks| board_word(tasks, "work").as_deref() == Some("in-progress"),
+    );
+    member_projections_read_pages_only_at_boundaries(&world, run);
     world.release("work.go");
 }
 
@@ -873,7 +978,7 @@ fn a_landed_baseline_the_driver_cannot_read_is_said_and_each_item_read_by_its_id
 /// once by its own id and nothing more: no project read, no copy, and a line naming no items.
 /// What the reads found is recorded as landed.
 #[test]
-fn an_adoption_whose_every_read_matches_reads_each_item_once_and_copies_nothing() {
+fn a_naturally_closed_run_stops_without_another_read_and_adopts_without_copying() {
     let run = "projections-cold-match";
     let world = World::new("writeback-projections-cold-match");
     for node in ["done", "parked"] {
@@ -910,7 +1015,16 @@ fn an_adoption_whose_every_read_matches_reads_each_item_once_and_copies_nothing(
             && board_task(tasks, "parked")["item"]["metadata"]["onepipeline.settlement"]["status"]
                 == "cancelled"
     });
+    world.until("the run to close out naturally", |world| {
+        !world.events_of(run, "driver-exited").is_empty()
+    });
+    let reads = world.store_asked("query_tasks");
     world.run(&["stop", run]).exited(0);
+    assert_eq!(
+        world.store_asked("query_tasks"),
+        reads,
+        "a stop after natural closeout repeated its source read"
+    );
     let path = world.run_file(run, &in_run_dir(&landed_block()["file"]));
     // llmlint: ignore-block[tests_mirror_real_usage] a run directory an older build left holds
     // no landed baseline, and every launch of this build seeds one; removing it is exactly that
@@ -945,7 +1059,7 @@ fn an_adoption_whose_every_read_matches_reads_each_item_once_and_copies_nothing(
         recorded["items"]["parked"]["status"], "parked",
         "{recorded}"
     );
-    no_record_is_whole_or_reads_a_page_of_tasks(&world, run);
+    member_projections_read_pages_only_at_boundaries(&world, run);
 }
 
 /// A read of one task does not answer its edges, so a lineage a cold adoption reads by its own
@@ -1038,7 +1152,7 @@ fn a_lineage_read_cold_with_edges_is_carried_and_its_edges_put_right() {
         !world.store_deps(&second_id).is_empty(),
         "the copy did not put the edge back"
     );
-    no_record_is_whole_or_reads_a_page_of_tasks(&world, run);
+    member_projections_read_pages_only_at_boundaries(&world, run);
 }
 
 /// The attempt after a failed one carries exactly the lineages whose change had not landed —
@@ -1196,7 +1310,7 @@ fn a_projection_after_a_failed_attempt_carries_what_had_not_landed() {
         1,
         "something beside the launch's own plan read asked for a page of tasks"
     );
-    no_record_is_whole_or_reads_a_page_of_tasks(&world, run);
+    member_projections_read_pages_only_at_boundaries(&world, run);
     world.release("aside.go");
 }
 
@@ -1798,13 +1912,8 @@ fn an_adoption_of_a_run_an_older_build_started_reads_the_furthest_along_item_by_
     // that already knows the lineage's item projects a member copy onto it as it is displaced,
     // and what this journey is about is a driver reading the board cold.
     let reused_by_a_member_projection = |world: &World, what: &str, cold: bool| {
-        // Stopped only once it is quiet. An adopted driver dispatches the head and `hold`
-        // again as soon as its first projection lands, and that dispatch is projected by a
-        // copy of its own; a stop takes no closeout — its signal ends the driver where it
-        // stands — so a stop during that copy leaves the double's record of it with no attempt
-        // beside it, and nothing after can read every attempt as landed. The adoption's first
-        // projection writes the re-readied nodes `queued`, so `in-progress` on both items is
-        // the copy after it having landed.
+        // The adoption first projects re-readied nodes queued, then their dispatch.
+        // Wait for in-progress on both items so the stop cannot interrupt that projection.
         projected_until(
             world,
             run,
@@ -1936,7 +2045,7 @@ fn an_adoption_of_a_run_an_older_build_started_reads_the_furthest_along_item_by_
         "the baseline does not record the furthest-along item as the lineage's: {recorded}"
     );
     reused_by_a_member_projection(&world, "a second adoption over the rewritten board", false);
-    no_record_is_whole_or_reads_a_page_of_tasks(&world, run);
+    member_projections_read_pages_only_at_boundaries(&world, run);
 }
 
 /// `consumes` is keyed by dependency id, and the board names every dependency by its lineage

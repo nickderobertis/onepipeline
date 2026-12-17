@@ -303,6 +303,7 @@ pub(crate) fn refused_zero_budget(spelling: &str) -> String {
 
 #[derive(Clone, PartialEq)]
 struct Snapshot {
+    previous: Option<crate::payload::DriverClaim>,
     project: QualifiedId,
     dir: PathBuf,
     nodes: BTreeMap<String, Node>,
@@ -394,7 +395,7 @@ enum DriverWrite {
 /// is written `queued`, which the store counts as a claim on every ticket it delivers. At
 /// closeout — settled or stopped — a node that never started is written `todo`, which the
 /// store counts as a release.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Claim {
     Held,
     Released,
@@ -550,6 +551,7 @@ impl Lineages {
 /// record and the reconcile loop raises the surface.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Unprojected {
+    pub work: UnprojectedWork,
     /// The onetaskgraph project the projection could not reach.
     pub project: QualifiedId,
     /// The items it was carrying, by the plan node id each is the shadow of — a lineage's
@@ -565,6 +567,12 @@ pub(crate) struct Unprojected {
     pub reason: String,
     /// What the store classed the failure as, where it wrote a class this worker reads.
     pub classified: Option<Classified>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnprojectedWork {
+    Projection,
+    StatusRepair,
 }
 
 /// Whether asking the store again, unchanged, could change its answer — the store's own
@@ -1127,6 +1135,7 @@ enum RunPhase {
 
 #[derive(Default)]
 struct Pending {
+    replacement: Option<crate::payload::DriverClaim>,
     latest: Option<Snapshot>,
     last_success: Option<Snapshot>,
     /// The snapshot the store last refused, until the worker takes another.
@@ -1198,6 +1207,9 @@ impl Pending {
     }
 
     fn queue(&mut self, snapshot: Snapshot) -> bool {
+        if self.replacement.is_some() {
+            return false;
+        }
         if self.latest.as_ref() == Some(&snapshot) {
             return false;
         }
@@ -1237,10 +1249,6 @@ pub struct Writeback {
 enum Board {
     /// This driver's: it writes its claim and, at closeout, its release.
     Driving,
-    /// Another run has taken the project over and waits on this driver: what it projects
-    /// now — what it settled, so that run starts from it — never writes the claim, and none
-    /// of it is a closeout's release.
-    HandingOver,
     /// The run that took the project over, by its claim: this driver writes nothing more to
     /// it. Never left.
     Retired(crate::payload::DriverClaim),
@@ -1314,7 +1322,6 @@ impl Writeback {
             .lock()
             .ok()
             .and_then(|held| held.clone())
-            .filter(|_| !self.is_handing_over())
             .map_or(DriverWrite::Leave, DriverWrite::Hold);
         if let Some(snapshot) = snapshot_of(paths, launch, state, statuses, Claim::Held, driver) {
             self.queue(snapshot);
@@ -1340,40 +1347,11 @@ impl Writeback {
         let (lock, ready) = &*self.pending;
         if let Ok(mut pending) = lock.lock() {
             pending.latest = None;
+            pending.replacement = Some(by.clone());
+            pending.phase = RunPhase::Stopping;
+            pending.closures.clear();
+            pending.home = HomeWork::Idle;
             ready.notify_all();
-        }
-    }
-
-    /// Another run has taken the project over and starts on what this driver leaves on the
-    /// board: go on projecting what this driver settles, but never its claim — the queued
-    /// projection included — and no closeout's release.
-    pub(crate) fn hand_over(&self) {
-        if let Ok(mut board) = self.board.lock() {
-            if *board == Board::Driving {
-                *board = Board::HandingOver;
-            }
-        }
-        let (lock, _) = &*self.pending;
-        if let Ok(mut pending) = lock.lock() {
-            if let Some(latest) = pending.latest.as_mut() {
-                latest.driver = DriverWrite::Leave;
-            }
-        }
-    }
-
-    fn is_handing_over(&self) -> bool {
-        self.board
-            .lock()
-            .is_ok_and(|board| *board == Board::HandingOver)
-    }
-
-    /// Wait, at most `within`, for every projection this driver handed the worker to land.
-    pub(crate) fn wait_until_landed(&self, within: Duration) {
-        let _waiting = crate::spans::span("wait:settlement-landing");
-        crate::timescale::scheduled("deadline:settlement-landing", within);
-        let deadline = crate::timescale::deadline_now() + within;
-        while self.still_landing() && crate::timescale::deadline_now() < deadline {
-            std::thread::sleep(crate::timescale::deadline_slice(Duration::from_millis(50)));
         }
     }
 
@@ -1397,10 +1375,33 @@ impl Writeback {
     }
 
     /// Whether another run took the project over, so this driver writes nothing more to it.
-    pub(crate) fn is_retired(&self) -> bool {
-        self.board
+    pub(crate) fn replacement(&self) -> Option<crate::payload::DriverClaim> {
+        self.pending
+            .0
             .lock()
-            .is_ok_and(|board| matches!(*board, Board::Retired(_)))
+            .ok()
+            .and_then(|pending| pending.replacement.clone())
+    }
+
+    /// A replacement first observed by the projection thread, before the driver reported it.
+    pub(crate) fn unreported_replacement(&self) -> Option<crate::payload::DriverClaim> {
+        if self
+            .board
+            .lock()
+            .is_ok_and(|board| matches!(*board, Board::Driving))
+        {
+            self.replacement()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn is_retired(&self) -> bool {
+        self.replacement().is_some()
+            || self
+                .board
+                .lock()
+                .is_ok_and(|board| matches!(*board, Board::Retired(_)))
     }
 
     /// The same, for the snapshot a closeout projects: a node that never started is written
@@ -1412,7 +1413,7 @@ impl Writeback {
         state: &RunState,
         statuses: &BTreeMap<String, NodeStatus>,
     ) {
-        if self.is_retired() || self.is_handing_over() {
+        if self.is_retired() {
             return;
         }
         let driver = DriverWrite::Release {
@@ -1582,6 +1583,21 @@ fn snapshot_of(
         column: ReviewColumn::Unasked,
     };
     Some(Snapshot {
+        previous: state
+            .recalled
+            .iter()
+            .rev()
+            .filter(|event| {
+                event.source == crate::event::Source::Pipeline
+                    && event.kind.0 == crate::journal::PipelineKind::DriverTakenOver.as_str()
+            })
+            .find_map(|event| {
+                serde_json::from_value::<crate::payload::DriverTakenOver>(Value::Object(
+                    event.payload.clone(),
+                ))
+                .ok()
+            })
+            .map(|taken| taken.previous),
         project,
         dir: paths.dir.join("writeback"),
         nodes: all_nodes(state),
@@ -1714,6 +1730,9 @@ impl Writeback {
         state: &RunState,
         statuses: &BTreeMap<String, NodeStatus>,
     ) {
+        if let Err(error) = crate::ordering::meet("ONEPIPELINE_TEST_STATUS_REPAIR_CLOSEOUT_GATE") {
+            eprintln!("{error}");
+        }
         crate::timescale::scheduled("deadline:close-out", CLOSEOUT_WAIT);
         let deadline = crate::timescale::deadline_now() + CLOSEOUT_WAIT;
         if !self.is_retired() {
@@ -2076,6 +2095,22 @@ pub(crate) fn release_stopped(paths: &RunPaths, launch: &LaunchRecord) {
         &plan_sources(&snapshot),
         || member_sources(&store, &snapshot.project),
     );
+    // A stop after natural closeout is the same release boundary. An unreadable
+    // local claim grants no reuse; the normal ownership read still validates the store.
+    if let DriverWrite::Release { run, host } = &snapshot.driver {
+        if crate::continuation::claim_of(
+            snapshot.project.as_str(),
+            &baseline.landed.project_metadata,
+        )
+        .is_ok_and(|claim| claim.is_some_and(|claim| claim.is_released() && claim.names(run, host)))
+        {
+            baseline.repaired.extend(
+                plan_sources(&snapshot)
+                    .into_iter()
+                    .map(|source| (Claim::Released, source)),
+            );
+        }
+    }
     let at = crate::sys::now_rfc3339();
     // On the clock its deadlines are measured on, so a record's duration agrees with them.
     let started = crate::timescale::deadline_now();
@@ -2347,6 +2382,7 @@ fn worker(
     // What this run has already put on the board, which every attempt carries the difference
     // from — read once, off the file the launch seeded or the driver before this one left.
     let mut baseline: Option<Baseline> = None;
+    let mut repair_snapshot: Option<Snapshot> = None;
     loop {
         let snapshot = {
             let (lock, ready) = &*pending;
@@ -2361,10 +2397,25 @@ fn worker(
                 crate::timescale::scheduled("wait:write-back-idle", Duration::ZERO);
             }
             while state.latest.is_none() && state.phase != RunPhase::Stopping {
-                state = match ready.wait(state) {
-                    Ok(state) => state,
-                    Err(_) => return,
-                };
+                if let (Some(due), Some(snapshot)) = (
+                    baseline.as_ref().and_then(|baseline| baseline.repair_retry),
+                    repair_snapshot.as_ref(),
+                ) {
+                    let left = due.saturating_duration_since(crate::timescale::now());
+                    if left.is_zero() {
+                        state.latest = Some(snapshot.clone());
+                        break;
+                    }
+                    state = match ready.wait_timeout(state, crate::timescale::slice(left)) {
+                        Ok((state, _)) => state,
+                        Err(_) => return,
+                    };
+                } else {
+                    state = match ready.wait(state) {
+                        Ok(state) => state,
+                        Err(_) => return,
+                    };
+                }
             }
             if state.phase == RunPhase::Stopping && state.latest.is_none() {
                 return;
@@ -2457,17 +2508,21 @@ fn worker(
         let mut attempted = crate::storeops::about(
             crate::storeops::Scope::WriteBack { projection_at: &at },
             || {
-                project_within(
+                project_guarded(
                     &store,
                     &mut retained,
                     per_item,
                     &snapshot,
                     baseline,
                     Scope::Driven,
-                    &stretch,
+                    ProjectionControl {
+                        stretch: &stretch,
+                        retirement: Some(&pending),
+                    },
                 )
             },
         );
+        repair_snapshot = baseline.repair_retry.map(|_| snapshot.clone());
         // Before the line is written, so the overrun that stops the timer is recorded as the
         // refusal it is.
         let overrun = overruns.observe(&at, &mut attempted);
@@ -2561,6 +2616,7 @@ fn worker(
                     state.standing_refusal = Some(failed.said());
                     if raise {
                         state.unprojected.push(Unprojected {
+                            work: UnprojectedWork::Projection,
                             project: snapshot.project.clone(),
                             items,
                             reason: failed.reason,
@@ -2641,6 +2697,7 @@ fn worker(
                 let Ok(mut state) = lock.lock() else { return };
                 if first {
                     state.unprojected.push(Unprojected {
+                        work: UnprojectedWork::Projection,
                         project: snapshot.project.clone(),
                         items,
                         reason: failed.reason,
@@ -3051,6 +3108,19 @@ enum Kept {
     Unreadable(String),
 }
 
+/// Project metadata from the existing launch baseline, including a publication fence inherited
+/// by a takeover. Reading it adds no store request or second handoff agreement.
+pub(crate) fn landed_project_metadata(
+    run_dir: &Path,
+) -> crate::error::Result<BTreeMap<String, Value>> {
+    let path = run_dir.join(WRITEBACK_LANDED_FILE);
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let baseline: LandedBaseline = crate::ledger::read_json(&path)?;
+    Ok(baseline.project_metadata)
+}
+
 /// The driver claim this run last landed on its project, off its landed baseline: `None`
 /// where the baseline cannot be read or holds none.
 pub(crate) fn landed_claim(run_dir: &Path) -> Option<Value> {
@@ -3167,8 +3237,20 @@ struct Attempted {
     result: Result<Landed, Failed>,
 }
 
+type PendingProjection = (Mutex<Pending>, Condvar);
+
+struct OwnerCheck {
+    project: QualifiedId,
+    // llmlint: ignore[invalid_states_unrepresentable] an in-memory run/host identity, copied from the validated DriverClaim or DriverWrite::Release; no new serialized agreement or public identifier type is introduced.
+    mine: (String, String),
+    previous: Option<crate::payload::DriverClaim>,
+}
+
 /// The worker's store and runtime, with counters reset for each attempt.
 struct Attempt {
+    owner: Option<OwnerCheck>,
+    retirement: std::cell::RefCell<Option<std::sync::Weak<PendingProjection>>>,
+    last_call: std::cell::Cell<Option<StoreCall>>,
     runtime: tokio::runtime::Runtime,
     engine: Engine,
     config: onetaskgraph_core::Config,
@@ -3269,7 +3351,19 @@ impl Attempt {
         } else {
             built.engine
         };
+        let mine = match &snapshot.driver {
+            DriverWrite::Hold(claim) => Some((claim.run.clone(), claim.host.clone())),
+            DriverWrite::Release { run, host } => Some((run.clone(), host.clone())),
+            DriverWrite::Leave => None,
+        };
         Ok(Self {
+            owner: mine.map(|mine| OwnerCheck {
+                project: snapshot.project.clone(),
+                mine,
+                previous: snapshot.previous.clone(),
+            }),
+            retirement: std::cell::RefCell::new(None),
+            last_call: std::cell::Cell::new(None),
             runtime: crate::taskgraph::runtime()
                 .map_err(|error| format!("the store cannot be called: {error}"))?,
             engine,
@@ -3308,6 +3402,71 @@ impl Attempt {
         Ok(column)
     }
 
+    fn replacement(&self) -> Option<crate::payload::DriverClaim> {
+        self.retirement
+            .borrow()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .and_then(|pending| {
+                pending
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|pending| pending.replacement.clone())
+            })
+    }
+
+    fn retire_with(&self, claim: &crate::payload::DriverClaim) {
+        if let Some(pending) = self
+            .retirement
+            .borrow()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            if let Ok(mut state) = pending.0.lock() {
+                state.replacement = Some(claim.clone());
+                state.latest = None;
+                state.phase = RunPhase::Stopping;
+                state.closures.clear();
+                state.home = HomeWork::Idle;
+                pending.1.notify_all();
+            }
+        }
+    }
+
+    fn owner_read(&self) -> Result<(), Failed> {
+        let Some(owner) = &self.owner else {
+            return Ok(());
+        };
+        let global = owner.project.global();
+        let answer = self
+            .call(
+                StoreCall::ProjectShow,
+                Deadline::Floor,
+                self.engine.project(&global),
+            )?
+            .map_err(|why| Failed::engine(PROJECT_SHOW, &why))?;
+        let metadata = shown(PROJECT_SHOW, &global, answer)?
+            .item
+            .metadata
+            .into_iter()
+            .collect();
+        let claim = crate::continuation::claim_of(owner.project.as_str(), &metadata)
+            .map_err(|why| Failed::from(why.to_string()))?;
+        if let Some(claim) = claim.filter(|claim| {
+            !claim.names(&owner.mine.0, &owner.mine.1) && owner.previous.as_ref() != Some(claim)
+        }) {
+            self.retire_with(&claim);
+            crate::sys::ownership_checked();
+            return Err(Failed::from(format!(
+                "ownership replaced by run '{}' on host '{}'; no guarded board write was sent",
+                claim.run, claim.host
+            )));
+        }
+        crate::sys::ownership_checked();
+        Ok(())
+    }
+
     /// Drive one store call to its end, or cancel it at its deadline — stretched by the
     /// overruns of that call before this attempt.
     ///
@@ -3319,6 +3478,30 @@ impl Attempt {
         deadline: Deadline,
         future: impl Future<Output = T>,
     ) -> Result<T, Failed> {
+        if call.writes() {
+            if self.replacement().is_some() {
+                return Err(Failed::from(
+                    "the driver was replaced; no board write was sent".to_owned(),
+                ));
+            }
+            if crate::sys::ownership_check_due() {
+                crate::storeops::about(crate::storeops::Scope::OwnershipGuard, || {
+                    self.owner_read()
+                })?;
+            }
+        }
+        self.control_call(call, deadline, future)
+    }
+
+    /// Acknowledgement updates the successor's claim under the existing takeover
+    /// protocol; retirement forbids this driver's projections, not that reply.
+    fn control_call<T>(
+        &self,
+        call: StoreCall,
+        deadline: Deadline,
+        future: impl Future<Output = T>,
+    ) -> Result<T, Failed> {
+        self.last_call.set(Some(call));
         *self.calls.borrow_mut().entry(call).or_default() += 1;
         crate::storeops::record(call.operation());
         let factor = self.stretch.borrow().factor(Deadlined::Store(call));
@@ -3466,6 +3649,38 @@ fn project_within(
     scope: Scope,
     stretch: &Stretch,
 ) -> Attempted {
+    project_guarded(
+        store,
+        retained,
+        per_item,
+        snapshot,
+        baseline,
+        scope,
+        ProjectionControl {
+            stretch,
+            retirement: None,
+        },
+    )
+}
+
+struct ProjectionControl<'a> {
+    stretch: &'a Stretch,
+    retirement: Option<&'a Arc<PendingProjection>>,
+}
+
+fn project_guarded(
+    store: &Store,
+    retained: &mut Option<Attempt>,
+    per_item: NonZeroU64,
+    snapshot: &Snapshot,
+    baseline: &mut Baseline,
+    scope: Scope,
+    control: ProjectionControl<'_>,
+) -> Attempted {
+    let ProjectionControl {
+        stretch,
+        retirement,
+    } = control;
     let mut items = Vec::new();
     // A review stop's word turns on whether the board has a review column, which only the
     // store can say: a store that already said is believed, and one that has not is asked
@@ -3485,7 +3700,8 @@ fn project_within(
     let (renderings, decided) = rendered_and_decided(snapshot, baseline, scope);
     // Nothing differs from what landed and nothing is unknown: the board already says all of
     // it, so the store is not opened, let alone asked.
-    if decided.carried.is_empty()
+    if !baseline.repair_due(snapshot)
+        && decided.carried.is_empty()
         && decided.unread.is_empty()
         && !baseline.project_differs(snapshot)
     {
@@ -3550,7 +3766,9 @@ fn project_within(
         }
         Ok(()) => {
             let attempt = retained.as_ref().expect("the store was prepared");
+            attempt.last_call.set(None);
             *attempt.stretch.borrow_mut() = stretch.clone();
+            *attempt.retirement.borrow_mut() = retirement.map(Arc::downgrade);
             // The first projection a store makes of a review stop asks it for the column, and
             // where the answer is not what was assumed, renders again under it: the board's
             // one write for the settlement is then the word it takes, never a refused one.
@@ -3592,6 +3810,9 @@ fn project_within(
                         &mut items,
                     )
                 });
+            if result.is_err() && attempt.last_call.get().is_some_and(StoreCall::writes) {
+                crate::sys::require_ownership_check();
+            }
             // A cancelled call leaves an unknown store with an outstanding RPC. Destroy
             // it immediately: awaiting command-end would spend another deadline on it.
             let ended = if attempt.cancelled.get() {
@@ -3700,15 +3921,61 @@ fn carry_the_difference(
     // run is working. So the store's claim is read first, once, wherever this run's own is
     // what last landed — and only then.
     if let DriverWrite::Release { run, host } = &snapshot.driver {
-        if baseline.holds_claim_of(run, host) {
+        {
             let metadata = destination_project(attempt, snapshot)?.metadata;
+            baseline.repair_projects = vec![snapshot.project.global()];
+            baseline.repair_projects.extend(
+                crate::taskgraph::members_of(&snapshot.project.global(), &metadata)
+                    .map_err(Failed::from)?,
+            );
+            crate::sys::ownership_checked();
             let stored = metadata.get(DRIVER_KEY).cloned().unwrap_or(Value::Null);
             // Read as the launch reads it: a claim that is not one is nobody's this run may
             // release, so it is left as it stands.
             let read = crate::continuation::claim_of(snapshot.project.as_str(), &metadata);
-            let ours = matches!(&read, Ok(Some(claim)) if claim.names(run, host));
-            if !ours {
+            let ours = match &read {
+                Ok(Some(claim)) if claim.names(run, host) => Some(claim.clone()),
+                _ => None,
+            };
+            if let Some(claim) = ours {
+                if !claim.is_released() {
+                    // Released at once, beside the read that found it still this run's: the
+                    // window between the two is the one a successor's claim could fall into, and
+                    // a status the store refuses further down must not leave the claim standing.
+                    // The record keeps this driver's whole identity, marked released.
+                    let released = serde_json::to_value(claim.released()).map_err(|why| {
+                        Failed::from(format!("project key '{DRIVER_KEY}': {why}"))
+                    })?;
+                    let named = MetadataKey::new(DRIVER_KEY.to_owned()).map_err(|why| {
+                        Failed::from(format!("project key '{DRIVER_KEY}': {why}"))
+                    })?;
+                    attempt
+                        .call(
+                            StoreCall::ProjectMetadataSet,
+                            Deadline::Floor,
+                            attempt.engine.set_project_metadata(
+                                &snapshot.project.global(),
+                                &named,
+                                &released,
+                            ),
+                        )?
+                        .map_err(|error| Failed::engine(PROJECT_METADATA_SET, &error))?;
+                    baseline
+                        .landed
+                        .project_metadata
+                        .insert(DRIVER_KEY.into(), released);
+                    baseline.save();
+                }
+            } else {
                 let successor = !matches!(read, Ok(None));
+                if let Ok(Some(claim)) = &read {
+                    attempt.retire_with(claim);
+                }
+                if let Err(why) = &read {
+                    items.clear();
+                    return Err(Failed::from(why.to_string()));
+                }
+
                 // A run letting go has nothing of its own in progress, so it acknowledges the
                 // claim that took the project over where nothing has yet: a takeover waiting on
                 // a driver that never read it starts now, rather than waiting it out — or, over
@@ -3725,7 +3992,7 @@ fn carry_the_difference(
                             Failed::from(format!("project key '{DRIVER_KEY}': {why}"))
                         })?;
                         attempt
-                            .call(
+                            .control_call(
                                 StoreCall::ProjectMetadataSet,
                                 Deadline::Floor,
                                 attempt.engine.set_project_metadata(
@@ -3757,31 +4024,35 @@ fn carry_the_difference(
                         delivered: Vec::new(),
                     });
                 }
-            } else {
-                // Released at once, beside the read that found it still this run's: the
-                // window between the two is the one a successor's claim could fall into, and
-                // a status the store refuses further down must not leave the claim standing.
-                let named = MetadataKey::new(DRIVER_KEY.to_owned())
-                    .map_err(|why| Failed::from(format!("project key '{DRIVER_KEY}': {why}")))?;
-                attempt
-                    .call(
-                        StoreCall::ProjectMetadataSet,
-                        Deadline::Floor,
-                        attempt.engine.set_project_metadata(
-                            &snapshot.project.global(),
-                            &named,
-                            &Value::Null,
-                        ),
-                    )?
-                    .map_err(|error| Failed::engine(PROJECT_METADATA_SET, &error))?;
-                baseline
-                    .landed
-                    .project_metadata
-                    .insert(DRIVER_KEY.into(), Value::Null);
-                baseline.save();
             }
         }
     }
+    if let Err(failed) = repair_statuses(attempt, per_item, snapshot, renderings, baseline) {
+        let wait = failed
+            .wait
+            .unwrap_or_default()
+            .max(crate::timescale::scaled(RETRY_CEILING));
+        baseline.repair_retry = crate::timescale::now().checked_add(wait);
+        crate::timescale::scheduled("wait:status-repair", wait);
+        eprintln!("onetaskgraph status repair for '{}': {}; outstanding discrepancies will be retried in {}s or repaired by the next launch", snapshot.project, failed.reason, wait.as_secs());
+        if let Some(pending) = attempt
+            .retirement
+            .borrow()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            if let Ok(mut state) = pending.0.lock() {
+                state.unprojected.push(Unprojected {
+                    work: UnprojectedWork::StatusRepair,
+                    project: snapshot.project.clone(),
+                    items: snapshot.settlements.keys().cloned().collect(),
+                    reason: failed.reason,
+                    classified: failed.classified,
+                });
+            }
+        }
+    }
+    let (_, decided) = rendered_and_decided(snapshot, baseline, scope);
     // Where each lineage's item is and what it says as far as the run knows: the baseline's
     // entry, or — for a lineage it does not hold — one read of the item by its own id.
     let mut held: BTreeMap<String, Held> = decided
@@ -3926,14 +4197,14 @@ fn carry_the_difference(
     // llmlint: ignore-end[changed_behavior_has_e2e]
     // A claim to hold, last, after the work it claims has landed, wherever what landed is not
     // this driver's claim. A release was made at the attempt's start, beside its read; what
-    // is left of one here is only a baseline that still names this run, written `null`.
+    // is left of one here is only a baseline that still holds this run's claim, marked released.
     let claimed = match &snapshot.driver {
         DriverWrite::Hold(claim) => serde_json::to_value(claim)
             .ok()
             .filter(|claim| baseline.landed.project_metadata.get(DRIVER_KEY) != Some(claim)),
-        DriverWrite::Release { run, host } => {
-            baseline.holds_claim_of(run, host).then_some(Value::Null)
-        }
+        DriverWrite::Release { run, host } => baseline
+            .held_claim_of(run, host)
+            .and_then(|claim| serde_json::to_value(claim.released()).ok()),
         DriverWrite::Leave => None,
     };
     if let Some(value) = claimed {
@@ -3956,6 +4227,316 @@ fn carry_the_difference(
         baseline.save();
     }
     carrying.finish()
+}
+
+/// Boundary reads catch admitted writes that arrived after our own baseline was saved.
+/// Only statuses are corrected: authored fields and review attestations remain untouched.
+fn repair_statuses(
+    attempt: &Attempt,
+    per_item: NonZeroU64,
+    snapshot: &Snapshot,
+    renderings: &BTreeMap<String, Rendering>,
+    baseline: &mut Baseline,
+) -> Result<(), Failed> {
+    if !baseline.repair_due(snapshot) {
+        return Ok(());
+    }
+    if baseline.repair_boundary != Some(snapshot.claim) {
+        baseline.repair_current.clear();
+        baseline.repair_deferred.clear();
+        baseline.repair_boundary = Some(snapshot.claim);
+        if snapshot.claim == Claim::Held {
+            for item in baseline.landed.items.values() {
+                if let (Ok(id), Some(status)) = (item.destination.parse::<GlobalId>(), item.status)
+                {
+                    baseline
+                        .repair_current
+                        .entry(id.source.clone())
+                        .or_default()
+                        .insert(id, status.status());
+                }
+            }
+        }
+    }
+    baseline.repair_retry = None;
+    let closed = snapshot.claim == Claim::Released;
+    let boundary = if closed {
+        "status-repair-closeout"
+    } else {
+        "status-repair-launch"
+    };
+    crate::storeops::about(
+        crate::storeops::Scope::Item {
+            item: boundary,
+            settled: true,
+        },
+        || {
+            let mut errors = Vec::new();
+            if closed {
+                for project in &baseline.repair_projects {
+                    if !plan_sources(snapshot).contains(&project.source) {
+                        continue;
+                    }
+                    if baseline.repair_current.contains_key(&project.source) {
+                        continue;
+                    }
+                    let request = onetaskgraph_core::TaskRequest {
+                        sources: vec![project.source.clone()],
+                        filters: Default::default(),
+                        priorities: Vec::new(),
+                        metadata: Vec::new(),
+                        origin: None,
+                        projected: Vec::new(),
+                        project: onetaskgraph_core::ProjectSelector::Qualified(project.clone()),
+                        commented_since: None,
+                        include_members: false,
+                        paging: onetaskgraph_core::Paging {
+                            limit: NonZeroU32::new(1000).expect("positive page"),
+                            token: None,
+                        },
+                    };
+                    let read = attempt
+                        .call(
+                            StoreCall::TaskList,
+                            Deadline::Floor,
+                            attempt.engine.tasks_all(&request),
+                        )?
+                        .map_err(|why| Failed::engine("status repair read", &why))?;
+                    if read.errors.is_empty() {
+                        baseline.repair_current.insert(
+                            project.source.clone(),
+                            read.items
+                                .into_iter()
+                                .map(|task| (task.id, task.item.status))
+                                .collect(),
+                        );
+                    }
+                    errors.extend(read.errors);
+                }
+            }
+            let current: BTreeMap<_, _> = baseline
+                .repair_current
+                .values()
+                .flat_map(|items| {
+                    items
+                        .iter()
+                        .map(|(id, status)| (id.clone(), status.clone()))
+                })
+                .collect();
+            let mut failures = Vec::new();
+            for source in plan_sources(snapshot) {
+                if baseline
+                    .repaired
+                    .contains(&(snapshot.claim, source.clone()))
+                {
+                    continue;
+                }
+                if let Some(error) = errors.iter().find(|error| error.source == source) {
+                    failures.push(format!("source '{source}': {}", error.error));
+                    continue;
+                }
+                let mut updates = Vec::new();
+                let mut confirmed = Vec::new();
+                let mut source_failed = false;
+                let lineages = snapshot.lineages();
+                for (root, item) in &baseline.landed.items {
+                    let id: GlobalId = item
+                        .destination
+                        .parse()
+                        .map_err(|why| Failed::from(format!("status repair destination: {why}")))?;
+                    if id.source != source {
+                        continue;
+                    }
+                    let Some(head) = lineages.chain(root).and_then(<[String]>::last) else {
+                        continue;
+                    };
+                    if snapshot
+                        .settlements
+                        .get(head)
+                        .and_then(|settled| settled["status"].as_str())
+                        != Some("done")
+                    {
+                        baseline.repair_pending.remove(&id);
+                        continue;
+                    }
+                    let Some(wanted) = renderings
+                        .get(root)
+                        .and_then(|rendering| rendering.item.status)
+                    else {
+                        continue;
+                    };
+                    let Some(actual) = current.get(&id) else {
+                        if !closed {
+                            continue;
+                        }
+                        source_failed = true;
+                        baseline.repair_current.remove(&source);
+                        failures.push(format!("source '{source}' did not answer task '{id}'; status discrepancy remains"));
+                        continue;
+                    };
+                    // A person's terminal decision is never stale engine progress.
+                    let repairable = match actual.category {
+                        StatusCategory::Todo
+                        | StatusCategory::Queued
+                        | StatusCategory::InProgress
+                        | StatusCategory::InReview => true,
+                        StatusCategory::Unknown => [
+                            ProjectedStatus::Failed,
+                            ProjectedStatus::ProviderFailed,
+                            ProjectedStatus::Parked,
+                            ProjectedStatus::Skipped,
+                        ]
+                        .iter()
+                        .any(|status| actual.name == status.word()),
+                        StatusCategory::Draft
+                        | StatusCategory::Backlog
+                        | StatusCategory::Done
+                        | StatusCategory::Cancelled => false,
+                    };
+                    if !repairable {
+                        baseline.repair_pending.remove(&id);
+                        continue;
+                    }
+                    confirmed.push((root.clone(), id.clone(), wanted));
+                    if actual.category != wanted.status().category {
+                        baseline.repair_pending.insert(id.clone());
+                    }
+                    if actual.category != wanted.status().category
+                        && !baseline.repair_deferred.contains(&id)
+                    {
+                        updates.push(onetaskgraph_core::UpdateBatchItem {
+                            item: id.to_string(),
+                            status: Some(wanted.status().category),
+                            ..Default::default()
+                        });
+                    }
+                }
+                if !updates.is_empty() {
+                    let batch = onetaskgraph_core::UpdateBatch {
+                        schema_version: 1,
+                        updates,
+                    };
+                    let answer = attempt.call(
+                        StoreCall::TaskUpdate,
+                        Deadline::Write {
+                            per_item,
+                            items: batch.updates.len(),
+                        },
+                        attempt.engine.update_tasks(&source, &batch),
+                    );
+                    match answer {
+                        Ok(Ok(answer))
+                            if answer.results.len() == batch.updates.len()
+                                && answer
+                                    .results
+                                    .iter()
+                                    .zip(&batch.updates)
+                                    .all(|(entry, requested)| entry.item == requested.item) =>
+                        {
+                            for (entry, requested) in answer.results.into_iter().zip(&batch.updates)
+                            {
+                                match entry.outcome {
+                                    onetaskgraph_core::BatchOutcome::Written => {
+                                        let id =
+                                            requested.item.parse::<GlobalId>().map_err(|why| {
+                                                Failed::from(format!("status repair id: {why}"))
+                                            })?;
+                                        if let Some(actual) = baseline
+                                            .repair_current
+                                            .get_mut(&source)
+                                            .and_then(|items| items.get_mut(&id))
+                                        {
+                                            actual.category =
+                                                requested.status.expect("status correction");
+                                        }
+                                    }
+                                    outcome => {
+                                        source_failed = true;
+                                        crate::sys::require_ownership_check();
+                                        // llmlint: ignore-block[changed_behavior_has_e2e] a14 requires deferring a moved version. These status-only corrections send no version/priority/assignee guard, so the released local-md and scripted transport cannot produce VersionMoved; simulating the linked engine would mock the layer under test.
+                                        if outcome == onetaskgraph_core::BatchOutcome::VersionMoved
+                                        {
+                                            baseline.repair_deferred.insert(
+                                                requested.item.parse::<GlobalId>().map_err(
+                                                    |why| {
+                                                        Failed::from(format!(
+                                                            "status repair id: {why}"
+                                                        ))
+                                                    },
+                                                )?,
+                                            );
+                                        }
+                                        // llmlint: ignore-end[changed_behavior_has_e2e]
+                                        failures.push(format!(
+                                            "source '{source}' task '{}': {:?}: {}",
+                                            entry.item,
+                                            outcome,
+                                            entry
+                                                .reason
+                                                .as_deref()
+                                                .unwrap_or("status correction was not accepted")
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        // llmlint: ignore-block[changed_behavior_has_e2e] onetaskgraph Engine::update_tasks returns one ordered result for every request and one_each converts malformed external batches into per-item errors, exercised by the partial-refusal journey. This defensive dependency-contract guard cannot be reached through external transport without mocking that engine.
+                        Ok(Ok(answer)) => {
+                            source_failed = true;
+                            crate::sys::require_ownership_check();
+                            failures.push(format!("source '{source}' returned an incomplete status correction batch: {:?}", answer.results));
+                        }
+                        // llmlint: ignore-end[changed_behavior_has_e2e]
+                        Ok(Err(why)) => {
+                            source_failed = true;
+                            crate::sys::require_ownership_check();
+                            failures.push(format!(
+                                "source '{source}' status discrepancies remain: {why}"
+                            ));
+                        }
+                        Err(why) => {
+                            crate::sys::require_ownership_check();
+                            return Err(why);
+                        }
+                    }
+                }
+                for (root, id, wanted) in confirmed {
+                    if baseline
+                        .repair_current
+                        .get(&source)
+                        .and_then(|items| items.get(&id))
+                        .is_some_and(|actual| actual.category == wanted.status().category)
+                        && wanted.status().category != StatusCategory::Unknown
+                    {
+                        if let Some(item) = baseline.landed.items.get_mut(&root) {
+                            item.status = Some(wanted);
+                        }
+                        baseline.repair_pending.remove(&id);
+                    }
+                }
+                baseline.save();
+                if !source_failed
+                    && !baseline
+                        .repair_deferred
+                        .iter()
+                        .any(|id| id.source == source)
+                {
+                    baseline.repaired.insert((snapshot.claim, source));
+                }
+            }
+            if failures.is_empty() {
+                if !closed {
+                    crate::ordering::meet("ONEPIPELINE_TEST_STATUS_REPAIR_LAUNCH_GATE")
+                        .map_err(|why| Failed::from(why.to_string()))?;
+                }
+                Ok(())
+            } else {
+                let mut failed = Failed::from(failures.join("; "));
+                failed.wait = failures_wait(&errors);
+                Err(failed)
+            }
+        },
+    )
 }
 
 /// The engine-owned project keys the snapshot restates with another value than the one last
@@ -4196,14 +4777,23 @@ fn update(
     baseline: &mut Baseline,
     carrying: &mut Carrying,
 ) -> Result<(), Failed> {
-    let update = difference(held, now, ends).map_err(|why| carrying.failed(Failed::from(why)))?;
+    let mut update =
+        difference(held, now, ends).map_err(|why| carrying.failed(Failed::from(why)))?;
+    if baseline.repair_pending.contains(&held.id) {
+        update.status = None;
+    }
+    let landed = || {
+        let mut item = now.item.landed_at(&held.id);
+        if baseline.repair_pending.contains(&held.id) {
+            item.status = held.item.status;
+        }
+        item
+    };
     if update.is_empty() {
         // The run knew the item to say what it renders in every field it writes; only where the
         // item is had to be learned.
-        baseline
-            .landed
-            .items
-            .insert(root.to_owned(), now.item.landed_at(&held.id));
+        let item = landed();
+        baseline.landed.items.insert(root.to_owned(), item);
         baseline.save();
         return Ok(());
     }
@@ -4248,10 +4838,8 @@ fn update(
     let behind = any_failed(&answer.delivered);
     carrying.delivered.extend(answer.delivered);
     if !behind {
-        baseline
-            .landed
-            .items
-            .insert(root.to_owned(), now.item.landed_at(&held.id));
+        let item = landed();
+        baseline.landed.items.insert(root.to_owned(), item);
         baseline.save();
     }
     Ok(())
@@ -4717,6 +5305,13 @@ const OWNED_PREFIX: &str = "onepipeline.";
 
 /// What this run has put on the board: the landed baseline, and the file it is kept in.
 struct Baseline {
+    repaired: BTreeSet<(Claim, SourceName)>,
+    repair_projects: Vec<GlobalId>,
+    repair_current: BTreeMap<SourceName, BTreeMap<GlobalId, Status>>,
+    repair_boundary: Option<Claim>,
+    repair_retry: Option<Instant>,
+    repair_deferred: BTreeSet<GlobalId>,
+    repair_pending: BTreeSet<GlobalId>,
     path: PathBuf,
     landed: LandedBaseline,
 }
@@ -4774,7 +5369,29 @@ impl Baseline {
                 LandedBaseline::empty(project)
             } // llmlint: ignore-end[changed_behavior_has_e2e]
         };
-        Self { path, landed }
+        Self {
+            path,
+            landed,
+            repaired: Default::default(),
+            repair_projects: Vec::new(),
+            repair_current: Default::default(),
+            repair_boundary: None,
+            repair_retry: None,
+            repair_deferred: Default::default(),
+            repair_pending: Default::default(),
+        }
+    }
+
+    fn repair_due(&self, snapshot: &Snapshot) -> bool {
+        if self
+            .repair_retry
+            .is_some_and(|due| due > crate::timescale::now())
+        {
+            return false;
+        }
+        plan_sources(snapshot)
+            .iter()
+            .any(|source| !self.repaired.contains(&(snapshot.claim, source.clone())))
     }
 
     /// Whether the snapshot restates a project key the destination holds with another value
@@ -4802,15 +5419,20 @@ impl Baseline {
         }
     }
 
-    /// Whether what landed of the project's claim names `run` on `host`.
+    /// Whether what landed of the project's claim names `run` on `host`, still held.
     fn holds_claim_of(&self, run: &str, host: &str) -> bool {
+        self.held_claim_of(run, host).is_some()
+    }
+
+    /// What landed of the project's claim, where it names `run` on `host` and is still held.
+    fn held_claim_of(&self, run: &str, host: &str) -> Option<crate::payload::DriverClaim> {
         self.landed
             .project_metadata
             .get(DRIVER_KEY)
             .and_then(|claim| {
                 serde_json::from_value::<crate::payload::DriverClaim>(claim.clone()).ok()
             })
-            .is_some_and(|claim| claim.names(run, host))
+            .filter(|claim| claim.names(run, host) && !claim.is_released())
     }
 
     /// Rewrite the file atomically. Best effort, like the projection it records: a file that
@@ -4838,8 +5460,8 @@ impl Baseline {
 
 /// Seed the run's landed baseline from the launch's own read of its project, before the
 /// first projection: every task's destination id, title, content, engine-owned metadata,
-/// `delivers` and edges, as the store answered them, and no status — the one thing this
-/// engine did not write itself.
+/// `delivers` and edges, as the store answered them. A settled task retains its read
+/// status for the launch repair; an unsettled task is claimed by its first projection.
 pub(crate) fn seed_landed(run_dir: &Path, project: &QualifiedId, read: &crate::taskgraph::Read) {
     let mut landed = LandedBaseline::empty(project);
     landed.project_metadata = owned(&read.project_metadata);
@@ -4854,10 +5476,37 @@ pub(crate) fn seed_landed(run_dir: &Path, project: &QualifiedId, read: &crate::t
             .cloned()
             .collect();
         let mut item = LandedItem::read(task, depends_on);
-        item.status = None;
+        if !read
+            .metadata
+            .get(&node.id)
+            .is_some_and(|metadata| metadata.contains_key(crate::taskgraph::SETTLEMENT_KEY))
+        {
+            item.status = None;
+        } else {
+            // Sources may spell a known category differently, such as in-progress.
+            // Keep that loaded category available to repair without reading it again.
+            item.status = match task.item.status.category {
+                StatusCategory::Todo => Some(ProjectedStatus::Todo),
+                StatusCategory::Queued => Some(ProjectedStatus::Queued),
+                StatusCategory::InProgress => Some(ProjectedStatus::InProgress),
+                StatusCategory::InReview => Some(ProjectedStatus::InReview),
+                StatusCategory::Done => Some(ProjectedStatus::Done),
+                StatusCategory::Cancelled => Some(ProjectedStatus::Cancelled),
+                StatusCategory::Draft | StatusCategory::Backlog | StatusCategory::Unknown => {
+                    item.status
+                }
+            };
+        }
         landed.items.insert(node.id.clone(), item);
     }
     Baseline {
+        repaired: Default::default(),
+        repair_projects: Vec::new(),
+        repair_current: Default::default(),
+        repair_boundary: None,
+        repair_retry: None,
+        repair_deferred: Default::default(),
+        repair_pending: Default::default(),
         path: run_dir.join(WRITEBACK_LANDED_FILE),
         landed,
     }
@@ -6176,11 +6825,9 @@ impl ProjectionCalls {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StoreCall {
-    /// Reading the destination project, which only an attempt creating an item makes: its copy
-    /// lands the project item, and restating it exactly is what leaves it unwritten.
+    /// Reading the destination project for ownership or member-project identities.
     ProjectShow,
-    /// Reading a page of the destination project's tasks. **Read, never written**: a line an
-    /// earlier build wrote may count it, and no attempt this build makes calls it.
+    /// Reading a source's member tasks once at a status-repair boundary.
     TaskList,
     /// Reading one destination task the landed baseline does not hold, by its own id.
     TaskShow,
@@ -6193,6 +6840,13 @@ pub enum StoreCall {
 }
 
 impl StoreCall {
+    fn writes(self) -> bool {
+        matches!(
+            self,
+            Self::ProjectCopy | Self::TaskUpdate | Self::ProjectMetadataSet
+        )
+    }
+
     /// The name a refusal of this call carries, which is its word in the record.
     fn as_str(self) -> &'static str {
         match self {
@@ -8610,6 +9264,7 @@ mod tests {
             Self {
                 name,
                 snapshot: Snapshot {
+                    previous: None,
                     project: "plans:board".parse().expect("a qualified project"),
                     dir: dir.to_path_buf(),
                     nodes: BTreeMap::from([
@@ -9093,6 +9748,13 @@ mod tests {
         assert_eq!(rewritten, expected, "nothing else of the shadow changes");
 
         let baseline = super::Baseline {
+            repaired: Default::default(),
+            repair_projects: Vec::new(),
+            repair_current: Default::default(),
+            repair_boundary: None,
+            repair_retry: None,
+            repair_deferred: Default::default(),
+            repair_pending: Default::default(),
             path: fixture.dir.join("landed.json"),
             landed: super::LandedBaseline::empty(&fixture.snapshot.project),
         };
@@ -9122,6 +9784,13 @@ mod tests {
         super::document(&path, &front, &body).expect("the store's link is recorded");
 
         let baseline = super::Baseline {
+            repaired: Default::default(),
+            repair_projects: Vec::new(),
+            repair_current: Default::default(),
+            repair_boundary: None,
+            repair_retry: None,
+            repair_deferred: Default::default(),
+            repair_pending: Default::default(),
             path: fixture.dir.join("landed.json"),
             landed: super::LandedBaseline::empty(&fixture.snapshot.project),
         };
@@ -9934,6 +10603,13 @@ mod tests {
                 .insert(root.clone(), rendering.item.landed_at(&destination));
         }
         Baseline {
+            repaired: Default::default(),
+            repair_projects: Vec::new(),
+            repair_current: Default::default(),
+            repair_boundary: None,
+            repair_retry: None,
+            repair_deferred: Default::default(),
+            repair_pending: Default::default(),
             path: snapshot.dir.join(crate::cli::WRITEBACK_LANDED_FILE),
             landed,
         }
@@ -10075,6 +10751,13 @@ mod tests {
             priority: None,
         });
         let empty = Baseline {
+            repaired: Default::default(),
+            repair_projects: Vec::new(),
+            repair_current: Default::default(),
+            repair_boundary: None,
+            repair_retry: None,
+            repair_deferred: Default::default(),
+            repair_pending: Default::default(),
             path: known.dir.join(crate::cli::WRITEBACK_LANDED_FILE),
             landed: LandedBaseline::empty(&known.project),
         };
@@ -10953,6 +11636,13 @@ mod tests {
         let mut theirs = mine.clone();
         theirs["host"] = json!("elsewhere");
         let mut baseline = super::Baseline {
+            repaired: Default::default(),
+            repair_projects: Vec::new(),
+            repair_current: Default::default(),
+            repair_boundary: None,
+            repair_retry: None,
+            repair_deferred: Default::default(),
+            repair_pending: Default::default(),
             path: std::path::PathBuf::from("unused"),
             landed: LandedBaseline::empty(&snapshot.project),
         };

@@ -25,8 +25,8 @@
 //! does not.
 //!
 //! A running driver reads the claim only where it must: on an adoption's first pass, and
-//! once immediately before each publication it starts, after the fence naming that
-//! publication has landed. Nothing reads it on a timer, nothing reads it before a dispatch,
+//! once immediately before each publication it starts, before writing the fence naming that
+//! publication. Nothing reads it on a timer, nothing reads it before a dispatch,
 //! and a read that is not answered ends nothing. So the waiting is the adopter's: a
 //! `--take-over` writes its claim, and starts nothing until the driver it displaced has
 //! acknowledged it — on the claim, once it has read the takeover at a publication, its
@@ -116,10 +116,6 @@ pub(crate) const CLAIM_READ_DEADLINE: Duration = Duration::from_secs(20);
 /// What [`takeover_wait`] adds to the displaced host's cancel grace.
 const TAKEOVER_SLACK: Duration = Duration::from_secs(10);
 
-/// How long a superseded driver waits, once, for what it settled to land on the store
-/// before it goes on passing and says the settlement has not reached it.
-pub(crate) const SETTLEMENT_LANDING_WAIT: Duration = Duration::from_secs(20);
-
 /// A takeover reads the claim every this-many-th of an interval while it waits, bounded by
 /// [`TAKEOVER_POLL_MIN`] and [`TAKEOVER_POLL_MAX`].
 const TAKEOVER_POLLS_PER_INTERVAL: u32 = 10;
@@ -168,7 +164,21 @@ pub(crate) const ACKNOWLEDGED_KEY: &str = "acknowledged";
 
 /// The keys a claim carries, and the only ones: the store's copy is external input. A
 /// claim a displaced driver acknowledged carries [`ACKNOWLEDGED_KEY`] beside them.
-const CLAIM_KEYS: [&str; 6] = ["run", "host", "session", "pid", "claimed_at", "lease"];
+const CLAIM_KEYS: [&str; 8] = [
+    "run",
+    "host",
+    "session",
+    "pid",
+    "claimed_at",
+    "lease",
+    RECORD_VERSION_KEY,
+    RELEASED_KEY,
+];
+
+/// The key naming a stored claim's record version, and the key beside it saying whether its
+/// driver let the project go: both or neither, since a legacy claim carries neither.
+const RECORD_VERSION_KEY: &str = "record_version";
+const RELEASED_KEY: &str = "released";
 
 /// The keys a claim's `lease` carries, and the only ones.
 const LEASE_KEYS: [&str; 2] = ["interval_seconds", "cancel_grace_seconds"];
@@ -212,7 +222,11 @@ pub(crate) fn publishing_of(
 ) -> Result<Option<Publishing>> {
     let refused = |why: String| {
         Error::Invalid(format!(
-            "{project}: `{PUBLISHING_KEY}` is not a driver's publications: {why}"
+            "{project}: the project's record of publications under way cannot be read: \
+             `{PUBLISHING_KEY}` is not a driver's publications: {why}. A newer engine or a \
+             hand edit may have written it. Update this host's engine, or, once nobody is \
+             driving the plan and its open and merged changes have been checked, clear only \
+             this key: `onetaskgraph project metadata set {project} {PUBLISHING_KEY} null`"
         ))
     };
     let Some(stored) = metadata
@@ -230,7 +244,7 @@ pub(crate) fn publishing_of(
             .nodes
             .iter()
             .any(|node| crate::vcs::usable(node).is_none())
-        || crate::projection::millis_of(&read.at).is_none()
+        || read.at.parse::<onevcs::host_query::Timestamp>().is_err()
     {
         return Err(refused(format!(
             "it names {:?} on {:?} publishing {:?} at {:?}, not a run, a host, the nodes \
@@ -241,22 +255,7 @@ pub(crate) fn publishing_of(
     Ok(Some(read))
 }
 
-/// A displaced driver's acknowledgement of the claim that displaced it: it has stopped
-/// starting dispatches and publications, and none of its own is in progress.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Acknowledgement {
-    // llmlint: ignore-block[invalid_states_unrepresentable] a store document's fields, as the
-    // claim beside them spells them: a run, a host and an RFC 3339 instant are strings on the
-    // store, and `stored_claim_of` refuses one that is not each.
-    /// The run that was displaced.
-    pub(crate) run: String,
-    /// The host it was driven on.
-    pub(crate) host: String,
-    /// When it acknowledged, RFC 3339.
-    pub(crate) at: String,
-    // llmlint: ignore-end[invalid_states_unrepresentable]
-}
+pub(crate) use crate::payload::Acknowledgement;
 
 /// The project's claim, out of its metadata: `None` where the key is absent or `null` —
 /// the two read the same, because a release writes `null` — and a refusal naming the key
@@ -266,6 +265,11 @@ pub(crate) fn claim_of(
     metadata: &BTreeMap<String, Value>,
 ) -> Result<Option<DriverClaim>> {
     Ok(stored_claim_of(project, metadata)?.map(|(claim, _)| claim))
+}
+
+/// Ownership names are printable text, rather than git reference names.
+fn claim_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(char::is_control)
 }
 
 /// The claim to write where the run `run` on `host`, letting go of its project with nothing
@@ -281,7 +285,8 @@ pub(crate) fn acknowledgement_over(
     let Ok(Some((claim, None))) = stored_claim_of(project, metadata) else {
         return None;
     };
-    if claim.names(run, host) {
+    // A released record's driver waits on nobody: there is no takeover to acknowledge.
+    if claim.names(run, host) || claim.is_released() {
         return None;
     }
     let mut written = serde_json::to_value(&claim).ok()?;
@@ -304,14 +309,35 @@ fn stored_claim_of(
         None | Some(Value::Null) => Ok(None),
         Some(Value::Object(claim)) => {
             let mut claim = claim.clone();
+            // A version this build does not know is a newer build's record, said as such so
+            // the host is updated rather than the record rewritten.
+            if let Some(version) = claim.get(RECORD_VERSION_KEY) {
+                match version.as_u64() {
+                    Some(1) => {}
+                    Some(newer) => {
+                        return Err(Error::Invalid(format!(
+                            "{project}: `{DRIVER_KEY}` is a record of version {newer}, which \
+                             this onepipeline ({}) cannot read: update onepipeline on this host \
+                             to the release every other host driving the project runs, and \
+                             launch again",
+                            env!("CARGO_PKG_VERSION")
+                        )))
+                    }
+                    None => {
+                        return Err(refused(format!(
+                            "its `{RECORD_VERSION_KEY}` is {version}, not a whole number"
+                        )))
+                    }
+                }
+            }
             let acknowledged = match claim.remove(ACKNOWLEDGED_KEY) {
                 None => None,
                 Some(written) => {
                     let read: Acknowledgement = serde_json::from_value(written)
                         .map_err(|why| refused(format!("its `{ACKNOWLEDGED_KEY}`: {why}")))?;
-                    if crate::vcs::usable(&read.run).is_none()
-                        || crate::vcs::usable(&read.host).is_none()
-                        || crate::projection::millis_of(&read.at).is_none()
+                    if !claim_name(&read.run)
+                        || !claim_name(&read.host)
+                        || read.at.parse::<onevcs::host_query::Timestamp>().is_err()
                     {
                         return Err(refused(format!(
                             "its `{ACKNOWLEDGED_KEY}` names {:?} on {:?} at {:?}, not a run, a \
@@ -325,6 +351,24 @@ fn stored_claim_of(
             if let Some(key) = claim.keys().find(|key| !CLAIM_KEYS.contains(&key.as_str())) {
                 return Err(refused(format!("it carries `{key}`, which no claim does")));
             }
+            match (claim.get(RECORD_VERSION_KEY), claim.get(RELEASED_KEY)) {
+                (None, None) | (Some(_), Some(Value::Bool(_))) => {}
+                (Some(_), Some(released)) => {
+                    return Err(refused(format!(
+                        "its `{RELEASED_KEY}` is {released}, not true or false"
+                    )))
+                }
+                (Some(_), None) => {
+                    return Err(refused(format!(
+                        "it carries `{RECORD_VERSION_KEY}` without `{RELEASED_KEY}`"
+                    )))
+                }
+                (None, Some(_)) => {
+                    return Err(refused(format!(
+                        "it carries `{RELEASED_KEY}` without `{RECORD_VERSION_KEY}`"
+                    )))
+                }
+            }
             if let Some(lease) = claim.get("lease") {
                 let Some(lease) = lease.as_object() else {
                     return Err(refused(format!("its `lease` is {lease}, not a mapping")));
@@ -335,21 +379,22 @@ fn stored_claim_of(
                     )));
                 }
             }
-            let claim: DriverClaim = serde_json::from_value(Value::Object(claim))
+            let mut claim: DriverClaim = serde_json::from_value(Value::Object(claim))
                 .map_err(|why| refused(why.to_string()))?;
             // Each name is printed on a refusal's line and compared as an identity, so it has
             // to be one a line can carry: not empty, nothing but what prints.
-            for (field, name) in [("run", Some(&claim.run)), ("host", Some(&claim.host))]
-                .into_iter()
-                .chain([("session", claim.session.as_ref())])
-            {
-                if let Some(name) = name.filter(|name| crate::vcs::usable(name).is_none()) {
+            for (field, name) in [("run", &claim.run), ("host", &claim.host)] {
+                if !claim_name(name) {
                     return Err(refused(format!(
                         "its `{field}` is {name:?}, not a name a line can carry"
                     )));
                 }
             }
-            if crate::projection::millis_of(&claim.claimed_at).is_none() {
+            if claim
+                .claimed_at
+                .parse::<onevcs::host_query::Timestamp>()
+                .is_err()
+            {
                 return Err(refused(format!(
                     "its `claimed_at` is {:?}, not an RFC 3339 instant",
                     claim.claimed_at
@@ -366,6 +411,7 @@ fn stored_claim_of(
                     MAX_CLAIM_INTERVAL.as_secs()
                 )));
             }
+            claim.acknowledged = acknowledged.clone();
             Ok(Some((claim, acknowledged)))
         }
         Some(other) => Err(refused(format!("it holds {other}, not a mapping"))),
@@ -723,21 +769,45 @@ impl KeptBecause {
     }
 }
 
-/// Whether a launch may go ahead over the claim its read found: any claim refuses it, by
-/// [`Error::ProjectDriven`], unless the launch takes the project over.
+/// Whether a launch may go ahead over the claim its read found: any claim its driver still
+/// holds refuses it, by [`Error::ProjectDriven`], unless the launch takes the project over. A
+/// released record names the project's last driver and holds nothing: a launch starts over it.
 ///
-/// Every claim, this host's own included: a run of this host is the one to `adopt`, live or
+/// Every held claim, this host's own included: a run of this host is the one to `adopt`, live or
 /// not, rather than to start a second run beside — and a live one is driving the project
 /// now. The refusal says which, out of the host it names.
 pub(crate) fn admit(claim: Option<&DriverClaim>, take_over: bool) -> Result<()> {
     match claim {
-        Some(claim) if !take_over => Err(Error::ProjectDriven {
+        Some(claim) if !take_over && !claim.is_released() => Err(Error::ProjectDriven {
             run: claim.run.clone(),
             host: claim.host.clone(),
             claimed_at: claim.claimed_at.clone(),
+            command: take_over_command(),
         }),
         _ => Ok(()),
     }
+}
+
+/// The command that launches the project over its claim: this invocation's own words, as they
+/// were given, with `--take-over` after them, each quoted where a shell would split it.
+pub(crate) fn take_over_command() -> String {
+    let quoted = |word: String| {
+        let plain = !word.is_empty()
+            && word.chars().all(|character| {
+                character.is_ascii_alphanumeric() || "_./:=@%+,-".contains(character)
+            });
+        if plain {
+            word
+        } else {
+            format!("'{}'", word.replace('\'', "'\\''"))
+        }
+    };
+    std::env::args()
+        .filter(|word| word != "--take-over")
+        .chain(["--take-over".to_owned()])
+        .map(quoted)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Refuse a `--fresh` launch while a lifecycle node's settlement holds a change request
@@ -859,6 +929,8 @@ pub(crate) struct Continuation {
     pub(crate) settled: Vec<(String, Continued)>,
     /// Each node pinned to the branch it left, in plan order.
     pub(crate) pinned: Vec<(String, crate::vcs::BranchName)>,
+    /// Tasks whose origin has no branch, reported again by status from the takeover record.
+    pub(crate) restarting: Vec<String>,
     /// Each node settled `done` that this launch would have redone and keeps settled, in plan
     /// order, with why: said on stderr as the launch goes on.
     pub(crate) kept: Vec<Kept>,
@@ -1170,7 +1242,12 @@ pub(crate) fn continuation_of(
         }
         if let Some(done) = settlement
             .as_ref()
-            .filter(|settlement| settlement.status == crate::payload::Status::Done)
+            .filter(|settlement| {
+                settlement.status == crate::payload::Status::Done
+                    || (settlement.status == crate::payload::Status::Parked
+                        && settlement.fields.get("outcome").and_then(Value::as_str)
+                            == Some("origin-unanswered"))
+            })
             .filter(|_| !redone)
         {
             let mut payload = done.fields.clone();
@@ -1254,6 +1331,195 @@ pub(crate) fn continuation_of(
     }
     continued.redone = redone;
     Ok(continued)
+}
+
+/// Reconcile only the takeover's recorded work, before any worker can be sent.
+/// Repository fetches are shared by the whole launch, including failed reads.
+pub(crate) fn reconcile_origin(
+    continued: &mut Continuation,
+    read: &Read,
+    previous: Option<&DriverClaim>,
+    take_over: bool,
+) -> Result<()> {
+    let fence = publishing_of(
+        read.plan.name.as_deref().unwrap_or("plan"),
+        &read.project_metadata,
+    )?;
+    let old_host = previous
+        .map(|claim| claim.host.as_str())
+        .or_else(|| fence.as_ref().map(|fence| fence.host.as_str()))
+        .unwrap_or("unrecorded host");
+    let old_run = previous
+        .map(|claim| claim.run.as_str())
+        .or_else(|| fence.as_ref().map(|fence| fence.run.as_str()));
+    let mut repositories = BTreeMap::new();
+    for node in &read.plan.tasks {
+        if continued.settled.iter().any(|(id, settled)| {
+            id == &node.id && settled.0.get("status").and_then(Value::as_str) == Some("done")
+        }) {
+            continue;
+        }
+        let fenced = fence
+            .as_ref()
+            .is_some_and(|fence| fence.nodes.contains(&node.id));
+        if !take_over && !fenced {
+            continue;
+        }
+        let Some(repo) = node.repo.as_deref() else {
+            continue;
+        };
+        let metadata = read.metadata.get(&node.id);
+        let settlement = settlement_of(&node.id, metadata)?;
+        let dispatch = metadata
+            .map(|metadata| dispatch_of(&node.id, metadata))
+            .transpose()?
+            .flatten();
+        if !fenced
+            && settlement.is_none()
+            && dispatch.is_none()
+            && metadata
+                .and_then(|metadata| metadata.get(crate::taskgraph::CHANGE_URL_KEY))
+                .is_none()
+        {
+            continue;
+        }
+        let branch = node
+            .branch
+            .clone()
+            .or_else(|| dispatch.as_ref().map(|dispatch| dispatch.branch.clone()))
+            .or_else(|| {
+                settlement
+                    .as_ref()
+                    .and_then(Stored::branch)
+                    .map(|branch| branch.as_str().to_owned())
+            });
+        let change = metadata
+            .and_then(|metadata| metadata.get(crate::taskgraph::CHANGE_URL_KEY))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                settlement
+                    .as_ref()
+                    .and_then(|settled| settled.fields.get("change_url"))
+                    .and_then(Value::as_str)
+            });
+        let base = dispatch
+            .as_ref()
+            .map(|dispatch| dispatch.base.as_str())
+            .or(node.base_branch.as_deref());
+        let publication_guidance = || {
+            format!("publication of task '{}' was under way on host '{}'; check repository '{repo}', base '{}' and change title '{}' before another delivery", node.id, fence.as_ref().map_or(old_host, |fence| fence.host.as_str()), base.unwrap_or("the default base"), node.title.as_deref().unwrap_or(&node.id))
+        };
+        let answer = if !take_over {
+            Err(format!(
+                "{}; reconcile it with {}",
+                publication_guidance(),
+                take_over_command()
+            ))
+        } else if branch.is_none() && change.is_none() {
+            Err(format!(
+                "{}; its dispatch branch was not recorded",
+                publication_guidance()
+            ))
+        } else {
+            let resolved = repositories
+                .entry(repo.to_owned())
+                .or_insert_with(|| crate::vcs::continuation_repository(repo));
+            match resolved {
+                Ok(resolved) => {
+                    let answer = crate::vcs::continue_from_origin(
+                        resolved,
+                        branch.as_deref().unwrap_or(""),
+                        base,
+                        change,
+                    );
+                    if fenced
+                        && !resolved.policy.publication.opens_change_request()
+                        && matches!(
+                            answer,
+                            Ok(crate::vcs::OriginContinuation::Restart
+                                | crate::vcs::OriginContinuation::Continue)
+                        )
+                    {
+                        Err(publication_guidance())
+                    } else {
+                        answer
+                    }
+                }
+                Err(why) => Err(why.clone()),
+            }
+        };
+        continued.settled.retain(|(id, _)| id != &node.id);
+        if node.branch.is_none() && !continued.pinned.iter().any(|(id, _)| id == &node.id) {
+            if let Some(branch) = branch.as_deref().and_then(crate::vcs::BranchName::checked) {
+                continued.pinned.push((node.id.clone(), branch));
+            }
+        }
+        let (status, outcome, detail, delivered) = match answer {
+            Ok(crate::vcs::OriginContinuation::Restart) => {
+                eprintln!("onepipeline: {}", restart_guidance(&node.id, old_host));
+                continued.restarting.push(node.id.clone());
+                continue;
+            }
+            Ok(crate::vcs::OriginContinuation::Continue) => continue,
+            Ok(crate::vcs::OriginContinuation::Delivered { change, head, landing }) => (
+                crate::payload::Status::Done, if landing == crate::graph::Landing::Landed { "merged" } else { "change-review-draft" },
+                format!("origin delivery of node '{}' was adopted from host '{}'; no worker or second delivery was started", node.id, old_host),
+                Some((change, head, landing)),
+            ),
+            Err(why) => (crate::payload::Status::Parked, "origin-unanswered", format!("node '{}' from host '{}' remains undecided: {why}; check origin '{repo}' branch '{}'{} before another delivery", node.id, old_host, branch.as_deref().unwrap_or("unrecorded"), change.map_or(String::new(), |url| format!(" and change {url}"))), None),
+        };
+        eprintln!("onepipeline: {detail}");
+        let mut payload = settlement.map_or_else(Map::new, |stored| stored.fields);
+        payload.insert("status".to_owned(), json!(status));
+        payload.insert("outcome".to_owned(), json!(outcome));
+        payload.insert("detail".to_owned(), json!(detail));
+        if let Some(branch) = branch {
+            payload.insert("branch".to_owned(), json!(branch));
+        }
+        if let Some(base) = base {
+            payload.insert("base".to_owned(), json!(base));
+        }
+        payload.insert(
+            "continued".to_owned(),
+            json!({"source": "store", "run": old_run}),
+        );
+        if let Some((change, head, landing)) = delivered {
+            payload.insert("landing".to_owned(), json!(landing.as_str()));
+            if let Some(change) = change {
+                payload.insert("change_url".to_owned(), json!(change));
+            }
+            if let Some(head) = head {
+                payload.insert("head".to_owned(), json!(head.0));
+            }
+        }
+        continued.pinned.retain(|(id, _)| id != &node.id);
+        continued
+            .settled
+            .push((node.id.clone(), Continued(payload)));
+    }
+    Ok(())
+}
+
+pub(crate) fn inherited_publications(
+    paths: &crate::ledger::RunPaths,
+) -> Result<std::collections::BTreeSet<String>> {
+    let metadata = match crate::writeback::landed_project_metadata(&paths.dir) {
+        Ok(metadata) => metadata,
+        Err(why) => {
+            // A damaged local baseline is no ownership evidence. The writer reads the
+            // store afresh and still refuses projections whose rework provenance is lost.
+            eprintln!("onepipeline: cannot read inherited publication baseline: {why}; no local publication evidence is trusted");
+            BTreeMap::new()
+        }
+    };
+    Ok(publishing_of(&paths.run, &metadata)?
+        .map_or_else(std::collections::BTreeSet::new, |fence| {
+            fence.nodes.into_iter().collect()
+        }))
+}
+
+pub(crate) fn restart_guidance(node: &str, old_host: &str) -> String {
+    format!("restarting task '{node}' from its task base: its work was not on origin and can still be fetched from host '{old_host}' or its transcript if wanted")
 }
 
 /// What a node redone because its task changed carries on, read at the launch: the
@@ -1836,7 +2102,7 @@ fn restored_nodes(read: &Read) -> Result<BTreeMap<&str, StoredWithdrawal>> {
 /// What a driver knows about its project's claim.
 ///
 /// Read only where a driver must know: an adoption's first pass, and once immediately before
-/// each publication starts, after the fence naming it has landed — never on a timer, and
+/// each publication starts, before writing its fence — never on a timer, and
 /// never before a dispatch. A project changes driver only where somebody says so with
 /// `--take-over`, so a driver reading its claim on a clock would spend the board's quota
 /// confirming that nothing changed; and a read that cannot be answered ends nothing.
@@ -1947,7 +2213,10 @@ impl ClaimWatch {
             pid: crate::sys::pid(),
             claimed_at: claimed_at.to_owned(),
             lease: Some(lease_terms()),
+            record: None,
+            acknowledged: None,
         }
+        .held()
     }
 
     /// How long until the adoption's first read is due: now, where it is still to be made
@@ -2000,13 +2269,11 @@ impl ClaimWatch {
         }
     }
 
-    /// Read the claim immediately before a publication starts, once the fence naming it has
-    /// landed: only a claim naming another run holds it back, for good, and a read that was
+    /// Read the claim before writing a publication fence: only a claim naming another run holds it back, for good, and a read that was
     /// not answered holds it until a later read is.
     ///
-    /// A read finding no claim publishes: the claim may never have reached the board, and a
-    /// run that took the project over and finished it has nothing left this driver could
-    /// publish beside.
+    /// An absent claim cannot prove supersession. A released claim keeps its identity
+    /// and supersedes a different driver exactly as an active claim does.
     pub(crate) fn before_publishing(&mut self) -> BeforePublishing {
         if self.read_unanswered.is_none() {
             let _ = crate::ordering::meet(BEFORE_PUBLICATION_GATE_ENV);
@@ -2029,7 +2296,12 @@ impl ClaimWatch {
             self.read_unanswered = Some(crate::timescale::now());
             return BeforePublishing::Wait;
         }
-        match self.read() {
+        let answer = if crate::sys::ownership_check_due() {
+            crate::storeops::about(crate::storeops::Scope::OwnershipGuard, || self.read())
+        } else {
+            self.read()
+        };
+        match answer {
             Ok(Some(claim)) if self.supersedes(&claim) => {
                 self.read_unanswered = None;
                 self.standing = Standing::Superseded;
@@ -2071,7 +2343,11 @@ impl ClaimWatch {
                 refused.error
             })?;
         self.fenced = self.fence_on(&metadata);
-        claim_of(self.project.as_str(), &metadata)
+        let claim = claim_of(self.project.as_str(), &metadata)?;
+        if claim.as_ref().is_none_or(|claim| !self.supersedes(claim)) {
+            crate::sys::ownership_checked();
+        }
+        Ok(claim)
     }
 
     /// Whether `claim` names a run other than this one and other than the one this launch
@@ -2080,6 +2356,16 @@ impl ClaimWatch {
     /// name that driver's claim holds (`driver::mint_over`).
     fn supersedes(&self, claim: &DriverClaim) -> bool {
         !claim.names(&self.run, &self.host) && self.displaced.as_ref() != Some(claim)
+    }
+
+    pub(crate) fn fence_retry_due(&self) -> bool {
+        self.fence_refused
+            .is_none_or(|at| crate::timescale::since(at) >= crate::timescale::scaled(FENCE_RETRY))
+    }
+
+    /// A refused fence write owes the event guard even when no publication is pending.
+    pub(crate) fn fence_retry_needs_ownership(&self) -> bool {
+        self.fence_refused.is_some() && crate::sys::ownership_check_due()
     }
 
     /// How long until a write of this driver's publications the store refused, a read
@@ -2151,7 +2437,7 @@ impl ClaimWatch {
     ///
     /// Written only where it differs from what the store is known to hold, bounded by
     /// [`CLAIM_READ_DEADLINE`], and not inside a wait the store asked for. A superseded
-    /// driver reads before it clears, and clears only a fence of its own.
+    /// driver writes no fence effects; the successor reconciles the inherited fence.
     ///
     /// A driver still driving lets a fence go on naming a publication that has settled
     /// until its next write names one more, or none: a fence standing over every
@@ -2159,6 +2445,12 @@ impl ClaimWatch {
     /// as the exact one would, since it is empty only when that is, and each settlement
     /// that is not a write is a write the driver's cost no longer pays per pass.
     pub(crate) fn fence(&mut self, nodes: &std::collections::BTreeSet<String>) -> bool {
+        if self.standing == Standing::Superseded {
+            self.lingering = None;
+            self.fence_refused = None;
+            return false;
+        }
+
         let covered = self.fenced.as_ref() == Some(nodes)
             || (self.standing == Standing::Driving
                 && !nodes.is_empty()
@@ -2178,27 +2470,8 @@ impl ClaimWatch {
         if self.fence_refused.is_some() && !self.until_fence_retry().is_zero() {
             return false;
         }
-        if nodes.is_empty() && self.standing == Standing::Superseded {
-            match self.store.project_metadata_within(
-                &self.project,
-                crate::timescale::scaled(CLAIM_READ_DEADLINE),
-            ) {
-                Ok(metadata) => {
-                    self.fenced = self.fence_on(&metadata);
-                    if self.fenced.as_ref() == Some(nodes) {
-                        return true;
-                    }
-                }
-                Err(why) => {
-                    eprintln!(
-                        "onepipeline: run '{}' could not read its publications on {}: {why}; it \
-                         clears them at its next pass",
-                        self.run,
-                        self.project.as_str()
-                    );
-                    return false;
-                }
-            }
+        if crate::sys::ownership_check_due() {
+            return false;
         }
         let written = if nodes.is_empty() {
             Ok(Value::Null)
@@ -2229,6 +2502,7 @@ impl ClaimWatch {
                 true
             }
             Err(why) => {
+                crate::sys::require_ownership_check();
                 eprintln!(
                     "onepipeline: run '{}' could not write its publications under way on {}: \
                      {why}; it starts no publication until a write lands",
@@ -2303,6 +2577,18 @@ pub(crate) enum HandedOver {
     /// Nothing answered within [`takeover_wait`], and the project named none of the
     /// displaced driver's publications under way.
     WaitedOut,
+    /// Nothing answered, and the displaced driver's fence named the same publications for
+    /// the whole of [`abandoned_fence_bound`] past the wait: retained for origin reconciliation.
+    FenceAbandoned(Publishing),
+}
+
+/// How long past its [`takeover_wait`] a takeover lets an unchanged fence of the displaced
+/// driver hold it, on this host's own clock from the read that first found that fence: the
+/// interval plus the takeover wait stated by the displaced claim. Past it the unchanged
+/// fence is judged abandoned,
+/// since a live driver's publication writes its fence again with each one it starts.
+pub(crate) fn abandoned_fence_bound(terms: ClaimLease) -> Duration {
+    Duration::from_secs(terms.interval_seconds.get()).saturating_add(takeover_wait(terms))
 }
 
 /// Take the project over from the driver its claim named: write `mine`, then start nothing
@@ -2312,12 +2598,9 @@ pub(crate) enum HandedOver {
 /// since the write landed and a read after that finds no publication of its under way on the
 /// project's [`PUBLISHING_KEY`].
 ///
-/// No publication of the displaced driver runs beside this run's: that driver writes the
-/// fence naming a publication, and only once it has landed reads the claim, publishing only
-/// on a read that answered and did not find `mine`; this run writes `mine`, and only once it
-/// has landed reads the fence. So one of the two reads finds the other's write. A dispatch is
-/// not fenced: a displaced driver that has not read `mine` yet may still start one, which
-/// publishes nothing once it does.
+/// Ownership is read before writing a fence. The store has no atomic exclusion, so an
+/// awake displaced driver may still act until its next authorized check. The successor
+/// reconciles accepted origin effects before dispatching fenced tasks.
 ///
 /// A claim stating no lease terms — one an older build wrote, or a value that is not a
 /// claim — names a driver whose fence this build cannot vouch for: the takeover then starts
@@ -2372,17 +2655,27 @@ pub(crate) fn hand_over(
         ),
         (None, displaced) => eprintln!(
             "onepipeline: --take-over claimed {} for run '{}'; {whom} states no lease, so no \
-             wait outlasts it: it starts once that driver has acknowledged{}",
+             wait outlasts it: its engine is older than takeover leases. It starts once that \
+             driver acknowledges or its own host's records prove it gone{}. Once you know \
+             that old host is not running, interrupt this waiting takeover and run {} again; \
+             the replacement claim this attempt wrote states a bounded wait",
             project.as_str(),
             mine.run,
             displaced.map_or_else(String::new, |claim| format!(
                 ", or — taken over on host '{}' — once that host's records prove its run gone",
                 claim.host
-            ))
+            )),
+            take_over_command()
         ),
     }
     // What has been said of the displaced driver's publications, so each is said once.
     let mut said: Option<std::result::Result<Publishing, String>> = None;
+    // The fence this takeover is waiting out, and when — on this host's clock — it first read
+    // it: a change to it is a driver still acting, and starts the bound again.
+    let mut abandoning: Option<(Publishing, Instant)> = None;
+    let bound = displaced
+        .and_then(|claim| claim.lease)
+        .map(abandoned_fence_bound);
     loop {
         let left = wait.map_or(every, |wait| {
             wait.saturating_sub(crate::timescale::since(written))
@@ -2432,6 +2725,7 @@ pub(crate) fn hand_over(
                     run: other.run,
                     host: other.host,
                     claimed_at: other.claimed_at,
+                    command: take_over_command(),
                 })
             }
             // Cleared by somebody else: no answer, and the wait goes on to its end.
@@ -2446,6 +2740,9 @@ pub(crate) fn hand_over(
             }
         };
         let Some(wait) = wait.filter(|wait| crate::timescale::since(written) >= *wait) else {
+            continue;
+        };
+        let Some(bound) = bound else {
             continue;
         };
         // Past the wait the displaced driver can start nothing, and every fence it wrote for
@@ -2472,22 +2769,39 @@ pub(crate) fn hand_over(
                 );
                 return Ok(HandedOver::WaitedOut);
             }
+            Some(Ok(fence))
+                if abandoning.as_ref().is_some_and(|(seen, since)| {
+                    *seen == fence && crate::timescale::since(*since) >= bound
+                }) =>
+            {
+                eprintln!(
+                    "onepipeline: {whom}'s publication fence on {} has named {} unchanged for \
+                     {}s past the wait, so it is judged abandoned: run '{}' starts, and settles \
+                     each fenced node from what its origin holds before dispatching it",
+                    project.as_str(),
+                    quoted_nodes(&fence.nodes),
+                    bound.as_secs(),
+                    mine.run
+                );
+                return Ok(HandedOver::FenceAbandoned(fence));
+            }
             Some(standing) if said.as_ref() != Some(&standing) => {
                 match &standing {
-                    Ok(publishing) => eprintln!(
-                        "onepipeline: {whom} has not acknowledged in {}s, and its publication \
-                         fence still names {}, set at {}: run '{}' starts once that fence \
-                         clears, or once {whom} acknowledges",
-                        wait.as_secs(),
-                        publishing
-                            .nodes
-                            .iter()
-                            .map(|node| format!("'{node}'"))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        publishing.at,
-                        mine.run
-                    ),
+                    Ok(publishing) => {
+                        abandoning = Some((publishing.clone(), crate::timescale::now()));
+                        crate::timescale::scheduled("takeover-fence", bound);
+                        eprintln!(
+                            "onepipeline: {whom} has not acknowledged in {}s, and its \
+                             publication fence still names {}, set at {}: run '{}' starts once \
+                             that fence clears, or once {whom} acknowledges, or — the fence \
+                             unchanged — in at most {}s, when it is judged abandoned",
+                            wait.as_secs(),
+                            quoted_nodes(&publishing.nodes),
+                            publishing.at,
+                            mine.run,
+                            bound.as_secs()
+                        );
+                    }
                     Err(why) => eprintln!(
                         "onepipeline: {whom} has not acknowledged in {}s, and {why}, so a \
                          publication of its may be under way: run '{}' starts once {whom} \
@@ -2503,23 +2817,32 @@ pub(crate) fn hand_over(
     }
 }
 
+/// Node ids as a line names them: each quoted, comma-separated.
+fn quoted_nodes(nodes: &[String]) -> String {
+    nodes
+        .iter()
+        .map(|node| format!("'{node}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Release this run's claim on its project directly, where the closeout's own projection —
 /// bounded by the closeout window — has not landed the release yet: a store slower than the
 /// window would otherwise leave a run that has let go of the project claiming it, and refuse
 /// the next host's launch over a run that is over.
 ///
-/// Read first, as every release is, and written `null` only where the stored claim still
-/// names this run on this host; each call bounded by [`CLAIM_READ_DEADLINE`]. Best effort:
-/// what could not be done is said on standard error.
+/// Read first, as every release is, and released only where the stored claim still
+/// names this run on this host. A replacement is returned to the closing driver so it
+/// retires its writer and reports supersession even when its closeout window has ended.
 pub(crate) fn release_left_standing(
     paths: &crate::ledger::RunPaths,
     launch: &crate::ledger::LaunchRecord,
     term_scope: &[String],
-) {
+) -> Option<DriverClaim> {
     let landed: BTreeMap<String, Value> = crate::writeback::landed_claim(&paths.dir)
         .map(|claim| BTreeMap::from([(DRIVER_KEY.to_owned(), claim)]))
         .unwrap_or_default();
-    release_stored(paths, launch, term_scope, Some(&landed));
+    release_stored(paths, launch, term_scope, Some(&landed))
 }
 
 /// Release this run's claim on its project where an edit applied with nothing driving the run
@@ -2537,57 +2860,70 @@ pub(crate) fn release_ended(
     launch: &crate::ledger::LaunchRecord,
     term_scope: &[String],
 ) {
-    release_stored(paths, launch, term_scope, None);
+    let _ = release_stored(paths, launch, term_scope, None);
 }
 
-/// Write `null` over the project's stored claim where it names this run on this host — and,
-/// given `landed`, only where the write-back's record of what landed names it too.
+/// Mark the project's stored claim released where it is this run's on this host and still
+/// held — and, given `landed`, only where the write-back's record of what landed names it too.
 fn release_stored(
     paths: &crate::ledger::RunPaths,
     launch: &crate::ledger::LaunchRecord,
     term_scope: &[String],
     landed: Option<&BTreeMap<String, Value>>,
-) {
+) -> Option<DriverClaim> {
     let Ok(project) = launch.project.parse::<QualifiedId>() else {
-        return;
+        return None;
     };
     let host = crate::sys::hostname();
     // llmlint: ignore[changed_behavior_has_e2e] the name every release uses, `publicid::on_store`; `public_id::a_claim_naming_the_public_id_is_read_back_taken_over_and_released` drives it through the closeout's and the stop's releases, and `continuation::a_reply_ending_a_run_nothing_drives_releases_its_claim_on_the_project` through a reply's.
     let run = crate::publicid::on_store(launch);
     // Both read as the launch reads a claim: one that is not one is nobody's to release.
-    let ours = |metadata: &BTreeMap<String, Value>| {
-        matches!(
-            claim_of(project.as_str(), metadata),
-            Ok(Some(claim)) if claim.names(&run, &host)
-        )
+    let ours = |metadata: &BTreeMap<String, Value>| match claim_of(project.as_str(), metadata) {
+        Ok(Some(claim)) if claim.names(&run, &host) && !claim.is_released() => Some(claim),
+        _ => None,
     };
-    if landed.is_some_and(|landed| !ours(landed))
+    if landed.is_some_and(|landed| ours(landed).is_none())
         || crate::writeback::store_asked_to_wait(&paths.dir)
     {
-        return;
+        return None;
     }
     let store = Store::at(&launch.dir);
     let released = store
         .project_metadata_within(&project, crate::timescale::scaled(CLAIM_READ_DEADLINE))
         .and_then(|metadata| {
-            if !ours(&metadata) {
-                return Ok(());
+            if let Some(other) =
+                claim_of(project.as_str(), &metadata)?.filter(|claim| !claim.names(&run, &host))
+            {
+                return Ok(Some(other));
             }
+            let Some(claim) = ours(&metadata) else {
+                return Ok(None);
+            };
+            // The whole identity stays, marked released: a driver this run replaced reads it
+            // as the run that superseded it, where a cleared claim would say nobody had.
+            let released = serde_json::to_value(claim.released())
+                .map_err(|why| Error::Invalid(why.to_string()))?;
             store.set_project_metadata_within(
                 &project,
                 DRIVER_KEY,
-                &Value::Null,
+                &released,
                 crate::timescale::scaled(CLAIM_READ_DEADLINE),
                 term_scope,
-            )
+            )?;
+            crate::sys::ownership_checked();
+            Ok(None)
         });
-    if let Err(why) = released {
-        eprintln!(
+    match released {
+        Ok(replacement) => replacement,
+        Err(why) => {
+            eprintln!(
             "onepipeline: run '{}' could not release its claim on {}: {why}; a launch elsewhere \
              is refused over it until it is taken over",
             paths.run,
             project.as_str()
-        );
+            );
+            None
+        }
     }
 }
 
@@ -2944,6 +3280,65 @@ mod tests {
         }
     }
 
+    /// A claim of record version 1 carries `released` beside it; a legacy claim carries
+    /// neither and reads as held. A version this build does not know refuses with update
+    /// guidance, and half of the versioned shape refuses rather than reading as legacy.
+    #[test]
+    fn a_versioned_claim_reads_held_or_released_and_anything_else_refuses() {
+        let read =
+            |stored: Value| claim_of("p", &BTreeMap::from([(DRIVER_KEY.to_owned(), stored)]));
+        let legacy = read(claim("ship", "builder"))
+            .expect("legacy")
+            .expect("a claim");
+        assert!(!legacy.is_released());
+        assert_eq!(legacy.record, None);
+        let mut held = claim("ship", "builder");
+        held["record_version"] = json!(1);
+        held["released"] = json!(false);
+        let held = read(held).expect("held").expect("a claim");
+        assert!(!held.is_released());
+        assert_eq!(
+            serde_json::to_value(held.clone().released()).expect("a value")["released"],
+            json!(true)
+        );
+        let mut released = claim("ship", "builder");
+        released["record_version"] = json!(1);
+        released["released"] = json!(true);
+        let released = read(released).expect("released").expect("a claim");
+        assert!(released.is_released());
+        assert!(released.names("ship", "builder"));
+        assert!(admit(Some(&released), false).is_ok());
+        assert!(admit(Some(&held), false).is_err());
+        let mut newer = claim("ship", "builder");
+        newer["record_version"] = json!(2);
+        newer["released"] = json!(false);
+        newer["owner_epoch"] = json!(3);
+        let refused = read(newer).expect_err("refused").to_string();
+        assert!(
+            refused.contains("record of version 2") && refused.contains("update onepipeline"),
+            "{refused}"
+        );
+        for (fields, says) in [
+            (json!({"record_version": 1}), "without `released`"),
+            (json!({"released": true}), "without `record_version`"),
+            (
+                json!({"record_version": 1, "released": "yes"}),
+                "not true or false",
+            ),
+            (
+                json!({"record_version": "1", "released": true}),
+                "not a whole number",
+            ),
+        ] {
+            let mut partial = claim("ship", "builder");
+            for (key, value) in fields.as_object().expect("fields") {
+                partial[key] = value.clone();
+            }
+            let refused = read(partial).expect_err("refused").to_string();
+            assert!(refused.contains(says), "{refused}");
+        }
+    }
+
     #[test]
     fn any_claim_refuses_a_launch_that_does_not_take_the_project_over() {
         let held: DriverClaim = serde_json::from_value(claim("ship", "builder")).expect("a claim");
@@ -2972,7 +3367,11 @@ mod tests {
     fn the_store_boundary_admits_exactly_the_keys_the_documents_name() {
         let claim: std::collections::BTreeSet<String> =
             CLAIM_KEYS.iter().map(|key| (*key).to_owned()).collect();
-        assert_eq!(claim, properties::<DriverClaim>());
+        let mut documented = properties::<DriverClaim>();
+        // Flattened, so serde names them at the claim's top level and the document under it.
+        documented.extend(properties::<crate::payload::ClaimRecord>());
+        documented.remove(ACKNOWLEDGED_KEY);
+        assert_eq!(claim, documented);
         let lease: std::collections::BTreeSet<String> =
             LEASE_KEYS.iter().map(|key| (*key).to_owned()).collect();
         assert_eq!(lease, properties::<ClaimLease>());
@@ -3078,7 +3477,7 @@ mod tests {
         assert_eq!(
             block["claim_reads"],
             json!({"timed": false, "before_dispatch": false, "adoption": "its first pass",
-                   "before_publication": "once, after its fence has landed"})
+                   "before_publication": "once, before writing its fence"})
         );
         assert_eq!(
             block["unanswered_read_before_publication"],
@@ -3094,10 +3493,6 @@ mod tests {
                    "slack_seconds": TAKEOVER_SLACK.as_secs(),
                    "terms": "the displaced claim's lease",
                    "without_terms": "acknowledgement only"})
-        );
-        assert_eq!(
-            block["settlement_landing_wait_seconds"],
-            json!(SETTLEMENT_LANDING_WAIT.as_secs())
         );
         assert_eq!(block["publishing_key"], json!(PUBLISHING_KEY));
         assert_eq!(block["fence_retry_seconds"], json!(FENCE_RETRY.as_secs()));

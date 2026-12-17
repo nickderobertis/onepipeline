@@ -410,7 +410,7 @@ fn the_comparable_plan() -> (Value, Vec<Value>, Vec<Vec<Vec<String>>>) {
     then_at_rest(&world, "closeout", |world| {
         world.run_file(RUN, "result.json").is_file()
             && landed_as(world, &[("f", "done")])
-            && landed_claim(world).is_null()
+            && crate::harness::let_go(&landed_claim(world))
     });
     assert_eq!(world.run_json(RUN, "result.json")["state"], "complete");
 
@@ -446,6 +446,37 @@ fn the_comparable_plan() -> (Value, Vec<Value>, Vec<Vec<Vec<String>>>) {
     let launch_charged = answered(launch);
     let home_charges_start = charged.len() - answered(home);
     let recorded = records(&world);
+    let operations: Vec<Value> =
+        std::fs::read_to_string(world.run_file(RUN, "store-operations.jsonl"))
+            .expect("operation telemetry")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("operation"))
+            .collect();
+    let guards = operations
+        .iter()
+        .filter(|record| record["phase"] == "ownership-guard" && record["operation"] == "project")
+        .count();
+    assert_eq!(
+        guards, 4,
+        "one guard for each failed write, without periodic reads: {operations:?}"
+    );
+    let boundaries = operations
+        .iter()
+        .filter(|record| {
+            record["item"] == "status-repair-closeout" && record["operation"] == "tasks"
+        })
+        .count();
+    assert_eq!(
+        boundaries, 2,
+        "one source read at stop and closeout: {operations:?}"
+    );
+    assert!(
+        !operations
+            .iter()
+            .any(|record| record["item"] == "status-repair-closeout"
+                && record["operation"] == "task-update"),
+        "agreeing statuses need no correction"
+    );
     let figures = json!({
         "launch_read": {
             "calls": by_method(launch.iter()),
@@ -522,10 +553,8 @@ fn failures(world: &World) -> usize {
 // recorded where this module is declared.
 /// The comparable plan's figures are the ones the record commits, and fewer store calls and
 /// less metered spend than the same scenario took on the engine before the targeted update —
-/// with no whole attempt, no attempt whose calls name the project's page of tasks, and a copy
-/// only for the one `add`. (The one
-/// `query_tasks` the store is asked is inside the copy that creates the `add`ed node: the store
-/// looking for a counterpart before it creates one, which is the copy's own work.)
+/// with no whole attempt and a copy only for the one `add`. Task pages are limited to
+/// the copy's own counterpart lookup and one source read at each release boundary.
 #[test]
 fn the_comparable_plan_spends_what_the_committed_record_says() {
     let (measured, recorded, commands) = the_comparable_plan();
@@ -563,10 +592,8 @@ fn the_comparable_plan_spends_what_the_committed_record_says() {
         points(before)
     );
     assert_eq!(measured["writeback"]["whole_attempts"], 0);
-    // The one page read the store is asked during the write-back is `Engine::copy`'s own
-    // creation lookup — its origin scan for an item it is about to create — so it appears only
-    // in an attempt that created an item, at most once per item created, and inside that
-    // attempt's copy: never in the reads the write-back makes itself.
+    // Ordinary projections never sweep the plan. Each release boundary may read one
+    // source page, while a creation copy still performs its own counterpart lookup.
     let called: Vec<&Value> = recorded
         .iter()
         .filter(|record| record["calls"] != json!({}))
@@ -580,11 +607,12 @@ fn the_comparable_plan_spends_what_the_committed_record_says() {
     for (record, calls) in called.iter().zip(&commands) {
         let pages = calls.iter().filter(|call| call[0] == "query_tasks").count();
         let created = record["actions"]["created"].as_u64().unwrap_or(0);
+        let boundary = usize::from(record["calls"].get("task-list") == Some(&json!(1)));
         assert!(
-            pages as u64 <= created,
+            pages as u64 <= created + boundary as u64,
             "an attempt that created {created} items read {pages} pages of tasks: {record}"
         );
-        if pages > 0 {
+        if pages > boundary {
             let first_page = calls
                 .iter()
                 .position(|call| call[0] == "query_tasks")
@@ -603,7 +631,7 @@ fn the_comparable_plan_spends_what_the_committed_record_says() {
     assert_eq!(
         measured["writeback"]["calls"]["query_tasks"].as_u64(),
         Some(lookups as u64),
-        "a page of tasks was read outside every attempt's copy"
+        "a page of tasks was read outside its copy or repair boundary"
     );
     // The closeout carries no item — every node has been projected as it settled — and
     // releases the run's driver claim: one read of the project, which finds the claim still
@@ -613,7 +641,7 @@ fn the_comparable_plan_spends_what_the_committed_record_says() {
     assert_eq!(closeout["items"], json!([]), "{closeout}");
     assert_eq!(
         closeout["calls"],
-        json!({"project-show": 1, "project-metadata-set": 1}),
+        json!({"project-show": 1, "project-metadata-set": 1, "task-list": 1}),
         "{closeout}"
     );
     // An attempt with nothing left to carry asks the store nothing, not even to end a command,
@@ -634,26 +662,28 @@ fn the_comparable_plan_spends_what_the_committed_record_says() {
     );
     for record in &recorded {
         assert_eq!(record["scope"], "members", "{record}");
-        assert!(
-            record["calls"].is_object() && record["calls"].get("task-list").is_none(),
-            "an attempt read the project's page of tasks: {record}"
-        );
-        // A copy is made only to create the `add`ed node, and naming only it; the project is
-        // read only by the two attempts that release the run's
-        // driver claim — the stop's and the closeout's — each reading it once and writing the
-        // claim beside it; and every other write is a targeted update whose fields the store
-        // says it wrote.
+        assert!(record["calls"].is_object(), "{record}");
+        if let Some(pages) = record["calls"].get("task-list") {
+            assert_eq!(pages, &json!(1), "one source read per boundary: {record}");
+            assert_eq!(
+                record["calls"]["project-metadata-set"], 1,
+                "repair reused the release ownership read: {record}"
+            );
+        }
+        // Ownership reads occur only at adoption, release or one of the four failed-write
+        // guards counted above; targeted writes remain differences from the landed baseline.
         let calls = &record["calls"];
         if calls.get("project-copy").is_some() {
             assert_eq!(record["items"], json!(["f"]), "{record}");
             assert_eq!(calls["project-copy"], 1, "{record}");
         }
-        let releases = calls.get("project-show") == Some(&json!(1))
-            && calls.get("project-metadata-set") == Some(&json!(1));
-        assert!(
-            calls.get("project-show").is_none() || releases,
-            "an attempt that released no claim read the project: {record}"
-        );
+        if let Some(reads) = calls.get("project-show") {
+            assert_eq!(
+                reads,
+                &json!(1),
+                "one ownership read covers an attempt: {record}"
+            );
+        }
         assert_eq!(
             calls.get("task-update").is_some(),
             record.get("updated_fields").is_some(),

@@ -1363,6 +1363,19 @@ fn view(args: &[String], dir: &Path) -> ExitCode {
         Ok(opened) => opened,
         Err(refusal) => return refusal,
     };
+    if matches!(
+        fields,
+        "state,mergeCommit,headRefOid,closingIssuesReferences"
+            | "state,mergeCommit,closingIssuesReferences"
+    ) {
+        if let Some(script) = fake::node_script(dir, "gh", "merge-evidence") {
+            return match serde_json::from_str::<serde_json::Value>(&script) {
+                Ok(value) => answered(&value),
+                Err(why) => fake::refuse(&format!("invalid merge-evidence script: {why}")),
+            };
+        }
+    }
+
     let id = change_key(dir, &opened);
     land_armed(dir, &id);
     let state = state_of_opened(dir, &opened);
@@ -1373,9 +1386,14 @@ fn view(args: &[String], dir: &Path) -> ExitCode {
     if fields.contains("statusCheckRollup") {
         told_running(dir, &id, state, &reported);
     }
-    let head = head_of(dir, &opened);
+    let saved_merge = merged.then(|| merged_record(dir, &id)).flatten();
+    let head = saved_merge
+        .as_ref()
+        .map_or_else(|| head_of(dir, &opened), |saved| Sha(saved.head.0.clone()));
     // A fixture that pushed the host's merge can report its actual base commit.
-    let merge_commit = if dir.join("gh.real-merge-commit").exists() {
+    let merge_commit = if let Some(saved) = &saved_merge {
+        Sha(saved.commit.0.clone())
+    } else if dir.join("gh.real-merge-commit").exists() {
         let mut landed = opened.clone();
         landed.head = opened.base.clone();
         head_of(dir, &landed)
@@ -1404,7 +1422,7 @@ fn view(args: &[String], dir: &Path) -> ExitCode {
             // host actually did rather than what it was asked to do.
             "isDraft": state == Change::Draft,
             "mergeCommit": merged.then(|| serde_json::json!({"oid": merge_commit.as_str()})),
-            "mergedAt": merged.then(|| read_if_present(&merged_at(dir, &id))).flatten(),
+            "mergedAt": saved_merge.as_ref().map(|saved| saved.merged_at.clone()).or_else(|| merged.then(|| read_if_present(&merged_at(dir, &id))).flatten()),
             "closingIssuesReferences": closing_issues(dir),
             // What this host reports about the change request's checks, which is
             // the scripted part: unscripted it reports none, which is the
@@ -1502,14 +1520,19 @@ fn head_reported(dir: &Path, repo: &str, sha: &Sha) -> PathBuf {
 fn report_pull(dir: &Path, opened: &Opened, state: Change) -> serde_json::Value {
     let id = change_key(dir, opened);
     let merged = state == Change::Merged;
-    let merge_commit = if dir.join("gh.real-merge-commit").exists() {
+    let saved_merge = merged.then(|| merged_record(dir, &id)).flatten();
+    let merge_commit = if let Some(saved) = &saved_merge {
+        Sha(saved.commit.0.clone())
+    } else if dir.join("gh.real-merge-commit").exists() {
         let mut landed = opened.clone();
         landed.head = opened.base.clone();
         head_of(dir, &landed)
     } else {
         Sha::parse(MERGE_SHA).expect("the constant merge commit is an object id")
     };
-    let head = head_of(dir, opened);
+    let head = saved_merge
+        .as_ref()
+        .map_or_else(|| head_of(dir, opened), |saved| Sha(saved.head.0.clone()));
     if let Err(error) = std::fs::write(
         head_reported(dir, &opened.repo, &head),
         opened.number.to_string(),
@@ -1527,7 +1550,7 @@ fn report_pull(dir: &Path, opened: &Opened, state: Change) -> serde_json::Value 
             Change::Open | Change::Draft => "open",
         },
         "merged": merged,
-        "merged_at": merged.then(|| read_if_present(&merged_at(dir, &id))).flatten(),
+        "merged_at": saved_merge.as_ref().map(|saved| saved.merged_at.clone()).or_else(|| merged.then(|| read_if_present(&merged_at(dir, &id))).flatten()),
         "merge_commit_sha": merged.then(|| merge_commit.as_str().to_owned()),
         "head": {"ref": opened.head, "sha": head.as_str()},
         "base": {"ref": opened.base},
@@ -1595,7 +1618,9 @@ fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
         Err(why) => return fake::refuse(&format!("gh api {path}: {why}")),
     };
     let keys: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
-    if keys != ["head", "base", "state", "per_page"] {
+    if keys != ["head", "base", "state", "per_page"]
+        && keys != ["head", "base", "state", "per_page", "page"]
+    {
         return fake::refuse(&format!(
             "gh api {path} asks a listing this host has not been written an answer to"
         ));
@@ -1607,10 +1632,13 @@ fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
             .map(|(_, value)| value.as_str())
             .unwrap_or_default()
     };
-    if value("state") != "open" || value("per_page") != "100" {
-        return fake::refuse(&format!(
-            "gh api {path} asks for a listing other than one open page"
-        ));
+    let closed = value("state") == "closed";
+    if !matches!(value("state"), "open" | "closed")
+        || value("per_page") != "100"
+        || (closed && value("page") != "1")
+        || (!closed && !value("page").is_empty())
+    {
+        return fake::refuse(&format!("gh api {path} asks for an unsupported pulls page"));
     }
     let Some(head) = value("head").strip_prefix(&format!("{owner}:")) else {
         return fake::refuse(&format!("gh api {path} names a head outside {owner}"));
@@ -1619,15 +1647,32 @@ fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
     if head.is_empty() || base.is_empty() {
         return fake::refuse(&format!("gh api {path} names an empty head or base"));
     }
-    let open: Vec<serde_json::Value> = opened_changes(dir)
+    {
+        if let Some(script) = fake::node_script(
+            dir,
+            "gh",
+            if closed { "closed-pulls" } else { "open-pulls" },
+        ) {
+            return match serde_json::from_str::<serde_json::Value>(&script) {
+                Ok(value) => answered(&value),
+                Err(why) => fake::refuse(&format!("invalid closed-pulls script: {why}")),
+            };
+        }
+    }
+    let pulls: Vec<serde_json::Value> = opened_changes(dir)
         .into_iter()
         .filter(|change| change.repo == repo && change.head == head && change.base == base)
         .filter_map(|change| {
             let state = recorded(dir, &change_key(dir, &change))?;
-            matches!(state, Change::Open | Change::Draft).then(|| report_pull(dir, &change, state))
+            (if closed {
+                matches!(state, Change::Merged | Change::Closed | Change::ClosedDraft)
+            } else {
+                matches!(state, Change::Open | Change::Draft)
+            })
+            .then(|| report_pull(dir, &change, state))
         })
         .collect();
-    answered(&serde_json::json!(open))
+    answered(&serde_json::json!(pulls))
 }
 
 /// A query string's `key=value` pairs in order, each decoded as `application/x-www-form-urlencoded`
@@ -2640,7 +2685,7 @@ fn edit(args: &[String], dir: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `gh pr merge ID --repo R --squash [--auto]`
+/// `gh pr merge ID --repo R --squash [--auto] [--match-head-commit SHA]`
 ///
 /// Whether the merge *lands* is the scripted part. Without `gh.merged` the host
 /// has accepted the request and not landed it, which is what a queued merge is —
@@ -2655,13 +2700,29 @@ fn merge(args: &[String], dir: &Path) -> ExitCode {
     } else {
         &["--squash"]
     };
-    if let Err(refusal) = shaped(args, "pr merge", 3, &[("--repo", Shape::Named)], bare) {
+    let matching = args.iter().position(|arg| arg == "--match-head-commit");
+    let mut flags = vec![("--repo", Shape::Named)];
+    if matching.is_some() {
+        flags.push(("--match-head-commit", Shape::Named));
+    }
+    if let Err(refusal) = shaped(args, "pr merge", 3, &flags, bare) {
         return refusal;
     }
     let opened = match addressed(args, dir) {
         Ok(opened) => opened,
         Err(refusal) => return refusal,
     };
+    if let Some(at) = matching {
+        let head = head_of(dir, &opened);
+        if !args[at + 1].eq_ignore_ascii_case(head.as_str()) {
+            eprintln!(
+                "change request head moved: expected {}, found {}",
+                args[at + 1],
+                head.as_str()
+            );
+            return ExitCode::from(1);
+        }
+    }
     let id = change_key(dir, &opened);
     if dir.join("gh.merged").exists() {
         merge_now(dir, &id);

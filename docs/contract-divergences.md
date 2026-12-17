@@ -11627,6 +11627,13 @@ and the publication hold (`c-9e201e02a82f09b267b00cf621fdfd24`).
 
 ### When a driver reads its claim
 
+**Current amendment:** entry 190 and manager ruling a17 replace the historical
+ordering below: ownership is read before writing a publication fence; suspension
+or a failed board write requires one guarded read before the next board effect.
+A superseded writer retires immediately and acknowledges after its in-flight
+work ends, without projecting settlements or clearing its fence. The successor
+reconciles and retains that fence as entry 129 records.
+
 A running driver reads its project's claim in two places only. **An adoption reads it on
 its first pass**, before it claims anything, as before. **A driver reads it once
 immediately before each publication starts**, after the fence naming that publication has
@@ -11727,9 +11734,13 @@ instant. It then **starts nothing** until the claim on the store carries an
 `acknowledged`, or until **the takeover wait** — the cancel grace the displaced claim's
 `lease` states, plus ten seconds — has passed since the adopter's write landed *and* a read
 after that finds no `onepipeline.publishing` naming the displaced run on its host. A fence
-that still names one holds the takeover for as long as it stands — until it is cleared or
-the displaced driver acknowledges — and is said once, naming the nodes and when they were
-fenced; one the read cannot make out holds it until an acknowledgement. A claim stating no
+that still names one holds the takeover for one further bound: the displaced claim's interval
+plus its takeover wait, measured on the taking host's clock from the first fence read past the
+wait. A changed fence restarts that bound. The further wait and abandonment each print one
+line naming the old host and fenced nodes. The taking claim is written before clearing an
+abandoned fence, and origin effects are reconciled before dispatch. A fence the read cannot
+make out still requires an acknowledgement. Manager ruling c15.0 corrects the earlier legacy
+default proposal: only a claim stating its lease can have its fence judged abandoned. A claim stating no
 `lease` — or a value that is not a claim — names a driver whose fence this build cannot
 vouch for, so its takeover starts **only on an acknowledgement**, which a driver of this
 build writes once it reads the adopter's claim; taken over on the displaced run's own host,
@@ -11783,11 +11794,10 @@ its next look, which is the safe end of that race.
   "claim_interval_seconds": 300,
   "max_claim_interval_seconds": 86400,
   "claim_read_deadline_seconds": 20,
-  "claim_reads": {"timed": false, "before_dispatch": false, "adoption": "its first pass", "before_publication": "once, after its fence has landed"},
+  "claim_reads": {"timed": false, "before_dispatch": false, "adoption": "its first pass", "before_publication": "once, before writing its fence"},
   "unanswered_read_before_publication": {"holds": "that publication", "retry_seconds": 5, "rate_limited": "waits out the wait the store named"},
   "takeover_wait": {"cancel_grace": "ONEPIPELINE_CANCEL_GRACE_SECONDS", "slack_seconds": 10, "terms": "the displaced claim's lease", "without_terms": "acknowledgement only"},
   "takeover_poll": {"per_interval": 10, "min_seconds": 1, "max_seconds": 30},
-  "settlement_landing_wait_seconds": 20,
   "acknowledged_key": "acknowledged",
   "driver": {
     "run": "drafts-2",
@@ -11879,53 +11889,31 @@ displaced claim's own grace, the poll's bounds, the acknowledged claim's shape a
 refusals, a claim's `lease` and a driver's publications and their refusals, and the block
 above against the constants, the claim boundary and the README.
 
-## 129. Entry 128's bounds let a takeover start before what the displaced driver settled was on the store — OPEN
+## 129. Publication custody after supersession — OPEN
 
-**Proposal, for the planner who owns the contract, whose ruling kept the deferred
-acknowledgement below: entry 128 promises that a takeover "reads the project again, and
-continues and pins from that read — so what the displaced driver settled while it was being
-taken over is continued rather than dispatched again". Two of its other rules let the
-adopter start before that settlement was on the store, so that read missed it and the
-adopter dispatched a published node again. This build keeps the continuation promise and
-departs from those two rules as follows. Entry 128's wording is unchanged until this is
-ruled on.**
+**Proposal amendment to entry 128, for the planner who owns `docs/contract.md`.**
+The manager ruled the custody amendment below; incorporation into the approved
+contract remains open, as it does for entry 128.
 
-- **The fence lets go of a settled publication only once its settlement has landed.**
-  Entry 128 has the driver rewrite `onepipeline.publishing` without a node "once a
-  publication has settled". This build drops the node only once a projection carrying the
-  node's settlement has landed on the store. Before that, an adopter past its wait that
-  found no fence started without the settlement. That was the Windows failure of
-  `a_publication_held_past_the_whole_takeover_wait_holds_the_takeover_until_it_has_finished`,
-  and `a_takeover_reading_before_a_settled_publication_has_landed_waits_until_it_has`
-  drives it.
-- **A superseded driver acknowledges only once what it settled has landed.** Entry 128
-  first said it acknowledges once nothing of its own is in progress "and that projection
-  has landed (waited for at most one interval)"; that wait is now 20 seconds. Read
-  literally, a projection held longer than that one wait is acknowledged anyway: the adopter starts on the acknowledgement, reads
-  the project without the settlement, and dispatches the node twice.
-  `a_settlement_held_past_the_displaced_drivers_wait_holds_the_takeover_until_it_lands`
-  is the evidence: it fails on the literal bound with the fence cleared and the takeover
-  acknowledged. This build keeps the one bounded wait. Past it, the driver goes on passing,
-  saying on standard error that the settlement "has not reached the store" and that it
-  acknowledges once it has. It does not clear its fence, acknowledge, retire its write-back
-  or close out until a projection carrying the settlement has landed.
-- **A superseded driver that owes no acknowledgement still projects a settlement its
-  fence holds the adopter for.** Entry 128 first had a driver whose lease had lapsed
-  project nothing more, because the adopter "may be writing to the board already"; with no
-  lease, the driver that owes none is an adoption whose first read found the takeover. An
-  adopter held by that driver's fence has started nothing, so it writes nothing that
-  projection could overwrite.
-- **A run closing out with a settlement that has not landed leaves its fence naming it.**
-  A later takeover then waits for an acknowledgement, as it does for a driver that died
-  mid-publication.
+Manager ruling a17 supersedes the former settlement-landing wait. A superseded
+writer is retired and sends no further task, status, settlement or fence writes.
+Once none of its own work is in flight it acknowledges the exact successor claim
+it read, without waiting for a board projection. That acknowledgement is its only
+permitted write. It never clears or rewrites the publication fence.
 
-Refused projections are untouched: entry 72 still attempts a refused snapshot again only
-when the run's graph next changes, and republishing the same snapshot attempts nothing. A
-settlement the store refuses is therefore not on the store, and the fence and the
-acknowledgement wait for it like any other. If the graph never changes, the takeover waits
-until somebody clears the fence, or until the displaced host's own records prove its run
-gone. It never starts without the settlement. That remaining case is a follow-up, not part
-of this record.
+After acknowledgement or the abandonment bound in entry 128, the successor reads
+the fence and reconciles its nodes before dispatch. It retains the fence until
+its adopted settlements have landed, so a crash during reconciliation leaves the
+same evidence for the next takeover. An unanswered fenced node keeps its fence.
+For direct publication without a change request, a negative lookup or surviving
+branch is insufficient to authorize another delivery: positive landing/change
+evidence is adopted; otherwise only that task stays undecided, with the old host,
+repository, base and change-title guidance.
+
+The two held-settlement journeys retain their inputs: takeover now starts and
+adopts delivery while the successor's projection is held, without redispatching
+the task, and the fence remains until that projection lands. The former
+superseded-driver settlement wait and fence-clear read no longer occur.
 
 ## 130. A reviewer was never answered where they left a comment — OPEN
 
@@ -15273,3 +15261,84 @@ departs from, and what this build decided beyond it:
 `tests/contract.rs` drives the amendment's example through `HumanItemInput`, the switch through
 the parser, and the README's plan-check passage against both paragraphs;
 `tests/e2e/portable_launch.rs` drives every journey through the binary.
+
+
+## 190. Released projects retain their last driver's identity — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`.** The cold-host continuation task
+requires `onepipeline.driver` to retain its existing identity and optional acknowledgement
+on release. Its authoritative declaration remains `src/payload.rs::DriverClaim`.
+`record_version: 1` and `released: boolean` occur together; neither means a legacy active
+claim. Null or absence names no owner and proves no supersession. Unknown versions require
+an engine update; partial versioned records refuse even explicit takeover. A released
+identity does not lock a launch, but still supersedes the different run/host it replaced.
+The journal bundle rises to `2.16.0` for these optional payload fields. The stored agreement
+is incompatible with old drivers: operators must stop old drivers and update onepipeline on
+every machine before takeover, and must not downgrade an active plan. This change requires
+a breaking pre-1.0 minor release.
+
+```json
+{
+  "driver": {
+    "run": "last-run", "host": "old-host", "session": null, "pid": 7,
+    "claimed_at": "2026-12-16T00:00:00Z", "record_version": 1, "released": true,
+    "acknowledged": {"run": "displaced-run", "host": "older-host", "at": "2026-12-16T00:00:01Z"}
+  },
+  "bundle_versions": {"events": "2.16.0"}
+}
+```
+
+The cold-host takeover amendment also adds optional `restarting` task ids to the existing
+`driver-taken-over` journal payload, omitted when empty; status repeats their old-host and
+transcript guidance. It adds no task metadata key or review exclusion. At takeover, origin
+evidence is known change URL first, fetched surviving branch through `landing_status(es)`
+second, and `RemoteHost::find_merged_changes` for an interrupted unfinished task without
+a recorded URL whose branch is missing or whose surviving branch answers `No` or `Unknown`.
+Manager ruling a12 amends the earlier Unknown-only rule: `No` is a comparison of content,
+not proof that a branch with extra commits was never merged. `Yes` and `InPart` carry
+landing evidence and need no host lookup; the latter keeps and reports the extra commits.
+A lookup matching the tip adopts the delivery; a merged head ancestral to the tip adopts
+it while keeping and reporting the extra commits, never delivering them again. An unrelated
+head or multiple matches leaves the task undecided. A completed empty lookup continues a
+surviving branch through the existing open-change check, or permits the reported base restart
+for an absent branch. Unanswered evidence leaves only that task undecided.
+This exceptional read runs only at explicit takeover, once per interrupted task without a
+change URL, never for finished or never-started tasks; the abrupt-worker-loss journeys count
+that bound in their existing hosting transport records. Ruling c15.0 authorizes one narrow
+exception to the no-duplicate-resolution rule: until onevcs exposes its existing private
+`publish::change_host`, an exact three-segment `github.com/owner/name` identity is handed to
+`Hosting::for_repo` as `owner/name`. Other hosted identities are unanswered, never routed to
+GitHub. Manager ruling a13 also authorizes the temporary composition of fetch, branch
+materialization and history checks in `src/vcs.rs` pending the drafted onevcs public recovery
+read that replaces these helpers and the adapter together. Materialization creates an absent
+local branch with an expected-zero ref, preserves equal or ahead local tips, fast-forwards
+only an unchecked-out ancestor with its expected old tip, and leaves diverged tips unchanged
+with both tips and the checkout named in the task's diagnostic.
+
+Manager ruling a21 limits status repair to a `done` settlement beside an engine open
+status (todo, queued, running or review) or failed/provider-failed/parked/skipped.
+A card marked done or cancelled is a person's terminal decision and is never corrected;
+neither is a card beside a non-done settlement, or an unrecognised status. These are
+not outstanding discrepancies. The mixed-boundary journeys preserve those decisions
+beside done tasks repaired from queued and failed.
+
+Status repair at launch reuses the loaded task statuses beside their settlements. At closeout
+it reuses the required ownership read's member-project identities, reads each member source
+once and corrects discrepancies in one status batch per source. Successful reads and source
+corrections are retained within the boundary so a refused correction does not re-read another
+source or repeat its successful batch. Refusals name the source and outstanding discrepancy,
+honor a read's stated backoff. Manager ruling a14 handles the released batch API's untyped
+per-item failures: retry only failed corrections at the existing one-minute ceiling, honoring
+any longer typed wait, without holding dispatch, publication or normal settlement projection.
+Successful corrections are not resent. A version-moved correction waits for the next boundary
+read before it can be sent again. Closeout keeps its existing bound and reports discrepancies
+left for the next launch. The drafted onetaskgraph follow-up adds typed per-item failures and
+retry-after so this conservative fallback can be removed. A later launch also repairs admitted
+writes arriving after closeout. Under manager ruling a23, the boundary belongs to the release,
+not the process making it: a stop whose saved baseline already carries this run and host's
+released claim performs no second repair. A held baseline still gets the stop's repair;
+failed earlier corrections stay reported for the next launch. No new task key, persisted repair record or
+request budget is added. The existing `store-operations.jsonl` attributes boundary calls to
+`status-repair-launch` and `status-repair-closeout`, and the exceptional failed-write/resumption
+ownership read to phase `ownership-guard`. A one-source run adds at most four boundary
+operations (read and correction at each boundary), with the launch read reused in this build.
