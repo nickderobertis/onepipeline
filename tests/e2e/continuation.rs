@@ -5301,6 +5301,185 @@ fn boundary_status_repair(refused: bool) {
 }
 
 #[test]
+fn status_repairs_preserve_manual_terminal_decisions_at_closeout_and_later_launch() {
+    use onetaskgraph_plugin_api::{Status, StatusCategory, TaskUpdate};
+    let gate = crate::harness::Rendezvous::failpoint();
+    let world = World::new("repair-manual-decisions")
+        .through_scripted_source()
+        .with_env(
+            "ONEPIPELINE_TEST_STATUS_REPAIR_CLOSEOUT_GATE",
+            &gate.address(),
+        );
+    let run = "repair-manual-decisions";
+    let cases = [
+        (
+            "failed-cancelled",
+            StatusCategory::Cancelled,
+            "cancelled",
+            "cancelled",
+        ),
+        ("failed-done", StatusCategory::Done, "done", "done"),
+        ("done-queued", StatusCategory::Queued, "queued", "done"),
+        ("done-failed", StatusCategory::Unknown, "failed", "done"),
+        ("done-todo", StatusCategory::Todo, "todo", "done"),
+        (
+            "done-running",
+            StatusCategory::InProgress,
+            "in-progress",
+            "done",
+        ),
+        ("done-review", StatusCategory::InReview, "in-review", "done"),
+        (
+            "done-provider-failed",
+            StatusCategory::Unknown,
+            "provider-failed",
+            "done",
+        ),
+        ("done-parked", StatusCategory::Unknown, "parked", "done"),
+        ("done-skipped", StatusCategory::Unknown, "skipped", "done"),
+        ("done-draft", StatusCategory::Draft, "draft", "draft"),
+        (
+            "done-backlog",
+            StatusCategory::Backlog,
+            "backlog",
+            "backlog",
+        ),
+        (
+            "done-cancelled",
+            StatusCategory::Cancelled,
+            "cancelled",
+            "cancelled",
+        ),
+        ("done-done", StatusCategory::Done, "done", "done"),
+        (
+            "done-custom",
+            StatusCategory::Unknown,
+            "waiting for a person",
+            "waiting for a person",
+        ),
+    ];
+    for node in ["failed-cancelled", "failed-done"] {
+        world.script(&format!("{node}.fail"), "1");
+    }
+    let project = author(
+        &world,
+        run,
+        cases.iter().map(|(node, ..)| agent(node, &[])).collect(),
+    );
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    let closing = gate.arrived_within_a_step(&world, "the mixed settlement closeout");
+    world.until("all settlements to reach the board", |world| {
+        stored_settlements(world, &project).len() == cases.len()
+    });
+    let edit = |world: &World| {
+        for task in world.store_tasks(&project) {
+            let node = task["item"]["metadata"]["onepipeline.id"]
+                .as_str()
+                .expect("node");
+            let (_, category, name, _) = cases.iter().find(|(id, ..)| *id == node).expect("case");
+            let id = task["id"]
+                .as_str()
+                .expect("task id")
+                .parse()
+                .expect("qualified id");
+            let update = TaskUpdate {
+                status: Some(Status {
+                    category: *category,
+                    name: (*name).to_owned(),
+                }),
+                ..Default::default()
+            };
+            world
+                .store_call(|engine| async move { engine.update_task(&id, &update).await })
+                .expect("the person's status edit lands");
+        }
+    };
+    let assert_board = |world: &World| {
+        for task in world.store_tasks(&project) {
+            let node = task["item"]["metadata"]["onepipeline.id"]
+                .as_str()
+                .expect("node");
+            let (_, _, _, wanted) = cases.iter().find(|(id, ..)| *id == node).expect("case");
+            assert_eq!(task["item"]["status"]["name"], *wanted, "{node}: {task}");
+        }
+    };
+    let assert_batch = |world: &World, boundary: &str| {
+        let operations: Vec<Value> =
+            std::fs::read_to_string(world.run_file(run, "store-operations.jsonl"))
+                .expect("telemetry")
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("operation"))
+                .filter(|entry| entry["item"] == boundary)
+                .collect();
+        assert_eq!(operations.iter().filter(|entry| entry["operation"] == "task-update").count(), 1,
+            "the mixed boundary must correct only the stale done tasks in one batch: {operations:?}");
+        assert!(
+            world
+                .events_of(run, "planner-surface-queued")
+                .iter()
+                .all(|event| {
+                    !event["payload"]["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("status discrepanc"))
+                }),
+            "manual decisions were reported as discrepancies"
+        );
+    };
+    edit(&world);
+    closing.release();
+    world.until("the mixed run's driver to exit", |world| {
+        !world.events_of(run, "driver-exited").is_empty()
+    });
+    assert_board(&world);
+    assert_batch(&world, "status-repair-closeout");
+
+    edit(&world);
+    let launch_gate = crate::harness::Rendezvous::failpoint();
+    world.script("failed-done.wait", "hold");
+    let turns = world.turns().len();
+    let cold = world
+        .on_host("host-b")
+        .with_env("ONEPIPELINE_TEST_STATUS_REPAIR_CLOSEOUT_GATE", "")
+        .with_env(
+            "ONEPIPELINE_TEST_STATUS_REPAIR_LAUNCH_GATE",
+            &launch_gate.address(),
+        );
+    let mut starting = cold.cmd(&["start", &project, "--detach"]);
+    starting
+        .current_dir(&cold.project)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let starting = starting.spawn().expect("the cold launch starts");
+    let repairing = launch_gate.arrived_within_a_step(&cold, "launch repair before projection");
+    assert_board(&cold);
+    assert_batch(&cold, "status-repair-launch");
+    assert_eq!(
+        cold.turns().len(),
+        turns,
+        "the retry's worker ran before initial repair finished"
+    );
+    repairing.release();
+    launched_over(starting);
+    world.release("failed-done.go");
+    cold.until("the ordinary retry to finish", |world| {
+        !world.events_of(run, "driver-exited").is_empty()
+    });
+    assert_eq!(
+        dispatched(&cold, run),
+        ["failed-done"],
+        "the failed settlement keeps its existing retry rule; withdrawn tasks stay out"
+    );
+    let cancelled = cold
+        .store_tasks(&project)
+        .into_iter()
+        .find(|task| task["item"]["metadata"]["onepipeline.id"] == "failed-cancelled")
+        .expect("the withdrawn task stays on its board");
+    assert_eq!(cancelled["item"]["status"]["name"], "cancelled");
+}
+
+#[test]
 fn a_reviewed_partial_plan_keeps_its_reviews_and_authored_tampering_voids_them() {
     use onetaskgraph_plugin_api::MetadataRecord;
     let world = takeover_world("reviewed-partial", 1);

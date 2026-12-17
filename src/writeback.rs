@@ -4324,7 +4324,13 @@ fn repair_statuses(
                     let Some(head) = lineages.chain(root).and_then(<[String]>::last) else {
                         continue;
                     };
-                    if !snapshot.settlements.contains_key(head) {
+                    if snapshot
+                        .settlements
+                        .get(head)
+                        .and_then(|settled| settled["status"].as_str())
+                        != Some("done")
+                    {
+                        baseline.repair_pending.remove(&id);
                         continue;
                     }
                     let Some(wanted) = renderings
@@ -4342,6 +4348,29 @@ fn repair_statuses(
                         failures.push(format!("source '{source}' did not answer task '{id}'; status discrepancy remains"));
                         continue;
                     };
+                    // A person's terminal decision is never stale engine progress.
+                    let repairable = match actual.category {
+                        StatusCategory::Todo
+                        | StatusCategory::Queued
+                        | StatusCategory::InProgress
+                        | StatusCategory::InReview => true,
+                        StatusCategory::Unknown => [
+                            ProjectedStatus::Failed,
+                            ProjectedStatus::ProviderFailed,
+                            ProjectedStatus::Parked,
+                            ProjectedStatus::Skipped,
+                        ]
+                        .iter()
+                        .any(|status| actual.name == status.word()),
+                        StatusCategory::Draft
+                        | StatusCategory::Backlog
+                        | StatusCategory::Done
+                        | StatusCategory::Cancelled => false,
+                    };
+                    if !repairable {
+                        baseline.repair_pending.remove(&id);
+                        continue;
+                    }
                     confirmed.push((root.clone(), id.clone(), wanted));
                     if actual.category != wanted.status().category {
                         baseline.repair_pending.insert(id.clone());
@@ -4470,6 +4499,10 @@ fn repair_statuses(
                 }
             }
             if failures.is_empty() {
+                if !closed {
+                    crate::ordering::meet("ONEPIPELINE_TEST_STATUS_REPAIR_LAUNCH_GATE")
+                        .map_err(|why| Failed::from(why.to_string()))?;
+                }
                 Ok(())
             } else {
                 let mut failed = Failed::from(failures.join("; "));
@@ -5423,6 +5456,20 @@ pub(crate) fn seed_landed(run_dir: &Path, project: &QualifiedId, read: &crate::t
             .is_some_and(|metadata| metadata.contains_key(crate::taskgraph::SETTLEMENT_KEY))
         {
             item.status = None;
+        } else {
+            // Sources may spell a known category differently, such as in-progress.
+            // Keep that loaded category available to repair without reading it again.
+            item.status = match task.item.status.category {
+                StatusCategory::Todo => Some(ProjectedStatus::Todo),
+                StatusCategory::Queued => Some(ProjectedStatus::Queued),
+                StatusCategory::InProgress => Some(ProjectedStatus::InProgress),
+                StatusCategory::InReview => Some(ProjectedStatus::InReview),
+                StatusCategory::Done => Some(ProjectedStatus::Done),
+                StatusCategory::Cancelled => Some(ProjectedStatus::Cancelled),
+                StatusCategory::Draft | StatusCategory::Backlog | StatusCategory::Unknown => {
+                    item.status
+                }
+            };
         }
         landed.items.insert(node.id.clone(), item);
     }

@@ -15311,6 +15311,13 @@ local branch with an expected-zero ref, preserves equal or ahead local tips, fas
 only an unchecked-out ancestor with its expected old tip, and leaves diverged tips unchanged
 with both tips and the checkout named in the task's diagnostic.
 
+Manager ruling a21 limits status repair to a `done` settlement beside an engine open
+status (todo, queued, running or review) or failed/provider-failed/parked/skipped.
+A card marked done or cancelled is a person's terminal decision and is never corrected;
+neither is a card beside a non-done settlement, or an unrecognised status. These are
+not outstanding discrepancies. The mixed-boundary journeys preserve those decisions
+beside done tasks repaired from queued and failed.
+
 Status repair at launch reuses the loaded task statuses beside their settlements. At closeout
 it reuses the required ownership read's member-project identities, reads each member source
 once and corrects discrepancies in one status batch per source. Successful reads and source
