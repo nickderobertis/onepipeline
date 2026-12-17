@@ -218,6 +218,59 @@ threads-required = 8
 priority = 100
 # llmlint: ignore-end[comments_earn_their_place]
 
+# Cold-host recovery adds 42 multi-host journeys. Individually, their /proc/stat
+# process-start deltas reach 1,959 in 12 seconds; the macOS run exhausted process
+# slots while these ran together. Each takes the existing process-heavy group's
+# full eight slots, keeping its burst apart from other journeys.
+[[profile.default.overrides]]
+filter = '''
+binary(e2e) and (
+  test(=continuation::a_changed_publication_fence_starts_the_abandonment_bound_again)
+  or test(=continuation::a_closed_known_change_keeps_only_its_task_undecided)
+  or test(=continuation::a_cold_takeover_adopts_a_merged_deleted_branch_with_no_projected_url)
+  or test(=continuation::a_cold_takeover_adopts_an_open_delivery_after_the_publishing_driver_is_killed)
+  or test(=continuation::a_cold_takeover_adopts_squash_history_without_a_host_lookup)
+  or test(=continuation::a_cold_takeover_keeps_extra_commits_after_an_accepted_squash_merge)
+  or test(=continuation::a_cold_takeover_keeps_extra_commits_after_history_proves_partial_landing)
+  or test(=continuation::a_cold_takeover_recognizes_a_surviving_squash_merge_from_base_history)
+  or test(=continuation::a_cold_takeover_verifies_the_known_url_before_a_deleted_merged_branch)
+  or test(=continuation::a_dead_hosts_publication_fence_expires_after_its_bound)
+  or test(=continuation::a_direct_publication_killed_before_its_board_write_is_not_delivered_again)
+  or test(=continuation::a_failed_board_write_checks_ownership_before_retry_after_successor_release)
+  or test(=continuation::a_failed_recovery_fetch_leaves_only_its_recorded_work_undecided)
+  or test(=continuation::a_known_open_change_is_adopted_before_any_branch_lookup)
+  or test(=continuation::a_legacy_claim_reports_printable_names_and_the_exact_takeover_command)
+  or test(=continuation::a_live_direct_publication_finishing_after_takeover_is_not_delivered_again)
+  or test(=continuation::a_missing_recovery_checkout_leaves_only_its_recorded_work_undecided)
+  or test(=continuation::a_partial_status_batch_retries_only_failed_items_at_the_ceiling_without_holding_work)
+  or test(=continuation::a_refused_closeout_status_read_reports_the_discrepancy_and_a_later_launch_repairs_it)
+  or test(=continuation::a_reviewed_partial_plan_keeps_its_reviews_and_authored_tampering_voids_them)
+  or test(=continuation::a_suspended_driver_sends_no_failed_settlement_after_its_successor_releases)
+  or test(=continuation::a_takeover_adopts_a_recorded_open_change_against_its_recorded_base)
+  or test(=continuation::a_takeover_adopts_origin_delivery_while_its_settlement_projection_is_held)
+  or test(=continuation::a_takeover_continues_local_commits_ahead_of_origin_without_overwriting_them)
+  or test(=continuation::a_takeover_fast_forwards_a_stale_local_branch)
+  or test(=continuation::a_takeover_keeps_both_diverged_tips_and_holds_only_that_task)
+  or test(=continuation::a_takeover_preserves_a_checked_out_stale_branch_and_leaves_it_undecided)
+  or test(=continuation::abrupt_worker_loss_continues_origin_commits_without_repeating_finished_work)
+  or test(=continuation::abrupt_worker_loss_continues_under_local_direct_with_origin)
+  or test(=continuation::abrupt_worker_loss_restarts_an_absent_origin_branch_with_transcript_guidance)
+  or test(=continuation::ambiguous_merged_changes_hold_only_that_task_without_duplicate_delivery)
+  or test(=continuation::ambiguous_open_changes_keep_only_their_task_undecided)
+  or test(=continuation::an_adopted_settlement_held_past_the_former_wait_keeps_its_fence_without_redispatch)
+  or test(=continuation::an_omitted_settled_task_is_reported_and_a_fresh_read_repairs_it)
+  or test(=continuation::an_unanswered_takeover_lookup_holds_only_that_task_without_duplicate_delivery)
+  or test(=continuation::an_unavailable_default_base_leaves_legacy_recorded_work_undecided)
+  or test(=continuation::an_unregistered_takeover_changes_nothing_then_runs_after_repository_registration)
+  or test(=continuation::an_unsupported_host_leaves_only_its_task_undecided_without_a_github_lookup)
+  or test(=continuation::invalid_or_unrelated_merge_evidence_never_authorizes_another_delivery)
+  or test(=continuation::stale_statuses_are_repaired_in_boundary_batches_including_after_closeout)
+  or test(=continuation::status_repair_is_batched_per_source_and_a_refusal_holds_only_its_source)
+  or test(=continuation::status_repairs_preserve_manual_terminal_decisions_at_closeout_and_later_launch)
+)'''
+threads-required = 8
+priority = 100
+
 # The longest journeys start first, so none of them starts late and runs on alone
 # after the rest have finished. Two tiers, by alone time on this host's tier at
 # 96e27397: 60s and over, then 30-60s. Every other one-thread test is under 30s.
