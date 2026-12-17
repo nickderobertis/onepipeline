@@ -410,7 +410,7 @@ fn the_comparable_plan() -> (Value, Vec<Value>, Vec<Vec<Vec<String>>>) {
     then_at_rest(&world, "closeout", |world| {
         world.run_file(RUN, "result.json").is_file()
             && landed_as(world, &[("f", "done")])
-            && crate::continuation::let_go(&landed_claim(world))
+            && crate::harness::let_go(&landed_claim(world))
     });
     assert_eq!(world.run_json(RUN, "result.json")["state"], "complete");
 

@@ -8605,7 +8605,10 @@ fn a_cache_enabled_github_store_reads_and_writes_like_an_uncached_store() {
         assert_eq!(claim["session"], world.session, "{claim}");
         assert_eq!(claim["record_version"], 1, "{claim}");
         assert_eq!(claim["released"], true, "{claim}");
-        chrono::DateTime::parse_from_rfc3339(claim["claimed_at"].as_str().expect("claim instant"))
+        claim["claimed_at"]
+            .as_str()
+            .expect("claim instant")
+            .parse::<onevcs::host_query::Timestamp>()
             .expect("the claim records an instant");
         let mut comparable = claim.clone();
         comparable["pid"] = json!(0);

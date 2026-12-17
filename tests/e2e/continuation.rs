@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use crate::draft_lifecycle::{rules, team_repository, GREEN};
-use crate::harness::{agent, held_publication, lifecycle, plan_of, process_ended, World};
+use crate::harness::{agent, held_publication, let_go, lifecycle, plan_of, process_ended, World};
 
 /// The host's branch prefix every team journey here runs under.
 const PREFIX: &str = "me/";
@@ -111,12 +111,6 @@ pub(crate) fn stored_claim(world: &World, project: &str) -> Value {
         .get("onepipeline.driver")
         .cloned()
         .unwrap_or(Value::Null)
-}
-
-/// Whether `claim` is a released record: its driver let the project go, and the record keeps
-/// that driver's identity rather than clearing it.
-pub(crate) fn let_go(claim: &Value) -> bool {
-    claim["record_version"] == 1 && claim["released"] == true && claim["run"].is_string()
 }
 
 /// Every `gh pr create` the shared host was asked, by head branch.

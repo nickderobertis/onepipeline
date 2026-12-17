@@ -513,10 +513,12 @@ fn member_projections_read_pages_only_at_boundaries(world: &World, run: &str) {
     let mut starts: Vec<_> = starts
         .iter()
         .map(|event| {
-            chrono::DateTime::parse_from_rfc3339(
-                event["ts"].as_str().expect("driver start timestamp"),
-            )
-            .expect("driver start is an instant")
+            event["ts"]
+                .as_str()
+                .expect("driver start timestamp")
+                .parse::<onevcs::host_query::Timestamp>()
+                .expect("driver start is an instant")
+                .instant()
         })
         .collect();
     starts.sort();
@@ -525,10 +527,12 @@ fn member_projections_read_pages_only_at_boundaries(world: &World, run: &str) {
         assert_eq!(record["scope"], "members", "{record}");
         assert!(record["calls"].is_object(), "{record}");
         if record["calls"].get("task-list").is_some() {
-            let at = chrono::DateTime::parse_from_rfc3339(
-                record["at"].as_str().expect("projection timestamp"),
-            )
-            .expect("projection is an instant");
+            let at = record["at"]
+                .as_str()
+                .expect("projection timestamp")
+                .parse::<onevcs::host_query::Timestamp>()
+                .expect("projection is an instant")
+                .instant();
             let driver = starts
                 .iter()
                 .rposition(|start| *start <= at)

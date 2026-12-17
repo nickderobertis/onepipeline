@@ -10945,3 +10945,9 @@ impl Flowing {
             .unwrap_or(-1)
     }
 }
+
+/// Whether `claim` is a released record: its driver let the project go, and the record keeps
+/// that driver's identity rather than clearing it.
+pub(crate) fn let_go(claim: &Value) -> bool {
+    claim["record_version"] == 1 && claim["released"] == true && claim["run"].is_string()
+}

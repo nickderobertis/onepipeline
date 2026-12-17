@@ -86,7 +86,7 @@ fn three_kept(name: &str) -> (World, Repository, String, BTreeMap<String, Value>
         assert!(settlement["head"].is_string(), "{id}: {settlement}");
     }
     assert!(
-        crate::continuation::let_go(&stored_claim(&world, &project)),
+        crate::harness::let_go(&stored_claim(&world, &project)),
         "the first run's closeout left its claim standing"
     );
     (world, repo, project, stored)
@@ -1623,7 +1623,7 @@ fn a_digest_reads_a_tasks_edges_not_its_projected_title_and_a_live_added_node_re
     world.unscript("p.rendezvous");
     assert_eq!(world.until_continued(name), "complete");
     world.until("the run to release the project", |world| {
-        crate::continuation::let_go(&stored_claim(world, &project))
+        crate::harness::let_go(&stored_claim(world, &project))
     });
     let stored = stored_settlements(&world, &project);
     for id in ["p", "q"] {
@@ -1657,7 +1657,7 @@ fn a_digest_reads_a_tasks_edges_not_its_projected_title_and_a_live_added_node_re
     );
     // The unedited run's close-out has released its claim on the project.
     world.until("the unedited run to release the project", |world| {
-        crate::continuation::let_go(&stored_claim(world, &project))
+        crate::harness::let_go(&stored_claim(world, &project))
     });
     let edged = format!("{name}-3");
     launch(&world, &edged, &project, &[])

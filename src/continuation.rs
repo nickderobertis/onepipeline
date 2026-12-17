@@ -244,7 +244,7 @@ pub(crate) fn publishing_of(
             .nodes
             .iter()
             .any(|node| crate::vcs::usable(node).is_none())
-        || chrono::DateTime::parse_from_rfc3339(&read.at).is_err()
+        || read.at.parse::<onevcs::host_query::Timestamp>().is_err()
     {
         return Err(refused(format!(
             "it names {:?} on {:?} publishing {:?} at {:?}, not a run, a host, the nodes \
@@ -337,7 +337,7 @@ fn stored_claim_of(
                         .map_err(|why| refused(format!("its `{ACKNOWLEDGED_KEY}`: {why}")))?;
                     if !claim_name(&read.run)
                         || !claim_name(&read.host)
-                        || chrono::DateTime::parse_from_rfc3339(&read.at).is_err()
+                        || read.at.parse::<onevcs::host_query::Timestamp>().is_err()
                     {
                         return Err(refused(format!(
                             "its `{ACKNOWLEDGED_KEY}` names {:?} on {:?} at {:?}, not a run, a \
@@ -390,7 +390,11 @@ fn stored_claim_of(
                     )));
                 }
             }
-            if chrono::DateTime::parse_from_rfc3339(&claim.claimed_at).is_err() {
+            if claim
+                .claimed_at
+                .parse::<onevcs::host_query::Timestamp>()
+                .is_err()
+            {
                 return Err(refused(format!(
                     "its `claimed_at` is {:?}, not an RFC 3339 instant",
                     claim.claimed_at
