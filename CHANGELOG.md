@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.139.0](https://github.com/nickderobertis/onepipeline/compare/v0.138.0...v0.139.0) - 2026-12-17
+
+### Added
+
+- [**breaking**] continue partially run plans after abrupt host loss ([#2108](https://github.com/nickderobertis/onepipeline/pull/2108))
+
 ## [0.138.0](https://github.com/nickderobertis/onepipeline/compare/v0.137.0...v0.138.0) - 2026-12-16
 
 ### Added
