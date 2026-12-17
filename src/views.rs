@@ -3844,6 +3844,24 @@ fn migrated_hook_lines(view: &RunView) -> String {
 /// [`status_of`], with the provider report said or left out.
 pub(crate) fn status_reporting(view: &RunView, providers: Providers) -> String {
     let mut out = String::new();
+    for event in &view.state.recalled {
+        if event.source == crate::event::Source::Pipeline
+            && event.kind.0 == crate::journal::PipelineKind::DriverTakenOver.as_str()
+        {
+            if let Ok(taken) = serde_json::from_value::<crate::payload::DriverTakenOver>(
+                serde_json::Value::Object(event.payload.clone()),
+            ) {
+                for node in &taken.restarting {
+                    out.push_str(&crate::continuation::restart_guidance(
+                        node,
+                        &taken.previous.host,
+                    ));
+                    out.push('\n');
+                }
+            }
+        }
+    }
+
     {
         // Opened before anything under it renders, so the summary this line
         // carries and the outstanding-landing lines below it are one render and

@@ -303,6 +303,7 @@ pub(crate) fn refused_zero_budget(spelling: &str) -> String {
 
 #[derive(Clone, PartialEq)]
 struct Snapshot {
+    previous: Option<crate::payload::DriverClaim>,
     project: QualifiedId,
     dir: PathBuf,
     nodes: BTreeMap<String, Node>,
@@ -1127,6 +1128,7 @@ enum RunPhase {
 
 #[derive(Default)]
 struct Pending {
+    replacement: Option<crate::payload::DriverClaim>,
     latest: Option<Snapshot>,
     last_success: Option<Snapshot>,
     /// The snapshot the store last refused, until the worker takes another.
@@ -1198,6 +1200,9 @@ impl Pending {
     }
 
     fn queue(&mut self, snapshot: Snapshot) -> bool {
+        if self.replacement.is_some() {
+            return false;
+        }
         if self.latest.as_ref() == Some(&snapshot) {
             return false;
         }
@@ -1237,10 +1242,6 @@ pub struct Writeback {
 enum Board {
     /// This driver's: it writes its claim and, at closeout, its release.
     Driving,
-    /// Another run has taken the project over and waits on this driver: what it projects
-    /// now — what it settled, so that run starts from it — never writes the claim, and none
-    /// of it is a closeout's release.
-    HandingOver,
     /// The run that took the project over, by its claim: this driver writes nothing more to
     /// it. Never left.
     Retired(crate::payload::DriverClaim),
@@ -1314,7 +1315,6 @@ impl Writeback {
             .lock()
             .ok()
             .and_then(|held| held.clone())
-            .filter(|_| !self.is_handing_over())
             .map_or(DriverWrite::Leave, DriverWrite::Hold);
         if let Some(snapshot) = snapshot_of(paths, launch, state, statuses, Claim::Held, driver) {
             self.queue(snapshot);
@@ -1340,31 +1340,12 @@ impl Writeback {
         let (lock, ready) = &*self.pending;
         if let Ok(mut pending) = lock.lock() {
             pending.latest = None;
+            pending.replacement = Some(by.clone());
+            pending.phase = RunPhase::Stopping;
+            pending.closures.clear();
+            pending.home = HomeWork::Idle;
             ready.notify_all();
         }
-    }
-
-    /// Another run has taken the project over and starts on what this driver leaves on the
-    /// board: go on projecting what this driver settles, but never its claim — the queued
-    /// projection included — and no closeout's release.
-    pub(crate) fn hand_over(&self) {
-        if let Ok(mut board) = self.board.lock() {
-            if *board == Board::Driving {
-                *board = Board::HandingOver;
-            }
-        }
-        let (lock, _) = &*self.pending;
-        if let Ok(mut pending) = lock.lock() {
-            if let Some(latest) = pending.latest.as_mut() {
-                latest.driver = DriverWrite::Leave;
-            }
-        }
-    }
-
-    fn is_handing_over(&self) -> bool {
-        self.board
-            .lock()
-            .is_ok_and(|board| *board == Board::HandingOver)
     }
 
     /// Wait, at most `within`, for every projection this driver handed the worker to land.
@@ -1397,10 +1378,20 @@ impl Writeback {
     }
 
     /// Whether another run took the project over, so this driver writes nothing more to it.
-    pub(crate) fn is_retired(&self) -> bool {
-        self.board
+    pub(crate) fn replacement(&self) -> Option<crate::payload::DriverClaim> {
+        self.pending
+            .0
             .lock()
-            .is_ok_and(|board| matches!(*board, Board::Retired(_)))
+            .ok()
+            .and_then(|pending| pending.replacement.clone())
+    }
+
+    pub(crate) fn is_retired(&self) -> bool {
+        self.replacement().is_some()
+            || self
+                .board
+                .lock()
+                .is_ok_and(|board| matches!(*board, Board::Retired(_)))
     }
 
     /// The same, for the snapshot a closeout projects: a node that never started is written
@@ -1412,7 +1403,7 @@ impl Writeback {
         state: &RunState,
         statuses: &BTreeMap<String, NodeStatus>,
     ) {
-        if self.is_retired() || self.is_handing_over() {
+        if self.is_retired() {
             return;
         }
         let driver = DriverWrite::Release {
@@ -1582,6 +1573,21 @@ fn snapshot_of(
         column: ReviewColumn::Unasked,
     };
     Some(Snapshot {
+        previous: state
+            .recalled
+            .iter()
+            .rev()
+            .filter(|event| {
+                event.source == crate::event::Source::Pipeline
+                    && event.kind.0 == crate::journal::PipelineKind::DriverTakenOver.as_str()
+            })
+            .find_map(|event| {
+                serde_json::from_value::<crate::payload::DriverTakenOver>(Value::Object(
+                    event.payload.clone(),
+                ))
+                .ok()
+            })
+            .map(|taken| taken.previous),
         project,
         dir: paths.dir.join("writeback"),
         nodes: all_nodes(state),
@@ -2457,7 +2463,7 @@ fn worker(
         let mut attempted = crate::storeops::about(
             crate::storeops::Scope::WriteBack { projection_at: &at },
             || {
-                project_within(
+                project_guarded(
                     &store,
                     &mut retained,
                     per_item,
@@ -2465,6 +2471,7 @@ fn worker(
                     baseline,
                     Scope::Driven,
                     &stretch,
+                    Some(&pending),
                 )
             },
         );
@@ -3167,8 +3174,20 @@ struct Attempted {
     result: Result<Landed, Failed>,
 }
 
+type PendingProjection = (Mutex<Pending>, Condvar);
+
+struct OwnerCheck {
+    project: QualifiedId,
+    // llmlint: ignore[invalid_states_unrepresentable] an in-memory run/host identity, copied from the validated DriverClaim or DriverWrite::Release; no new serialized agreement or public identifier type is introduced.
+    mine: (String, String),
+    previous: Option<crate::payload::DriverClaim>,
+}
+
 /// The worker's store and runtime, with counters reset for each attempt.
 struct Attempt {
+    owner: Option<OwnerCheck>,
+    retirement: std::cell::RefCell<Option<std::sync::Weak<PendingProjection>>>,
+    last_call: std::cell::Cell<Option<StoreCall>>,
     runtime: tokio::runtime::Runtime,
     engine: Engine,
     config: onetaskgraph_core::Config,
@@ -3269,7 +3288,19 @@ impl Attempt {
         } else {
             built.engine
         };
+        let mine = match &snapshot.driver {
+            DriverWrite::Hold(claim) => Some((claim.run.clone(), claim.host.clone())),
+            DriverWrite::Release { run, host } => Some((run.clone(), host.clone())),
+            DriverWrite::Leave => None,
+        };
         Ok(Self {
+            owner: mine.map(|mine| OwnerCheck {
+                project: snapshot.project.clone(),
+                mine,
+                previous: snapshot.previous.clone(),
+            }),
+            retirement: std::cell::RefCell::new(None),
+            last_call: std::cell::Cell::new(None),
             runtime: crate::taskgraph::runtime()
                 .map_err(|error| format!("the store cannot be called: {error}"))?,
             engine,
@@ -3308,6 +3339,70 @@ impl Attempt {
         Ok(column)
     }
 
+    fn replacement(&self) -> Option<crate::payload::DriverClaim> {
+        self.retirement
+            .borrow()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .and_then(|pending| {
+                pending
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|pending| pending.replacement.clone())
+            })
+    }
+
+    fn retire_with(&self, claim: &crate::payload::DriverClaim) {
+        if let Some(pending) = self
+            .retirement
+            .borrow()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            if let Ok(mut state) = pending.0.lock() {
+                state.replacement = Some(claim.clone());
+                state.latest = None;
+                state.phase = RunPhase::Stopping;
+                state.closures.clear();
+                state.home = HomeWork::Idle;
+                pending.1.notify_all();
+            }
+        }
+    }
+
+    fn owner_read(&self) -> Result<(), Failed> {
+        let Some(owner) = &self.owner else {
+            return Ok(());
+        };
+        let global = owner.project.global();
+        let answer = self
+            .call(
+                StoreCall::ProjectShow,
+                Deadline::Floor,
+                self.engine.project(&global),
+            )?
+            .map_err(|why| Failed::engine(PROJECT_SHOW, &why))?;
+        let metadata = shown(PROJECT_SHOW, &global, answer)?
+            .item
+            .metadata
+            .into_iter()
+            .collect();
+        let claim = crate::continuation::claim_of(owner.project.as_str(), &metadata)
+            .map_err(|why| Failed::from(why.to_string()))?;
+        if let Some(claim) = claim.filter(|claim| {
+            !claim.names(&owner.mine.0, &owner.mine.1) && owner.previous.as_ref() != Some(claim)
+        }) {
+            self.retire_with(&claim);
+            return Err(Failed::from(format!(
+                "ownership replaced by run '{}' on host '{}'; no guarded board write was sent",
+                claim.run, claim.host
+            )));
+        }
+        crate::sys::ownership_checked();
+        Ok(())
+    }
+
     /// Drive one store call to its end, or cancel it at its deadline — stretched by the
     /// overruns of that call before this attempt.
     ///
@@ -3319,6 +3414,28 @@ impl Attempt {
         deadline: Deadline,
         future: impl Future<Output = T>,
     ) -> Result<T, Failed> {
+        if call.writes() {
+            if self.replacement().is_some() {
+                return Err(Failed::from(
+                    "the driver was replaced; no board write was sent".to_owned(),
+                ));
+            }
+            if crate::sys::ownership_check_due() {
+                self.owner_read()?;
+            }
+        }
+        self.control_call(call, deadline, future)
+    }
+
+    /// Acknowledgement updates the successor's claim under the existing takeover
+    /// protocol; retirement forbids this driver's projections, not that reply.
+    fn control_call<T>(
+        &self,
+        call: StoreCall,
+        deadline: Deadline,
+        future: impl Future<Output = T>,
+    ) -> Result<T, Failed> {
+        self.last_call.set(Some(call));
         *self.calls.borrow_mut().entry(call).or_default() += 1;
         crate::storeops::record(call.operation());
         let factor = self.stretch.borrow().factor(Deadlined::Store(call));
@@ -3466,6 +3583,21 @@ fn project_within(
     scope: Scope,
     stretch: &Stretch,
 ) -> Attempted {
+    project_guarded(
+        store, retained, per_item, snapshot, baseline, scope, stretch, None,
+    )
+}
+
+fn project_guarded(
+    store: &Store,
+    retained: &mut Option<Attempt>,
+    per_item: NonZeroU64,
+    snapshot: &Snapshot,
+    baseline: &mut Baseline,
+    scope: Scope,
+    stretch: &Stretch,
+    retirement: Option<&Arc<PendingProjection>>,
+) -> Attempted {
     let mut items = Vec::new();
     // A review stop's word turns on whether the board has a review column, which only the
     // store can say: a store that already said is believed, and one that has not is asked
@@ -3551,6 +3683,7 @@ fn project_within(
         Ok(()) => {
             let attempt = retained.as_ref().expect("the store was prepared");
             *attempt.stretch.borrow_mut() = stretch.clone();
+            *attempt.retirement.borrow_mut() = retirement.map(Arc::downgrade);
             // The first projection a store makes of a review stop asks it for the column, and
             // where the answer is not what was assumed, renders again under it: the board's
             // one write for the settlement is then the word it takes, never a refused one.
@@ -3592,6 +3725,9 @@ fn project_within(
                         &mut items,
                     )
                 });
+            if result.is_err() && attempt.last_call.get().is_some_and(StoreCall::writes) {
+                crate::sys::require_ownership_check();
+            }
             // A cancelled call leaves an unknown store with an outstanding RPC. Destroy
             // it immediately: awaiting command-end would spend another deadline on it.
             let ended = if attempt.cancelled.get() {
@@ -3700,45 +3836,55 @@ fn carry_the_difference(
     // run is working. So the store's claim is read first, once, wherever this run's own is
     // what last landed — and only then.
     if let DriverWrite::Release { run, host } = &snapshot.driver {
-        if baseline.holds_claim_of(run, host) {
+        {
             let metadata = destination_project(attempt, snapshot)?.metadata;
+            crate::sys::ownership_checked();
             let stored = metadata.get(DRIVER_KEY).cloned().unwrap_or(Value::Null);
             // Read as the launch reads it: a claim that is not one is nobody's this run may
             // release, so it is left as it stands.
             let read = crate::continuation::claim_of(snapshot.project.as_str(), &metadata);
             let ours = match &read {
-                Ok(Some(claim)) if claim.names(run, host) && !claim.is_released() => {
-                    Some(claim.clone())
-                }
+                Ok(Some(claim)) if claim.names(run, host) => Some(claim.clone()),
                 _ => None,
             };
             if let Some(claim) = ours {
-                // Released at once, beside the read that found it still this run's: the
-                // window between the two is the one a successor's claim could fall into, and
-                // a status the store refuses further down must not leave the claim standing.
-                // The record keeps this driver's whole identity, marked released.
-                let released = serde_json::to_value(claim.released())
-                    .map_err(|why| Failed::from(format!("project key '{DRIVER_KEY}': {why}")))?;
-                let named = MetadataKey::new(DRIVER_KEY.to_owned())
-                    .map_err(|why| Failed::from(format!("project key '{DRIVER_KEY}': {why}")))?;
-                attempt
-                    .call(
-                        StoreCall::ProjectMetadataSet,
-                        Deadline::Floor,
-                        attempt.engine.set_project_metadata(
-                            &snapshot.project.global(),
-                            &named,
-                            &released,
-                        ),
-                    )?
-                    .map_err(|error| Failed::engine(PROJECT_METADATA_SET, &error))?;
-                baseline
-                    .landed
-                    .project_metadata
-                    .insert(DRIVER_KEY.into(), released);
-                baseline.save();
+                if !claim.is_released() {
+                    // Released at once, beside the read that found it still this run's: the
+                    // window between the two is the one a successor's claim could fall into, and
+                    // a status the store refuses further down must not leave the claim standing.
+                    // The record keeps this driver's whole identity, marked released.
+                    let released = serde_json::to_value(claim.released()).map_err(|why| {
+                        Failed::from(format!("project key '{DRIVER_KEY}': {why}"))
+                    })?;
+                    let named = MetadataKey::new(DRIVER_KEY.to_owned()).map_err(|why| {
+                        Failed::from(format!("project key '{DRIVER_KEY}': {why}"))
+                    })?;
+                    attempt
+                        .call(
+                            StoreCall::ProjectMetadataSet,
+                            Deadline::Floor,
+                            attempt.engine.set_project_metadata(
+                                &snapshot.project.global(),
+                                &named,
+                                &released,
+                            ),
+                        )?
+                        .map_err(|error| Failed::engine(PROJECT_METADATA_SET, &error))?;
+                    baseline
+                        .landed
+                        .project_metadata
+                        .insert(DRIVER_KEY.into(), released);
+                    baseline.save();
+                }
             } else {
                 let successor = !matches!(read, Ok(None));
+                if let Ok(Some(claim)) = &read {
+                    attempt.retire_with(claim);
+                }
+                if let Err(why) = &read {
+                    return Err(Failed::from(why.to_string()));
+                }
+
                 // A run letting go has nothing of its own in progress, so it acknowledges the
                 // claim that took the project over where nothing has yet: a takeover waiting on
                 // a driver that never read it starts now, rather than waiting it out — or, over
@@ -3755,7 +3901,7 @@ fn carry_the_difference(
                             Failed::from(format!("project key '{DRIVER_KEY}': {why}"))
                         })?;
                         attempt
-                            .call(
+                            .control_call(
                                 StoreCall::ProjectMetadataSet,
                                 Deadline::Floor,
                                 attempt.engine.set_project_metadata(
@@ -6206,6 +6352,13 @@ pub enum StoreCall {
 }
 
 impl StoreCall {
+    fn writes(self) -> bool {
+        matches!(
+            self,
+            Self::ProjectCopy | Self::TaskUpdate | Self::ProjectMetadataSet
+        )
+    }
+
     /// The name a refusal of this call carries, which is its word in the record.
     fn as_str(self) -> &'static str {
         match self {
@@ -8623,6 +8776,7 @@ mod tests {
             Self {
                 name,
                 snapshot: Snapshot {
+                    previous: None,
                     project: "plans:board".parse().expect("a qualified project"),
                     dir: dir.to_path_buf(),
                     nodes: BTreeMap::from([

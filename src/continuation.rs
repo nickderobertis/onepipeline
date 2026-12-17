@@ -184,17 +184,6 @@ const CLAIM_KEYS: [&str; 8] = [
 const RECORD_VERSION_KEY: &str = "record_version";
 const RELEASED_KEY: &str = "released";
 
-/// A versioned claim cannot be repaired by an older reader taking it over: its
-/// refusal requires updating the reader or repairing the partial record first.
-pub(crate) fn has_versioned_claim(metadata: &BTreeMap<String, Value>) -> bool {
-    metadata
-        .get(DRIVER_KEY)
-        .and_then(Value::as_object)
-        .is_some_and(|claim| {
-            claim.contains_key(RECORD_VERSION_KEY) || claim.contains_key(RELEASED_KEY)
-        })
-}
-
 /// The keys a claim's `lease` carries, and the only ones.
 const LEASE_KEYS: [&str; 2] = ["interval_seconds", "cancel_grace_seconds"];
 
@@ -936,6 +925,8 @@ pub(crate) struct Continuation {
     pub(crate) settled: Vec<(String, Continued)>,
     /// Each node pinned to the branch it left, in plan order.
     pub(crate) pinned: Vec<(String, crate::vcs::BranchName)>,
+    /// Tasks whose origin has no branch, reported again by status from the takeover record.
+    pub(crate) restarting: Vec<String>,
     /// Each node settled `done` that this launch would have redone and keeps settled, in plan
     /// order, with why: said on stderr as the launch goes on.
     pub(crate) kept: Vec<Kept>,
@@ -1247,7 +1238,12 @@ pub(crate) fn continuation_of(
         }
         if let Some(done) = settlement
             .as_ref()
-            .filter(|settlement| settlement.status == crate::payload::Status::Done)
+            .filter(|settlement| {
+                settlement.status == crate::payload::Status::Done
+                    || (settlement.status == crate::payload::Status::Parked
+                        && settlement.fields.get("outcome").and_then(Value::as_str)
+                            == Some("origin-unanswered"))
+            })
             .filter(|_| !redone)
         {
             let mut payload = done.fields.clone();
@@ -1331,6 +1327,116 @@ pub(crate) fn continuation_of(
     }
     continued.redone = redone;
     Ok(continued)
+}
+
+/// Reconcile only the takeover's recorded work, before any worker can be sent.
+/// Repository fetches are shared by the whole launch, including failed reads.
+pub(crate) fn reconcile_origin(
+    continued: &mut Continuation,
+    read: &Read,
+    previous: &DriverClaim,
+) -> Result<()> {
+    let mut repositories = BTreeMap::new();
+    for node in &read.plan.tasks {
+        if continued.settled.iter().any(|(id, settled)| {
+            id == &node.id && settled.0.get("status").and_then(Value::as_str) == Some("done")
+        }) {
+            continue;
+        }
+        let Some(repo) = node.repo.as_deref() else {
+            continue;
+        };
+        let metadata = read.metadata.get(&node.id);
+        let settlement = settlement_of(&node.id, metadata)?;
+        let dispatch = metadata
+            .map(|metadata| dispatch_of(&node.id, metadata))
+            .transpose()?
+            .flatten();
+        let branch = node
+            .branch
+            .clone()
+            .or_else(|| dispatch.as_ref().map(|dispatch| dispatch.branch.clone()))
+            .or_else(|| {
+                settlement
+                    .as_ref()
+                    .and_then(Stored::branch)
+                    .map(|branch| branch.as_str().to_owned())
+            });
+        let Some(branch) = branch else {
+            continue;
+        };
+        let change = metadata
+            .and_then(|metadata| metadata.get(crate::taskgraph::CHANGE_URL_KEY))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                settlement
+                    .as_ref()
+                    .and_then(|settled| settled.fields.get("change_url"))
+                    .and_then(Value::as_str)
+            });
+        let base = dispatch
+            .as_ref()
+            .map(|dispatch| dispatch.base.as_str())
+            .or(node.base_branch.as_deref());
+        let resolved = repositories
+            .entry(repo.to_owned())
+            .or_insert_with(|| crate::vcs::continuation_repository(repo));
+        let answer = match resolved {
+            Ok(resolved) => crate::vcs::continue_from_origin(resolved, &branch, base, change),
+            Err(why) => Err(why.clone()),
+        };
+        continued.settled.retain(|(id, _)| id != &node.id);
+        if node.branch.is_none() && !continued.pinned.iter().any(|(id, _)| id == &node.id) {
+            if let Some(branch) = crate::vcs::BranchName::checked(&branch) {
+                continued.pinned.push((node.id.clone(), branch));
+            }
+        }
+        let (status, outcome, detail, delivered) = match answer {
+            Ok(crate::vcs::OriginContinuation::Restart) => {
+                eprintln!("onepipeline: {}", restart_guidance(&node.id, &previous.host));
+                continued.restarting.push(node.id.clone());
+                continue;
+            }
+            Ok(crate::vcs::OriginContinuation::Continue) => continue,
+            Ok(crate::vcs::OriginContinuation::Delivered { change, head, landing }) => (
+                "done", if landing == crate::graph::Landing::Landed { "merged" } else { "change-review-draft" },
+                format!("origin delivery of node '{}' was adopted from host '{}'; no worker or second delivery was started", node.id, previous.host),
+                Some((change, head, landing)),
+            ),
+            Err(why) => ("parked", "origin-unanswered", format!("node '{}' from host '{}' remains undecided: {why}; check origin '{repo}' branch '{branch}'{} before another delivery", node.id, previous.host, change.map_or(String::new(), |url| format!(" and change {url}"))), None),
+        };
+        eprintln!("onepipeline: {detail}");
+        let mut payload = settlement.map_or_else(Map::new, |stored| stored.fields);
+        payload.insert("status".to_owned(), json!(status));
+        payload.insert("outcome".to_owned(), json!(outcome));
+        payload.insert("detail".to_owned(), json!(detail));
+        payload.insert("branch".to_owned(), json!(branch));
+        if let Some(base) = base {
+            payload.insert("base".to_owned(), json!(base));
+        }
+        payload.insert(
+            "continued".to_owned(),
+            json!({"source": "store", "run": previous.run}),
+        );
+        if let Some((change, head, landing)) = delivered {
+            payload.insert("landing".to_owned(), json!(landing.as_str()));
+            if let Some(change) = change {
+                payload.insert("change_url".to_owned(), json!(change));
+            }
+            if let Some(head) = head {
+                payload.insert("head".to_owned(), json!(head.0));
+            }
+        }
+        continued.pinned.retain(|(id, _)| id != &node.id);
+        continued
+            .settled
+            .push((node.id.clone(), Continued(payload)));
+    }
+    Ok(())
+}
+
+pub(crate) fn restart_guidance(node: &str, old_host: &str) -> String {
+    format!("restarting task '{node}' from its task base: its work was not on origin and can still be fetched from host '{old_host}' or its transcript if wanted")
 }
 
 /// What a node redone because its task changed carries on, read at the launch: the
@@ -2151,7 +2257,11 @@ impl ClaimWatch {
                 refused.error
             })?;
         self.fenced = self.fence_on(&metadata);
-        claim_of(self.project.as_str(), &metadata)
+        let claim = claim_of(self.project.as_str(), &metadata)?;
+        if claim.as_ref().is_none_or(|claim| !self.supersedes(claim)) {
+            crate::sys::ownership_checked();
+        }
+        Ok(claim)
     }
 
     /// Whether `claim` names a run other than this one and other than the one this launch
@@ -2160,6 +2270,11 @@ impl ClaimWatch {
     /// name that driver's claim holds (`driver::mint_over`).
     fn supersedes(&self, claim: &DriverClaim) -> bool {
         !claim.names(&self.run, &self.host) && self.displaced.as_ref() != Some(claim)
+    }
+
+    pub(crate) fn fence_retry_due(&self) -> bool {
+        self.fence_refused
+            .is_none_or(|at| crate::timescale::since(at) >= crate::timescale::scaled(FENCE_RETRY))
     }
 
     /// How long until a write of this driver's publications the store refused, a read
@@ -2239,6 +2354,12 @@ impl ClaimWatch {
     /// as the exact one would, since it is empty only when that is, and each settlement
     /// that is not a write is a write the driver's cost no longer pays per pass.
     pub(crate) fn fence(&mut self, nodes: &std::collections::BTreeSet<String>) -> bool {
+        if self.standing == Standing::Superseded {
+            self.lingering = None;
+            self.fence_refused = None;
+            return false;
+        }
+
         let covered = self.fenced.as_ref() == Some(nodes)
             || (self.standing == Standing::Driving
                 && !nodes.is_empty()
@@ -2257,28 +2378,6 @@ impl ClaimWatch {
         // pass something else woke first.
         if self.fence_refused.is_some() && !self.until_fence_retry().is_zero() {
             return false;
-        }
-        if nodes.is_empty() && self.standing == Standing::Superseded {
-            match self.store.project_metadata_within(
-                &self.project,
-                crate::timescale::scaled(CLAIM_READ_DEADLINE),
-            ) {
-                Ok(metadata) => {
-                    self.fenced = self.fence_on(&metadata);
-                    if self.fenced.as_ref() == Some(nodes) {
-                        return true;
-                    }
-                }
-                Err(why) => {
-                    eprintln!(
-                        "onepipeline: run '{}' could not read its publications on {}: {why}; it \
-                         clears them at its next pass",
-                        self.run,
-                        self.project.as_str()
-                    );
-                    return false;
-                }
-            }
         }
         let written = if nodes.is_empty() {
             Ok(Value::Null)
@@ -2393,8 +2492,7 @@ pub(crate) enum HandedOver {
 /// claim interval and the takeover wait the displaced driver's own claim states — this
 /// build's own terms where its claim states none. Past it the fence is judged abandoned,
 /// since a live driver's publication writes its fence again with each one it starts.
-pub(crate) fn abandoned_fence_bound(terms: Option<ClaimLease>) -> Duration {
-    let terms = terms.unwrap_or_else(lease_terms);
+pub(crate) fn abandoned_fence_bound(terms: ClaimLease) -> Duration {
     Duration::from_secs(terms.interval_seconds.get()).saturating_add(takeover_wait(terms))
 }
 
@@ -2465,13 +2563,17 @@ pub(crate) fn hand_over(
         ),
         (None, displaced) => eprintln!(
             "onepipeline: --take-over claimed {} for run '{}'; {whom} states no lease, so no \
-             wait outlasts it: it starts once that driver has acknowledged{}",
+             wait outlasts it: its engine is older than takeover leases. It starts once that \
+             driver acknowledges or its own host's records prove it gone{}. Once you know \
+             that old host is not running, interrupt this waiting takeover and run {} again; \
+             the replacement claim this attempt wrote states a bounded wait",
             project.as_str(),
             mine.run,
             displaced.map_or_else(String::new, |claim| format!(
                 ", or — taken over on host '{}' — once that host's records prove its run gone",
                 claim.host
-            ))
+            )),
+            take_over_command()
         ),
     }
     // What has been said of the displaced driver's publications, so each is said once.
@@ -2479,7 +2581,9 @@ pub(crate) fn hand_over(
     // The fence this takeover is waiting out, and when — on this host's clock — it first read
     // it: a change to it is a driver still acting, and starts the bound again.
     let mut abandoning: Option<(Publishing, Instant)> = None;
-    let bound = abandoned_fence_bound(displaced.and_then(|claim| claim.lease));
+    let bound = displaced
+        .and_then(|claim| claim.lease)
+        .map(abandoned_fence_bound);
     loop {
         let left = wait.map_or(every, |wait| {
             wait.saturating_sub(crate::timescale::since(written))
@@ -2544,6 +2648,9 @@ pub(crate) fn hand_over(
             }
         };
         let Some(wait) = wait.filter(|wait| crate::timescale::since(written) >= *wait) else {
+            continue;
+        };
+        let Some(bound) = bound else {
             continue;
         };
         // Past the wait the displaced driver can start nothing, and every fence it wrote for

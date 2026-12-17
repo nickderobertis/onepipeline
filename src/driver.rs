@@ -1373,8 +1373,6 @@ enum Found {
     Nothing,
     /// A claim, naming the run that drives it — or, released, the run that last did.
     Claim(crate::payload::DriverClaim),
-    /// Something that is not a claim, which only a takeover passes.
-    NotAClaim,
 }
 
 impl Found {
@@ -1382,7 +1380,7 @@ impl Found {
     fn claim(&self) -> Option<crate::payload::DriverClaim> {
         match self {
             Self::Claim(claim) => Some(claim.clone()),
-            Self::Nothing | Self::NotAClaim => None,
+            Self::Nothing => None,
         }
     }
 
@@ -1393,7 +1391,6 @@ impl Found {
             Self::Nothing => false,
             // A released record's driver has let the project go: nothing stands behind it.
             Self::Claim(claim) => !claim.is_released(),
-            Self::NotAClaim => true,
         }
     }
 }
@@ -1749,17 +1746,9 @@ fn start(args: &StartArgs) -> Result<i32> {
     // the launch above, so a claim is never defaulted to none.
     // A claim that is not one refuses the launch, unless the launch takes the project over:
     // otherwise a project whose claim a stranger mangled could never be launched again.
-    let found = match crate::continuation::claim_of(project.as_str(), &read.project_metadata) {
-        Ok(Some(claim)) => Found::Claim(claim),
-        Ok(None) => Found::Nothing,
-        Err(refused)
-            if args.take_over
-                && !crate::continuation::has_versioned_claim(&read.project_metadata) =>
-        {
-            eprintln!("onepipeline: --take-over passes a claim that is not one: {refused}");
-            Found::NotAClaim
-        }
-        Err(refused) => return Err(refused),
+    let found = match crate::continuation::claim_of(project.as_str(), &read.project_metadata)? {
+        Some(claim) => Found::Claim(claim),
+        None => Found::Nothing,
     };
     let claim = found.claim();
     // The nodes this launch dispatches again although they settled `done`, held before
@@ -2188,6 +2177,12 @@ fn start(args: &StartArgs) -> Result<i32> {
         crate::templates::check_plan(&templates, &read, &launch_dir, &continuation.inherited())?;
         (plan, authored) = launched(&read, &continuation)?;
     }
+    if args.take_over && !args.fresh {
+        if let Some(previous) = claim.as_ref() {
+            crate::continuation::reconcile_origin(&mut continuation, &read, previous)?;
+            (plan, authored) = launched(&read, &continuation)?;
+        }
+    }
     if args.fresh {
         crate::continuation::refuse_fresh_over_unlanded(project.as_str(), &read)?;
     }
@@ -2500,7 +2495,10 @@ fn start(args: &StartArgs) -> Result<i32> {
         open.emit(
             journal::PipelineKind::DriverTakenOver,
             journal::labels(&run, None),
-            journal::object(&crate::payload::DriverTakenOver { previous })?,
+            journal::object(&crate::payload::DriverTakenOver {
+                previous,
+                restarting: continuation.restarting.clone(),
+            })?,
         )?;
     }
     // Each lineage the store holds `done`, settled before the loop's first pass reads the

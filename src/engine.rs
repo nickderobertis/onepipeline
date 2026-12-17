@@ -790,19 +790,9 @@ fn supersede(
     fenced: bool,
 ) -> Result<()> {
     if let Some(writeback) = writeback {
-        // A publication this driver fenced holds the run that took over until its settlement
-        // is on the store, so that run is writing nothing yet: the settlement is projected
-        // even by a driver that owes no acknowledgement. A released record's run waits on
-        // nobody — it finished, and the board holds what it settled — so this driver writes
-        // nothing more at all.
-        if by.is_released() {
-            writeback.retire(by);
-        } else if fenced || drove == Drove::Started {
-            writeback.hand_over();
-        } else {
-            writeback.retire(by);
-        }
+        writeback.retire(by);
     }
+    let _ = (drove, fenced);
     let message = format!(
         "driver-superseded: run '{}' on host '{}' claimed this project at {}, so this driver \
          dispatches and publishes nothing more; a dispatch in flight settles unpublished with \
@@ -1767,6 +1757,7 @@ fn converge(
     state: &mut Projected,
     launch: &LaunchRecord,
 ) -> Result<GraphState> {
+    sys::watch_resumption().map_err(Error::Invalid)?;
     // Starting write-back is deliberately best effort. A run launched by an older build
     // may name no project, and a store unavailable after launch cannot become a run
     // failure. The worker never feeds anything it reads back into this loop.
@@ -2174,6 +2165,11 @@ fn converge(
             if let Some(by) = claims
                 .as_mut()
                 .and_then(crate::continuation::ClaimWatch::adoption_read)
+                .or_else(|| {
+                    writeback
+                        .as_ref()
+                        .and_then(crate::writeback::Writeback::replacement)
+                })
             {
                 let owed = drove == Drove::Started && !by.is_released();
                 let fenced = !publishing.is_empty() || !unlanded.is_empty();
@@ -2200,16 +2196,20 @@ fn converge(
         // fence has landed, the claim is read — the one read a running driver makes — and a
         // publication starts only on a read that answered without naming another run.
         unlanded.retain(|node| settlement_unlanded(writeback.as_ref(), node));
-        let fenced = claims.as_mut().is_none_or(|watch| {
-            let mut nodes = publishing.clone();
-            nodes.extend(unlanded.iter().cloned());
-            nodes.extend(starting.iter().map(|due| due.node.clone()));
-            watch.fence_lingering(&nodes)
-        });
         let before = match claims.as_mut() {
-            Some(watch) if fenced && !starting.is_empty() => watch.before_publishing(),
+            Some(watch) if !starting.is_empty() && watch.fence_retry_due() => {
+                watch.before_publishing()
+            }
+            Some(_) if !starting.is_empty() => crate::continuation::BeforePublishing::Wait,
             _ => crate::continuation::BeforePublishing::Publish,
         };
+        let fenced = before == crate::continuation::BeforePublishing::Publish
+            && claims.as_mut().is_none_or(|watch| {
+                let mut nodes = publishing.clone();
+                nodes.extend(unlanded.iter().cloned());
+                nodes.extend(starting.iter().map(|due| due.node.clone()));
+                watch.fence_lingering(&nodes)
+            });
         if let crate::continuation::BeforePublishing::Superseded(by) = &before {
             let by = by.clone();
             let fenced = !publishing.is_empty() || !unlanded.is_empty();
@@ -2655,6 +2655,14 @@ fn converge(
             // thread already owns the other end of, and a `stat` — so a wake that
             // finds none of them goes straight back to waiting.
             let mut outside = || {
+                if superseded_by.is_none()
+                    && writeback
+                        .as_ref()
+                        .is_some_and(|writer| writer.replacement().is_some())
+                {
+                    return true;
+                }
+
                 if releases.take_up_answers() {
                     return true;
                 }

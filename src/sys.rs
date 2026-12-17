@@ -4724,3 +4724,53 @@ try {
         assert!(!hostname().is_empty());
     }
 }
+
+// One exceptional event guard shared by the driver and its projection thread.
+// A required publication/release read can satisfy it before the next board write.
+static OWNERSHIP_CHECK_DUE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn require_ownership_check() {
+    OWNERSHIP_CHECK_DUE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn ownership_check_due() -> bool {
+    OWNERSHIP_CHECK_DUE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub(crate) fn ownership_checked() {
+    OWNERSHIP_CHECK_DUE.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// SIGCONT is evidence that this process was suspended, rather than a timer
+/// guessing at ownership. The handler only sets a lock-free atomic.
+pub(crate) fn watch_resumption() -> std::result::Result<(), String> {
+    #[cfg(unix)]
+    {
+        static INSTALLED: std::sync::OnceLock<std::result::Result<(), String>> =
+            std::sync::OnceLock::new();
+        extern "C" fn resumed(_: libc::c_int) {
+            require_ownership_check();
+        }
+        INSTALLED
+            .get_or_init(|| {
+                // SAFETY: a zeroed sigaction has an empty mask; the handler touches
+                // only the atomic above and remains installed for the process lifetime.
+                let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+                action.sa_sigaction = resumed as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                // llmlint: ignore[changed_behavior_has_e2e] SIGCONT is a fixed valid signal and this valid action has process-lifetime storage; only an OS fault can refuse installation, which cannot be induced through the CLI. Refusing the driver is safer than silently losing the event guard; the suspended-driver journey exercises successful installation.
+                if unsafe {
+                    libc::sigaction(libc::SIGCONT, &raw const action, std::ptr::null_mut())
+                } != 0
+                {
+                    return Err(format!(
+                        "cannot watch driver resumption: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                Ok(())
+            })
+            .clone()?;
+    }
+    Ok(())
+}

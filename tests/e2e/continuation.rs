@@ -3754,41 +3754,17 @@ fn a_settlement_dispatch_or_claim_that_is_not_one_refuses_the_launch() {
             .unwrap_or_else(|why| panic!("the store refused the write: {why}"));
         refused(&["`onepipeline.driver` is not a claim", says]);
     }
-    // And `--take-over` passes even a claim that is not one, saying so — and, since a
-    // driver may still stand behind it whose lease nothing states, starts only once one
-    // acknowledges: well past the wait a claim stating this host's terms would be given, it
-    // has minted nothing.
-    let world = world
-        .with_env(CLAIM_INTERVAL_ENV, "5")
-        .with_env(crate::harness::CANCEL_GRACE_ENV, "1");
-    let taking = take_over_in_background(&world, &project);
-    let host = world.run_json(run, "launch.json")["host"].clone();
-    world.until("the takeover's claim to reach the store", |world| {
-        stored_claim(world, &project)["host"] == host
-    });
-    onepipeline_testfakes::profile::thread::sleep(
-        takeover_wait(5) + std::time::Duration::from_secs(5),
+    let invalid_takeover = world.run_from(
+        &world.project,
+        &["start", &project, "--detach", "--take-over"],
     );
+    invalid_takeover.exited(2);
     assert!(
-        !world.run_file(&format!("{run}-2"), "launch.json").exists(),
-        "the takeover minted a run over a claim stating no lease, which nothing acknowledged"
+        invalid_takeover.stderr.contains("is not a claim"),
+        "{}",
+        invalid_takeover.stderr
     );
-    let mut taking = taking;
-    taking.kill().expect("the waiting takeover is ended");
-    let said =
-        String::from_utf8_lossy(&taking.wait_with_output().expect("it ends").stderr).into_owned();
-    assert!(
-        said.contains("--take-over passes a claim that is not one"),
-        "{said}"
-    );
-    assert!(
-        said.contains(
-            "the driver its claim named states no lease, so no wait outlasts it: it starts once \
-             that driver has acknowledged"
-        ),
-        "{said}"
-    );
-    assert!(!said.contains("has not acknowledged in"), "{said}");
+    assert!(!world.run_file(&format!("{run}-2"), "launch.json").exists());
 }
 
 /// The branch a node is pinned to is the latest the store knows it worked on: a dispatch the
@@ -4644,4 +4620,304 @@ fn a_legacy_claim_reports_printable_names_and_the_exact_takeover_command() {
         assert!(output.stderr.contains(expected), "{}", output.stderr);
     }
     assert!(!world.run_file("printable", "launch.json").exists());
+}
+
+#[test]
+fn abrupt_worker_loss_continues_origin_commits_without_repeating_finished_work() {
+    cold_worker_loss("cold-origin-commits", true, "change-open");
+}
+
+#[test]
+fn abrupt_worker_loss_restarts_an_absent_origin_branch_with_transcript_guidance() {
+    cold_worker_loss("cold-origin-absent", false, "change-open");
+}
+
+#[test]
+fn abrupt_worker_loss_continues_under_local_direct_with_origin() {
+    cold_worker_loss("cold-direct", true, "local-direct");
+}
+
+fn cold_worker_loss(name: &str, saved: bool, policy: &str) {
+    let world = takeover_world(name, 1);
+    rules(&world, policy, "none", None);
+    world.script("x.work", "x's delivered work\n");
+    let gate = world.rendezvous("x");
+    let run = "cold-worker";
+    let project = author(&world, run, vec![lifecycle("x", &[])]);
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    let turn = gate.arrived();
+    let holder = world
+        .on_onevcs(|| onevcs::session_holders("service").expect("holders"))
+        .into_iter()
+        .find(|held| held.worktree.is_dir())
+        .expect("worker checkout");
+    std::fs::write(holder.worktree.join("earlier-work"), "committed on host A")
+        .expect("worker work");
+    crate::harness::git(&world, &holder.worktree, &["add", "earlier-work"]);
+    crate::harness::git(
+        &world,
+        &holder.worktree,
+        &["commit", "-m", "feat: earlier worker work"],
+    );
+    let head = crate::harness::git(&world, &holder.worktree, &["rev-parse", "HEAD"]);
+    if saved {
+        crate::harness::git(
+            &world,
+            &holder.worktree,
+            &["push", "origin", &holder.branch],
+        );
+    }
+    world.until("the in-flight dispatch to be projected", |world| {
+        item_metadata(world, &project, "x")
+            .get("onepipeline.dispatch")
+            .is_some()
+    });
+    let old_host = stored_claim(&world, &project)["host"]
+        .as_str()
+        .expect("host")
+        .to_owned();
+    crate::harness::end_driver(&world, run);
+    crate::harness::end_process(turn.pid);
+    drop(turn);
+    let cold = world.on_host("host-b");
+    assert!(!cold.run_file(run, "launch.json").exists());
+    let output = cold.run_from(
+        &cold.project,
+        &["start", &project, "--detach", "--take-over"],
+    );
+    output.exited(0);
+    let resumed = gate.arrived_within_a_step(&cold, "the cold worker");
+    let continued = cold
+        .on_onevcs(|| onevcs::session_holders("service").expect("holders"))
+        .into_iter()
+        .find(|held| held.worktree.is_dir())
+        .expect("cold checkout");
+    assert_eq!(continued.worktree.join("earlier-work").exists(), saved);
+    if saved {
+        assert_eq!(
+            crate::harness::git(&cold, &continued.worktree, &["rev-parse", "HEAD"]),
+            head
+        );
+        assert!(
+            !output.stderr.contains("restarting task 'x'"),
+            "{}",
+            output.stderr
+        );
+    } else {
+        for text in ["restarting task 'x'", "task base", &old_host, "transcript"] {
+            assert!(output.stderr.contains(text), "{}", output.stderr);
+            cold.run(&["status", run]).out_has(text);
+        }
+    }
+    resumed.release();
+    cold.until("the cold run to finish", |world| {
+        world.run_file(run, "result.json").exists()
+    });
+    assert_eq!(dispatched(&cold, run), vec!["x".to_owned()]);
+    assert_eq!(
+        created_from(&world).len(),
+        usize::from(policy == "change-open")
+    );
+    one_change_request_per_branch(&world);
+}
+
+#[test]
+fn a_cold_takeover_adopts_an_open_delivery_after_the_publishing_driver_is_killed() {
+    accepted_origin_delivery("cold-open-delivery", false, false, false);
+}
+
+#[test]
+fn a_cold_takeover_verifies_the_known_url_before_a_deleted_merged_branch() {
+    accepted_origin_delivery("cold-known-merge", true, true, true);
+}
+
+#[test]
+fn a_cold_takeover_adopts_a_merged_deleted_branch_with_no_projected_url() {
+    accepted_origin_delivery("cold-deleted-merge", true, true, false);
+}
+
+#[test]
+fn a_cold_takeover_recognizes_a_surviving_squash_merge_from_base_history() {
+    accepted_origin_delivery("cold-surviving-squash", true, false, false);
+}
+
+#[test]
+fn a_cold_takeover_keeps_extra_commits_after_an_accepted_squash_merge() {
+    accepted_origin_delivery("cold-squash-extra", true, false, false);
+}
+
+fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool) {
+    let gate = crate::harness::Rendezvous::failpoint();
+    let world = takeover_world(name, 1)
+        .on_journey_clock()
+        .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "x")
+        .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_GATE", &gate.address());
+    world.script("x.work", "accepted work\n");
+    let run = "accepted-origin";
+    let project = author(&world, run, vec![lifecycle("x", &[])]);
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    let projection = gate.arrived_within_a_step(&world, "the completed publication's board write");
+    let number = change_of(&world, "x");
+    let opened = world.changes_opened();
+    let change = opened
+        .iter()
+        .find(|change| change["number"] == number)
+        .expect("opened change");
+    let branch = change["head"].as_str().expect("branch").to_owned();
+    if known {
+        restate(
+            &world,
+            &project,
+            "x",
+            "onepipeline.change_url",
+            json!(format!("https://github.com/owner/service/pull/{number}")),
+        );
+    }
+    if merged {
+        let result = std::process::Command::new(crate::harness::double("fake-gh"))
+            .args([
+                "__person",
+                "merge",
+                "owner/service",
+                &number.to_string(),
+                "squash",
+                if deleted { "deleted-close" } else { "kept" },
+            ])
+            .env(onepipeline_testfakes::SCRIPT_DIR_ENV, &world.fakes)
+            .output()
+            .expect("host merge");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    if name == "cold-squash-extra" {
+        let holders = world
+            .on_onevcs(|| onevcs::session_holders("service"))
+            .expect("holders");
+        let checkout = &holders[0].worktree;
+        std::fs::write(checkout.join("extra.txt"), "extra local work\n").expect("extra work");
+        crate::harness::git(&world, checkout, &["add", "extra.txt"]);
+        crate::harness::git(
+            &world,
+            checkout,
+            &["commit", "-m", "fix: retain extra work"],
+        );
+        crate::harness::git(&world, checkout, &["push", "origin", &branch]);
+    }
+    crate::harness::end_driver(&world, run);
+    drop(projection);
+    let cold = world
+        .on_host("host-b")
+        .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "");
+    let taking = take_over_in_background(&cold, &project);
+    until_claimed_on(&world, &project, "host-b");
+    past_the_takeover_wait(&world, 2);
+    let clock = world.clock();
+    clock.advance_to(clock.last_for("takeover-fence").due_ms());
+    clock.settle();
+    let said = launched_over(taking);
+    assert!(said.contains("judged abandoned"), "{said}");
+    if name == "cold-squash-extra" {
+        assert!(said.contains("extra commits remain on origin"), "{said}");
+        let origin = world.root.join("origin.git");
+        assert!(
+            crate::harness::git(&world, &origin, &["show", &format!("{branch}:extra.txt")])
+                .contains("extra local work")
+        );
+    }
+    cold.until("origin delivery to finish the cold run", |world| {
+        world.run_file(run, "result.json").exists()
+    });
+    assert!(
+        dispatched(&cold, run).is_empty(),
+        "a finished task was dispatched twice"
+    );
+    let settled = settled(&cold, run, "x");
+    assert_eq!(settled["status"], "done", "{settled}");
+    assert_eq!(
+        settled["landing"],
+        if merged { "landed" } else { "unlanded" },
+        "{settled}"
+    );
+    assert_eq!(created_from(&world), vec![branch]);
+    let lookups = world
+        .invocations()
+        .iter()
+        .filter(|call| call["tool"] == "gh" && call["args"].to_string().contains("state=closed"))
+        .count();
+    assert_eq!(
+        lookups,
+        usize::from(merged && !known),
+        "evidence precedence"
+    );
+    one_change_request_per_branch(&world);
+}
+
+/// A failed settlement has no publication check to discover replacement. Resuming
+/// after the successor released still guards the next write by the retained identity.
+#[test]
+fn a_suspended_driver_sends_no_failed_settlement_after_its_successor_releases() {
+    let gate = crate::harness::Rendezvous::failpoint();
+    let world = takeover_world("resumed-settlement", 1)
+        .through_scripted_source()
+        .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "x")
+        .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_GATE", &gate.address());
+    world.script("x.fail", "1");
+    let run = "resumed-settlement";
+    let project = author(&world, run, vec![agent("x", &[])]);
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    let projection = gate.arrived_within_a_step(&world, "the failed settlement's projection");
+    until_claimed_by(&world, &project, run);
+    let pid = world.run_json(run, "launch.json")["pid"]
+        .as_u64()
+        .expect("our driver pid");
+    assert_eq!(world.run_json(run, "owner.lock")["pid"], pid);
+    let signal = |name: &str| {
+        let status = std::process::Command::new("kill")
+            .args([name, &pid.to_string()])
+            .status()
+            .expect("signal our driver");
+        assert!(status.success());
+    };
+    signal("-STOP");
+    world.unscript("x.fail");
+    let successor = world
+        .on_host("host-b")
+        .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "");
+    successor
+        .run_from(
+            &successor.project,
+            &["start", &project, "--take-over", "--detach"],
+        )
+        .exited(0);
+    successor.until("the successor to finish and release", |world| {
+        world.run_file(run, "result.json").exists()
+            && stored_claim(world, &project)["released"] == true
+    });
+    let released = stored_claim(&world, &project);
+    let finished = stored_settlements(&world, &project);
+    assert_eq!(finished["x"]["status"], "done");
+    let writes = world.store_asked("update_task");
+    signal("-CONT");
+    projection.release();
+    world.until("the old driver to retire", |world| {
+        !world.events_of(run, "driver-exited").is_empty()
+    });
+    assert_eq!(stored_claim(&world, &project), released);
+    assert_eq!(stored_settlements(&world, &project), finished);
+    assert_eq!(
+        world.store_asked("update_task"),
+        writes,
+        "old settlement or retry reached the board"
+    );
+    superseded_by(&world, run, &released);
+    assert!(created_from(&world).is_empty());
 }

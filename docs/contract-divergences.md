@@ -11727,9 +11727,13 @@ instant. It then **starts nothing** until the claim on the store carries an
 `acknowledged`, or until **the takeover wait** — the cancel grace the displaced claim's
 `lease` states, plus ten seconds — has passed since the adopter's write landed *and* a read
 after that finds no `onepipeline.publishing` naming the displaced run on its host. A fence
-that still names one holds the takeover for as long as it stands — until it is cleared or
-the displaced driver acknowledges — and is said once, naming the nodes and when they were
-fenced; one the read cannot make out holds it until an acknowledgement. A claim stating no
+that still names one holds the takeover for one further bound: the displaced claim's interval
+plus its takeover wait, measured on the taking host's clock from the first fence read past the
+wait. A changed fence restarts that bound. The further wait and abandonment each print one
+line naming the old host and fenced nodes. The taking claim is written before clearing an
+abandoned fence, and origin effects are reconciled before dispatch. A fence the read cannot
+make out still requires an acknowledgement. Manager ruling c15.0 corrects the earlier legacy
+default proposal: only a claim stating its lease can have its fence judged abandoned. A claim stating no
 `lease` — or a value that is not a claim — names a driver whose fence this build cannot
 vouch for, so its takeover starts **only on an acknowledgement**, which a driver of this
 build writes once it reads the adopter's claim; taken over on the displaced run's own host,
@@ -15299,3 +15303,15 @@ a breaking pre-1.0 minor release.
   "bundle_versions": {"events": "2.16.0"}
 }
 ```
+
+The cold-host takeover amendment also adds optional `restarting` task ids to the existing
+`driver-taken-over` journal payload, omitted when empty; status repeats their old-host and
+transcript guidance. It adds no task metadata key or review exclusion. At takeover, origin
+evidence is known change URL first, fetched surviving branch through `landing_status(es)`
+second, and `RemoteHost::find_merged_changes` only for an unfinished missing branch without
+a recorded URL. Empty successful lookup permits the reported base restart; unanswered or
+ambiguous evidence leaves only that task undecided. Ruling c15.0 authorizes one narrow
+exception to the no-duplicate-resolution rule: until onevcs exposes its existing private
+`publish::change_host`, an exact three-segment `github.com/owner/name` identity is handed to
+`Hosting::for_repo` as `owner/name`. Other hosted identities are unanswered, never routed to
+GitHub. The producer follow-up removes this adapter when that public seam is released.

@@ -119,6 +119,198 @@ pub(crate) fn repository_identity(repo: &str) -> Result<String> {
         .map_err(refusal)
 }
 
+/// The origin's answer before a cold takeover dispatches an unfinished branch.
+#[derive(Debug)]
+pub(crate) enum OriginContinuation {
+    Restart,
+    Continue,
+    Delivered {
+        change: Option<onevcs::Url>,
+        head: Option<onevcs::Sha>,
+        landing: crate::graph::Landing,
+    },
+}
+
+/// The host adapter authorized by manager ruling c15.0. Replace this with
+/// onevcs's public equivalent of its private `publish::change_host` when exposed.
+/// Failing closed here prevents a new hosting backend being sent to GitHub.
+fn continuation_host(identity: &str) -> std::result::Result<Box<dyn onevcs::RemoteHost>, String> {
+    let parts: Vec<_> = identity.split('/').collect();
+    match parts.as_slice() {
+        ["github.com", owner, name] if !owner.is_empty() && !name.is_empty() => providers()
+            .hosting.for_repo(&format!("{owner}/{name}")).map_err(|why| why.to_string()),
+        _ => Err(format!("identity '{identity}': this build cannot ask its host; check its origin and change request before continuing")),
+    }
+}
+
+/// Fetch once per repository at the launch boundary. No result outlives it.
+pub(crate) fn continuation_repository(
+    repo: &str,
+) -> std::result::Result<onevcs::ResolvedRepository, String> {
+    let resolved = onevcs::resolve_repository(&providers(), repo).map_err(|why| why.to_string())?;
+    if !resolved.publication_checkout.is_dir() {
+        return Err(format!(
+            "repository '{repo}' has no materialized publication checkout"
+        ));
+    }
+    if !std::path::Path::new(&resolved.identity).is_absolute() {
+        continuation_git(&resolved, &["fetch", "--prune", "origin"])?;
+    }
+    Ok(resolved)
+}
+
+fn continuation_git(
+    repo: &onevcs::ResolvedRepository,
+    args: &[&str],
+) -> std::result::Result<String, String> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(&repo.publication_checkout)
+        .output()
+        .map_err(|why| why.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "origin of '{}': git {} failed: {}",
+            repo.identity,
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    String::from_utf8(output.stdout)
+        .map(|text| text.trim().to_owned())
+        .map_err(|why| why.to_string())
+}
+
+/// Evidence order is known change URL, surviving branch history, then the
+/// exceptional missing-branch or unknown-landing merged lookup. A refusal is never a base restart.
+pub(crate) fn continue_from_origin(
+    repo: &onevcs::ResolvedRepository,
+    branch: &str,
+    base: Option<&str>,
+    change: Option<&str>,
+) -> std::result::Result<OriginContinuation, String> {
+    if std::path::Path::new(&repo.identity).is_absolute() {
+        return Ok(OriginContinuation::Restart);
+    }
+    let base = match base {
+        Some(base) => base.to_owned(),
+        None => continuation_git(
+            repo,
+            &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        )?
+        .strip_prefix("origin/")
+        .ok_or_else(|| "origin has no default base branch".to_owned())?
+        .to_owned(),
+    };
+    if let Some(change) = change {
+        let url = onevcs::Url::parse(change).map_err(|why| why.to_string())?;
+        let read = change_standings(&onevcs::ChangeStandingsRequest {
+            repo: repo.identity.clone(),
+            root: base.clone(),
+            changes: vec![url.clone()],
+        })
+        .map_err(|why| why.to_string())?;
+        let [standing] = read.standings.as_slice() else {
+            return Err(format!("change {change} did not answer exactly once"));
+        };
+        return match &standing.state {
+            onevcs::ChangeState::Open => Ok(OriginContinuation::Delivered {
+                change: Some(url), head: Some(standing.head.clone()), landing: crate::graph::Landing::Unlanded,
+            }),
+            onevcs::ChangeState::Merged { commit, landing: true, .. } => Ok(OriginContinuation::Delivered {
+                change: Some(url), head: Some(commit.clone()), landing: crate::graph::Landing::Landed,
+            }),
+            _ => Err(format!("check known change {change}: it is closed or merged into another base; delivery is undecided")),
+        };
+    }
+    let remote = format!("refs/remotes/origin/{branch}");
+    let found = std::process::Command::new("git")
+        .args(["show-ref", "--verify", "--quiet", &remote])
+        .current_dir(&repo.publication_checkout)
+        .output()
+        .map_err(|why| why.to_string())?;
+    if found.status.success() {
+        let local = format!("refs/heads/{branch}");
+        continuation_git(repo, &["update-ref", &local, &remote])?;
+        let mut answers =
+            onevcs::landing_statuses(&[branch], &repo.identity).map_err(|why| why.to_string())?;
+        let landed = answers
+            .pop()
+            .ok_or_else(|| "origin branch landing was unanswered".to_owned())?
+            .map_err(|why| why.to_string())?;
+        if landed.is_landed() {
+            return Ok(OriginContinuation::Delivered {
+                change: None,
+                head: None,
+                landing: crate::graph::Landing::Landed,
+            });
+        }
+        let host = continuation_host(&repo.identity)?;
+        if matches!(landed, onevcs::Landed::Unknown) {
+            if let Some(delivered) =
+                merged_continuation(repo, host.as_ref(), branch, &base, Some(&remote))?
+            {
+                return Ok(delivered);
+            }
+        }
+        let changes = host
+            .find_changes(branch, &base)
+            .map_err(|why| why.to_string())?;
+        return match changes.as_slice() {
+            [] => Ok(OriginContinuation::Continue),
+            [change] => Ok(OriginContinuation::Delivered { change: Some(change.url.clone()), head: Some(change.head_sha.clone()), landing: crate::graph::Landing::Unlanded }),
+            _ => Err(format!("origin '{}' branch '{branch}' has ambiguous open changes; check them before continuing", repo.identity)),
+        };
+    }
+    if found.status.code() != Some(1) {
+        return Err(format!(
+            "origin '{}' branch '{branch}' could not be read: {}",
+            repo.identity,
+            String::from_utf8_lossy(&found.stderr)
+        ));
+    }
+    let host = continuation_host(&repo.identity)?;
+    Ok(
+        merged_continuation(repo, host.as_ref(), branch, &base, None)?
+            .unwrap_or(OriginContinuation::Restart),
+    )
+}
+
+/// A successful empty host read is the only negative answer. History is checked
+/// in both directions: the merge belongs to this base, and a surviving branch
+/// contains the accepted head, even when it carries additional unpublished work.
+fn merged_continuation(
+    repo: &onevcs::ResolvedRepository,
+    host: &dyn onevcs::RemoteHost,
+    branch: &str,
+    base: &str,
+    surviving: Option<&str>,
+) -> std::result::Result<Option<OriginContinuation>, String> {
+    let changes = host.find_merged_changes(branch, base).map_err(|why| format!("origin '{}' branch '{branch}' into '{base}': {why}; check its merged changes before continuing", repo.identity))?;
+    match changes.as_slice() {
+        [] => Ok(None),
+        [change] => {
+            let merged = host.merged_head(change).map_err(|why| why.to_string())?
+                .ok_or_else(|| format!("change {} has no merged-head evidence", change.url))?;
+            let at = host.merged_at(change).map_err(|why| why.to_string())?;
+            if merged.head != change.head_sha || at.as_ref() != Some(&merged.commit) || change.base != base {
+                return Err(format!("change {} has inconsistent merge evidence; check its head and base", change.url));
+            }
+            let target = format!("refs/remotes/origin/{base}");
+            continuation_git(repo, &["merge-base", "--is-ancestor", &merged.commit.0, &target])?;
+            if let Some(remote) = surviving {
+                continuation_git(repo, &["merge-base", "--is-ancestor", &merged.head.0, remote])?;
+                let tip = continuation_git(repo, &["rev-parse", remote])?;
+                if tip != merged.head.0 {
+                    eprintln!("onepipeline: task branch '{branch}' was delivered as {}; extra commits remain on origin '{}' branch '{branch}' at {tip} and are not another delivery", change.url, repo.identity);
+                }
+            }
+            Ok(Some(OriginContinuation::Delivered { change: Some(change.url.clone()), head: Some(merged.commit), landing: crate::graph::Landing::Landed }))
+        }
+        _ => Err(format!("origin '{}' branch '{branch}' into '{base}' has ambiguous merged changes; check them before continuing", repo.identity)),
+    }
+}
+
 /// Answer one review comment on the host, as `onevcs`'s `reply_to_comment` does.
 pub(crate) fn reply_to_comment(request: &onevcs::ReplyRequest) -> Result<onevcs::PostedReply> {
     crate::spans::within("onevcs:reply_to_comment", || {

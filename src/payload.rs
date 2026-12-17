@@ -848,6 +848,9 @@ impl DriverClaim {
 pub(crate) struct DriverTakenOver {
     /// The claim the project carried when the launch read it.
     pub(crate) previous: DriverClaim,
+    /// Tasks explicitly restarted from their base after the takeover origin read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) restarting: Vec<String>,
 }
 
 /// `driver-superseded`: the claim a driver found naming another run.
