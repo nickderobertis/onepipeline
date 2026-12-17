@@ -8317,6 +8317,12 @@ pub fn end_process(pid: u32) {
     panic!("pid {pid} outlived the one ask no process can ignore");
 }
 
+/// End exactly the recorded process, preserving its children for recovery.
+#[cfg(windows)]
+pub fn end_process(pid: u32) {
+    end_driver_process(pid);
+}
+
 /// End the driver a run's launch record names, and wait until it is gone: the
 /// state an adoption recovers from, and the one way a journey makes a run whose
 /// driver is alive into one nothing is driving.
