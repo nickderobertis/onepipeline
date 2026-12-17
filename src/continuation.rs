@@ -222,7 +222,11 @@ pub(crate) fn publishing_of(
 ) -> Result<Option<Publishing>> {
     let refused = |why: String| {
         Error::Invalid(format!(
-            "{project}: `{PUBLISHING_KEY}` is not a driver's publications: {why}"
+            "{project}: the project's record of publications under way cannot be read: \
+             `{PUBLISHING_KEY}` is not a driver's publications: {why}. A newer engine or a \
+             hand edit may have written it. Update this host's engine, or, once nobody is \
+             driving the plan and its open and merged changes have been checked, clear only \
+             this key: `onetaskgraph project metadata set {project} {PUBLISHING_KEY} null`"
         ))
     };
     let Some(stored) = metadata

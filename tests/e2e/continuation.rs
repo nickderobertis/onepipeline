@@ -6258,3 +6258,56 @@ fn a_takeover_adopts_a_recorded_open_change_against_its_recorded_base() {
         world.run_file(run, "result.json").is_file()
     });
 }
+
+/// An unreadable publication record authorizes neither a claim nor a takeover; the
+/// operator can clear that one key after checking the origin and stopping drivers.
+#[test]
+fn an_unreadable_publication_record_refuses_before_claiming_and_names_its_recovery() {
+    for take_over in [false, true] {
+        let world = team_world(if take_over {
+            "bad-fence-takeover"
+        } else {
+            "bad-fence-start"
+        });
+        let project = author(&world, "bad-fence", vec![agent("x", &[])]);
+        restate_publishing(&world, &project, json!({"written": "by a hand edit"}));
+        let before = world.store_project(&project)["items"][0].clone();
+        let mut args = vec!["start", project.as_str(), "--attach"];
+        if take_over {
+            args.push("--take-over");
+        }
+        let refused = world.run_from(&world.project, &args);
+        refused.exited(2);
+        assert_eq!(world.store_project(&project)["items"][0], before);
+        assert!(!world.run_file("bad-fence", "launch.json").exists());
+        let command =
+            format!("onetaskgraph project metadata set {project} onepipeline.publishing null");
+        for advice in [
+            "record of publications under way cannot be read",
+            "newer engine",
+            "hand edit",
+            "Update this host's engine",
+            "nobody is driving",
+            "open and merged changes",
+            command.as_str(),
+        ] {
+            assert!(refused.stderr.contains(advice), "{}", refused.stderr);
+        }
+        let mut clear = world.cmd_on(
+            &crate::harness::onetaskgraph_binary(),
+            &[
+                "project",
+                "metadata",
+                "set",
+                &project,
+                "onepipeline.publishing",
+                "null",
+            ],
+        );
+        clear.current_dir(&world.project);
+        world.run_on(clear, &command).exited(0);
+        assert_eq!(stored_publishing(&world, &project), Value::Null);
+        world.run_from(&world.project, &args).exited(0);
+        assert!(let_go(&stored_claim(&world, &project)));
+    }
+}

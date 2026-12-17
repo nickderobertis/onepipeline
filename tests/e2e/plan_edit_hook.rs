@@ -1703,7 +1703,14 @@ fn a_hook_reads_the_record_and_the_plan_as_loaded_for_a_review_and_a_live_amend(
                     .set_project_metadata(&home, &key("authored.owner"), &json!("docs-team"))
                     .await?;
                 engine
-                    .set_project_metadata(&home, &key("onepipeline.publishing"), &Value::Null)
+                    .set_project_metadata(
+                        &home,
+                        &key("onepipeline.publishing"),
+                        &json!({
+                            "run": "earlier", "host": "earlier-host", "nodes": ["first"],
+                            "at": "2026-01-01T00:00:00Z"
+                        }),
+                    )
                     .await?;
                 let (record, request) = attest(MetadataRecord::Task, later.clone());
                 engine.attest(record, &request).await?;

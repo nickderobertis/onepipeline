@@ -1739,6 +1739,7 @@ fn start(args: &StartArgs) -> Result<i32> {
     // check below reads each task's own record, and the write-back's landed baseline is seeded
     // from this one read, so its first projection reads nothing the launch has just read.
     let mut read = store.read_plan(&project).map_err(Error::from)?;
+    crate::continuation::publishing_of(project.as_str(), &read.project_metadata)?;
     let mut project_origin = crate::labels::origin(&read.project_metadata)?;
     // The plan's own rules are held below, beside every other defect the preflight finds,
     // so a launch is refused once with all of them rather than with the first.
