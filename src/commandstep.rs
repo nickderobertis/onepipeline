@@ -446,6 +446,14 @@ pub(crate) fn run_program(
             spawning.env(LAUNCHER_SESSION_ENV, &launch.session);
         }
     }
+    // Every GitHub request the program makes is recorded for its run, project, node and flow,
+    // under the session that owns the run.
+    spawning.envs(crate::usage::command_env(
+        &paths.run,
+        (!launch.project.is_empty()).then_some(launch.project.as_str()),
+        node,
+        (!launch.flow.is_empty()).then_some(launch.flow.as_str()),
+    ));
     // A record from before the launch directory was recorded names none, and the program
     // starts where the driver is.
     if !launch.dir.as_os_str().is_empty() {

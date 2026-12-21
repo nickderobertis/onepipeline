@@ -1195,7 +1195,9 @@ fn reply_text(file: Option<&PathBuf>) -> Result<String> {
 /// The paths for a run that exists under the runs root this process reads, or
 /// a refusal naming the root searched.
 fn resolve(run: &str) -> Result<RunPaths> {
-    crate::verbs::resolved(&ledger::runs_root(), run)
+    let paths = crate::verbs::resolved(&ledger::runs_root(), run)?;
+    crate::usage::acting_for_run(&paths.run);
+    Ok(paths)
 }
 
 fn launch_dir() -> Result<PathBuf> {
@@ -2386,6 +2388,7 @@ fn start(args: &StartArgs) -> Result<i32> {
     // launched it. It is written again below, once the pids and the observer's
     // graph run are known.
     ledger::write_json(&paths.launch(), &record)?;
+    crate::usage::driving(&record);
     // Where the plan reaches, off this same read: what a human task of the run is filed with,
     // so projecting one reads the plan no more.
     crate::human_items::projection::keep_reach(
@@ -2996,6 +2999,8 @@ pub(crate) fn drive_run(paths: &RunPaths, retained: Retained) -> Result<i32> {
     // won was still working.
     let lock = engine::claim(&paths)?;
     let mut record: LaunchRecord = ledger::read_json(&paths.launch())?;
+    // Before an adoption takes the run over: the session its launch recorded owns it.
+    crate::usage::driving(&record);
     // The run's state, for its goal and its adoption: nothing of its store.
     let view = RunView::open_current(&paths)?;
     let log = paths.driver_log();
@@ -3528,15 +3533,23 @@ fn launch_graph(
     // driver starts one observer, a restart composes the same value, and a
     // node's launch re-composes the label set from what it inherits, so the
     // observer's scope word never reaches a node's session.
+    let stamp = crate::agents::Stamp {
+        run: &paths.run,
+        project: (!record.project.is_empty()).then_some(record.project.as_str()),
+        launched: crate::agents::Launched::Observer,
+    };
     env.extend(crate::agents::overlay(
         paths,
         crate::agents::inherited_labels()?.as_deref(),
-        &crate::agents::Stamp {
-            run: &paths.run,
-            project: (!record.project.is_empty()).then_some(record.project.as_str()),
-            launched: crate::agents::Launched::Observer,
-        },
+        &stamp,
     )?);
+    // And its GitHub usage labels, with the run's flow: exported with the rest, which is why
+    // the driver's own requests carry a scope of their own (`crate::usage::DRIVER_SCOPE`).
+    env.extend(crate::usage::dispatch_env(
+        &stamp,
+        (!record.flow.is_empty()).then_some(record.flow.as_str()),
+        None,
+    ));
     let journal_to_follow = std::path::absolute(paths.journal())
         .map_err(|error| Error::Invalid(format!("the run's journal has no path: {error}")))?;
     let mut launched = agentgraph::GraphRun::start(&agentgraph::Launch {

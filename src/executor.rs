@@ -431,15 +431,29 @@ impl Executor for LocalExecutor {
                         attempt: req.attempt,
                     }
                 };
+            let stamp = crate::agents::Stamp {
+                run,
+                project: (!record.project.is_empty()).then_some(record.project.as_str()),
+                launched,
+            };
             env.extend(crate::agents::overlay(
                 &paths,
                 inherited.as_deref(),
-                &crate::agents::Stamp {
-                    run,
-                    project: (!record.project.is_empty()).then_some(record.project.as_str()),
-                    launched,
-                },
+                &stamp,
             )?);
+            // The same stamp labels every GitHub request made under the dispatch, with the
+            // run's flow, and names the session that owns the run: composed from a label set
+            // the hook wrote, where it wrote one, as the history labels are.
+            let hooked = env
+                .iter()
+                .rev()
+                .find(|(key, _)| key == onevcs_usage::LABELS_ENV)
+                .map(|(_, value)| value.clone());
+            env.extend(crate::usage::dispatch_env(
+                &stamp,
+                (!record.flow.is_empty()).then_some(record.flow.as_str()),
+                hooked.as_deref(),
+            ));
         }
         // The conversation a redone draft's worker continues, where its lifecycle found one to
         // continue: see [`continue_conversation`]. A drafting or reply graph continues none.

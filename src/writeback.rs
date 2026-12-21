@@ -8409,7 +8409,9 @@ mod tests {
                 record: "plans:a".into(),
                 asset: "notes.txt".into(),
             },
-            EngineError::IntoWith { flag: "--target-task" },
+            EngineError::IntoWith {
+                flag: "--target-task",
+            },
             EngineError::IntoNeedsOneProject,
             EngineError::IntoSource {
                 target: id(),

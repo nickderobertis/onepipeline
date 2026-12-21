@@ -11232,37 +11232,42 @@ fn spawn(
         .spawn(move || {
             let executor = crate::rules::executor_for(&entry);
             let ended = EndedDispatches::none();
-            let ending = if node.repo.is_some() {
-                crate::lifecycle::execute(
-                    executor.as_ref(),
-                    &paths,
-                    &launched,
-                    &node,
-                    &references,
-                    stack.as_ref(),
-                    match &course {
-                        Coursed::Work => crate::lifecycle::Course::Work,
-                        Coursed::Rework(rework) => crate::lifecycle::Course::Rework(rework),
-                        Coursed::Restack => crate::lifecycle::Course::Restack,
-                    },
-                    &cancel,
-                    &tx,
-                    &ended,
-                    resume.map(|continuation| *continuation),
-                )
-            } else {
-                execute_direct(
-                    executor.as_ref(),
-                    &run,
-                    &launched.node_graph,
-                    &node,
-                    &references,
-                    launched.boundary.section(),
-                    &cancel,
-                    &tx,
-                    &ended,
-                )
-            };
+            // Every request the node's work makes on this thread — its publication, its
+            // closeout, its branch and change reads — is recorded for the node.
+            let id = node.id.clone();
+            let ending = crate::usage::for_node(&id, || {
+                if node.repo.is_some() {
+                    crate::lifecycle::execute(
+                        executor.as_ref(),
+                        &paths,
+                        &launched,
+                        &node,
+                        &references,
+                        stack.as_ref(),
+                        match &course {
+                            Coursed::Work => crate::lifecycle::Course::Work,
+                            Coursed::Rework(rework) => crate::lifecycle::Course::Rework(rework),
+                            Coursed::Restack => crate::lifecycle::Course::Restack,
+                        },
+                        &cancel,
+                        &tx,
+                        &ended,
+                        resume.map(|continuation| *continuation),
+                    )
+                } else {
+                    execute_direct(
+                        executor.as_ref(),
+                        &run,
+                        &launched.node_graph,
+                        &node,
+                        &references,
+                        launched.boundary.section(),
+                        &cancel,
+                        &tx,
+                        &ended,
+                    )
+                }
+            });
             let settlement = match ending {
                 Ending::Settled(settlement) => *settlement,
                 // No settlement to record and nothing kept: the refusal came

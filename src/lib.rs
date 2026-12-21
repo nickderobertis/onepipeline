@@ -152,6 +152,7 @@ mod trigger;
 mod unanswered;
 mod unpublished;
 mod unwatched;
+mod usage;
 mod user_words;
 mod vcs;
 mod watch;
@@ -195,6 +196,8 @@ pub fn run(cli: cli::Cli) -> Result<i32> {
     // inherits none of it — a node dispatch above all — and the one child that
     // must carry it, a flow's program, is handed it explicitly.
     flow::take_inherited();
+    // Every GitHub request this process makes is recorded under the verb it was started for.
+    usage::set_verb(&cli.command);
     drop(startup);
     // A time scale this build reads and cannot use is refused before the verb it would
     // have scaled waits out anything.

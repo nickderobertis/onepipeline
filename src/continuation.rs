@@ -1848,7 +1848,8 @@ fn redone_of(
         }
         let repo = planned(node).and_then(|planned| planned.repo.as_deref())?;
         let branch = settlement.branch()?;
-        match (redoing.held)(repo, &branch) {
+        // The launch-time read of each settled branch is the node's.
+        match crate::usage::for_node(node, || (redoing.held)(repo, &branch)) {
             BranchHeld::Held => None,
             BranchHeld::Gone => Some(KeptBecause::BranchGone(branch)),
             // llmlint: ignore[changed_behavior_has_e2e] onevcs answering a classification with anything but the branch missing needs its registry or a repository unreadable mid-launch — a host fault no journey arranges through either CLI; the line it prints is the kept line the gone-branch journey drives.
