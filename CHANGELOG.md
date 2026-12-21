@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.139.2](https://github.com/nickderobertis/onepipeline/compare/v0.139.1...v0.139.2) - 2026-12-21
+
+### Added
+
+- *(usage)* label every GitHub call the engine and its dispatches make with their run, flow, node and manager session ([#2116](https://github.com/nickderobertis/onepipeline/pull/2116))
+
 ## [0.139.1](https://github.com/nickderobertis/onepipeline/compare/v0.139.0...v0.139.1) - 2026-12-21
 
 ### Fixed
