@@ -321,7 +321,8 @@ mod tests {
                     Ok(parsed) => break parsed,
                     Err(error) => error,
                 };
-                // A value `1` an argument refuses is given as a word instead.
+                // The metadata does not say what a value parser accepts: `1` suits every
+                // number and path, and the one kind of name that refuses it takes a word.
                 if matches!(
                     error.kind(),
                     clap::error::ErrorKind::ValueValidation | clap::error::ErrorKind::InvalidValue
