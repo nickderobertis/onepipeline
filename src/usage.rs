@@ -125,7 +125,15 @@ pub(crate) fn for_node<T>(node: &str, work: impl FnOnce() -> T) -> T {
 /// pair of it is kept except those under [`LABEL_PREFIX`], which are the engine's to say, so
 /// a stale `onepipeline.node` is replaced and a repository's own key stands beside the
 /// engine's.
-fn composed(inherited: Option<&str>, engine: &[(&str, String)]) -> Vec<(String, String)> {
+///
+/// `owner` is the session the stored record says owns what the process is launched for, which
+/// is the manager session it is given wherever the record names one: whichever process
+/// launches it, and whatever that process's own environment says.
+fn composed(
+    inherited: Option<&str>,
+    engine: &[(&str, String)],
+    owner: Option<&str>,
+) -> Vec<(String, String)> {
     let inherited: BTreeMap<String, String> = match inherited {
         Some(text) => serde_json::from_str::<BTreeMap<String, serde_json::Value>>(text)
             .unwrap_or_default()
@@ -145,7 +153,7 @@ fn composed(inherited: Option<&str>, engine: &[(&str, String)]) -> Vec<(String, 
     for (key, value) in engine {
         labels.insert((*key).to_owned(), serde_json::Value::String(value.clone()));
     }
-    onevcs_usage::child_env()
+    let mut env: Vec<(String, String)> = onevcs_usage::child_env()
         .into_iter()
         .map(|(name, value)| {
             let value = if name == onevcs_usage::LABELS_ENV {
@@ -155,7 +163,15 @@ fn composed(inherited: Option<&str>, engine: &[(&str, String)]) -> Vec<(String, 
             };
             (name.to_owned(), value)
         })
-        .collect()
+        .collect();
+    if let Some(owner) = owner.filter(|owner| crate::ledger::attributed(owner)) {
+        env.retain(|(name, _)| name != onevcs_usage::MANAGER_SESSION_ENV);
+        env.push((
+            onevcs_usage::MANAGER_SESSION_ENV.to_owned(),
+            owner.to_owned(),
+        ));
+    }
+    env
 }
 
 /// The variables for one agent dispatch — a node's, a lifecycle step's, the observer, the
@@ -164,34 +180,39 @@ fn composed(inherited: Option<&str>, engine: &[(&str, String)]) -> Vec<(String, 
 /// `inherited` is the [`onevcs_usage::LABELS_ENV`] value the dispatch-env hook wrote, if any.
 pub(crate) fn dispatch_env(
     stamp: &Stamp<'_>,
-    flow: Option<&str>,
+    record: &crate::ledger::LaunchRecord,
     inherited: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut engine = stamp.pairs();
-    engine.extend(flow.map(|flow| (FLOW_LABEL, flow.to_owned())));
-    composed(inherited, &engine)
+    if !record.flow.is_empty() {
+        engine.push((FLOW_LABEL, record.flow.clone()));
+    }
+    composed(inherited, &engine, Some(&record.session))
 }
 
 /// The variables for a command node's program, which carries no history stamp: its run,
 /// project, node and flow.
 pub(crate) fn command_env(
+    record: &crate::ledger::LaunchRecord,
     run: &str,
-    project: Option<&str>,
     node: &str,
-    flow: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut engine = vec![
         (onevcs_usage::RUN_ID_LABEL, run.to_owned()),
         (NODE_LABEL, node.to_owned()),
     ];
-    engine.extend(project.map(|project| (PROJECT_LABEL, project.to_owned())));
-    engine.extend(flow.map(|flow| (FLOW_LABEL, flow.to_owned())));
-    composed(None, &engine)
+    if !record.project.is_empty() {
+        engine.push((PROJECT_LABEL, record.project.clone()));
+    }
+    if !record.flow.is_empty() {
+        engine.push((FLOW_LABEL, record.flow.clone()));
+    }
+    composed(None, &engine, Some(&record.session))
 }
 
-/// The variables for a flow's own program: its flow.
-pub(crate) fn flow_env(flow: &str) -> Vec<(String, String)> {
-    composed(None, &[(FLOW_LABEL, flow.to_owned())])
+/// The variables for a flow's own program: its flow, and the session that owns it.
+pub(crate) fn flow_env(flow: &str, owner: Option<&str>) -> Vec<(String, String)> {
+    composed(None, &[(FLOW_LABEL, flow.to_owned())], owner)
 }
 
 /// The verb `command` names, as the command line spells it.

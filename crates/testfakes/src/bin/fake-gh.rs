@@ -136,6 +136,7 @@ fn main() -> ExitCode {
         return holding_the_records(&dir, || person(&args[1..], &dir));
     }
     fake::record(&dir, "gh", &args);
+    debug_lines(&args, &dir);
 
     // Recorded first, so a journey scripting the outage can still assert this
     // host was asked — an unreachable host is one that was called, not one that
@@ -150,6 +151,7 @@ fn main() -> ExitCode {
         args.get(1).map(String::as_str),
     ) {
         (Some("api"), Some("user")) => user(&args),
+        (Some("api"), Some(path)) if path.starts_with(USAGE_PROBE) => usage_probe(&args, path),
         (Some("api"), Some(path)) if reply_route(path) => {
             holding_the_records(&dir, || post_reply(&args, &dir, path))
         }
@@ -330,6 +332,100 @@ fn shaped(
 
 /// `gh api user --include`: the credential's user, as GitHub's REST API answers it,
 /// which `onevcs` 0.69.0 asks with `--include` where it asked `--jq .login` before.
+/// The paths a journey's stand-in process asks to be seen asking GitHub, one per process:
+/// `gh api usage/<who>`, answered `{}`.
+const USAGE_PROBE: &str = "usage/";
+
+/// `gh api usage/<who>`: a call a journey's stand-in for a launched process makes, so the
+/// usage record of that one call says which process made it.
+fn usage_probe(args: &[String], path: &str) -> ExitCode {
+    if args.len() != 2 || path.len() == USAGE_PROBE.len() {
+        return fake::refuse(&format!("gh api usage/<who> takes no flags: {args:?}"));
+    }
+    println!("{{}}");
+    ExitCode::SUCCESS
+}
+
+/// What `gh` writes on standard error under `GH_DEBUG=api` for the one request this
+/// invocation stands for — `* Request at`, `* Request to`, the request head, the response
+/// head with its rate-limit headers, and `* Request took` — which is what `onevcs` reads a
+/// `gh`'s requests out of to record them.
+///
+/// Only where a journey scripts `gh.debug`: every other journey's `gh` writes on standard
+/// error exactly what it always did. The request is the invocation's own `gh api` path, and
+/// one GraphQL request for any other command, which is what `gh` sends for those.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] `gh` publishes no statement of its
+// debug format; the reader is the linked `onevcs` itself, and `tests/e2e/usage_labels.rs`
+// asserts a record for each request written here, so a shape that reader does not take fails
+// that journey rather than a double nobody checks.
+fn debug_lines(args: &[String], dir: &Path) {
+    let asked = std::env::var("GH_DEBUG").is_ok_and(|setting| setting.contains("api"));
+    if !asked || !dir.join("gh.debug").exists() {
+        return;
+    }
+    let (method, path) = match (args.first().map(String::as_str), args.get(1)) {
+        (Some("api"), Some(path)) if path != "graphql" => {
+            let method = args
+                .windows(2)
+                .find(|pair| pair[0] == "--method" || pair[0] == "-X")
+                .map_or("GET", |pair| pair[1].as_str());
+            let path = path
+                .split('?')
+                .next()
+                .unwrap_or(path)
+                .trim_start_matches('/');
+            (method.to_owned(), format!("/{path}"))
+        }
+        _ => ("POST".to_owned(), "/graphql".to_owned()),
+    };
+    let resource = if path == "/graphql" {
+        "graphql"
+    } else {
+        "core"
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let (days, seconds) = (now.as_secs() / 86_400, now.as_secs() % 86_400);
+    let (year, month, day) = civil_from_days(days);
+    eprint!(
+        "* Request at {year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}.{:09} +0000 UTC\n\
+         * Request to https://api.github.com{path}\n\
+         > {method} {path} HTTP/1.1\n\
+         > Host: api.github.com\n\
+         > Authorization: token ████████████████████\n\
+         \n\
+         < HTTP/2.0 200 OK\n\
+         < Content-Type: application/json; charset=utf-8\n\
+         < X-Ratelimit-Limit: 5000\n\
+         < X-Ratelimit-Remaining: 4999\n\
+         < X-Ratelimit-Reset: {}\n\
+         < X-Ratelimit-Resource: {resource}\n\
+         < X-Ratelimit-Used: 1\n\
+         \n\
+         * Request took 1.5ms\n",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        now.subsec_nanos(),
+        now.as_secs() + 3600,
+    );
+}
+
+/// The proleptic Gregorian date `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    (year, month, day)
+}
+
 fn user(args: &[String]) -> ExitCode {
     if let Err(refusal) = included(args, "user") {
         return refusal;

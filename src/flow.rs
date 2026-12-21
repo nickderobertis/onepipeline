@@ -1337,9 +1337,10 @@ fn supervise(
     let mut command = std::process::Command::new(program);
     command.args(arguments);
     match flow {
-        Some(id) => command
-            .env(FLOW_ENV, id)
-            .envs(crate::usage::flow_env(&id.to_string_lossy())),
+        Some(id) => command.env(FLOW_ENV, id).envs(crate::usage::flow_env(
+            &id.to_string_lossy(),
+            registered.map(|flow| flow.record.session.as_str()),
+        )),
         None => command.env_remove(FLOW_ENV),
     };
     let status = match command.spawn() {

@@ -1162,6 +1162,11 @@ pub struct World {
     /// read. Applied after the defaults, so a journey overrides rather than
     /// races them, and empty for every world that names none.
     pub environment: Vec<(String, String)>,
+    /// Directories put ahead of everything else on the `PATH` of every command this world
+    /// runs, and so of every process the engine launches: a `gh` shim in front of the `gh`
+    /// stand-in, for one. Empty for every world that names none. See
+    /// [`World::with_path_ahead`].
+    pub path_ahead: Vec<PathBuf>,
     /// Whether the binary under test reaches this world's plans source through
     /// `scripted-source` rather than straight through `local-md`. See
     /// [`World::through_scripted_source`].
@@ -1232,6 +1237,7 @@ impl World {
             root,
             session: format!("session-{name}"),
             environment: Vec::new(),
+            path_ahead: Vec::new(),
             scripted: false,
             home: None,
         };
@@ -1251,6 +1257,7 @@ impl World {
             project: self.project.clone(),
             session: session.to_string(),
             environment: self.environment.clone(),
+            path_ahead: self.path_ahead.clone(),
             scripted: self.scripted,
             home: self.home.clone(),
         }
@@ -1271,6 +1278,7 @@ impl World {
             project: self.project.clone(),
             session: format!("{}-{name}", self.session),
             environment: self.environment.clone(),
+            path_ahead: self.path_ahead.clone(),
             scripted: self.scripted,
             home: self.home.clone(),
         }
@@ -1309,6 +1317,7 @@ impl World {
             project: self.project.clone(),
             session: format!("{}-on-{host}", self.session),
             environment,
+            path_ahead: self.path_ahead.clone(),
             scripted: self.scripted,
             home: Some(home.clone()),
         };
@@ -1326,6 +1335,14 @@ impl World {
             world.register(&at.join("service"), Some(identity));
         }
         world
+    }
+
+    /// The same world, with `dirs` ahead of everything else on every command's
+    /// `PATH`, taken at construction as [`with_env`](World::with_env) is.
+    #[must_use]
+    pub fn with_path_ahead(mut self, dirs: &[PathBuf]) -> Self {
+        self.path_ahead.extend_from_slice(dirs);
+        self
     }
 
     /// The same world, with one more environment variable on every command it
@@ -1590,10 +1607,17 @@ impl World {
     /// and nothing else.
     pub fn cmd_on(&self, program: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(program);
-        let path = path_leading_with(&[onevcs_binary()
-            .parent()
-            .expect("onevcs has a directory")
-            .to_path_buf()]);
+        let path = path_leading_with(
+            &self
+                .path_ahead
+                .iter()
+                .cloned()
+                .chain([onevcs_binary()
+                    .parent()
+                    .expect("onevcs has a directory")
+                    .to_path_buf()])
+                .collect::<Vec<_>>(),
+        );
         command
             .args(args)
             .env("PATH", path)
@@ -2098,16 +2122,23 @@ impl World {
             .env_remove("ONEPIPELINE_ONEAGENTGRAPH_BIN")
             .env(
                 "PATH",
-                path_leading_with(&[
-                    oneagentgraph_binary()
-                        .parent()
-                        .expect("oneagentgraph has a directory")
-                        .to_path_buf(),
-                    onevcs_binary()
-                        .parent()
-                        .expect("onevcs has a directory")
-                        .to_path_buf(),
-                ]),
+                path_leading_with(
+                    &self
+                        .path_ahead
+                        .iter()
+                        .cloned()
+                        .chain([
+                            oneagentgraph_binary()
+                                .parent()
+                                .expect("oneagentgraph has a directory")
+                                .to_path_buf(),
+                            onevcs_binary()
+                                .parent()
+                                .expect("onevcs has a directory")
+                                .to_path_buf(),
+                        ])
+                        .collect::<Vec<_>>(),
+                ),
             )
             // `oneharness` itself: the executable a two-party member's composed
             // provider block names, and the one an in-flight redirection is

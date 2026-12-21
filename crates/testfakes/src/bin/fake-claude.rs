@@ -572,6 +572,34 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
     // was handed it. Keyed by the prompt, which is what tells one node's turn
     // from another's.
     fake::report_env(dir, "turn", &prompt);
+    // `turn.gh` is the GitHub call a journey has each kind of turn make through the `gh` on
+    // its `PATH`, as an agent's own shell tool call would: one line per kind,
+    // `<what its prompt carries>\t<who>`, each run once as `gh api usage/<who>` under a
+    // harness session id of the turn's own, as a nested agent-harness session exports one.
+    if let Some(kinds) = fake::node_script(dir, "turn", "gh") {
+        for (carries, who) in kinds.lines().filter_map(|line| line.split_once('\t')) {
+            // Once per kind, however many turns its prompt is carried by: the marker is the claim.
+            let first = || {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dir.join(format!("turn.gh.{who}.ran")))
+                    .is_ok()
+            };
+            if !prompt.contains(carries) || !first() {
+                continue;
+            }
+            let ran = std::process::Command::new("gh")
+                .args(["api", &format!("usage/{who}")])
+                .env("CLAUDE_CODE_SESSION_ID", format!("nested-{who}"))
+                .stdout(std::process::Stdio::null())
+                .status();
+            if !ran.as_ref().is_ok_and(|status| status.success()) {
+                return fake::refuse(&format!("turn.gh's `gh api usage/{who}` failed: {ran:?}"));
+            }
+            fake::record(dir, "turn-gh", &[who.to_owned()]);
+        }
+    }
 
     // `turn.concurrent` holds every worker turn until the number of them it names
     // are all inside their own dispatch, and then makes each one look again. A

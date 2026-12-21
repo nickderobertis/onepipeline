@@ -3545,11 +3545,7 @@ fn launch_graph(
     )?);
     // And its GitHub usage labels, with the run's flow: exported with the rest, which is why
     // the driver's own requests carry a scope of their own (`crate::usage::DRIVER_SCOPE`).
-    env.extend(crate::usage::dispatch_env(
-        &stamp,
-        (!record.flow.is_empty()).then_some(record.flow.as_str()),
-        None,
-    ));
+    env.extend(crate::usage::dispatch_env(&stamp, record, None));
     let journal_to_follow = std::path::absolute(paths.journal())
         .map_err(|error| Error::Invalid(format!("the run's journal has no path: {error}")))?;
     let mut launched = agentgraph::GraphRun::start(&agentgraph::Launch {

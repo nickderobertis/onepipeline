@@ -451,7 +451,7 @@ impl Executor for LocalExecutor {
                 .map(|(_, value)| value.clone());
             env.extend(crate::usage::dispatch_env(
                 &stamp,
-                (!record.flow.is_empty()).then_some(record.flow.as_str()),
+                record,
                 hooked.as_deref(),
             ));
         }
