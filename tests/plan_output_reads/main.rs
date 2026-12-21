@@ -227,6 +227,7 @@ fn output_and_review_reads_reuse_the_plan_for_one_two_and_three_outputs() {
                 let mut fixed = all_reads;
                 fixed.remove(&Operation::Document);
                 fixed.remove(&Operation::DocumentComments);
+                fixed.remove(&Operation::ProjectComments);
                 if let Some(expected) = fixed_reads.get(&review) {
                     assert_eq!(
                         &fixed, expected,
@@ -242,10 +243,14 @@ fn output_and_review_reads_reuse_the_plan_for_one_two_and_three_outputs() {
                     reads(Operation::Documents),
                     reads(Operation::Document),
                     reads(Operation::DocumentComments),
+                    reads(Operation::ProjectComments),
                 );
-                println!("{} outputs={count} kinds={kinds}: project, tasks, documents, document, comments = {counts:?}",
+                println!("{} outputs={count} kinds={kinds}: project, tasks, documents, document, comments, project comments = {counts:?}",
                     if review { "review" } else { "outputs" });
-                assert_eq!(counts, (2, 2, 2, count, count), "{log:?}");
+                // The comments read answers where its document is filed, so no output's
+                // document is read again; the linked plugin keeps a document's comments on
+                // both the document and its project, so each output reads both once.
+                assert_eq!(counts, (2, 2, 2, 0, count, count), "{log:?}");
                 for output in &hosted.outputs {
                     let native = output.split_once(':').expect("qualified output").1;
                     assert_eq!(
