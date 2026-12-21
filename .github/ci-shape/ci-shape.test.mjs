@@ -689,6 +689,8 @@ const NEVER_WRITES = [
   "actions/checkout@", "actions/upload-artifact@", "actions/cache/restore@", "taiki-e/install-action@",
   "dtolnay/rust-toolchain@", "samypr100/setup-dev-drive@", "nickderobertis/screencomp", "nickderobertis/notignored@",
   "nickderobertis/onebudgetspec-github-action@", "amannn/action-semantic-pull-request@",
+  // Uploads the job's usage records as an artifact and writes no Actions cache.
+  "nickderobertis/onevcs/actions/github-usage@",
 ];
 function cacheWriteProblem(id, step) {
   const name = uses(step);
