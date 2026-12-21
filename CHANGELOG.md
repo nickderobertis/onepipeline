@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.139.1](https://github.com/nickderobertis/onepipeline/compare/v0.139.0...v0.139.1) - 2026-12-21
+
+### Fixed
+
+- *(deps)* link the onevcs that drops superseded recovery cache answers ([#2114](https://github.com/nickderobertis/onepipeline/pull/2114))
+
 ## [0.139.0](https://github.com/nickderobertis/onepipeline/compare/v0.138.0...v0.139.0) - 2026-12-17
 
 ### Added
