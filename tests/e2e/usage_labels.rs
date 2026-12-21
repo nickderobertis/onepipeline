@@ -291,6 +291,12 @@ fn a_run_in_a_flow_records_every_request_for_what_drove_it_under_its_manager_ses
             Some("usage"),
             "{record:#}"
         );
+        // The driver's own scope, never the observer's it exports for that graph.
+        assert_eq!(
+            label(record, "onepipeline.scope"),
+            Some("driver"),
+            "{record:#}"
+        );
         assert_eq!(record["manager_session"], session, "{record:#}");
     }
     assert!(
@@ -372,7 +378,8 @@ fn the_reply_drafter_records_its_request_for_the_node_whose_draft_holds_the_comm
 }
 
 /// A launch that recorded no session sets none: what it launches is recorded under the
-/// session `onevcs-usage` resolves from its own environment, as any process is.
+/// session `onevcs-usage` resolves from its own environment, as any process is. And an
+/// inherited label set that is not one is passed over, by the driver and by what it launches.
 #[test]
 fn a_launch_that_recorded_no_session_leaves_the_session_to_the_environment() {
     let (world, store) = recorded(World::new("usage-unowned"));
@@ -381,7 +388,9 @@ fn a_launch_that_recorded_no_session_leaves_the_session_to_the_environment() {
     let run = "unowned";
     let path = world.plan(run, &plan_of(run, vec![agent("solo", &[])]));
     let mut command = world.agentgraph_cmd(&["start", &path, "--attach"]);
-    command.env_remove("ONEPIPELINE_LAUNCHER_SESSION");
+    command
+        .env_remove("ONEPIPELINE_LAUNCHER_SESSION")
+        .env(onevcs_usage::LABELS_ENV, "not a label set");
     world.run_on(command, "start unowned").exited(0);
     let recorded = world.run_json(run, "launch.json")["session"].clone();
     assert!(
@@ -392,6 +401,7 @@ fn a_launch_that_recorded_no_session_leaves_the_session_to_the_environment() {
     let agent = probe(&all, "agent");
     assert_eq!(agent["manager_session"], OTHER_MANAGER, "{agent:#}");
     assert_eq!(label(agent, "onepipeline.node"), Some("solo"), "{agent:#}");
+    assert_eq!(label(agent, "owner"), None, "{agent:#}");
 }
 
 /// A run launched in a flow under one manager session, with its plan on a GitHub Projects
@@ -568,6 +578,11 @@ fn a_run_driven_on_by_another_process_records_under_the_session_its_launch_recor
             assert_eq!(
                 label(record, "onepipeline.flow"),
                 Some("driven"),
+                "{record:#}"
+            );
+            assert_eq!(
+                label(record, "onepipeline.scope"),
+                Some("driver"),
                 "{record:#}"
             );
             assert_ne!(

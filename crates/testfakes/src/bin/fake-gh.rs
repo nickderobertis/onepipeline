@@ -330,8 +330,6 @@ fn shaped(
     Ok(())
 }
 
-/// `gh api user --include`: the credential's user, as GitHub's REST API answers it,
-/// which `onevcs` 0.69.0 asks with `--include` where it asked `--jq .login` before.
 /// The paths a journey's stand-in process asks to be seen asking GitHub, one per process:
 /// `gh api usage/<who>`, answered `{}`.
 const USAGE_PROBE: &str = "usage/";
@@ -426,6 +424,8 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
     (year, month, day)
 }
 
+/// `gh api user --include`: the credential's user, as GitHub's REST API answers it,
+/// which `onevcs` 0.69.0 asks with `--include` where it asked `--jq .login` before.
 fn user(args: &[String]) -> ExitCode {
     if let Err(refusal) = included(args, "user") {
         return refusal;

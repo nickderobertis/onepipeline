@@ -251,26 +251,107 @@ fn verb_of(command: &crate::cli::Command) -> String {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
 
-    /// A parsed command line's verb label is the verb it was typed with, a hidden one and one
-    /// with a subcommand of its own among them.
-    #[test]
-    fn a_parsed_command_lines_verb_is_labelled_as_it_was_typed() {
-        for argv in [
-            &["start", "p"][..],
-            &["drive-run", "r"],
-            &["flow", "run", "--", "true"],
-            &["watch", "r"],
-            &["stop-guard"],
-            &["decline-ruling", "r", "--ruling", "x", "--reason", "y"],
-            &["runs"],
-        ] {
-            let parsed = crate::cli::Cli::try_parse_from(
-                std::iter::once("onepipeline").chain(argv.iter().copied()),
-            )
-            .unwrap_or_else(|error| panic!("{argv:?} parses: {error}"));
-            assert_eq!(super::verb_of(&parsed.command), argv[0], "{argv:?}");
+    /// The fewest arguments `command` parses with, read off its own metadata: each required
+    /// argument and one member of each required group, with a value it accepts, then the
+    /// first of its subcommands where it requires one.
+    fn fewest(command: &clap::Command, argv: &mut Vec<String>) {
+        let value = |arg: &clap::Arg| {
+            arg.get_possible_values()
+                .first()
+                .map_or_else(|| "1".to_owned(), |value| value.get_name().to_owned())
+        };
+        let mut give = |arg: &clap::Arg, argv: &mut Vec<String>| {
+            if arg.is_positional() {
+                if arg.is_last_set() {
+                    argv.push("--".to_owned());
+                }
+                argv.push(value(arg));
+            } else if let Some(long) = arg.get_long() {
+                argv.push(format!("--{long}"));
+                if arg.get_action().takes_values() {
+                    argv.push(value(arg));
+                }
+            }
+        };
+        let mut given = Vec::new();
+        for arg in command.get_arguments().filter(|arg| arg.is_required_set()) {
+            given.push(arg.get_id().clone());
+            give(arg, argv);
         }
+        for group in command.get_groups().filter(|group| group.is_required_set()) {
+            let members: Vec<_> = group.get_args().collect();
+            if members.iter().any(|id| given.contains(id)) {
+                continue;
+            }
+            if let Some(arg) = members
+                .first()
+                .and_then(|id| command.get_arguments().find(|arg| arg.get_id() == *id))
+            {
+                give(arg, argv);
+            }
+        }
+        if command.is_subcommand_required_set() {
+            if let Some(sub) = command.get_subcommands().next() {
+                argv.push(sub.get_name().to_owned());
+                fewest(sub, argv);
+            }
+        }
+    }
+
+    /// Every verb the parser has is labelled with the name it is typed as: each is parsed from
+    /// the fewest arguments its own metadata requires, and its label compared with its name.
+    #[test]
+    fn every_verb_is_labelled_as_the_command_line_names_it() {
+        let mut cli = crate::cli::Cli::command();
+        cli.build();
+        let mut verbs = 0;
+        // `help` is clap's own, and no verb of this crate's.
+        for verb in cli
+            .get_subcommands()
+            .filter(|verb| verb.get_name() != "help")
+        {
+            let mut argv = vec!["onepipeline".to_owned(), verb.get_name().to_owned()];
+            fewest(verb, &mut argv);
+            // An argument required only conditionally (`required_unless_present`) is not in the
+            // metadata as required: the parser names each one missing, and it is given.
+            let parsed = loop {
+                let error = match crate::cli::Cli::try_parse_from(&argv) {
+                    Ok(parsed) => break parsed,
+                    Err(error) => error,
+                };
+                // A value `1` an argument refuses is given as a word instead.
+                if matches!(
+                    error.kind(),
+                    clap::error::ErrorKind::ValueValidation | clap::error::ErrorKind::InvalidValue
+                ) && !argv.iter().any(|word| word == "a")
+                {
+                    for word in argv.iter_mut().skip(2).filter(|word| *word == "1") {
+                        "a".clone_into(word);
+                    }
+                    continue;
+                }
+                let missing = match error.get(clap::error::ContextKind::InvalidArg) {
+                    Some(clap::error::ContextValue::Strings(missing))
+                        if error.kind() == clap::error::ErrorKind::MissingRequiredArgument =>
+                    {
+                        missing.clone()
+                    }
+                    _ => panic!("{argv:?} does not parse: {error}"),
+                };
+                assert!(argv.len() < 40, "{argv:?} does not parse: {error}");
+                for named in missing {
+                    let mut words = named.split_whitespace();
+                    argv.push(words.next().unwrap_or_default().to_owned());
+                    if words.next().is_some() {
+                        argv.push("1".to_owned());
+                    }
+                }
+            };
+            assert_eq!(super::verb_of(&parsed.command), verb.get_name(), "{argv:?}");
+            verbs += 1;
+        }
+        assert!(verbs > 40, "the parser named {verbs} verbs");
     }
 }
