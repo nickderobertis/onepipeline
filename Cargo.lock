@@ -2000,9 +2000,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs"
-version = "0.73.8"
+version = "0.76.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "447be08d6eacd36c306b31c7061379879017444a7b52a3f5b2a1a293a8e35047"
+checksum = "b7d76e8a0a30c1458dcd72b9f2ff78b9eb23e02f36c13f4f66e685e22c05d32c"
 dependencies = [
  "clap",
  "dunce",
@@ -2017,6 +2017,8 @@ dependencies = [
  "libz-sys",
  "minijinja",
  "onemessagebus",
+ "onevcs-usage",
+ "onevcs-usage-report",
  "privateterms",
  "schemars",
  "semver",
@@ -2035,9 +2037,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs-testing"
-version = "0.23.9"
+version = "0.23.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cac902fa84e489b184a53c7c3452c878ad84a51b39549b21d61295a7aec530b"
+checksum = "3026d251c8e907861ed24c8118286b9d2dcc35cbe6a286624e33460580981bab"
 dependencies = [
  "flate2",
  "onevcs",
@@ -2046,6 +2048,34 @@ dependencies = [
  "sha2",
  "time",
  "url",
+ "zip",
+]
+
+[[package]]
+name = "onevcs-usage"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e25b7abccb6fcc2b73c2b0db6ac3e70d84492680411a06678c79f9a7cad5297"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "time",
+]
+
+[[package]]
+name = "onevcs-usage-report"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "822a0ed176465083e2ed6c6eb4c6226f0108cdb956907b1bbee4d836d8b169ff"
+dependencies = [
+ "flate2",
+ "onevcs-usage",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
  "zip",
 ]
 
