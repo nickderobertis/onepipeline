@@ -315,6 +315,7 @@ fn copied_by_the_store(
                     destination,
                     status_policy: onetaskgraph_core::StatusPolicy::Source,
                     target_task: None,
+                    into: None,
                     match_by: None,
                     recreate: false,
                     create: false,

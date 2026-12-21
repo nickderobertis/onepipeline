@@ -1933,6 +1933,7 @@ impl World {
                     destination,
                     status_policy: onetaskgraph_core::StatusPolicy::Source,
                     target_task: None,
+                    into: None,
                     match_by: Some(onetaskgraph_core::MatchBy::Title),
                     recreate: false,
                     create: false,

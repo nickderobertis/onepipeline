@@ -3679,6 +3679,7 @@ fn a_private_plan_whose_public_task_carries_an_id_anchor_copies_through_the_link
                         .expect("a source name"),
                     status_policy: onetaskgraph_core::StatusPolicy::Source,
                     target_task: None,
+                    into: None,
                     match_by: None,
                     recreate: false,
                     create: false,
