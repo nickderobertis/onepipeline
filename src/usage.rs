@@ -262,7 +262,7 @@ mod tests {
                 .first()
                 .map_or_else(|| "1".to_owned(), |value| value.get_name().to_owned())
         };
-        let mut give = |arg: &clap::Arg, argv: &mut Vec<String>| {
+        let give = |arg: &clap::Arg, argv: &mut Vec<String>| {
             if arg.is_positional() {
                 if arg.is_last_set() {
                     argv.push("--".to_owned());
