@@ -179,7 +179,10 @@ fn a_run_in_a_flow_records_every_request_for_what_drove_it_under_its_manager_ses
         &format!(
             "CLAUDE_CODE_SESSION_ID=nested-flow gh api usage/flow >/dev/null || exit 70\n\
              ONEPIPELINE_LAUNCHER_SESSION='{session}' \"$ONEPIPELINE_FAKE_CLI_BIN\" start '{path}' \
-             --attach --dag-graph '{dag}' --pr-author-graph '{drafting}' || exit 71\n",
+             --attach --dag-graph '{dag}' --pr-author-graph '{drafting}' || exit 71\n\
+             ONEPIPELINE_LAUNCHER_SESSION='{session}' \"$ONEPIPELINE_FAKE_CLI_BIN\" flow run -- \
+             sh -c 'CLAUDE_CODE_SESSION_ID=nested-joined gh api usage/joined >/dev/null' \
+             || exit 72\n",
             session = world.session,
             dag = world.dag_graph(),
             drafting = world.pr_author_graph(),
@@ -214,6 +217,13 @@ fn a_run_in_a_flow_records_every_request_for_what_drove_it_under_its_manager_ses
     let with = |more: &[(&'static str, &'static str)]| -> Vec<(&str, &str)> {
         of_run.iter().copied().chain(more.iter().copied()).collect()
     };
+    // A `flow run` inside the flow's program joins it rather than registering another, and its
+    // program is the flow's too, under the session the joined flow's record holds.
+    labelled(
+        probe(&all, "joined"),
+        &[("onepipeline.flow", "usage")],
+        session,
+    );
     labelled(
         probe(&all, "flow"),
         &[("onepipeline.flow", "usage")],
@@ -343,6 +353,45 @@ fn the_reply_drafter_records_its_request_for_the_node_whose_draft_holds_the_comm
         ],
         world.session.as_str(),
     );
+    // The `review` and `reply` verbs drive nothing, and their own gh calls name the run they
+    // resolved.
+    let resolved: Vec<&Value> = all
+        .iter()
+        .filter(|record| {
+            matches!(label(record, "onepipeline.verb"), Some("review" | "reply"))
+                && record["tool"] == "onevcs"
+        })
+        .collect();
+    assert!(
+        !resolved.is_empty(),
+        "review and reply made no gh call: {all:#?}"
+    );
+    for record in resolved {
+        assert_eq!(label(record, "onepipeline.run_id"), Some(run), "{record:#}");
+    }
+}
+
+/// A launch that recorded no session sets none: what it launches is recorded under the
+/// session `onevcs-usage` resolves from its own environment, as any process is.
+#[test]
+fn a_launch_that_recorded_no_session_leaves_the_session_to_the_environment() {
+    let (world, store) = recorded(World::new("usage-unowned"));
+    world.write_graphs();
+    world.script("turn.gh", "Do solo.\tagent\n");
+    let run = "unowned";
+    let path = world.plan(run, &plan_of(run, vec![agent("solo", &[])]));
+    let mut command = world.agentgraph_cmd(&["start", &path, "--attach"]);
+    command.env_remove("ONEPIPELINE_LAUNCHER_SESSION");
+    world.run_on(command, "start unowned").exited(0);
+    let recorded = world.run_json(run, "launch.json")["session"].clone();
+    assert!(
+        recorded == "" || recorded == "unknown",
+        "the launch recorded a session: {recorded}"
+    );
+    let all = records(&store);
+    let agent = probe(&all, "agent");
+    assert_eq!(agent["manager_session"], OTHER_MANAGER, "{agent:#}");
+    assert_eq!(label(agent, "onepipeline.node"), Some("solo"), "{agent:#}");
 }
 
 /// A run launched in a flow under one manager session, with its plan on a GitHub Projects
