@@ -95,6 +95,7 @@ pub(crate) fn acting_for_run(run: &str) {
 ///
 /// A launch that recorded no session sets none, which leaves `onevcs-usage`'s own resolution.
 pub(crate) fn driving(record: &crate::ledger::LaunchRecord) {
+    forget_inherited_engine_labels();
     act(|acting| {
         acting.run = Some(record.run_id.clone());
         acting.project = (!record.project.is_empty()).then(|| record.project.clone());
@@ -103,6 +104,31 @@ pub(crate) fn driving(record: &crate::ledger::LaunchRecord) {
     });
     if crate::ledger::attributed(&record.session) {
         onevcs_usage::set_process_manager_session(&record.session);
+    }
+}
+
+/// Drop every inherited label under [`LABEL_PREFIX`] from this process's own environment.
+///
+/// What the process that started a driver was doing is not what the driver does: a stale
+/// `onepipeline.node` inherited from it would otherwise label every request the driver makes,
+/// beside the run's own labels, which overlay only the keys they set.
+fn forget_inherited_engine_labels() {
+    let Ok(text) = std::env::var(onevcs_usage::LABELS_ENV) else {
+        return;
+    };
+    let Ok(inherited) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text)
+    else {
+        return;
+    };
+    if inherited.keys().any(|key| key.starts_with(LABEL_PREFIX)) {
+        let kept: serde_json::Map<String, serde_json::Value> = inherited
+            .into_iter()
+            .filter(|(key, _)| !key.starts_with(LABEL_PREFIX))
+            .collect();
+        std::env::set_var(
+            onevcs_usage::LABELS_ENV,
+            serde_json::Value::Object(kept).to_string(),
+        );
     }
 }
 

@@ -344,3 +344,215 @@ fn the_reply_drafter_records_its_request_for_the_node_whose_draft_holds_the_comm
         world.session.as_str(),
     );
 }
+
+/// A run launched in a flow under one manager session, with its plan on a GitHub Projects
+/// board, whose driver is killed while it still has a node to dispatch, and which a fresh
+/// `drive-run` drives on from a process whose launcher, harness and manager sessions each name
+/// another: that process's own gh and board requests, and the agent it dispatches, are all
+/// recorded under the session the run's launch recorded — and its board requests carry the
+/// verb, the run and the flow beside the source that sent them.
+#[test]
+fn a_run_driven_on_by_another_process_records_under_the_session_its_launch_recorded() {
+    use crate::github_world_support::{described, GitHub};
+    const TOKEN_ENV: &str = "ONEPIPELINE_LOOPBACK_BOARD_TOKEN";
+    let name = "usage-drive";
+    let onevcs = onevcs_binary().to_string_lossy().into_owned();
+    let world = World::new(name)
+        .with_env(TOKEN_ENV, "loopback-token")
+        .with_env(
+            "ONETASKGRAPH_WRITE_POLICY__CHECK_COMMAND",
+            &format!("{onevcs},boundary,check,--destination,public,--input,-"),
+        )
+        .with_env(
+            "ONETASKGRAPH_WRITE_POLICY__VISIBILITY_COMMAND",
+            &format!("{onevcs},boundary,inspect,--input,-,--json"),
+        );
+    let (world, store) = recorded(world);
+    world.write_graphs();
+    world.repository("change-open", &[]);
+    world.script("harness.work", "the worker wrote this");
+    world.script("harness.body", "## What\nRead off the diff.");
+    world.script("turn.hold", "");
+    world.script("turn.hold-what", "Do anchor.");
+    world.script("turn.gh", "Do after.\tagent\n");
+    let task = |id: &str| {
+        format!("## What\nDo {id}.\n\n## Why\nSo the run can settle.\n\n## Acceptance criteria\n- {id} is done.")
+    };
+    let github = GitHub::serve(
+        &world,
+        &json!({
+            "owner": "owner",
+            "repositories": {"owner/service": "private"},
+            "boards": {"1": {"public": false}},
+            "issues": [
+                {"id": "plan", "repository": "owner/service", "title": name, "board": 1,
+                 "status": "Todo", "parent": null,
+                 "body": described("## Plan\n- Drive it on.", &json!({
+                     "onetaskgraph.classification": "private",
+                     "onepipeline.schema_version": onepipeline::plan::PLAN_SCHEMA_VERSION,
+                     "onepipeline.concurrency": 1,
+                     "onepipeline.goal": {"text": "Deliver the plan"},
+                 }))},
+                {"id": "anchor", "repository": "owner/service", "title": "chore: anchor",
+                 "board": 1, "status": "Todo", "parent": "plan",
+                 "body": described(&task("anchor"), &json!({"onepipeline.id": "anchor",
+                     "onepipeline.persona": "engineer",
+                     "onetaskgraph.classification": "private"}))},
+                {"id": "after", "repository": "owner/service", "title": "feat: after",
+                 "board": 1, "status": "Todo", "parent": "plan",
+                 "body": described(&task("after"), &json!({"onepipeline.id": "after",
+                     "onepipeline.persona": "engineer",
+                     "onetaskgraph.classification": "private"}))},
+            ],
+        }),
+    );
+    let launch = world.root.join("launch-directory");
+    std::fs::create_dir_all(&launch).expect("the launch directory");
+    std::fs::write(
+        launch.join("onetaskgraph.yaml"),
+        format!(
+            "sources:\n  board:\n    plugin: github-projects\n    visibility: private\n    \
+             config:\n      owner: owner\n      project_number: 1\n      \
+             repository: owner/service\n      token_env: {TOKEN_ENV}\n      endpoint: {}\n      \
+             status_mapping:\n        todo: Todo\n        queued: Queued\n        \
+             in-progress: In Progress\n        unknown: Needs Attention\n        \
+             done: Done\n        cancelled: Canceled\n",
+            github.board(1),
+        ),
+    )
+    .expect("the store configuration");
+    let from_launch = |args: &[&str]| {
+        let mut command = world.agentgraph_cmd(args);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("ONETASKGRAPH_") {
+                command.env_remove(key);
+            }
+        }
+        command
+            .current_dir(&launch)
+            .env_remove("ONETASKGRAPH_DEFAULT_SOURCES")
+            .env_remove(format!(
+                "ONETASKGRAPH_SOURCES__{}__PLUGIN",
+                crate::harness::STORE_SOURCE.to_uppercase()
+            ))
+            .env_remove(crate::harness::store_root_env());
+        command
+    };
+    let program = posix_script(
+        &world.root,
+        "drive-flow",
+        "\"$ONEPIPELINE_FAKE_CLI_BIN\" start board:plan --detach >/dev/null || exit 71\n",
+    );
+    let started = from_launch(&[
+        "flow",
+        "run",
+        "--name",
+        "driven",
+        "--session",
+        &world.session,
+        "--",
+        "sh",
+        &shell_path(&program),
+    ]);
+    world.run_on(started, "flow run driven").exited(0);
+    world.until("anchor to dispatch", |world| {
+        !world.events_of(name, "node-dispatched").is_empty()
+    });
+    let launched = world.run_json(name, "launch.json");
+    assert_eq!(launched["flow"], "driven", "{launched:#}");
+    assert_eq!(launched["session"], world.session.as_str(), "{launched:#}");
+    let driver = launched["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .expect("the run names its driver");
+    crate::harness::end_process(driver);
+    let before = records(&store).len();
+
+    // Driven on by a process every session variable of which names another session.
+    let mut driving = from_launch(&["drive-run", name, "--adopt"]);
+    driving.env("ONEPIPELINE_LAUNCHER_SESSION", OTHER_LAUNCHER);
+    let mut driving = world.spawn_owned(&mut driving).expect("drive-run starts");
+    world.release("turn.go");
+    world.release("turn.settle");
+    // Until the driver has made each request this journey reads — its agent's, its own gh
+    // call for the node it publishes, and a board request — rather than until it lets the run
+    // go, which waits out the write-back's floor for nothing this journey reads.
+    let made = |all: &[Value], tool: &str, node: Option<&str>| {
+        all[before..].iter().any(|record| {
+            record["tool"] == tool
+                && label(record, "onepipeline.verb") == Some("drive-run")
+                && node.is_none_or(|node| label(record, "onepipeline.node") == Some(node))
+        })
+    };
+    world.until("the driver's requests to be recorded", |_| {
+        let all = records(&store);
+        all.iter().any(|record| record["route"] == "/usage/agent")
+            && made(&all, "onevcs", Some("after"))
+            && made(&all, "onetaskgraph", None)
+    });
+    let _ = driving.kill();
+    let _ = driving.wait();
+
+    let all = records(&store);
+    let driven: Vec<&Value> = all[before..]
+        .iter()
+        .filter(|record| {
+            label(record, "onepipeline.run_id") == Some(name)
+                && label(record, "onepipeline.verb") == Some("drive-run")
+        })
+        .collect();
+    for (tool, what) in [("onevcs", "gh call"), ("onetaskgraph", "board request")] {
+        let own: Vec<&&Value> = driven
+            .iter()
+            .filter(|record| record["tool"] == tool)
+            .collect();
+        assert!(
+            !own.is_empty(),
+            "the driving process recorded no {what}: {all:#?}"
+        );
+        for record in own {
+            assert_eq!(
+                record["manager_session"],
+                world.session.as_str(),
+                "{record:#}"
+            );
+            assert_eq!(
+                label(record, "onepipeline.flow"),
+                Some("driven"),
+                "{record:#}"
+            );
+            assert_ne!(
+                label(record, "onepipeline.node"),
+                Some("stale"),
+                "{record:#}"
+            );
+        }
+    }
+    assert!(
+        driven.iter().any(|record| record["tool"] == "onetaskgraph"
+            && label(record, "onetaskgraph.source") == Some("board")),
+        "{driven:#?}"
+    );
+    assert!(
+        driven.iter().any(|record| record["tool"] == "onevcs"
+            && label(record, "onepipeline.node") == Some("after")),
+        "no gh call of the driver's was recorded for the node it published: {driven:#?}"
+    );
+    let agent = probe(&all, "agent");
+    assert_eq!(
+        agent["manager_session"],
+        world.session.as_str(),
+        "{agent:#}"
+    );
+    assert_eq!(label(agent, "onepipeline.node"), Some("after"), "{agent:#}");
+    assert_eq!(
+        label(agent, "onepipeline.flow"),
+        Some("driven"),
+        "{agent:#}"
+    );
+    for record in &all {
+        for other in [OTHER_MANAGER, OTHER_HARNESS, OTHER_LAUNCHER] {
+            assert_ne!(record["manager_session"], other, "{record:#}");
+        }
+    }
+}
