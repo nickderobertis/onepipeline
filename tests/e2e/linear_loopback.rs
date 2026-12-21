@@ -118,6 +118,10 @@ pub enum Operation {
     /// `document(id:){… comments}`: a page of one document's comments, where an approval a
     /// Linear document holds is kept.
     DocumentComments,
+    /// `comments(filter:{project:…})`: a page of the comments filed on the project, where the
+    /// linked plugin writes a document's comment and reads it back. Nothing this endpoint
+    /// answers writes one, so the page is empty.
+    ProjectComments,
     /// `viewer`: the user the source's key acts as, which a comment's author is held to.
     Viewer,
     /// Anything else, which this endpoint refuses by name.
@@ -157,6 +161,8 @@ impl Operation {
             Self::DocumentDelete
         } else if query.starts_with("mutation") {
             Self::Unknown
+        } else if query.contains("comments(filter:{project:") {
+            Self::ProjectComments
         } else if query.contains("projects(") {
             Self::Projects
         } else if query.contains("documents(") {
@@ -1035,8 +1041,15 @@ impl Linear {
                 let Some(held) = world.documents.iter().find(|held| held.id == id) else {
                     return not_found(graphql::DOCUMENT_NOT_FOUND_MESSAGE);
                 };
+                // The document's own placement beside its comments, as the linked plugin's
+                // `DOCUMENT_COMMENTS` selects it: where the comments go is read from the
+                // same answer.
                 json!({"document": {
                     "id": held.id,
+                    "title": held.title,
+                    "url": format!("https://linear.app/generic/document/{id}"),
+                    "archivedAt": null,
+                    "project": {"id": world.project_id},
                     "documentContentId": format!("content-{}", held.id),
                     "comments": {
                         "nodes": held.comments.iter().map(|(comment, body, user)| json!({
@@ -1051,6 +1064,7 @@ impl Linear {
                     },
                 }})
             }
+            Operation::ProjectComments => json!({"comments": empty_page()}),
             Operation::Viewer => json!({"viewer": {"id": VIEWER}}),
             Operation::Documents => json!({"documents": {
                 "nodes": world

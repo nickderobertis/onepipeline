@@ -27,6 +27,9 @@ import { GitHubDouble } from "../../release/tests/support/release-doubles.mjs";
 const ROOT = process.cwd();
 const workflow = workflows(ROOT)["release-plz.yml"];
 const job = workflow.jobs["release-plz"];
+// The usage recorder only measures the job's GitHub requests; onevcs's own action test drives it.
+const isUsageRecorder = (step) =>
+  step.uses?.startsWith("nickderobertis/onevcs/actions/github-usage@");
 const real = spawnSync("bash", ["-c", "command -v release-plz"], {
   encoding: "utf8",
 }).stdout.trim();
@@ -142,6 +145,7 @@ async function runJob({ repo, base, github, token, headCommit }) {
     // The production sidecar and promotion are driven in ci-shape's cache
     // journey. This journey owns release-plz's real executable boundary.
     if (
+      isUsageRecorder(step) ||
       step.id?.startsWith("nx-cache") ||
       step.cancel ||
       step.run?.includes("nx-remote-cache.mjs") ||
@@ -214,7 +218,7 @@ describe("release-plz.yml's job", () => {
 
   it("is one job whose release automation is conditioned on the main-push token guard", () => {
     assert.deepEqual(Object.keys(workflow.jobs), ["release-plz"]);
-    assert.equal(job.steps[0].id, "guard");
+    assert.equal(job.steps.filter((step) => !isUsageRecorder(step))[0].id, "guard");
     for (const step of job.steps.filter(
       (s) => s.run?.includes("release-plz ") || s.run?.includes("release-pr-auto-merge.sh"),
     )) {

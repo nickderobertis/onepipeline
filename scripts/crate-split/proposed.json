@@ -90,6 +90,7 @@
         "tests/e2e/review.rs",
         "tests/e2e/review_reply.rs",
         "tests/e2e/review_round.rs",
+        "tests/e2e/usage_labels.rs",
         "docs/contract.md",
         "scripts/stacked-spikes-budget.mjs",
         "scripts/review-round-quota-budget.sh",
@@ -152,7 +153,8 @@
         "review_round",
         "check_visibility",
         "closures",
-        "public_id"
+        "public_id",
+        "usage_labels"
       ]
     },
     "e2e-store": {

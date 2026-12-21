@@ -1200,6 +1200,7 @@ pub(crate) fn run(root: &Path, args: &FlowRunArgs) -> Result<i32> {
         );
     };
     if let Some(parent) = launching_in(root, &session) {
+        crate::usage::in_flow(parent.id(), &parent.record.session);
         return supervise(
             program,
             arguments,
@@ -1222,6 +1223,7 @@ pub(crate) fn run(root: &Path, args: &FlowRunArgs) -> Result<i32> {
         None => None,
     };
     let flow = register(root, &name, &session, program, arguments, bus_config)?;
+    crate::usage::in_flow(flow.id(), &flow.record.session);
     eprintln!(
         "flow {id}: watch it with: onepipeline watch --flow {id}",
         id = flow.id()
@@ -1335,7 +1337,10 @@ fn supervise(
     let mut command = std::process::Command::new(program);
     command.args(arguments);
     match flow {
-        Some(id) => command.env(FLOW_ENV, id),
+        Some(id) => command.env(FLOW_ENV, id).envs(crate::usage::flow_env(
+            &id.to_string_lossy(),
+            registered.map(|flow| flow.record.session.as_str()),
+        )),
         None => command.env_remove(FLOW_ENV),
     };
     let status = match command.spawn() {

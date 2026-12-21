@@ -744,6 +744,19 @@ fn cause_of(error: &EngineError) -> (String, Option<&SourceError>) {
         // item before the first write and writes nothing, and asking again sends the same body.
         // llmlint: ignore[changed_behavior_has_e2e] no backend an offline journey writes through states a body limit — `local-md` holds any body and the loopback Linear stores what it is sent — so only a hosted board reaches it; the word is the store's own, which `writeback::tests::every_engine_failure_is_named_as_the_store_names_it` holds against `onetaskgraph_core::Failure`.
         EngineError::Oversize { .. } => decided("oversize"),
+        // llmlint: ignore-block[changed_behavior_has_e2e] unreachable from a write-back: the
+        // first refuses a file asset a GitHub Projects destination cannot store, and a
+        // write-back's shadow assets are the images its local copy holds; the rest refuse
+        // `project copy --into`, which no write-back's copy names. `writeback::tests` holds
+        // each word.
+        EngineError::FileAssetsUnsupported { .. } => decided("file-assets-unsupported"),
+        EngineError::IntoWith { .. } => decided("into-with"),
+        EngineError::IntoNeedsOneProject => decided("into-needs-one-project"),
+        EngineError::IntoSource { .. } => decided("into-source"),
+        EngineError::IntoUnsupported { .. } => decided("into-unsupported"),
+        EngineError::IntoMissing { .. } => decided("into-missing"),
+        EngineError::IntoHeld { .. } => decided("into-held"),
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         // llmlint: ignore-block[changed_behavior_has_e2e] unreachable from a write-back: these
         // refuse a batch document, an unnarrowed `task find`, a listing narrowed by a projected
         // match on a location holding several values, a `task comments --item` outside its
@@ -4678,6 +4691,7 @@ fn create(
         destination: snapshot.project.global().source,
         status_policy: StatusPolicy::Source,
         target_task: None,
+        into: None,
         match_by: None,
         recreate: false,
         create: false,
@@ -8387,6 +8401,33 @@ mod tests {
                 what: words(),
                 why: words(),
             },
+            // The refusals 0.21.0 added: a file asset a destination stores no file for, and
+            // the `project copy --into` refusals; a write-back reaches none of them.
+            EngineError::FileAssetsUnsupported {
+                name: "board".into(),
+                kind: "github-projects".into(),
+                record: "plans:a".into(),
+                asset: "notes.txt".into(),
+            },
+            EngineError::IntoWith {
+                flag: "--target-task",
+            },
+            EngineError::IntoNeedsOneProject,
+            EngineError::IntoSource {
+                target: id(),
+                destination: onetaskgraph_plugin_api::SourceName::new("board")
+                    .expect("a source name"),
+            },
+            EngineError::IntoUnsupported {
+                name: "board".into(),
+                kind: "local-md".into(),
+            },
+            EngineError::IntoMissing { target: id() },
+            EngineError::IntoHeld {
+                target: "board:1".into(),
+                item: "plans:a".into(),
+                origin: "plans:b".into(),
+            },
             EngineError::UnnarrowedQuery { key: words() },
             EngineError::ProjectedSeveral {
                 source_name: onetaskgraph_plugin_api::SourceName::new("plans")
@@ -9612,6 +9653,7 @@ mod tests {
                     attempt.engine.copy(&onetaskgraph_core::CopyRequest {
                         status_policy: onetaskgraph_core::StatusPolicy::Source,
                         target_task: None,
+                        into: None,
                         items: onetaskgraph_core::CopyItems::new(vec![super::shadow_id(
                             &super::project_file(&fixture.snapshot.project),
                         )])

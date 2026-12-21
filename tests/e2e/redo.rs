@@ -557,6 +557,7 @@ fn a_launch_redoes_each_node_whose_task_changed_and_its_done_dependents() {
                     .expect("a source"),
                 status_policy: onetaskgraph_core::StatusPolicy::Source,
                 target_task: None,
+                into: None,
                 match_by: None,
                 recreate: false,
                 create: true,

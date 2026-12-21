@@ -182,6 +182,25 @@ const DRIVER_LOG_LINES: usize = 8;
 pub fn dispatch(cli: Cli) -> Result<i32> {
     crate::scratch::telemetry_to(std::env::var_os("ONEPIPELINE_SCRATCH_TELEMETRY_DIR"));
     use crate::cli::Command as Verb;
+    // The verbs that drive a run on this thread are routed before the rest, so a drive's
+    // whole depth stands on this small frame rather than on [`dispatch_verb`]'s: an
+    // unoptimised build gives every temporary of every arm of that match its own slot,
+    // which came to 170 KB, and a drive reaching a GitHub Projects board under a rewriting
+    // write policy then overflowed Windows' 1 MB main-thread stack. The Windows job's run of
+    // `tests/narrow_write`'s settlement journey is what holds it; under Linux's 8 MB it would
+    // take `ulimit -s 1024` to see.
+    match cli.command {
+        Verb::Start(args) => start(&args),
+        Verb::Adopt(args) => adopt(&args),
+        Verb::DriveRun(args) => drive_run_verb(&args),
+        command => dispatch_verb(command),
+    }
+}
+
+/// Every verb [`dispatch`] does not route itself.
+#[inline(never)]
+fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
+    use crate::cli::Command as Verb;
     use crate::verbs;
     // llmlint: ignore-block[no_panics_on_recoverable_errors] how this binary writes a verb's
     // answer to its streams is one decision for every arm here, not any one arm's: each
@@ -193,7 +212,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
     // rather than in the one arm a diff happens to touch. `monitor` and `watch` are the two
     // that already answer for their pipe, because a line-oriented document and a blocking
     // stream are what a closed pipe cuts short.
-    match cli.command {
+    match command {
         Verb::HumanItems(args) => crate::human_items::dispatch(args),
         Verb::Start(args) => start(&args),
         Verb::Label(args) => {
@@ -276,32 +295,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             println!("{}", template(command)?);
             Ok(EXIT_SUCCESS)
         }
-        Verb::Adopt(args) => {
-            let paths = resolve(&args.run)?;
-            let how = if args.detach {
-                // Before the driver exists, and only on this path: a detaching
-                // launcher is about to exit, and the driver it is about to
-                // start must not hold this process's streams open behind it.
-                // See [`sys::disown_standard_handles`] for what inherits what.
-                sys::disown_standard_handles();
-                verbs::Adopt::Detached(retain_this_executable(&paths, Retained::Adopting)?)
-            } else {
-                verbs::Adopt::Attached
-            };
-            // llmlint: ignore-block[changed_behavior_has_e2e] an attached adoption now says
-            // its settlement once the call returns, which is after the run-end hook rather
-            // than before it; the line and the code are unchanged, and `tests/parity.rs`
-            // holds them to the SDK's. That the line is printed and the hook fired on one
-            // attached adoption is driven end to end by `run_end_hooks::*` — every journey
-            // there that runs `adopt` attached asserts `"settlement":"complete"` on stdout
-            // beside the hook's own record — and the order of the two is not a fact stdout
-            // carries. Entry 81 of `docs/contract-divergences.md` records the change.
-            let adopted =
-                verbs::adopt_with_writeback_item_budget(&paths, how, args.writeback_item_budget)?;
-            println!("{}", verbs::render_adopted(&adopted));
-            Ok(adopted.exit_code())
-            // llmlint: ignore-end[changed_behavior_has_e2e]
-        }
+        Verb::Adopt(args) => adopt(&args),
         Verb::Channel(crate::cli::ChannelCommand::NoEngineVerb) => Err(Error::Invalid(
             "the channel exposes no engine-owned verb".to_owned(),
         )),
@@ -316,14 +310,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             println!("{}", verbs::render_channel(&queue)?);
             Ok(EXIT_SUCCESS)
         }
-        Verb::DriveRun(args) => verbs::drive_run(
-            &resolve(&args.run)?,
-            if args.adopt {
-                Retained::Adopting
-            } else {
-                Retained::Driving
-            },
-        ),
+        Verb::DriveRun(args) => drive_run_verb(&args),
         Verb::Next(args) => {
             let next = match (&args.run, &args.flow) {
                 (_, Some(flow)) => {
@@ -1091,6 +1078,50 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
     // llmlint: ignore-end[no_panics_on_recoverable_errors]
 }
 
+/// `drive-run`: drive the named run on this process, or adopt it.
+fn drive_run_verb(args: &crate::cli::DriveRunArgs) -> Result<i32> {
+    crate::verbs::drive_run(
+        &resolve(&args.run)?,
+        if args.adopt {
+            Retained::Adopting
+        } else {
+            Retained::Driving
+        },
+    )
+}
+
+/// `adopt`: take a run over, attached or by a detached driver.
+// llmlint: ignore-block[no_panics_on_recoverable_errors] written the way every arm of
+// `dispatch` writes, for the reason stated there: the exit codes are spent, and a closed
+// pipe as an outcome of its own is the contract owner's decision.
+fn adopt(args: &crate::cli::AdoptArgs) -> Result<i32> {
+    use crate::verbs;
+    let paths = resolve(&args.run)?;
+    let how = if args.detach {
+        // Before the driver exists, and only on this path: a detaching
+        // launcher is about to exit, and the driver it is about to
+        // start must not hold this process's streams open behind it.
+        // See [`sys::disown_standard_handles`] for what inherits what.
+        sys::disown_standard_handles();
+        verbs::Adopt::Detached(retain_this_executable(&paths, Retained::Adopting)?)
+    } else {
+        verbs::Adopt::Attached
+    };
+    // llmlint: ignore-block[changed_behavior_has_e2e] an attached adoption now says
+    // its settlement once the call returns, which is after the run-end hook rather
+    // than before it; the line and the code are unchanged, and `tests/parity.rs`
+    // holds them to the SDK's. That the line is printed and the hook fired on one
+    // attached adoption is driven end to end by `run_end_hooks::*` — every journey
+    // there that runs `adopt` attached asserts `"settlement":"complete"` on stdout
+    // beside the hook's own record — and the order of the two is not a fact stdout
+    // carries. Entry 81 of `docs/contract-divergences.md` records the change.
+    let adopted = verbs::adopt_with_writeback_item_budget(&paths, how, args.writeback_item_budget)?;
+    println!("{}", verbs::render_adopted(&adopted));
+    Ok(adopted.exit_code())
+    // llmlint: ignore-end[changed_behavior_has_e2e]
+}
+// llmlint: ignore-end[no_panics_on_recoverable_errors]
+
 /// Print a receipt and what rides beside it, and answer the status it carries.
 ///
 /// The receipt on standard output, as entry 64 states it; the advice — what a
@@ -1195,7 +1226,9 @@ fn reply_text(file: Option<&PathBuf>) -> Result<String> {
 /// The paths for a run that exists under the runs root this process reads, or
 /// a refusal naming the root searched.
 fn resolve(run: &str) -> Result<RunPaths> {
-    crate::verbs::resolved(&ledger::runs_root(), run)
+    let paths = crate::verbs::resolved(&ledger::runs_root(), run)?;
+    crate::usage::acting_for_run(&paths.run);
+    Ok(paths)
 }
 
 fn launch_dir() -> Result<PathBuf> {
@@ -2386,6 +2419,7 @@ fn start(args: &StartArgs) -> Result<i32> {
     // launched it. It is written again below, once the pids and the observer's
     // graph run are known.
     ledger::write_json(&paths.launch(), &record)?;
+    crate::usage::driving(&record);
     // Where the plan reaches, off this same read: what a human task of the run is filed with,
     // so projecting one reads the plan no more.
     crate::human_items::projection::keep_reach(
@@ -2996,6 +3030,8 @@ pub(crate) fn drive_run(paths: &RunPaths, retained: Retained) -> Result<i32> {
     // won was still working.
     let lock = engine::claim(&paths)?;
     let mut record: LaunchRecord = ledger::read_json(&paths.launch())?;
+    // Before an adoption takes the run over: the session its launch recorded owns it.
+    crate::usage::driving(&record);
     // The run's state, for its goal and its adoption: nothing of its store.
     let view = RunView::open_current(&paths)?;
     let log = paths.driver_log();
@@ -3528,15 +3564,19 @@ fn launch_graph(
     // driver starts one observer, a restart composes the same value, and a
     // node's launch re-composes the label set from what it inherits, so the
     // observer's scope word never reaches a node's session.
+    let stamp = crate::agents::Stamp {
+        run: &paths.run,
+        project: (!record.project.is_empty()).then_some(record.project.as_str()),
+        launched: crate::agents::Launched::Observer,
+    };
     env.extend(crate::agents::overlay(
         paths,
         crate::agents::inherited_labels()?.as_deref(),
-        &crate::agents::Stamp {
-            run: &paths.run,
-            project: (!record.project.is_empty()).then_some(record.project.as_str()),
-            launched: crate::agents::Launched::Observer,
-        },
+        &stamp,
     )?);
+    // And its GitHub usage labels, with the run's flow: exported with the rest, which is why
+    // the driver's own requests carry a scope of their own (`crate::usage::DRIVER_SCOPE`).
+    env.extend(crate::usage::dispatch_env(&stamp, record));
     let journal_to_follow = std::path::absolute(paths.journal())
         .map_err(|error| Error::Invalid(format!("the run's journal has no path: {error}")))?;
     let mut launched = agentgraph::GraphRun::start(&agentgraph::Launch {

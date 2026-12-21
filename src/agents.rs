@@ -190,7 +190,7 @@ impl Launched<'_> {
 
 impl Stamp<'_> {
     /// The engine's pairs, in key order.
-    fn pairs(&self) -> Vec<(&'static str, String)> {
+    pub(crate) fn pairs(&self) -> Vec<(&'static str, String)> {
         let mut pairs = vec![
             (RUN_ID_LABEL, self.run.to_string()),
             (SCOPE_LABEL, self.launched.scope().as_str().to_string()),

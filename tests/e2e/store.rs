@@ -3418,6 +3418,7 @@ fn a_label_strict_destination_accepts_the_settlement_projection() {
                         .expect("a source name"),
                     status_policy: onetaskgraph_core::StatusPolicy::Source,
                     target_task: None,
+                    into: None,
                     match_by: None,
                     recreate: false,
                     create: false,
@@ -5144,6 +5145,7 @@ fn a_live_add_leaves_the_edited_board_project_untouched() {
                 .copy(&onetaskgraph_core::CopyRequest {
                     status_policy: onetaskgraph_core::StatusPolicy::Source,
                     target_task: None,
+                    into: None,
                     items: onetaskgraph_core::CopyItems::new(vec![crate::harness::global(
                         &format!("author:{}", project_id(run)),
                     )])

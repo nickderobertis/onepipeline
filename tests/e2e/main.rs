@@ -459,6 +459,11 @@ mod unreadable_sessions;
 // `summary` and `views`, which any change under `src/` can move.
 mod unwatched;
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the labels these journeys
+// read are set across `src/usage.rs`, `driver`, `executor`, `engine`, `flow` and `commandstep`,
+// on every launch the engine makes, so the crate is the narrowest edge they can sit behind.
+mod usage_labels;
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] six journeys over the
 // user's recorded words, each launching at most two short runs: what they exercise is
 // `user_words` through `views`, `human_items`, `plancheck`, `driver` and `verbs` — the

@@ -559,6 +559,7 @@ fn copy_report(
                     .expect("a source name"),
                 status_policy: onetaskgraph_core::StatusPolicy::Source,
                 target_task: None,
+                into: None,
                 match_by: None,
                 recreate: false,
                 create: false,

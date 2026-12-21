@@ -431,15 +431,19 @@ impl Executor for LocalExecutor {
                         attempt: req.attempt,
                     }
                 };
+            let stamp = crate::agents::Stamp {
+                run,
+                project: (!record.project.is_empty()).then_some(record.project.as_str()),
+                launched,
+            };
             env.extend(crate::agents::overlay(
                 &paths,
                 inherited.as_deref(),
-                &crate::agents::Stamp {
-                    run,
-                    project: (!record.project.is_empty()).then_some(record.project.as_str()),
-                    launched,
-                },
+                &stamp,
             )?);
+            // The same stamp labels every GitHub request made under the dispatch, with the
+            // run's flow, and names the session that owns the run.
+            env.extend(crate::usage::dispatch_env(&stamp, record));
         }
         // The conversation a redone draft's worker continues, where its lifecycle found one to
         // continue: see [`continue_conversation`]. A drafting or reply graph continues none.
