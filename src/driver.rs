@@ -182,6 +182,25 @@ const DRIVER_LOG_LINES: usize = 8;
 pub fn dispatch(cli: Cli) -> Result<i32> {
     crate::scratch::telemetry_to(std::env::var_os("ONEPIPELINE_SCRATCH_TELEMETRY_DIR"));
     use crate::cli::Command as Verb;
+    // The verbs that drive a run on this thread are routed before the rest, so a drive's
+    // whole depth stands on this small frame rather than on [`dispatch_verb`]'s: an
+    // unoptimised build gives every temporary of every arm of that match its own slot,
+    // which came to 170 KB, and a drive reaching a GitHub Projects board under a rewriting
+    // write policy then overflowed Windows' 1 MB main-thread stack. The Windows job's run of
+    // `tests/narrow_write`'s settlement journey is what holds it; under Linux's 8 MB it would
+    // take `ulimit -s 1024` to see.
+    match cli.command {
+        Verb::Start(args) => start(&args),
+        Verb::Adopt(args) => adopt(&args),
+        Verb::DriveRun(args) => drive_run_verb(&args),
+        command => dispatch_verb(command),
+    }
+}
+
+/// Every verb [`dispatch`] does not route itself.
+#[inline(never)]
+fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
+    use crate::cli::Command as Verb;
     use crate::verbs;
     // llmlint: ignore-block[no_panics_on_recoverable_errors] how this binary writes a verb's
     // answer to its streams is one decision for every arm here, not any one arm's: each
@@ -193,7 +212,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
     // rather than in the one arm a diff happens to touch. `monitor` and `watch` are the two
     // that already answer for their pipe, because a line-oriented document and a blocking
     // stream are what a closed pipe cuts short.
-    match cli.command {
+    match command {
         Verb::HumanItems(args) => crate::human_items::dispatch(args),
         Verb::Start(args) => start(&args),
         Verb::Label(args) => {
@@ -276,32 +295,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             println!("{}", template(command)?);
             Ok(EXIT_SUCCESS)
         }
-        Verb::Adopt(args) => {
-            let paths = resolve(&args.run)?;
-            let how = if args.detach {
-                // Before the driver exists, and only on this path: a detaching
-                // launcher is about to exit, and the driver it is about to
-                // start must not hold this process's streams open behind it.
-                // See [`sys::disown_standard_handles`] for what inherits what.
-                sys::disown_standard_handles();
-                verbs::Adopt::Detached(retain_this_executable(&paths, Retained::Adopting)?)
-            } else {
-                verbs::Adopt::Attached
-            };
-            // llmlint: ignore-block[changed_behavior_has_e2e] an attached adoption now says
-            // its settlement once the call returns, which is after the run-end hook rather
-            // than before it; the line and the code are unchanged, and `tests/parity.rs`
-            // holds them to the SDK's. That the line is printed and the hook fired on one
-            // attached adoption is driven end to end by `run_end_hooks::*` — every journey
-            // there that runs `adopt` attached asserts `"settlement":"complete"` on stdout
-            // beside the hook's own record — and the order of the two is not a fact stdout
-            // carries. Entry 81 of `docs/contract-divergences.md` records the change.
-            let adopted =
-                verbs::adopt_with_writeback_item_budget(&paths, how, args.writeback_item_budget)?;
-            println!("{}", verbs::render_adopted(&adopted));
-            Ok(adopted.exit_code())
-            // llmlint: ignore-end[changed_behavior_has_e2e]
-        }
+        Verb::Adopt(args) => adopt(&args),
         Verb::Channel(crate::cli::ChannelCommand::NoEngineVerb) => Err(Error::Invalid(
             "the channel exposes no engine-owned verb".to_owned(),
         )),
@@ -316,14 +310,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             println!("{}", verbs::render_channel(&queue)?);
             Ok(EXIT_SUCCESS)
         }
-        Verb::DriveRun(args) => verbs::drive_run(
-            &resolve(&args.run)?,
-            if args.adopt {
-                Retained::Adopting
-            } else {
-                Retained::Driving
-            },
-        ),
+        Verb::DriveRun(args) => drive_run_verb(&args),
         Verb::Next(args) => {
             let next = match (&args.run, &args.flow) {
                 (_, Some(flow)) => {
@@ -1090,6 +1077,50 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
     }
     // llmlint: ignore-end[no_panics_on_recoverable_errors]
 }
+
+/// `drive-run`: drive the named run on this process, or adopt it.
+fn drive_run_verb(args: &crate::cli::DriveRunArgs) -> Result<i32> {
+    crate::verbs::drive_run(
+        &resolve(&args.run)?,
+        if args.adopt {
+            Retained::Adopting
+        } else {
+            Retained::Driving
+        },
+    )
+}
+
+/// `adopt`: take a run over, attached or by a detached driver.
+// llmlint: ignore-block[no_panics_on_recoverable_errors] written the way every arm of
+// `dispatch` writes, for the reason stated there: the exit codes are spent, and a closed
+// pipe as an outcome of its own is the contract owner's decision.
+fn adopt(args: &crate::cli::AdoptArgs) -> Result<i32> {
+    use crate::verbs;
+    let paths = resolve(&args.run)?;
+    let how = if args.detach {
+        // Before the driver exists, and only on this path: a detaching
+        // launcher is about to exit, and the driver it is about to
+        // start must not hold this process's streams open behind it.
+        // See [`sys::disown_standard_handles`] for what inherits what.
+        sys::disown_standard_handles();
+        verbs::Adopt::Detached(retain_this_executable(&paths, Retained::Adopting)?)
+    } else {
+        verbs::Adopt::Attached
+    };
+    // llmlint: ignore-block[changed_behavior_has_e2e] an attached adoption now says
+    // its settlement once the call returns, which is after the run-end hook rather
+    // than before it; the line and the code are unchanged, and `tests/parity.rs`
+    // holds them to the SDK's. That the line is printed and the hook fired on one
+    // attached adoption is driven end to end by `run_end_hooks::*` — every journey
+    // there that runs `adopt` attached asserts `"settlement":"complete"` on stdout
+    // beside the hook's own record — and the order of the two is not a fact stdout
+    // carries. Entry 81 of `docs/contract-divergences.md` records the change.
+    let adopted = verbs::adopt_with_writeback_item_budget(&paths, how, args.writeback_item_budget)?;
+    println!("{}", verbs::render_adopted(&adopted));
+    Ok(adopted.exit_code())
+    // llmlint: ignore-end[changed_behavior_has_e2e]
+}
+// llmlint: ignore-end[no_panics_on_recoverable_errors]
 
 /// Print a receipt and what rides beside it, and answer the status it carries.
 ///
