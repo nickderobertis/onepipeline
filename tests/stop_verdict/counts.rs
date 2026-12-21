@@ -64,20 +64,23 @@ const fn counts(git: u64, processes: u64, files: u64) -> Counts {
 /// answer for the process, to refuse one an include or an output-reshaping setting could
 /// move: the host's `.gitconfig` and each checkout's `.git/config`. That is 76 more opens at scale 1 and 20 on the host shape,
 /// all of them git configuration, with the git executions and processes unchanged.
+///
+/// `onevcs` 0.76.2 answers a merge that plainly changes nothing in process, reading the trees
+/// either side changed rather than starting `git merge-tree`, so a cold read starts 4 git
+/// processes at scale 1 where it started 55, and 3 on the host shape where it started 11; the
+/// files read move with it by no more than a dozen either way. Every verdict is the one the
+/// earlier counts gave, and 0.76.1 still counts the earlier numbers.
 pub(super) const EXPECTED: [(&str, Counts); 11] = [
-    ("scale-1 none cold stop-guard", counts(55, 55, 6516)),
-    ("scale-1 none warm stop-guard", counts(1, 1, 2819)),
-    ("scale-1 owed cold stop-guard", counts(55, 55, 6515)),
-    ("scale-1 owed warm stop-guard", counts(1, 1, 2818)),
+    ("scale-1 none cold stop-guard", counts(4, 4, 6528)),
+    ("scale-1 none warm stop-guard", counts(1, 1, 2810)),
+    ("scale-1 owed cold stop-guard", counts(4, 4, 6527)),
+    ("scale-1 owed warm stop-guard", counts(1, 1, 2809)),
     ("scale-1 unreadable cold stop-guard", counts(0, 0, 50)),
     ("scale-1 unreadable warm stop-guard", counts(0, 0, 50)),
-    ("host-shaped unpublished --host", counts(11, 11, 4456)),
-    (
-        "host-shaped unpublished --acknowledge",
-        counts(11, 11, 5608),
-    ),
-    ("host-shaped none stop-guard", counts(11, 11, 3976)),
-    ("host-shaped owed stop-guard", counts(11, 11, 3976)),
+    ("host-shaped unpublished --host", counts(3, 3, 4456)),
+    ("host-shaped unpublished --acknowledge", counts(3, 3, 5611)),
+    ("host-shaped none stop-guard", counts(3, 3, 3979)),
+    ("host-shaped owed stop-guard", counts(3, 3, 3979)),
     ("host-shaped unreadable stop-guard", counts(0, 0, 50)),
 ];
 
