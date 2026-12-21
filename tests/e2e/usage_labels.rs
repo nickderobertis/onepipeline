@@ -25,7 +25,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::harness::{agent, double, onevcs_binary, plan_of, posix_script, shell_path, World};
+use crate::harness::{
+    agent, double, lifecycle, onevcs_binary, plan_of, posix_script, shell_path, World,
+};
 
 /// The session every command of these worlds is otherwise run under: none may reach a record.
 const OTHER_MANAGER: &str = "other-manager";
@@ -325,15 +327,49 @@ fn a_run_in_a_flow_records_every_request_for_what_drove_it_under_its_manager_ses
     }
 }
 
-/// The reply drafter the engine dispatches to answer review comments makes its call under the
-/// run, the node whose draft holds the comments, scope `review-reply` and the drafting's own
-/// attempt, and under the session that launched the run.
+/// The reply drafter the engine dispatches to answer review comments, for a run launched in a
+/// flow, makes its call under the run, the node whose draft holds the comments, scope
+/// `review-reply`, the drafting's own attempt and the run's flow, and under the session that
+/// launched the run.
 #[test]
 fn the_reply_drafter_records_its_request_for_the_node_whose_draft_holds_the_comments() {
     let (world, store) = recorded(crate::stacked_drafts::team_world("usage-reply"));
     world.script("turn.gh", "Draft one terse reply\treply\n");
+    world.script("a.work", "first draft\n");
+    world.script("b.work", "second draft\n");
     let run = "usagereply";
-    let (_, host) = crate::review_reply::launched_with_replies(&world, run);
+    let mut plan = plan_of(run, vec![lifecycle("a", &[]), lifecycle("b", &[])]);
+    plan["concurrency"] = json!(1);
+    let path = world.plan(run, &plan);
+    let program = posix_script(
+        &world.root,
+        "reply-flow",
+        &format!(
+            "\"$ONEPIPELINE_FAKE_CLI_BIN\" start '{path}' --attach --review-reply-graph \
+             '{graph}' >/dev/null || exit 70\n",
+            graph = world.review_reply_graph(),
+        ),
+    );
+    let mut started = world.cmd(&[
+        "flow",
+        "run",
+        "--name",
+        "replies",
+        "--session",
+        &world.session,
+        "--",
+        "sh",
+        &shell_path(&program),
+    ]);
+    started.current_dir(&world.project);
+    world.run_on(started, "flow run replies").exited(0);
+    assert_eq!(
+        world.run_json(run, "launch.json")["flow"],
+        "replies",
+        "{}",
+        world.dump()
+    );
+    let host = crate::review::host(&world, run, &["a", "b"]);
     let left = crate::review_reply::conversation(1301, 1);
     crate::review::add(&host, 1, left.clone());
     crate::review::review(&world, run);
@@ -356,6 +392,7 @@ fn the_reply_drafter_records_its_request_for_the_node_whose_draft_holds_the_comm
             ("onepipeline.scope", "review-reply"),
             ("onepipeline.node", "a"),
             ("onepipeline.attempt", "1"),
+            ("onepipeline.flow", "replies"),
         ],
         world.session.as_str(),
     );
