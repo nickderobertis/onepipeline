@@ -117,7 +117,10 @@ fn a_plan_kept_in_one_linear_issue_launches_runs_and_settles_there() {
     });
     let result = world.run_json(NAME, "result.json");
     let nodes = result["nodes"].as_array().expect("the result's nodes");
-    let ids: Vec<&str> = nodes.iter().filter_map(|node| node["id"].as_str()).collect();
+    let ids: Vec<&str> = nodes
+        .iter()
+        .filter_map(|node| node["id"].as_str())
+        .collect();
     assert_eq!(ids, [SHIP, FOLLOW], "the run's nodes: {result}");
     for node in nodes {
         assert_eq!(node["status"], "done", "{result}");

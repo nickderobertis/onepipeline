@@ -14,6 +14,22 @@ writes the port to `<dir>/port`, and for Codex — which reaches OpenAI over TLS
 alone — also serves an HTTPS proxy on a second port, written to
 `<dir>/proxy-port`, that terminates `CONNECT` with a certificate for any host
 signed by `<dir>/ca.pem` (made here with openssl) and answers inside it.
+
+A script naming `roles` instead answers each request as one party of a
+conversation, over as many turns as it is asked: `{"roles": [...]}`, each role
+`{"name": "...", "api": "anthropic" | "openai", "marker": "...", "command":
+"...", "finals": [...]}`. A request is the first role's whose `api` it was sent
+to and whose `marker`, where it names one, the request's body holds. A request
+opening a turn — its last assistant item words rather than a tool call — is
+answered with the role's command, and a request carrying that command's result
+with the role's next final, the finals taken in order across the whole run and
+cycled; a role naming no `command` answers every request with its next final.
+Each answer is appended to `<dir>/answers.jsonl`: the role, how many tool
+results the conversation already held, and what was answered.
+
+A script naming `target: true` also serves a plain HTTP server on 127.0.0.2,
+which no configuration names, writing its port to `<dir>/target-port`: every
+request it receives is appended to `<dir>/target.jsonl` and answered `reached`.
 """
 
 import http.server
@@ -61,6 +77,59 @@ def step(done):
     return ("text", SCRIPT.get("final", "Done."))
 
 
+FINALS = {}
+
+
+def role_step(api, body, done, mid_turn):
+    """The answer the role `body` belongs to gives a request holding `done` tool
+    results: its command where the request opens a turn, its next final where it
+    carries the command's result."""
+    text = json.dumps(body)
+    role = next(
+        role
+        for role in SCRIPT["roles"]
+        if role["api"] == api and role.get("marker", "") in text
+    )
+    if not mid_turn and role.get("command"):
+        answer = ("tool", role["command"])
+    else:
+        with LOCK:
+            taken = FINALS.get(role["name"], 0)
+            FINALS[role["name"]] = taken + 1
+        finals = role["finals"]
+        answer = ("text", finals[taken % len(finals)])
+    with LOCK, open(os.path.join(DIR, "answers.jsonl"), "a") as out:
+        out.write(json.dumps({"role": role["name"], "results": done, "answer": answer[0], "value": answer[1]}) + "\n")
+    return answer
+
+
+def anthropic_mid_turn(body):
+    """Whether the conversation's last assistant message called a tool: the request
+    carries that call's result, whatever the CLI added after it."""
+    for message in reversed(body.get("messages", [])):
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            content = message.get("content")
+            return isinstance(content, list) and any(
+                isinstance(block, dict) and block.get("type") == "tool_use" for block in content
+            )
+    return False
+
+
+def openai_mid_turn(body):
+    """The same, for a Responses API input: its last call or assistant message."""
+    items = body.get("input", [])
+    if not isinstance(items, list):
+        return False
+    for item in reversed(items):
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "function_call":
+            return True
+        if item.get("type") == "message" and item.get("role") == "assistant":
+            return False
+    return False
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -100,11 +169,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send(200, json.dumps({}))
 
     def anthropic(self, body):
-        kind, value = step(anthropic_results(body))
         # A request carrying no tools is the CLI's own side call — a title, a
         # summary — answered with words and counted against nothing.
         if not body.get("tools"):
             kind, value = ("text", "ok")
+        elif "roles" in SCRIPT:
+            kind, value = role_step("anthropic", body, anthropic_results(body), anthropic_mid_turn(body))
+        else:
+            kind, value = step(anthropic_results(body))
         model = body.get("model", "claude-scripted")
         usage = {"input_tokens": 1, "output_tokens": 1}
         if kind == "tool":
@@ -129,7 +201,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def openai(self, body):
         done = openai_results(body)
-        kind, value = step(done)
+        if "roles" in SCRIPT:
+            kind, value = role_step("openai", body, done, openai_mid_turn(body))
+        else:
+            kind, value = step(done)
         response = {"id": "resp_%d" % done, "object": "response", "status": "completed", "model": body.get("model", "gpt-scripted"), "output": []}
         if kind == "tool":
             item = {"type": "function_call", "id": "fc_%d" % done, "call_id": "call_%d" % done, "name": "exec_command", "arguments": json.dumps({"cmd": value, "login": False, "yield_time_ms": 30000}), "status": "completed"}
@@ -203,6 +278,35 @@ class ProxyHandler(socketserver.StreamRequestHandler):
         tls = context.wrap_socket(self.connection, server_side=True)
         Handler(tls, self.client_address, HTTP_SERVER)
 
+
+class TargetHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        with LOCK, open(os.path.join(DIR, "target.jsonl"), "a") as out:
+            out.write(json.dumps({"path": self.path}) + "\n")
+        data = b"reached\n"
+        self.send_response(200)
+        self.send_header("content-type", "text/plain")
+        self.send_header("content-length", str(len(data)))
+        self.send_header("connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def publish_port(name, port):
+    with open(os.path.join(DIR, name + ".partial"), "w") as out:
+        out.write(str(port))
+    os.replace(os.path.join(DIR, name + ".partial"), os.path.join(DIR, name))
+
+
+if SCRIPT.get("target"):
+    TARGET = Server(("127.0.0.2", 0), TargetHandler)
+    threading.Thread(target=TARGET.serve_forever, daemon=True).start()
+    publish_port("target-port", TARGET.server_address[1])
 
 make_authority()
 HTTP_SERVER = Server(("127.0.0.1", 0), Handler)
