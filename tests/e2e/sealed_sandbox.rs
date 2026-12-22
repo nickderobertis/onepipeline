@@ -1238,3 +1238,156 @@ fn the_relay_runs_no_more_requests_at_once_than_its_bound() {
         "a request waiting for a slot was never run"
     );
 }
+
+/// What a child of [`relay_outside_any_run`] wrote under `answers/`, by name.
+#[cfg(unix)]
+fn answered(world: &World, name: &str) -> String {
+    std::fs::read_to_string(world.root.join("answers").join(name)).unwrap_or_default()
+}
+
+/// `program relay --spool <world>/spool -- sh -c script`, outside any run and in no
+/// domain of its own, its standard input a pipe held open and never written — as an
+/// agent's tool shell hands one — so a child that reads it waits forever. Its child
+/// writes what it saw under `answers/`. A relay still running after a minute, which
+/// only a hang reaches, is ended and failed.
+#[cfg(unix)]
+fn relay_outside_any_run(world: &World, program: &Path, script: &str) {
+    std::fs::create_dir_all(world.root.join("answers")).expect("the answers directory");
+    let spool = world.root.join("spool").display().to_string();
+    let stderr = std::fs::File::create(world.root.join("relay.stderr")).expect("the relay's log");
+    let mut command = world.cmd_on(
+        program,
+        &["relay", "--spool", &spool, "--", "sh", "-c", script],
+    );
+    command
+        .env_remove("ONEPIPELINE_RUN_ID")
+        .env_remove("ONEHARNESS_DOMAIN")
+        .env_remove("ONEPIPELINE_RELAY_SPOOL")
+        .stdin(onepipeline_testfakes::profile::process::Stdio::piped())
+        .stdout(onepipeline_testfakes::profile::process::Stdio::null())
+        .stderr(stderr);
+    let mut relay = world.spawn_owned(&mut command).expect("the relay starts");
+    // Held open, unwritten, until the relay has exited.
+    let held = relay.stdin.take();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = relay.try_wait().expect("the relay can be waited on") {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            // Ours, started above; the world's teardown ends the group it made.
+            let _ = relay.kill();
+            let _ = relay.wait();
+            panic!(
+                "the relay had not returned a minute after it started; its spool held {:?} \
+                 and its child had written {:?}",
+                walk(&world.root.join("spool")),
+                walk(&world.root.join("answers")),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    drop(held);
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "{}",
+        std::fs::read_to_string(world.root.join("relay.stderr")).unwrap_or_default()
+    );
+}
+
+/// The direct call of `onepipeline ask --timeout 5 <question>` in [`DOMAIN`], outside
+/// any run: what a relayed one must return.
+#[cfg(unix)]
+fn asked_directly(world: &World, question: &str) -> crate::harness::Run {
+    let mut direct = world.cmd(&["ask", "--timeout", "5", question]);
+    direct
+        .env("ONEHARNESS_DOMAIN", DOMAIN)
+        .env_remove("ONEPIPELINE_RUN_ID")
+        .env_remove("ONEPIPELINE_RELAY_SPOOL");
+    world.run_on(direct, "ask directly, outside any run")
+}
+
+/// Outside any run, a sealed `ask` sent through `onepipeline relay` returns as the
+/// direct call does — refused, naming the run it has none of, with the same output
+/// and exit — even where its standard input is a pipe nothing closes, which the
+/// direct call never reads; and a request spooled for the same call is answered in
+/// `out/` with that refusal.
+#[cfg(unix)]
+#[test]
+fn a_relayed_ask_outside_any_run_returns_the_direct_calls_refusal() {
+    let world = World::new("relay-outside-any-run");
+    let question = "which table holds the fixture?";
+    let direct = asked_directly(&world, question);
+    assert_eq!(direct.code, 2, "{}{}", direct.stdout, direct.stderr);
+    assert!(
+        direct.stderr.contains("ONEPIPELINE_RUN_ID is not set"),
+        "{}",
+        direct.stderr
+    );
+    let one = crate::harness::binary();
+    let answers = world.root.join("answers").display().to_string();
+    let raw = json!({"verb": "ask", "args": ["--timeout", "5", question], "stdin": ""});
+    let script = format!(
+        "export ONEHARNESS_DOMAIN={DOMAIN}\n\
+         '{one}' ask --timeout 5 '{question}' > '{answers}/stdout' 2> '{answers}/stderr'; echo $? > '{answers}/exit'\n\
+         spool=\"$ONEPIPELINE_RELAY_SPOOL\"\n\
+         printf '%s' '{raw}' > \"$spool/in/raw.partial\" && mv \"$spool/in/raw.partial\" \"$spool/in/raw.json\"\n\
+         i=0; until [ -f \"$spool/out/raw.json\" ] || [ $i -ge 300 ]; do sleep 0.1; i=$((i+1)); done\n\
+         cp \"$spool/out/raw.json\" '{answers}/raw.json'\n",
+        one = one.display(),
+    );
+    relay_outside_any_run(&world, &one, &script);
+    assert_eq!(answered(&world, "exit").trim(), "2");
+    assert_eq!(answered(&world, "stdout"), direct.stdout);
+    assert_eq!(answered(&world, "stderr"), direct.stderr);
+    let response: Value = serde_json::from_str(&answered(&world, "raw.json"))
+        .unwrap_or_else(|why| panic!("the spooled request was never answered in out/: {why}"));
+    assert_eq!(
+        response,
+        json!({"exit": 2, "stdout": direct.stdout, "stderr": direct.stderr})
+    );
+    assert_eq!(
+        walk(&world.root.join("spool").join("in")),
+        Vec::<PathBuf>::new(),
+        "a request was left unclaimed"
+    );
+}
+
+/// A request the relay claims and cannot submit — the program it submits through is
+/// gone — is answered all the same: the sealed `ask` exits 2 with the reason, and
+/// nothing is left waiting in the spool.
+#[cfg(unix)]
+#[test]
+fn a_claimed_request_the_relay_cannot_submit_is_answered_refused_with_why() {
+    let world = World::new("relay-cannot-submit");
+    let one = crate::harness::binary();
+    // The relay runs from a link to this build that its child removes before it
+    // asks, so the direct path the relay submits through cannot start.
+    let link = world.root.join("relay-bin").join("onepipeline");
+    std::fs::create_dir_all(link.parent().expect("a directory")).expect("the link's directory");
+    std::fs::hard_link(&one, &link)
+        .or_else(|_| std::fs::copy(&one, &link).map(drop))
+        .expect("the relay's own program");
+    let answers = world.root.join("answers").display().to_string();
+    let script = format!(
+        "rm -f '{link}'\n\
+         ONEHARNESS_DOMAIN={DOMAIN} '{one}' ask --timeout 5 'which table?' > '{answers}/stdout' 2> '{answers}/stderr'; echo $? > '{answers}/exit'\n",
+        link = link.display(),
+        one = one.display(),
+    );
+    relay_outside_any_run(&world, &link, &script);
+    assert_eq!(answered(&world, "exit").trim(), "2");
+    assert_eq!(answered(&world, "stdout"), "");
+    let stderr = answered(&world, "stderr");
+    assert!(
+        stderr.contains("the relay could not submit the request")
+            && stderr.contains("could not start"),
+        "{stderr}"
+    );
+    assert_eq!(
+        walk(&world.root.join("spool")),
+        Vec::<PathBuf>::new(),
+        "a request or its answer was left in the spool"
+    );
+}

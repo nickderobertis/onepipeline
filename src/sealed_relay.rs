@@ -178,17 +178,48 @@ fn reaches(command: &crate::cli::Command) -> (Option<&Path>, bool) {
     }
 }
 
+/// Whether the direct call of a parsed relay verb reads its standard input: a
+/// question, surface text, declined ruling's reason or reply envelope named by no
+/// argument and no file, and a human-item write whose `--input` is `-`. Every other
+/// call reads none, so the client half reads none for it either — a sandboxed
+/// shell's standard input is often a pipe nothing ever closes, and reading it to
+/// its end would hold the request back from the spool forever.
+fn reads_stdin(command: &crate::cli::Command) -> bool {
+    use crate::cli::Command;
+    use crate::human_items::HumanItemsCommand;
+    let stdin = Path::new(STDIN_PATH);
+    match command {
+        Command::Ask(args) => args.text.is_empty() && args.file.is_none(),
+        // With `--flow`, the one positional is the file the text is read from.
+        Command::Surface(args) => {
+            args.message.is_none()
+                && args.file.is_none()
+                && !(args.flow.is_some() && args.run.is_some())
+        }
+        Command::DeclineRuling(args) => args.reason.is_none() && args.file.is_none(),
+        Command::Reply(args) => args.file.is_none() && !(args.flow.is_some() && args.run.is_some()),
+        Command::HumanItems(args) => match &args.command {
+            HumanItemsCommand::Raise { input, .. } => input.as_deref() == Some(stdin),
+            HumanItemsCommand::AnswerBatch { input, .. } => input.as_path() == stdin,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// A request's arguments with any file it names read here, inside the sandbox,
 /// and carried as its standard input instead — so the serving half never reads a
 /// path a sandboxed process names — and that input, or standard input where no
-/// file is named. An unreadable file or input refuses rather than sending part of it.
+/// file is named and the direct call would read it. An unreadable file or input
+/// refuses rather than sending part of it.
 fn inlined(verb: RelayVerb, args: &[String]) -> std::result::Result<(Vec<String>, String), String> {
-    let file = parsed(verb, args)
-        .ok()
-        .and_then(|command| reaches(&command).0.map(Path::to_path_buf));
+    let command = parsed(verb, args).ok();
+    let file = command
+        .as_ref()
+        .and_then(|command| reaches(command).0.map(Path::to_path_buf));
     let Some(file) = file else {
         let mut stdin = String::new();
-        if !std::io::stdin().is_terminal() {
+        if command.as_ref().is_some_and(reads_stdin) && !std::io::stdin().is_terminal() {
             std::io::stdin()
                 .read_to_string(&mut stdin)
                 .map_err(|why| format!("cannot read standard input: {why}"))?;
@@ -363,6 +394,33 @@ fn follow_up_draft(follow_up: &FollowUp, request: &RelayRequest) -> RelayRespons
     }
 }
 
+/// Write `response` as the answer at `path`; where that fails, write a refusal
+/// saying why in its place, and where even that fails, say so on this relay's
+/// own standard error — the one place left to say it.
+///
+/// No journey drives either fallback: the answer is written through a directory
+/// the relay holds by descriptor and a partial of its own made afresh, so failing
+/// it takes a host fault — a full disk, or a sandbox revoking its own spool's
+/// write permission, which leaves nothing to answer into — that no journey can
+/// stage without breaking the run around it. Each request's answer reaching its
+/// asker is what `tests/e2e/sealed.rs`'s relayed-verb journey proves instead.
+fn answer_claimed(path: &Path, response: &RelayResponse) {
+    let Err(why) = write_renamed(path, response) else {
+        return;
+    };
+    let refusal = RelayResponse {
+        exit: crate::error::EXIT_REFUSED,
+        stdout: String::new(),
+        stderr: format!("onepipeline: refused: the relay's answer could not be written: {why}\n"),
+    };
+    if let Err(again) = write_renamed(path, &refusal) {
+        eprintln!(
+            "onepipeline: the relay claimed {} and could not answer it: {why}; {again}",
+            path.display()
+        );
+    }
+}
+
 /// The serving half of one spool, held for as long as the dispatch it serves runs.
 /// Dropping it stops it: nothing spooled after that is ever submitted.
 #[derive(Debug)]
@@ -436,24 +494,33 @@ impl Relay {
                             stdout: String::new(),
                             stderr: format!("onepipeline: refused: {why}\n"),
                         };
-                        let response = match read {
-                            Err(why) => refused(&format!("the spooled request: {why}")),
-                            Ok(text) => match serde_json::from_str::<RelayRequest>(&text) {
-                                Ok(request) if request.verb == RelayVerb::FollowUpDraft => {
-                                    follow_up_draft(&follow_up, &request)
-                                }
-                                Ok(request) => match refusal(&request) {
-                                    Some(why) => refused(&why),
-                                    None => submit(&program, &env, &request),
-                                },
-                                Err(_) => refused(
-                                    "the relay request is not a {verb, args, stdin} document \
+                        // Whatever happens while it is served, a claimed request is
+                        // answered: a fault serving it is its refusal, never silence.
+                        // Nothing a request carries reaches a panic here, so no journey
+                        // can stage one; the refusals it would answer with are proved by
+                        // `tests/e2e/sealed_sandbox.rs`'s untrusted-entry journey.
+                        let served =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match read {
+                                Err(why) => refused(&format!("the spooled request: {why}")),
+                                Ok(text) => match serde_json::from_str::<RelayRequest>(&text) {
+                                    Ok(request) if request.verb == RelayVerb::FollowUpDraft => {
+                                        follow_up_draft(&follow_up, &request)
+                                    }
+                                    Ok(request) => match refusal(&request) {
+                                        Some(why) => refused(&why),
+                                        None => submit(&program, &env, &request),
+                                    },
+                                    Err(_) => refused(
+                                        "the relay request is not a {verb, args, stdin} document \
                                      naming ask, surface, decline-ruling, reply, the \
                                      human-item verbs or follow-up-draft",
-                                ),
-                            },
-                        };
-                        let _ = write_renamed(&answer, &response);
+                                    ),
+                                },
+                            }));
+                        let response = served.unwrap_or_else(|_| {
+                            refused("the relay failed while serving the request")
+                        });
+                        answer_claimed(&answer, &response);
                         held.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
@@ -476,8 +543,62 @@ impl Drop for Relay {
     }
 }
 
-/// Run one request through the direct path.
+/// How long, once a submitted verb has exited, the relay still reads what it
+/// wrote: a process the verb left behind holding its output open delays its
+/// answer by no more than this.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// Read `stream` to its end on a thread of its own, into a buffer shared with
+/// the caller, so what has arrived can be taken without waiting for the end.
+fn draining(
+    mut stream: impl Read + Send + 'static,
+) -> (
+    Arc<std::sync::Mutex<Vec<u8>>>,
+    std::sync::mpsc::Receiver<()>,
+) {
+    let buffer = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (done, ended) = std::sync::mpsc::channel();
+    let filling = Arc::clone(&buffer);
+    std::thread::spawn(move || {
+        let mut chunk = [0_u8; 8192];
+        while let Ok(read) = stream.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            if let Ok(mut buffer) = filling.lock() {
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+        }
+        let _ = done.send(());
+    });
+    (buffer, ended)
+}
+
+/// Everything `drained` holds once its reader ended, or [`DRAIN`] after `since`.
+fn drained(
+    (buffer, ended): (
+        Arc<std::sync::Mutex<Vec<u8>>>,
+        std::sync::mpsc::Receiver<()>,
+    ),
+    since: std::time::Instant,
+) -> String {
+    let _ = ended.recv_timeout(DRAIN.saturating_sub(since.elapsed()));
+    let bytes = buffer.lock().map(|bytes| bytes.clone()).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Run one request through the direct path, answered with that verb's own exit
+/// and output as soon as its process exits. Its input is written beside the
+/// wait, so a verb that reads none never blocks the relay on a full pipe; its
+/// output is read beside it too, so a process it left behind holding the output
+/// open delays the answer by at most [`DRAIN`] rather than forever. A verb that
+/// cannot start, or is ended by a signal, is answered exit 2 saying so.
 fn submit(program: &Path, env: &[(String, String)], request: &RelayRequest) -> RelayResponse {
+    let refused = |why: String| RelayResponse {
+        exit: crate::error::EXIT_REFUSED,
+        stdout: String::new(),
+        stderr: format!("onepipeline: the relay could not submit the request: {why}\n"),
+    };
     let mut command = std::process::Command::new(program);
     command
         .arg(request.verb.as_str())
@@ -490,23 +611,42 @@ fn submit(program: &Path, env: &[(String, String)], request: &RelayRequest) -> R
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let child = command.spawn().and_then(|mut child| {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(request.stdin.as_bytes());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(why) => return refused(format!("{} could not start: {why}", program.display())),
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let text = request.stdin.clone();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(text.as_bytes());
+        });
+    }
+    let stdout = child.stdout.take().map(draining);
+    let stderr = child.stderr.take().map(draining);
+    let status = child.wait();
+    let since = std::time::Instant::now();
+    let stdout = stdout
+        .map(|stream| drained(stream, since))
+        .unwrap_or_default();
+    let mut stderr = stderr
+        .map(|stream| drained(stream, since))
+        .unwrap_or_default();
+    match status {
+        Ok(status) => {
+            let exit = status.code().unwrap_or_else(|| {
+                stderr.push_str(&format!(
+                    "onepipeline: the relayed {} ended without an exit status ({status})\n",
+                    request.verb.as_str()
+                ));
+                crate::error::EXIT_REFUSED
+            });
+            RelayResponse {
+                exit,
+                stdout,
+                stderr,
+            }
         }
-        child.wait_with_output()
-    });
-    match child {
-        Ok(output) => RelayResponse {
-            exit: output.status.code().unwrap_or(crate::error::EXIT_REFUSED),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        },
-        Err(why) => RelayResponse {
-            exit: crate::error::EXIT_REFUSED,
-            stdout: String::new(),
-            stderr: format!("onepipeline: the relay could not submit the request: {why}\n"),
-        },
+        Err(why) => refused(format!("its process could not be awaited: {why}")),
     }
 }
 
@@ -554,4 +694,81 @@ pub fn run(spool: &Path, command: &[String]) -> crate::Result<i32> {
         .map_err(|why| crate::Error::Invalid(format!("relay could not start {program}: {why}")))?;
     drop(relay);
     Ok(status.code().unwrap_or(crate::error::EXIT_REFUSED))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A directory of this test's own, made afresh.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("relay-{name}-{}", request_id()));
+        std::fs::create_dir_all(&dir).expect("the scratch directory");
+        dir
+    }
+
+    /// An executable shell script at `dir/program` running `body`, standing in for
+    /// the program the relay submits through: it ignores the verb and arguments.
+    #[cfg(unix)]
+    fn program(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("program");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("the program");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("the program is executable");
+        path
+    }
+
+    fn ask() -> RelayRequest {
+        RelayRequest {
+            verb: RelayVerb::named("ask").expect("ask is relayed"),
+            args: vec!["which table?".to_owned()],
+            stdin: String::new(),
+        }
+    }
+
+    /// A submitted verb that exits while a process it left behind still holds its
+    /// output open is answered with its own exit and what it wrote, once the drain
+    /// allowance has passed, rather than when that process ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_verb_that_leaves_its_output_held_open_is_answered_when_it_exits() {
+        let dir = scratch("held-output");
+        let program = program(&dir, "sleep 30 & echo answered; echo said >&2; exit 3");
+        let started = std::time::Instant::now();
+        let response = submit(&program, &[], &ask());
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "the answer waited on the process the verb left behind: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            response,
+            RelayResponse {
+                exit: 3,
+                stdout: "answered\n".to_owned(),
+                stderr: "said\n".to_owned(),
+            }
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A submitted verb ended by a signal is answered exit 2, saying so after what
+    /// it wrote.
+    #[cfg(unix)]
+    #[test]
+    fn a_verb_ended_by_a_signal_is_answered_refused_saying_so() {
+        let dir = scratch("signalled");
+        let program = program(&dir, "echo said >&2; kill -9 $$");
+        let response = submit(&program, &[], &ask());
+        assert_eq!(response.exit, crate::error::EXIT_REFUSED, "{response:?}");
+        assert!(
+            response.stderr.starts_with("said\n")
+                && response
+                    .stderr
+                    .contains("the relayed ask ended without an exit status"),
+            "{response:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
