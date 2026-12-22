@@ -1452,7 +1452,15 @@ onejudge = "0.29.3"
 # empty. A **requirement**: `^0.36.0` admits no 0.37.x pre-1.0. `oneagentgraph`
 # 0.18.0, `onejudge` 0.27.0 and `crates/testfakes`'s `oneharness` 0.34.0 each
 # require `^0.37.0`, so they move together and the core resolves once.
-oneharness-core = "0.43.1"
+#
+# **0.43.3 lets a domain open its network and set billing per harness**
+# (`network = "open"` and `harness_billing` on a domain declaration): a sealed node's
+# worker and judge reach the network its domain declares, through every resume and
+# retry, and a domain naming `harness_billing` loads — earlier cores refuse the keys.
+# `tests/e2e/sealed_network.rs` holds both. Inside `^0.43`, so `oneagentgraph` and
+# `onejudge` resolve this one copy with it, and `crates/testfakes`'s `oneharness`
+# 0.40.3 is the CLI cut beside it.
+oneharness-core = "0.43.3"
 # The sibling's own test-support crate, from the **same** revision as the library
 # it implements — here by resolving both from the registry at the releases cut
 # from one commit, each release of this crate requiring the exact `onevcs` it was
