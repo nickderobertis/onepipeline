@@ -26,11 +26,13 @@ use super::sandbox::{required, scripts, ModelServer};
 use super::{sealed, CHECK, DOMAIN};
 use crate::harness::{plan_of, World};
 
-/// The verdicts the judge gives, in turn across the whole run: not done, then done. Every
-/// conversation therefore resumes its worker once before it ends.
-const VERDICTS: [&str; 2] = [
+/// The verdicts the judge gives, in turn across the whole run: not done, then done, then done.
+/// The first conversation therefore resumes its worker once before it ends, and the one a retry
+/// opens ends on its first turn.
+const VERDICTS: [&str; 3] = [
     r#"{"completion":false,"message":"Run the check again.","reason":"once more"}"#,
     r#"{"completion":true,"reason":"the check ran twice"}"#,
+    r#"{"completion":true,"reason":"the check ran again"}"#,
 ];
 
 /// What only the judge's turn is framed with: onejudge's supervisor prompt.
