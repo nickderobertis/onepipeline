@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.139.3](https://github.com/nickderobertis/onepipeline/compare/v0.139.2...v0.139.3) - 2026-12-22
+
+### Fixed
+
+- *(deps)* link the sandbox release that opens a domain network and sets billing per harness ([#2118](https://github.com/nickderobertis/onepipeline/pull/2118))
+
 ## [0.139.2](https://github.com/nickderobertis/onepipeline/compare/v0.139.1...v0.139.2) - 2026-12-21
 
 ### Added
