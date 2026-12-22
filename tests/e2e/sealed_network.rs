@@ -79,7 +79,7 @@ impl Drop for Diagnosed<'_> {
     }
 }
 
-/// Every request the target received, by the party whose command sent it.
+/// Each party's script asks for its own name as the path, so a hit says who reached the target.
 fn hits(server: &ModelServer) -> Vec<String> {
     std::fs::read_to_string(server.dir.join("target.jsonl"))
         .unwrap_or_default()
@@ -93,7 +93,6 @@ fn hits(server: &ModelServer) -> Vec<String> {
         .collect()
 }
 
-/// Every answer the model server gave, in order.
 fn answers(server: &ModelServer) -> Vec<Value> {
     std::fs::read_to_string(server.dir.join("answers.jsonl"))
         .unwrap_or_default()
@@ -102,7 +101,6 @@ fn answers(server: &ModelServer) -> Vec<Value> {
         .collect()
 }
 
-/// How many of `hits` `party` sent.
 fn count(hits: &[String], party: &str) -> usize {
     hits.iter().filter(|hit| *hit == party).count()
 }
@@ -251,7 +249,6 @@ fn launch(world: &World, run: &str) {
         .exited(0);
 }
 
-/// What the run ended with, once it has.
 fn ended(world: &World, run: &str) -> Value {
     world.until("the sealed node's run to end", |world| {
         world.run_file(run, "result.json").is_file()

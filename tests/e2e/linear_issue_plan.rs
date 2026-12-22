@@ -31,10 +31,8 @@ const FOLLOW: &str = "follow";
 /// The title of the plan's design document, as its sub-issue spells it.
 const DESIGN: &str = "DESIGN: The approach";
 
-/// The metadata key a published task's change is written under.
 const CHANGE_URL: &str = "onepipeline.change_url";
 
-/// One task's sub-issue text: its What, Why and criteria.
 fn task_text(id: &str) -> String {
     format!(
         "## What\nShip {id}.\n\n## Why\nUsers need it.\n\n## Acceptance criteria\n- {id} is done."
