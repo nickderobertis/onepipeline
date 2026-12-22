@@ -23,6 +23,14 @@ use crate::harness::{git, lifecycle, plan_of, World};
 #[path = "sealed_sandbox.rs"]
 mod sandbox;
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the open-network journeys run
+// the real Claude Code and Codex CLIs in a sealed two-party node through the engine's dispatch,
+// its publication and its retry together, so they sit behind the crate's edge as these do.
+// Linux alone, as the sandboxed relay journeys' helpers they use are.
+#[cfg(target_os = "linux")]
+#[path = "sealed_network.rs"]
+mod network;
+
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the reply-export journeys drive
 // `driver`'s reply arm, `human_items`' writes, the sealed relay and `executor`'s dispatch relay
 // against the linked `oneharness-core` domain, so the crate is the narrowest edge they can

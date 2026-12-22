@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 #[cfg(target_os = "linux")]
 /// The tools a sandboxed journey runs, found on `PATH` or failed for.
-fn required(tool: &str) -> PathBuf {
+pub(super) fn required(tool: &str) -> PathBuf {
     std::env::var_os("PATH")
         .and_then(|path| {
             std::env::split_paths(&path)
@@ -42,22 +42,23 @@ fn required(tool: &str) -> PathBuf {
 
 #[cfg(target_os = "linux")]
 /// The scripted model server, running for as long as this is held.
-struct ModelServer {
+pub(super) struct ModelServer {
     child: Child,
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
 }
 
 #[cfg(target_os = "linux")]
 impl ModelServer {
     /// Start it over `commands`, answering with `final_text` once they are spent.
     fn start(world: &World, commands: &[String], final_text: &str) -> Self {
+        Self::scripted(world, &json!({"commands": commands, "final": final_text}))
+    }
+
+    /// Start it over `script`, in any shape `sealed_model_server.py` reads.
+    pub(super) fn scripted(world: &World, script: &Value) -> Self {
         let dir = world.root.join("model-server");
         std::fs::create_dir_all(&dir).expect("the model server's directory");
-        std::fs::write(
-            dir.join("script.json"),
-            json!({"commands": commands, "final": final_text}).to_string(),
-        )
-        .expect("the script is written");
+        std::fs::write(dir.join("script.json"), script.to_string()).expect("the script is written");
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e/sealed_model_server.py");
         let child = Command::new(required("python3"))
             .arg(&script)
@@ -73,7 +74,7 @@ impl ModelServer {
         server
     }
 
-    fn port(&self, name: &str) -> String {
+    pub(super) fn port(&self, name: &str) -> String {
         std::fs::read_to_string(self.dir.join(name)).expect("a port")
     }
 
@@ -169,7 +170,7 @@ impl Harness {
 /// Each of `bodies` as an executable script of its own under the world, named
 /// `<name>-<n>.sh`, and the absolute path that runs it: what a sealed turn runs, so
 /// each command is granted exactly rather than by an executable taking any argument.
-fn scripts(world: &World, name: &str, bodies: &[String]) -> Vec<String> {
+pub(super) fn scripts(world: &World, name: &str, bodies: &[String]) -> Vec<String> {
     use std::os::unix::fs::PermissionsExt;
     bodies
         .iter()

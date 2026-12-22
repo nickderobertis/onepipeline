@@ -1000,7 +1000,14 @@ fn a_worker_that_goes_quiet_is_surfaced_without_holding_anything_back() {
     });
 
     // Written in the pass that raised the surface, right after it, and naming it by its
-    // channel id: a reader joins the record to the surface the planner reads.
+    // channel id: a reader joins the record to the surface the planner reads. Right after
+    // is still after, so a read that lands between the two waits for the record.
+    world.until("the slow worker to be reported quiet", |world| {
+        world
+            .events_of("quiet", "quiet-worker")
+            .iter()
+            .any(|event| event["labels"]["node"] == "slow")
+    });
     let reported = world
         .events_of("quiet", "quiet-worker")
         .into_iter()
