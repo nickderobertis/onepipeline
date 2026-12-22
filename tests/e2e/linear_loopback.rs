@@ -22,6 +22,13 @@
 //! GraphQL error ([`Fault::Refuse`]), a connection closed with no answer ([`Fault::Drop`]), or an
 //! answer held back until the journey lets it go ([`Fault::Hold`]).
 //!
+//! It can hold a plan as one issue, as a source configured `plans: issue` reads one
+//! ([`Linear::hold_plans_as_issues`]): every issue is then answered with what that source's
+//! widened selection asks for — its parent under the alias `project`, its Linear project under
+//! `linearProject`, and its team — a listing naming a parent answers only that parent's
+//! sub-issues, and a write naming a `parentId` files the issue under it. Off, every issue is
+//! answered exactly as a source holding plans as projects reads it.
+//!
 //! It answers what it does not hold as Linear does, on the terms the linked plugin's own
 //! `onetaskgraph_linear::graphql` states and its live journeys check against Linear: a read of an
 //! issue, project or document id it does not hold is an errored `Entity not found: <type>`
@@ -252,6 +259,8 @@ struct Issue {
     description: String,
     state: String,
     priority: u64,
+    /// The issue this one is a sub-issue of, under [`Linear::hold_plans_as_issues`].
+    parent: Option<String>,
 }
 
 /// One dependency between two issues: `issue` is the one a write named as its own, and
@@ -309,6 +318,8 @@ struct World {
     lagging: bool,
     /// The id of every record filed while [`World::lagging`], which only a read by id finds.
     unlisted: Vec<String>,
+    /// Whether a plan is held as an issue: [`Linear::hold_plans_as_issues`].
+    issue_plans: bool,
 }
 
 /// The loopback endpoint. Its listener serves until the test process ends, so a driver a journey
@@ -390,6 +401,42 @@ impl Linear {
     /// finds what it wrote here finds it however briefly Linear's lag.
     pub fn lag_listings(&self) {
         self.lock().lagging = true;
+    }
+
+    /// Answer every issue as a source configured `plans: issue` selects it — its parent, its
+    /// Linear project and its team beside everything else — and file a write naming a
+    /// `parentId` under that issue, as Linear holds sub-issues.
+    pub fn hold_plans_as_issues(&self) {
+        self.lock().issue_plans = true;
+    }
+
+    /// File one sub-issue of the issue `parent`, at the workflow state named `state`, and
+    /// answer its id: a task, or a document when its title begins `DESIGN: `.
+    pub fn file_under(&self, parent: &str, title: &str, description: &str, state: &str) -> String {
+        let id = self.file(title, description, state);
+        let mut world = self.lock();
+        assert!(
+            world.issues.iter().any(|held| held.id == parent),
+            "no issue {parent}"
+        );
+        world
+            .issues
+            .iter_mut()
+            .find(|held| held.id == id)
+            .expect("just filed")
+            .parent = Some(parent.to_owned());
+        id
+    }
+
+    /// The issue `id`'s parent, where it is a sub-issue.
+    pub fn parent_of(&self, id: &str) -> Option<String> {
+        self.lock()
+            .issues
+            .iter()
+            .find(|held| held.id == id)
+            .unwrap_or_else(|| panic!("no issue {id}"))
+            .parent
+            .clone()
     }
 
     /// The editor state the issue `id` is answered with.
@@ -504,6 +551,7 @@ impl Linear {
             description: linear_stores(description),
             state,
             priority: 0,
+            parent: None,
         });
         id
     }
@@ -679,6 +727,10 @@ impl Linear {
             {
                 return;
             }
+            // A source holding plans as issues widens every issue selection; it is answered as
+            // the document it widened, each issue then given what the widening asks for.
+            let plain = graphql::without_plans(query);
+            let query = plain.as_deref().unwrap_or(query);
             let answer = match graphql::decomposed(query) {
                 Some(singles) => self.aliased(&singles, &variables),
                 None => self.single(query, &variables),
@@ -854,7 +906,7 @@ impl Linear {
                 let mut data = world.resolution();
                 let mut phrases = Vec::new();
                 contains_phrases(&variables["issuesFilter"], &mut phrases);
-                data["originIssues"] = match world.listed(query) {
+                data["originIssues"] = match world.listed(query, &variables["issuesFilter"]) {
                     Ok(mut issues) => {
                         issues.retain(|issue| {
                             let held = issue["description"].as_str().unwrap_or_default();
@@ -904,7 +956,7 @@ impl Linear {
                     }
                 }
             }
-            Operation::Issues => match world.listed(query) {
+            Operation::Issues => match world.listed(query, &variables["filter"]) {
                 Ok(issues) => json!({"issues": page(issues)}),
                 Err(why) => return refusal(&why),
             },
@@ -1219,6 +1271,11 @@ impl World {
         if let Some(project) = text("projectId").filter(|project| !self.holds(project)) {
             return Err(format!("Entity not found: Project {project}"));
         }
+        // A sub-issue's create names the plan issue it is filed under.
+        let parent = input
+            .get("parentId")
+            .map(|parent| self.parent_named(parent))
+            .transpose()?;
         let n = self.issues.len() + 1;
         let issue = Issue {
             // Linear files a create under the `id` it names, where it names one.
@@ -1228,6 +1285,7 @@ impl World {
             description: stored_as(self.links_stored, description),
             state: state.to_owned(),
             priority: input.get("priority").and_then(Value::as_u64).unwrap_or(0),
+            parent,
         };
         let answer = self.render(&issue);
         self.filed(&issue.id);
@@ -1321,6 +1379,20 @@ impl World {
             "labels": {"nodes": []},
             "project": {"id": self.project_id},
         });
+        if self.issue_plans {
+            // `project: parent{id} linearProject: project{id} team{id key}`, as the widened
+            // selection names them.
+            rendered["project"] = issue
+                .parent
+                .as_ref()
+                .map_or(Value::Null, |parent| json!({"id": parent}));
+            rendered["linearProject"] = if self.project_held {
+                json!({"id": self.project_id})
+            } else {
+                Value::Null
+            };
+            rendered["team"] = json!({"id": "team-1", "key": TEAM});
+        }
         self.with_editor_state(
             &mut rendered,
             "descriptionState",
@@ -1437,6 +1509,8 @@ impl World {
                 // and its labels, of which this endpoint holds none.
                 ("projectId", Value::String(project)) => self.holds(project),
                 ("labelIds", Value::Array(labels)) => labels.is_empty(),
+                // A sub-issue's write names the plan issue it stays under.
+                ("parentId", parent) => self.issue_plans && self.parent_named(parent).is_ok(),
                 // Linear's own scale: 0 for none, then 1 (urgent) to 4 (low).
                 ("priority", Value::Number(priority)) => {
                     priority.as_u64().is_some_and(|priority| priority <= 4)
@@ -1462,6 +1536,9 @@ impl World {
         }
         if let Some(priority) = input.get("priority") {
             issue.priority = priority.as_u64().expect("validated priority");
+        }
+        if let Some(parent) = input.get("parentId").and_then(Value::as_str) {
+            issue.parent = Some(parent.to_owned());
         }
         let issue = issue.clone();
         Ok(self.render(&issue))
@@ -1523,11 +1600,31 @@ impl World {
         }
     }
 
-    /// Every issue a search lists, each with the relation connections `query` selects.
-    fn listed(&self, query: &str) -> Result<Vec<Value>, String> {
+    /// The issue a write's `parentId` names, when plans are held as issues and it is one held.
+    fn parent_named(&self, parent: &Value) -> Result<String, String> {
+        match parent.as_str() {
+            Some(parent)
+                if self.issue_plans && self.issues.iter().any(|held| held.id == parent) =>
+            {
+                Ok(parent.to_owned())
+            }
+            _ => Err(format!("the loopback files no issue under {parent}")),
+        }
+    }
+
+    /// Every issue a search lists, each with the relation connections `query` selects: under
+    /// [`Linear::hold_plans_as_issues`], only those under the parent `filter` names, if it
+    /// names one.
+    fn listed(&self, query: &str, filter: &Value) -> Result<Vec<Value>, String> {
+        let parent = if self.issue_plans {
+            parent_filter(filter)
+        } else {
+            None
+        };
         self.issues
             .iter()
             .filter(|held| self.listed_id(&held.id))
+            .filter(|held| parent.as_ref().is_none_or(|parent| &held.parent == parent))
             .map(|held| self.related(self.render(held), query))
             .collect()
     }
@@ -1578,6 +1675,27 @@ impl Connection {
             Self::Relations => relation.issue == issue,
             Self::InverseRelations => relation.related == issue,
         }
+    }
+}
+
+/// The parent an issue filter narrows to: `Some(Some(id))` for `parent: {id: {eq: id}}`,
+/// `Some(None)` for `parent: {null: true}`, wherever under `and` it sits, and `None` for a filter
+/// naming no parent.
+fn parent_filter(filter: &Value) -> Option<Option<String>> {
+    match filter {
+        Value::Object(map) => {
+            if let Some(parent) = map.get("parent") {
+                if parent["null"] == json!(true) {
+                    return Some(None);
+                }
+                if let Some(id) = parent["id"]["eq"].as_str() {
+                    return Some(Some(id.to_owned()));
+                }
+            }
+            map.values().find_map(parent_filter)
+        }
+        Value::Array(items) => items.iter().find_map(parent_filter),
+        _ => None,
     }
 }
 

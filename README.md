@@ -160,6 +160,16 @@ plans this repository ships. Nothing here special-cases a remote source, so a
 `local-md` project runs directly — author locally, run it, and copy it up only
 when it should become durable.
 
+A plan kept in one Linear issue launches like any other. Configure the `linear`
+source with `plans: issue` and name that issue's id: its sub-issues are the plan's
+tasks, a sub-issue titled `DESIGN: …` is one of its documents and never a node, and
+every settlement, published change and the plan's own status is written back to
+those issues:
+
+```bash
+onepipeline start <source>:<plan-issue-id>
+```
+
 The mapping is [`docs/contract.md`](docs/contract.md)'s, and it is one rule per
 field: the plan-level settings (`schema_version`, `goal`, `name`, `concurrency`)
 are reserved `onepipeline.<field>` metadata keys on the **project**; a node's id

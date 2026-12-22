@@ -261,10 +261,12 @@ mod malformed_envelopes;
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] these journeys read a plan out of two sources, run it and write each settlement back where its task lives, exercising `taskgraph`, `writeback`, `edits` and `driver` together, so the crate is the narrowest edge they can honestly sit behind; same grounds as `mod delivers` above.
 mod multi_source;
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] these journeys read a plan
-// out of a Linear project and write each settlement back to it through the linked Linear
-// plugin, exercising `taskgraph`, `writeback`, `edits` and `driver` together, so the crate is
-// the narrowest edge they can honestly sit behind; same grounds as `mod multi_source` above.
+// out of a Linear project, or out of one Linear issue and its sub-issues, and write each
+// settlement back to it through the linked Linear plugin, exercising `taskgraph`, `writeback`,
+// `edits` and `driver` together, so the crate is the narrowest edge they can honestly sit
+// behind; same grounds as `mod multi_source` above.
 mod budget_result;
+mod linear_issue_plan;
 mod linear_launch;
 mod linear_loopback;
 mod linear_writeback;
