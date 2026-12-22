@@ -499,6 +499,9 @@ impl Relay {
                         // Nothing a request carries reaches a panic here, so no journey
                         // can stage one; the refusals it would answer with are proved by
                         // `tests/e2e/sealed_sandbox.rs`'s untrusted-entry journey.
+                        // Unwind-safe in fact: the closure only reads what it was moved
+                        // and builds a fresh answer, and after a panic nothing it
+                        // touched is read again — only the refusal below is written.
                         let served =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match read {
                                 Err(why) => refused(&format!("the spooled request: {why}")),
@@ -593,6 +596,15 @@ fn drained(
 /// output is read beside it too, so a process it left behind holding the output
 /// open delays the answer by at most [`DRAIN`] rather than forever. A verb that
 /// cannot start, or is ended by a signal, is answered exit 2 saying so.
+///
+/// The unstarted verb is proved by a journey (`tests/e2e/sealed_sandbox.rs`, a relay
+/// whose own program is gone). The rest are proved by this module's tests, which
+/// drive this function with a real subprocess standing in for the verb: the program
+/// a relay submits through is this binary, and none of its relayed verbs leaves a
+/// process holding its output, ignores a large input or dies of a signal on its
+/// own, so a journey through the command line could stage none of them without a
+/// stand-in binary of its own. A wait that fails — a child this function spawned and
+/// owns, whose wait the kernel refuses — has no way to be staged at all.
 fn submit(program: &Path, env: &[(String, String)], request: &RelayRequest) -> RelayResponse {
     let refused = |why: String| RelayResponse {
         exit: crate::error::EXIT_REFUSED,
@@ -750,6 +762,24 @@ mod tests {
                 stderr: "said\n".to_owned(),
             }
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A submitted verb that reads none of a large input, and writes more output
+    /// than a pipe holds before it exits, is answered with all of it: the input
+    /// never holds the relay on a full pipe while the verb waits on its own output.
+    #[cfg(unix)]
+    #[test]
+    fn a_verb_that_reads_none_of_a_large_input_is_answered_with_all_it_wrote() {
+        let dir = scratch("unread-input");
+        let program = program(&dir, "yes | head -c 262144");
+        let request = RelayRequest {
+            stdin: "x".repeat(1024 * 1024),
+            ..ask()
+        };
+        let response = submit(&program, &[], &request);
+        assert_eq!(response.exit, 0, "{}", response.stderr);
+        assert_eq!(response.stdout.len(), 262_144);
         let _ = std::fs::remove_dir_all(dir);
     }
 
