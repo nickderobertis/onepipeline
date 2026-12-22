@@ -1575,7 +1575,8 @@ pub enum HumanItemsCommand {
         /// A phase configured under `human_items.hooks`.
         #[arg(long, requires = "context")]
         phase: Option<String>,
-        /// The phase's JSON context: owner, dedup_key, and what the hook expands.
+        /// The phase's JSON context: owner, dedup_key, and what the hook expands; `-`
+        /// reads it from standard input.
         #[arg(long, requires = "phase")]
         context: Option<std::path::PathBuf>,
     },
@@ -2621,11 +2622,12 @@ struct BatchFile {
     answers: Vec<HumanItemBatchAnswer>,
 }
 
-/// The `--input` that names standard input rather than a file: what the relay
-/// carries a sandboxed process's input file as.
+/// The `--input` or `--context` that names standard input rather than a file: what
+/// the relay carries a sandboxed process's input or context file as.
 pub const STDIN_INPUT: &str = "-";
 
-/// What the `--input` file `path` holds, or standard input where it is [`STDIN_INPUT`].
+/// What the `--input` or `--context` file `path` holds, or standard input where it
+/// is [`STDIN_INPUT`].
 fn input_bytes(path: &std::path::Path) -> crate::error::Result<Vec<u8>> {
     use crate::error::Error;
     if path == std::path::Path::new(STDIN_INPUT) {
@@ -2825,8 +2827,7 @@ fn live_command(
             context: Some(context),
             ..
         } => {
-            let bytes = std::fs::read(&context)
-                .map_err(|e| Error::Invalid(format!("{}: {e}", context.display())))?;
+            let bytes = input_bytes(&context)?;
             let context: phases::PhaseContext = serde_json::from_slice(&bytes)
                 .map_err(|e| Error::Invalid(format!("{}: {e}", context.display())))?;
             match store

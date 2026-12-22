@@ -149,12 +149,13 @@ fn parsed(verb: RelayVerb, args: &[String]) -> Result<crate::cli::Command, clap:
     .map(|cli| cli.command)
 }
 
-/// The path a human-item write's `--input` names for its standard input.
+/// The path a human-item raise's `--input` or `--context` names for its standard input.
 const STDIN_PATH: &str = crate::human_items::STDIN_INPUT;
 
 /// The path a parsed relay verb would read, and whether it names a flow: what the
 /// serving half, outside the sandbox, must never do on a sandboxed process's behalf.
-/// A human-item write's `--input -` is its standard input, and reads no path.
+/// A human-item raise's `--input -` or `--context -` is its standard input, and
+/// reads no path.
 fn reaches(command: &crate::cli::Command) -> (Option<&Path>, bool) {
     use crate::cli::Command;
     use crate::human_items::HumanItemsCommand;
@@ -180,7 +181,8 @@ fn reaches(command: &crate::cli::Command) -> (Option<&Path>, bool) {
 
 /// Whether the direct call of a parsed relay verb reads its standard input: a
 /// question, surface text, declined ruling's reason or reply envelope named by no
-/// argument and no file, and a human-item write whose `--input` is `-`. Every other
+/// argument and no file, and a human-item write whose `--input` or `--context` is
+/// `-`. Every other
 /// call reads none, so the client half reads none for it either — a sandboxed
 /// shell's standard input is often a pipe nothing ever closes, and reading it to
 /// its end would hold the request back from the spool forever.
@@ -199,7 +201,9 @@ fn reads_stdin(command: &crate::cli::Command) -> bool {
         Command::DeclineRuling(args) => args.reason.is_none() && args.file.is_none(),
         Command::Reply(args) => args.file.is_none() && !(args.flow.is_some() && args.run.is_some()),
         Command::HumanItems(args) => match &args.command {
-            HumanItemsCommand::Raise { input, .. } => input.as_deref() == Some(stdin),
+            HumanItemsCommand::Raise { input, context, .. } => {
+                input.as_deref() == Some(stdin) || context.as_deref() == Some(stdin)
+            }
             HumanItemsCommand::AnswerBatch { input, .. } => input.as_path() == stdin,
             _ => false,
         },
@@ -210,9 +214,13 @@ fn reads_stdin(command: &crate::cli::Command) -> bool {
 /// A request's arguments with any file it names read here, inside the sandbox,
 /// and carried as its standard input instead — so the serving half never reads a
 /// path a sandboxed process names — and that input, or standard input where no
-/// file is named and the direct call would read it. An unreadable file or input
-/// refuses rather than sending part of it.
-fn inlined(verb: RelayVerb, args: &[String]) -> std::result::Result<(Vec<String>, String), String> {
+/// file is named and the direct call would read it — and, where the file was named
+/// by an argument now naming `-`, that file's own name, which [`renamed`] restores
+/// in the answer. An unreadable file or input refuses rather than sending part of it.
+fn inlined(
+    verb: RelayVerb,
+    args: &[String],
+) -> std::result::Result<(Vec<String>, String, Option<String>), String> {
     let command = parsed(verb, args).ok();
     let file = command
         .as_ref()
@@ -224,25 +232,30 @@ fn inlined(verb: RelayVerb, args: &[String]) -> std::result::Result<(Vec<String>
                 .read_to_string(&mut stdin)
                 .map_err(|why| format!("cannot read standard input: {why}"))?;
         }
-        return Ok((args.to_vec(), stdin));
+        return Ok((args.to_vec(), stdin, None));
     };
     let path = file.to_string_lossy().into_owned();
     let stdin =
         std::fs::read_to_string(&file).map_err(|why| format!("cannot read {path}: {why}"))?;
     let mut kept = args.to_vec();
     let flag = format!("--file={path}");
-    // A human-item write's `--input` is required, so its file is named `-`, read
-    // from standard input on the relay's side.
-    if let Some(at) = kept
-        .iter()
-        .position(|arg| *arg == format!("--input={path}"))
-    {
-        kept[at] = format!("--input={STDIN_PATH}");
-    } else if let Some(at) = kept
-        .windows(2)
-        .position(|pair| pair[0] == "--input" && pair[1] == path)
-    {
-        kept[at + 1] = STDIN_PATH.to_owned();
+    // A human-item raise's `--input`, and a phase raise's `--context`, are required,
+    // so the file either names is named `-` instead, read from standard input on the
+    // relay's side.
+    let named = |flag: &str, kept: &[String]| {
+        kept.iter()
+            .position(|arg| *arg == format!("{flag}={path}"))
+            .map(|at| (at, format!("{flag}={STDIN_PATH}")))
+            .or_else(|| {
+                kept.windows(2)
+                    .position(|pair| pair[0] == flag && pair[1] == path)
+                    .map(|at| (at + 1, STDIN_PATH.to_owned()))
+            })
+    };
+    let mut renamed = None;
+    if let Some((at, stdin)) = named("--input", &kept).or_else(|| named("--context", &kept)) {
+        kept[at] = stdin;
+        renamed = Some(path.clone());
     } else if let Some(at) = kept.iter().position(|arg| *arg == flag) {
         kept.remove(at);
     } else if let Some(at) = kept
@@ -253,7 +266,7 @@ fn inlined(verb: RelayVerb, args: &[String]) -> std::result::Result<(Vec<String>
     } else if let Some(at) = kept.iter().rposition(|arg| *arg == path) {
         kept.remove(at);
     }
-    Ok((kept, stdin))
+    Ok((kept, stdin, renamed))
 }
 
 /// Why the serving half refuses `request`, where it does: arguments this binary
@@ -281,6 +294,20 @@ fn refusal(request: &RelayRequest) -> Option<String> {
     }
 }
 
+/// A relayed answer's standard error as the direct call would have written it: a
+/// human-item input or context the client carried as `-` is named in a refusal of
+/// its content (`invalid: -: …`) by the file the caller named, as the direct call
+/// names it.
+fn renamed(stderr: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => stderr.replace(
+            &format!("invalid: {STDIN_PATH}: "),
+            &format!("invalid: {name}: "),
+        ),
+        None => stderr.to_owned(),
+    }
+}
+
 /// The client half: where this process runs in a domain under a relay spool and was
 /// asked for a verb the relay admits, spool it, wait for its answer, print it as a
 /// direct call would, and answer the exit code. `None` everywhere else.
@@ -290,7 +317,7 @@ pub fn client_from_env() -> Option<i32> {
     super::send::ambient()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let verb = RelayVerb::named(args.first()?).filter(|verb| *verb != RelayVerb::FollowUpDraft)?;
-    let (args, stdin) = match inlined(verb, &args[1..]) {
+    let (args, stdin, name) = match inlined(verb, &args[1..]) {
         Ok(inlined) => inlined,
         Err(why) => {
             eprintln!("onepipeline: refused: {why}");
@@ -309,7 +336,7 @@ pub fn client_from_env() -> Option<i32> {
             if let Ok(response) = serde_json::from_str::<RelayResponse>(&text) {
                 let _ = std::fs::remove_file(&answer);
                 print!("{}", response.stdout);
-                eprint!("{}", response.stderr);
+                eprint!("{}", renamed(&response.stderr, name.as_deref()));
                 return Some(response.exit);
             }
         }

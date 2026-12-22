@@ -1391,3 +1391,105 @@ fn a_claimed_request_the_relay_cannot_submit_is_answered_refused_with_why() {
         "a request or its answer was left in the spool"
     );
 }
+
+/// Outside any run, a phase raise sent through `onepipeline relay` carries the context
+/// file it names as the direct call reads it: the relay, in no domain of its own,
+/// raises the phase's item from it exactly as the same call made in the relay's
+/// environment does, and a context that is no JSON is refused naming the file the
+/// caller named, as the direct call names it.
+#[cfg(unix)]
+#[test]
+fn a_relayed_phase_raise_carries_its_context_as_the_direct_call_reads_it() {
+    let world = World::new("relay-phase-context");
+    let config = world.root.join("xdg").join("onepipeline");
+    std::fs::create_dir_all(&config).expect("the configuration directory");
+    std::fs::write(
+        config.join("config.yaml"),
+        "human_items:\n  enabled: true\n  hooks:\n    - phase: review\n      kind: question\n      \
+         title: Review {{ subject }}\n      body: Decide the review.\n      priority: low\n      \
+         block: {scope: nothing}\n",
+    )
+    .expect("the configuration");
+    for route in ["relayed", "direct"] {
+        std::fs::write(
+            world.root.join(format!("context-{route}.json")),
+            json!({"owner": {"session": "s-phase", "run": null, "plan": null},
+                   "dedup_key": format!("phase-{route}"), "vars": {"subject": "the parser"}})
+            .to_string(),
+        )
+        .expect("the context");
+    }
+    let malformed = world.root.join("context-malformed.json");
+    std::fs::write(&malformed, "no context here").expect("the malformed context");
+    // The direct call as the relay makes it: in the relay's environment, which names
+    // no domain.
+    let raise = |context: &Path| {
+        let mut direct = world.cmd(&[
+            "human-items",
+            "raise",
+            "--phase",
+            "review",
+            "--context",
+            &context.display().to_string(),
+        ]);
+        direct
+            .env_remove("ONEHARNESS_DOMAIN")
+            .env_remove("ONEPIPELINE_RUN_ID")
+            .env_remove("ONEPIPELINE_RELAY_SPOOL");
+        world.run_on(direct, "raise a phase item directly")
+    };
+    let direct = raise(&world.root.join("context-direct.json"));
+    direct.exited(0);
+    let refused = raise(&malformed);
+    assert_eq!(refused.code, 2, "{}{}", refused.stdout, refused.stderr);
+    assert!(
+        refused.stderr.contains(&malformed.display().to_string()),
+        "{}",
+        refused.stderr
+    );
+    let one = crate::harness::binary();
+    let answers = world.root.join("answers").display().to_string();
+    let verb = "human-items raise --phase review";
+    let script = format!(
+        "export {variable}={DOMAIN}\n\
+         '{one}' {verb} --context '{relayed}' > '{answers}/stdout' 2> '{answers}/stderr'; echo $? > '{answers}/exit'\n\
+         '{one}' {verb} --context='{malformed}' > '{answers}/refused.stdout' 2> '{answers}/refused.stderr'; echo $? > '{answers}/refused.exit'\n",
+        variable = "ONEHARNESS_DOMAIN",
+        one = one.display(),
+        relayed = world.root.join("context-relayed.json").display(),
+        malformed = malformed.display(),
+    );
+    relay_outside_any_run(&world, &one, &script);
+    assert_eq!(
+        answered(&world, "exit").trim(),
+        "0",
+        "{}",
+        answered(&world, "stderr")
+    );
+    let item: Value = serde_json::from_str(&answered(&world, "stdout")).expect("the raised item");
+    assert_eq!(item["item"]["item"]["title"], "Review the parser", "{item}");
+    assert!(
+        item["item"]["item"]["dedup_key"]
+            .as_str()
+            .is_some_and(|key| key.ends_with("phase-relayed")),
+        "{item}"
+    );
+    let mut expected: Value = serde_json::from_str(&direct.stdout).expect("the direct item");
+    // Each route raised its own item: everything else about the two is the same.
+    for pointer in [
+        "/item/item/id",
+        "/item/item/dedup_key",
+        "/item/item/created_at",
+        "/item/item/updated_at",
+        "/event_id",
+    ] {
+        if let (Some(slot), Some(value)) = (expected.pointer_mut(pointer), item.pointer(pointer)) {
+            *slot = value.clone();
+        }
+    }
+    assert_eq!(item, expected);
+    assert_eq!(answered(&world, "stderr"), direct.stderr);
+    assert_eq!(answered(&world, "refused.exit").trim(), "2");
+    assert_eq!(answered(&world, "refused.stdout"), refused.stdout);
+    assert_eq!(answered(&world, "refused.stderr"), refused.stderr);
+}

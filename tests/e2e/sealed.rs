@@ -1348,6 +1348,12 @@ fn a_sealed_workers_sends_leave_only_through_their_export() {
 /// directly, by name: a submission its domain's checks pass and one the direct path
 /// refuses, for `ask`, `surface`, `decline-ruling`, `reply` and the human-item writes.
 /// A declined ruling declines `a0`, the ruling the first answered question minted.
+/// Every human-item verb the relay admits is sent: each write submitted and refused,
+/// and the reads — `show`, and `list`, `report` and `config`, whose only refusal is
+/// an argument that does not parse, which the relay refuses as malformed by design
+/// — over an item nothing here changes. A phase raise is refused in any domain, so
+/// its relayed refusal is compared here and its submission outside one, in
+/// `tests/e2e/sealed_sandbox.rs`.
 /// Every one but a `reply` is sent with a standard input that is a pipe nothing
 /// closes, as an agent's tool shell hands one; a `reply` reads its envelope from a file.
 const RELAYED_SENDS: &[(&str, &str)] = &[
@@ -1379,13 +1385,70 @@ const RELAYED_SENDS: &[(&str, &str)] = &[
         "human-items raise --input \"$root/raise-$route.json\" <&3",
     ),
     (
+        "raise-refused",
+        "human-items raise --input \"$root/raise-invalid.json\" <&3",
+    ),
+    (
+        "raise-phase-refused",
+        "human-items raise --phase review --context \"$root/context-$route.json\" <&3",
+    ),
+    (
         "answer",
-        "human-items answer \"$(cat \"$root/item-$route\")\" --text 'ask the cleared person' <&3",
+        "human-items answer \"$(cat \"$root/item-answer-$route\")\" --text 'ask the cleared person' <&3",
     ),
     (
         "answer-refused",
         "human-items answer no-such-item --text 'ask the cleared person' <&3",
     ),
+    (
+        "answer-batch",
+        "human-items answer-batch --input \"$root/batch-$route.json\" <&3",
+    ),
+    (
+        "answer-batch-refused",
+        "human-items answer-batch --input \"$root/batch-refused.json\" <&3",
+    ),
+    (
+        "answer-batch-malformed-refused",
+        "human-items answer-batch --input \"$root/batch-malformed.json\" <&3",
+    ),
+    (
+        "dismiss",
+        "human-items dismiss \"$(cat \"$root/item-dismiss-$route\")\" --reason 'not needed' <&3",
+    ),
+    (
+        "dismiss-refused",
+        "human-items dismiss no-such-item --reason 'not needed' <&3",
+    ),
+    (
+        "note",
+        "human-items note \"$(cat \"$root/item-dismiss-$route\")\" --text 'settled elsewhere' <&3",
+    ),
+    (
+        "note-refused",
+        "human-items note no-such-item --text 'settled elsewhere' <&3",
+    ),
+    (
+        "complete",
+        "human-items complete \"$(cat \"$root/item-complete-$route\")\" <&3",
+    ),
+    ("complete-refused", "human-items complete no-such-item <&3"),
+    (
+        "reopen",
+        "human-items reopen \"$(cat \"$root/item-complete-$route\")\" <&3",
+    ),
+    (
+        "reopen-refused",
+        "human-items reopen \"$(cat \"$root/item-stable\")\" <&3",
+    ),
+    (
+        "show",
+        "human-items show \"$(cat \"$root/item-stable\")\" --json <&3",
+    ),
+    ("show-refused", "human-items show no-such-item --json <&3"),
+    ("list", "human-items list --json --session s-stable <&3"),
+    ("report", "human-items report --json --session s-stable <&3"),
+    ("config", "human-items config --json <&3"),
 ];
 
 /// What one of [`RELAYED_SENDS`] returned by `route`: its exit, standard output and
@@ -1447,20 +1510,75 @@ fn each_relayed_verb_returns_as_its_direct_call_does() {
             .to_string(),
     )
     .expect("the envelope");
+    let write = |name: &str, value: &Value| {
+        std::fs::write(world.root.join(name), value.to_string()).expect("an input file");
+    };
+    // The item the reads are made over, owned by a session of its own and changed by
+    // nothing, so a read made during the run and one made after it see the same.
+    write(
+        "raise-stable.json",
+        &json!({
+            "schema_version": 1, "dedup_key": "stable", "kind": "question",
+            "title": "Decide the stable item", "body": "Nothing changes it.",
+            "priority": "low", "owner": {"session": "s-stable", "run": null, "plan": null},
+            "block": {"scope": "nothing"}, "approval": null
+        }),
+    );
+    let stable = world.run(&[
+        "human-items",
+        "raise",
+        "--input",
+        &world.root.join("raise-stable.json").display().to_string(),
+    ]);
+    stable.exited(0);
+    std::fs::write(
+        world.root.join("item-stable"),
+        stable.json()["item"]["item"]["id"]
+            .as_str()
+            .expect("the stable item's id"),
+    )
+    .expect("the item's id");
+    write(
+        "raise-invalid.json",
+        &json!({"schema_version": 1, "kind": "question"}),
+    );
+    std::fs::write(world.root.join("batch-malformed.json"), "no answers here")
+        .expect("the malformed batch");
+    write(
+        "batch-refused.json",
+        &json!({"answers": [{"id": "no-such-item", "text": "ask the cleared person"}]}),
+    );
     for route in ["relayed", "direct"] {
-        let item = reply::raised(&world, &format!("answered-{route}"), "question");
-        std::fs::write(world.root.join(format!("item-{route}")), item).expect("the item's id");
-        std::fs::write(
-            world.root.join(format!("raise-{route}.json")),
-            json!({
+        for (what, kind) in [
+            ("answer", "question"),
+            ("batch", "question"),
+            ("dismiss", "question"),
+            ("complete", "task"),
+        ] {
+            let item = reply::raised(&world, &format!("{what}-{route}"), kind);
+            if what == "batch" {
+                write(
+                    &format!("batch-{route}.json"),
+                    &json!({"answers": [{"id": item, "text": "ask the cleared person"}]}),
+                );
+            } else {
+                std::fs::write(world.root.join(format!("item-{what}-{route}")), item)
+                    .expect("the item's id");
+            }
+        }
+        write(
+            &format!("raise-{route}.json"),
+            &json!({
                 "schema_version": 1, "dedup_key": format!("sealed-raise-{route}"), "kind": "question",
                 "title": "Decide the parser", "body": "Which way it splits.",
                 "priority": "low", "owner": {"session": "s-sealed", "run": null, "plan": null},
                 "block": {"scope": "nothing"}, "approval": null
-            })
-            .to_string(),
-        )
-        .expect("the raise input");
+            }),
+        );
+        write(
+            &format!("context-{route}.json"),
+            &json!({"owner": {"session": "s-sealed", "run": null, "plan": null}, "dedup_key": format!("phase-{route}")}),
+        );
     }
     let one = crate::harness::binary().display().to_string();
     let mut shell = format!(
@@ -1542,8 +1660,8 @@ fn each_relayed_verb_returns_as_its_direct_call_does() {
         let relayed = returned(&world, name, "relayed");
         let direct = returned(&world, name, "direct");
         if name.ends_with("-refused") {
-            assert_eq!(
-                relayed.0, "2",
+            assert_ne!(
+                relayed.0, "0",
                 "`{name}` relayed was not refused: {relayed:?}"
             );
             assert_eq!(
