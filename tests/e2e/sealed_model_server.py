@@ -48,6 +48,30 @@ LOG = os.path.join(DIR, "requests.jsonl")
 LOCK = threading.Lock()
 
 
+def validate_roles(roles):
+    """Refuse a `roles` script by what is wrong with it, before any request is answered."""
+    if not isinstance(roles, list) or not roles:
+        sys.exit("script.json: `roles` must be a non-empty list")
+    for index, role in enumerate(roles):
+        where = "script.json: roles[%d]" % index
+        if not isinstance(role, dict):
+            sys.exit("%s must be an object" % where)
+        if not isinstance(role.get("name"), str) or not role["name"]:
+            sys.exit("%s: `name` must be a non-empty string" % where)
+        if role.get("api") not in ("anthropic", "openai"):
+            sys.exit("%s: `api` must be \"anthropic\" or \"openai\"" % where)
+        for key in ("marker", "command"):
+            if key in role and not isinstance(role[key], str):
+                sys.exit("%s: `%s` must be a string" % (where, key))
+        finals = role.get("finals")
+        if not isinstance(finals, list) or not finals or not all(isinstance(final, str) for final in finals):
+            sys.exit("%s: `finals` must be a non-empty list of strings" % where)
+
+
+if "roles" in SCRIPT:
+    validate_roles(SCRIPT["roles"])
+
+
 def log(entry):
     with LOCK, open(LOG, "a") as out:
         out.write(json.dumps(entry) + "\n")
@@ -86,10 +110,11 @@ def role_step(api, body, done, mid_turn):
     carries the command's result."""
     text = json.dumps(body)
     role = next(
-        role
-        for role in SCRIPT["roles"]
-        if role["api"] == api and role.get("marker", "") in text
+        (role for role in SCRIPT["roles"] if role["api"] == api and role.get("marker", "") in text),
+        None,
     )
+    if role is None:
+        raise LookupError("no role of script.json answers this %s request" % api)
     if not mid_turn and role.get("command"):
         answer = ("tool", role["command"])
     else:
@@ -162,10 +187,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         log({"method": "POST", "path": path, "body": body})
         if path.endswith("/v1/messages/count_tokens"):
             return self.send(200, json.dumps({"input_tokens": 1}))
-        if path.endswith("/v1/messages"):
-            return self.anthropic(body)
-        if path.endswith("/responses"):
-            return self.openai(body)
+        try:
+            if path.endswith("/v1/messages"):
+                return self.anthropic(body)
+            if path.endswith("/responses"):
+                return self.openai(body)
+        except LookupError as refused:
+            log({"refused": str(refused)})
+            return self.send(500, json.dumps({"error": {"type": "api_error", "message": str(refused)}}))
         self.send(200, json.dumps({}))
 
     def anthropic(self, body):
