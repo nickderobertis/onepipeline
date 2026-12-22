@@ -735,7 +735,9 @@ pub fn run(spool: &Path, command: &[String]) -> crate::Result<i32> {
     Ok(status.code().unwrap_or(crate::error::EXIT_REFUSED))
 }
 
-#[cfg(test)]
+// Every test here drives a shell-script program, so the module is Unix-only:
+// on Windows its helpers would be dead code.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -748,7 +750,6 @@ mod tests {
 
     /// An executable shell script at `dir/program` running `body`, standing in for
     /// the program the relay submits through: it ignores the verb and arguments.
-    #[cfg(unix)]
     fn program(dir: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("program");
@@ -769,7 +770,6 @@ mod tests {
     /// A submitted verb that exits while a process it left behind still holds its
     /// output open is answered with its own exit and what it wrote, once the drain
     /// allowance has passed, rather than when that process ends.
-    #[cfg(unix)]
     #[test]
     fn a_verb_that_leaves_its_output_held_open_is_answered_when_it_exits() {
         let dir = scratch("held-output");
@@ -795,7 +795,6 @@ mod tests {
     /// A submitted verb that reads none of a large input, and writes more output
     /// than a pipe holds before it exits, is answered with all of it: the input
     /// never holds the relay on a full pipe while the verb waits on its own output.
-    #[cfg(unix)]
     #[test]
     fn a_verb_that_reads_none_of_a_large_input_is_answered_with_all_it_wrote() {
         let dir = scratch("unread-input");
@@ -812,7 +811,6 @@ mod tests {
 
     /// A submitted verb ended by a signal is answered exit 2, saying so after what
     /// it wrote.
-    #[cfg(unix)]
     #[test]
     fn a_verb_ended_by_a_signal_is_answered_refused_saying_so() {
         let dir = scratch("signalled");
