@@ -38,7 +38,7 @@
 // made in `edits`, where that frontier is, and its verdict comes back through the command
 // outcomes this file records.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use onemessagebus::{
@@ -426,6 +426,13 @@ pub enum Command {
         id: String,
         /// Its new dependency references.
         deps: Vec<String>,
+        /// The release target the node consumes from each of those dependencies it
+        /// names, keyed by dependency id as a node's own `consumes` is. A retained
+        /// dependency it does not name keeps the target it had; a key naming no
+        /// dependency in `deps` is refused. Optional, and omitted when empty.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[schemars(with = "BTreeMap<String, String>")]
+        consumes: BTreeMap<String, onevcs::releases::TargetName>,
     },
     /// Supersede a running, failed, or cancelled node with a fresh lineage and
     /// redirect its direct dependents.
@@ -3041,6 +3048,14 @@ mod tests {
                     dependents: Dependents::Detach,
                     reason: None,
                     close_change_request: true,
+                },
+                Command::Reparent {
+                    id: "held".into(),
+                    deps: vec!["gate".into(), "repair".into()],
+                    consumes: BTreeMap::from([(
+                        "repair".into(),
+                        "crate".parse().expect("a release target name"),
+                    )]),
                 },
             ],
             ..Reply::default()

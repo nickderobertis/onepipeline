@@ -39,6 +39,17 @@
       "id": "withdrawn",
       "dependents": "detach",
       "close_change_request": true
+    },
+    {
+      "op": "reparent",
+      "id": "held",
+      "deps": [
+        "gate",
+        "repair"
+      ],
+      "consumes": {
+        "repair": "crate"
+      }
     }
   ]
 }

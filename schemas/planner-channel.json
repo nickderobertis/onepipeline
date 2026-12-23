@@ -1,5 +1,5 @@
 {
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "The planner-channel layout onepipeline publishes for a host's onemessagebus to link.",
   "schemas": [
     {
@@ -874,6 +874,13 @@
                 "description": "For drop, opt into launch withdrawal: close unlanded drafts and clean their branches. Omitted or false preserves publication.",
                 "type": "boolean",
                 "default": false
+              },
+              "consumes": {
+                "description": "For reparent, the release target the node consumes from each dependency named, keyed by dependency id as a node's own consumes is. A retained dependency not named keeps its target; a key outside deps is refused. Omitted when empty.",
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
               },
               "landing": {
                 "description": "Where a settled node's work landed: a change request URL or a commit id.",

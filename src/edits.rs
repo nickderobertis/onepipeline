@@ -82,6 +82,12 @@ pub enum Operation {
         from: Vec<String>,
         /// Its dependencies after.
         to: Vec<String>,
+        /// The release target it consumes from each of those dependencies that has
+        /// one after the reparent: the retained ones' and the ones the reparent
+        /// stated. Omitted when empty, which is every record written before it was
+        /// carried.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        consumes: BTreeMap<String, TargetName>,
     },
     /// A node was superseded by a fresh lineage.
     RetryRequested {
@@ -1832,7 +1838,9 @@ fn compile_into(
             reason.as_deref(),
             *close_change_request,
         ),
-        Command::Reparent { id, deps } => compile_reparent(graph, frontier, id, deps),
+        Command::Reparent { id, deps, consumes } => {
+            compile_reparent(graph, frontier, id, deps, consumes)
+        }
         Command::Retry { id, node } => compile_retry(graph, frontier, id, node),
         Command::Cancel { id, reason } => {
             compile_cancel(graph, frontier, author, id, reason.as_deref())
@@ -2021,6 +2029,7 @@ fn compile_reparent(
     frontier: &Frontier,
     id: &str,
     deps: &[String],
+    stated: &BTreeMap<String, TargetName>,
 ) -> Result<Vec<Operation>> {
     let Some(node) = graph.get(id) else {
         return Err(refuse(format!("reparent: no node '{id}'")));
@@ -2028,8 +2037,30 @@ fn compile_reparent(
     if frontier.recorded.contains_key(id) && !awaits_attestation(node, frontier) {
         return Err(refuse(format!("reparent: node '{id}' has already started")));
     }
+    // A target is stated for a dependency the node will have, or it names nothing:
+    // refused before anything moves, rather than dropped as a retained one is.
+    if let Some(stray) = stated.keys().find(|dep| !deps.contains(dep)) {
+        return Err(refuse(format!(
+            "reparent: node '{id}': `consumes` names '{stray}', which is not one of the \
+             dependencies it is reparented onto"
+        )));
+    }
     let previous = node.deps.clone();
-    let consumes = node.consumes.clone();
+    // The targets after the reparent: a retained dependency keeps the one it had — the
+    // edge is the same edge, moved nowhere — unless the reparent states another, and a
+    // dependency the new list no longer carries keeps none, since `validate_node`
+    // refuses a `consumes` key that is not a dep.
+    let mut consumes: BTreeMap<String, TargetName> = node
+        .consumes
+        .iter()
+        .filter(|(dep, _)| deps.contains(dep))
+        .map(|(dep, target)| (dep.clone(), target.clone()))
+        .collect();
+    consumes.extend(
+        stated
+            .iter()
+            .map(|(dep, target)| (dep.clone(), target.clone())),
+    );
     let mut operations: Vec<Operation> = previous
         .iter()
         .map(|dep| Operation::EdgeRemoved {
@@ -2040,23 +2071,21 @@ fn compile_reparent(
     operations.extend(deps.iter().map(|dep| Operation::EdgeAdded {
         from: dep.clone(),
         to: id.to_string(),
-        // The dep survived the reparent, so the target this node stated for it
-        // survives too — the edge is the same edge, moved nowhere.
         target: consumes.get(dep).cloned(),
     }));
     operations.push(Operation::Reparent {
         node: id.to_string(),
         from: previous,
         to: deps.to_vec(),
+        consumes: consumes.clone(),
     });
     if let Some(node) = graph.get_mut(id) {
         node.deps = deps.to_vec();
-        // A target for a dep the new list no longer carries names nothing. It
-        // is dropped rather than kept, because `validate_node` refuses a
-        // `consumes` key that is not a dep — and inventing one for a new dep
-        // would apply a target the plan's author never wrote.
-        node.consumes
-            .retain(|dep, _| node.deps.iter().any(|d| d == dep));
+        // No target is invented for a new dep the reparent named none for: the
+        // edited graph is validated whole — the dependencies and their targets
+        // together — before anything applies, and a dependency that needs one is
+        // refused there.
+        node.consumes = consumes;
     }
     Ok(operations)
 }
@@ -3563,10 +3592,17 @@ pub fn apply(graph: &mut Graph, operation: &Operation) {
                 }
             }
         }
-        Operation::Reparent { node, to, .. } => {
+        Operation::Reparent {
+            node, to, consumes, ..
+        } => {
             if let Some(node) = graph.get_mut(node) {
                 node.deps.clone_from(to);
                 node.consumes.retain(|dep, _| to.iter().any(|d| d == dep));
+                node.consumes.extend(
+                    consumes
+                        .iter()
+                        .map(|(dep, target)| (dep.clone(), target.clone())),
+                );
             }
         }
         Operation::EdgeRemoved { from, to } => {
@@ -4040,6 +4076,7 @@ mod tests {
             &mut graph,
             &Frontier::default(),
             &Command::Reparent {
+                consumes: Default::default(),
                 id: "b".into(),
                 deps: vec!["a".into()],
             },
@@ -4051,6 +4088,65 @@ mod tests {
     }
 
     #[test]
+    fn a_reparent_states_new_targets_keeps_retained_ones_and_replays_the_same() {
+        let mut ship = agent("ship", &["slow", "packager"]);
+        ship.consumes = BTreeMap::from([
+            ("slow".into(), target("crate")),
+            ("packager".into(), target("wheel")),
+        ]);
+        let nodes = vec![
+            agent("slow", &[]),
+            agent("packager", &[]),
+            agent("repair", &[]),
+            ship,
+        ];
+        let mut graph = graph_of(nodes.clone());
+        // A key naming no dependency of the result is refused, and nothing moves.
+        let stray = compile(
+            &mut graph,
+            &Frontier::default(),
+            &Command::Reparent {
+                id: "ship".into(),
+                deps: vec!["packager".into(), "repair".into()],
+                consumes: BTreeMap::from([("slow".into(), target("crate"))]),
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            stray.contains("`consumes` names 'slow', which is not one of the dependencies"),
+            "{stray}"
+        );
+        assert_eq!(graph.get("ship").expect("ship").deps, ["slow", "packager"]);
+
+        let operations = compile(
+            &mut graph,
+            &Frontier::default(),
+            &Command::Reparent {
+                id: "ship".into(),
+                deps: vec!["packager".into(), "repair".into()],
+                consumes: BTreeMap::from([("repair".into(), target("crate"))]),
+            },
+        )
+        .expect("the reparent applies");
+        let expected = BTreeMap::from([
+            ("packager".to_string(), target("wheel")),
+            ("repair".to_string(), target("crate")),
+        ]);
+        assert_eq!(graph.get("ship").expect("ship").consumes, expected);
+        assert!(operations.iter().any(|op| matches!(
+            op,
+            Operation::Reparent { consumes, .. } if *consumes == expected
+        )));
+        // Replay reconstructs exactly what the compile did.
+        let mut replayed = graph_of(nodes);
+        for operation in &operations {
+            apply(&mut replayed, operation);
+        }
+        assert_eq!(targets_in(&replayed), targets_in(&graph));
+    }
+
+    #[test]
     fn reparent_requires_an_unstarted_node() {
         let mut graph = graph_of(vec![agent("a", &[]), agent("b", &[])]);
         let started = frontier(&[("b", NodeStatus::Running)]);
@@ -4058,6 +4154,7 @@ mod tests {
             &mut graph,
             &started,
             &Command::Reparent {
+                consumes: Default::default(),
                 id: "b".into(),
                 deps: vec!["a".into()],
             },
@@ -4070,6 +4167,7 @@ mod tests {
             &mut graph,
             &Frontier::default(),
             &Command::Reparent {
+                consumes: Default::default(),
                 id: "b".into(),
                 deps: vec!["a".into()],
             },
@@ -4084,6 +4182,7 @@ mod tests {
             &mut graph,
             &Frontier::default(),
             &Command::Reparent {
+                consumes: Default::default(),
                 id: "nowhere".into(),
                 deps: vec![],
             },
@@ -4118,6 +4217,7 @@ mod tests {
             &mut graph,
             &waiting,
             &Command::Reparent {
+                consumes: Default::default(),
                 id: "approve".into(),
                 deps: vec!["build".into(), "docs".into()],
             },
@@ -4151,6 +4251,7 @@ mod tests {
     #[test]
     fn reparent_still_refuses_every_other_recorded_node() {
         let reparent = |id: &str| Command::Reparent {
+            consumes: Default::default(),
             id: id.into(),
             deps: vec!["build".into()],
         };
@@ -4213,6 +4314,7 @@ mod tests {
             &mut graph,
             &checking,
             &Command::Reparent {
+                consumes: Default::default(),
                 id: "approve".into(),
                 deps: vec!["build".into()],
             },
@@ -6364,6 +6466,7 @@ mod tests {
         let mut graph = graph_of(vec![agent("a", &[])]);
         for operation in [
             Operation::Reparent {
+                consumes: Default::default(),
                 node: "gone".into(),
                 from: vec![],
                 to: vec!["a".into()],
@@ -6744,6 +6847,7 @@ mod tests {
             &mut graph,
             &Frontier::default(),
             &Command::Reparent {
+                consumes: Default::default(),
                 id: "ship".into(),
                 deps: vec!["packager".into(), "docs".into()],
             },
@@ -6845,6 +6949,7 @@ mod tests {
                 target: None,
             },
             Operation::Reparent {
+                consumes: Default::default(),
                 node: "ship".into(),
                 from: vec!["engine".into(), "packager".into()],
                 to: vec!["packager".into(), "docs".into()],

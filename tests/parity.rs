@@ -1069,6 +1069,29 @@ fn reply_refuses_a_malformed_envelope_and_a_verdict_nobody_will_read_and_applies
             receipt.exit_code(),
         );
     }
+    // A reparent stating the target of a dependency it leaves the node with is applied
+    // alike, and one naming a dependency outside them is refused alike.
+    let add = r###"{"version":4,"commands":[{"op":"add","node":{"id":"rewired","persona":"engineer","task":"## What\nDo more\n\n## Acceptance criteria\n- done"}}]}"###;
+    verbs::reply(&ours.paths(), None, add).expect("added");
+    assert_eq!(
+        theirs.binary_with_stdin(&["reply", RUN], add).status.code(),
+        Some(0)
+    );
+    let stray = r#"{"version":4,"commands":[{"op":"reparent","id":"rewired","deps":["extra"],"consumes":{"nowhere":"crate"}}]}"#;
+    let refusal = verbs::reply(&ours.paths(), None, stray).expect_err("a stray target");
+    refused(
+        "reply RUN, reparent naming a target outside its deps",
+        &theirs.binary_with_stdin(&["reply", RUN], stray),
+        &refusal,
+    );
+    let stated = r#"{"version":4,"commands":[{"op":"reparent","id":"rewired","deps":["extra"],"consumes":{"extra":"crate"}}]}"#;
+    let receipt = verbs::reply(&ours.paths(), None, stated).expect("reparented");
+    same(
+        "reply RUN, reparent stating a target",
+        &theirs.binary_with_stdin(&["reply", RUN], stated),
+        &line(verbs::render_receipt(&receipt).expect("renders")),
+        receipt.exit_code(),
+    );
 }
 
 #[test]

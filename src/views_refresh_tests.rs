@@ -1074,6 +1074,7 @@ fn refresh_rereads_dependency_edits_within_the_same_upstream_journal() {
             to: "build".into(),
         },
         crate::edits::Operation::Reparent {
+            consumes: Default::default(),
             node: "build".into(),
             from: vec!["run:upstream#ship".into()],
             to: vec!["run:upstream#release".into()],

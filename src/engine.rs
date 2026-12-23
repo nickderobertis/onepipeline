@@ -16868,6 +16868,7 @@ mod tests {
                 dependents: crate::channel::Dependents::Detach,
             },
             edits::Operation::Reparent {
+                consumes: Default::default(),
                 node: node(),
                 from: vec![],
                 to: vec!["slow".into()],
