@@ -1952,11 +1952,11 @@ fn a_held_consumer_reparented_onto_a_producer_waits_on_the_target_it_names() {
 
     world.release("gate.go");
     world.until("the held node to wait on the crate release", |world| {
-        crate::adoption::awaiting(world, &run, "held")
+        crate::harness::awaiting(world, &run, "held")
             .first()
             .is_some_and(|entry| entry["target"] == "crate")
     });
-    let entries = crate::adoption::awaiting(&world, &run, "held");
+    let entries = crate::harness::awaiting(&world, &run, "held");
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["identity"], json!("github.com/owner/engine"));
     assert!(
