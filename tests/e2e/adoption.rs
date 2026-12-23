@@ -2537,11 +2537,11 @@ fn a_published_node_is_held_until_the_release_answers_and_by_nothing_else() {
             "a node the wait held was failed: {event}"
         );
     }
-    // And its driver lets the run go on its own, so the span record a profile reads this
-    // journey's release waits from is written before the world is torn down.
-    world.until("the driver to let the run go", |world| {
-        !world.run_file(&run, "owner.lock").exists()
-    });
+    // And its driver ends of itself — which is when a profiled driver writes the
+    // `wait:release-poll` span that
+    // `profiling::a_profiled_journeys_waits_are_recorded_under_what_they_waited_on` reads: its
+    // lock is let go before that, and teardown would otherwise end the driver first.
+    world.until_driver_exited(&run);
 }
 
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the edge this journey needs
