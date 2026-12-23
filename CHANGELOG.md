@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.139.4](https://github.com/nickderobertis/onepipeline/compare/v0.139.3...v0.139.4) - 2026-12-23
+
+### Fixed
+
+- *(domain)* answer every request a sealed process spools to the relay ([#2120](https://github.com/nickderobertis/onepipeline/pull/2120))
+
 ## [0.139.3](https://github.com/nickderobertis/onepipeline/compare/v0.139.2...v0.139.3) - 2026-12-22
 
 ### Fixed
