@@ -3244,15 +3244,10 @@ fn compile_rework(
     if let Some(title) = rework.title {
         replacement.title = Some(title.trim().to_owned());
     }
-    // The node's rendered task — its amendment and any carried note already in it —
-    // followed by what the rework asks, so neither is rendered a second time.
-    replacement.task = Some(format!(
-        "{}\n\n{}",
-        target.rendered_task().trim_end(),
-        rework_section(rework)
-    ));
-    replacement.amendment = None;
-    replacement.context = None;
+    // The node's approved task, amendment and carried note, unchanged: what the rework
+    // asks is the dispatch's alone, composed into its prompt from the `rework-requested`
+    // record below (see `crate::composition::rework_of`), so the write-back projects the
+    // approved body and a later retry is read against the task as it was approved.
     graph::validate_node(&replacement).map_err(|e| refuse(e.to_string()))?;
 
     let direct = graph.dependents_of(id);
@@ -3312,19 +3307,24 @@ fn compile_rework(
     Ok(operations)
 }
 
-/// The section a rework's replacement task ends with: the reason, the
-/// instruction, and each review comment it answers.
-fn rework_section(rework: &Rework<'_>) -> String {
+/// The section a rework's replacement dispatch is composed with, after its task: the
+/// reason, the instruction, and each review comment it answers. Never part of the
+/// node's stored task, which stays the one its plan approved.
+pub(crate) fn rework_section(
+    reason: &str,
+    instruction: &str,
+    comments: &[crate::channel::ReworkComment],
+) -> String {
     let mut section = format!(
         "{REWORK_HEADING}\n\nThis node's change request is in review, and this dispatch reworks \
          it in place: its branch already carries the work below, so build on those commits \
          rather than redoing them.\n\nReason: {}\n\nInstruction: {}\n",
-        rework.reason.trim(),
-        rework.instruction.trim()
+        reason.trim(),
+        instruction.trim()
     );
-    if !rework.comments.is_empty() {
+    if !comments.is_empty() {
         section.push_str("\nThe review comments it answers:\n");
-        for comment in rework.comments {
+        for comment in comments {
             section.push_str(&format!("- {}\n", comment.url));
         }
     }
@@ -6994,6 +6994,12 @@ mod tests {
     #[test]
     fn a_rework_supersedes_the_node_on_its_branch_and_keeps_its_dependents_done() {
         let (mut graph, frontier) = reworkable();
+        {
+            let a = graph.get_mut("a").expect("a");
+            a.amendment = Some("the manager's ruling".into());
+            a.context = Some("a carried note".into());
+        }
+        let original = graph.get("a").cloned().expect("a");
         let operations = compile(&mut graph, &frontier, &rework_of("a")).expect("accepted");
         assert_eq!(
             operations[0],
@@ -7013,16 +7019,27 @@ mod tests {
         let replacement = graph.get("a-rework-1").expect("the replacement");
         assert_eq!(replacement.branch.as_deref(), Some("me/a"));
         assert_eq!(replacement.title.as_deref(), Some("feat(a): add a"));
-        let task = replacement.task.as_deref().expect("a task");
-        assert!(task.starts_with("## What\ndo it"), "{task}");
-        assert!(task.contains("\n## Rework\n"), "{task}");
+        // The replacement keeps the approved task, amendment and note: the rework's
+        // section is composed at dispatch, never stored.
+        assert_eq!(replacement.task, original.task);
+        assert_eq!(replacement.amendment, original.amendment);
+        assert_eq!(replacement.context, original.context);
+        let section = rework_section(
+            "the reviewer asked for a retry",
+            "replace the cache with a retry",
+            &[crate::channel::ReworkComment {
+                id: "c1".into(),
+                url: "https://github.com/o/r/pull/1#discussion_r1".into(),
+            }],
+        );
+        assert!(section.starts_with("## Rework\n"), "{section}");
         assert!(
-            task.contains("Instruction: replace the cache with a retry"),
-            "{task}"
+            section.contains("Instruction: replace the cache with a retry"),
+            "{section}"
         );
         assert!(
-            task.contains("- https://github.com/o/r/pull/1#discussion_r1"),
-            "{task}"
+            section.contains("- https://github.com/o/r/pull/1#discussion_r1"),
+            "{section}"
         );
         assert_eq!(graph.get("b").expect("b").deps, ["a-rework-1"]);
         // Nothing resets the dependents: no operation names them but their edges.

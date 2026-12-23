@@ -1076,7 +1076,17 @@ fn attempt_once(
         );
         // What the node's worker is told, stack and all: the stack parents it is
         // drafted on and the base it is drafted against, after its own task.
-        let task = with_stack(step.rendered_task_carrying(node, references, notes), stack);
+        let rework = match course {
+            Course::Rework(rework) => rework.section.as_deref(),
+            Course::Work | Course::Restack => None,
+        };
+        let task = with_stack(
+            crate::composition::with_rework(
+                step.rendered_task_carrying(node, references, notes),
+                rework,
+            ),
+            stack,
+        );
         // What the step's own dispatch is given: the same task, composed by the one function
         // the plan-edit hook is shown it through, boundary section and all.
         let dispatched = crate::composition::step(
@@ -1084,6 +1094,7 @@ fn attempt_once(
             node,
             references,
             notes,
+            rework,
             stack,
             launch.boundary.section(),
         );
@@ -2633,7 +2644,8 @@ fn publish(
     // request carries now, and the patch the change makes against its base after
     // this rework — the hunks, not a summary of them.
     let reworked = match closeout {
-        Closeout::Reworked(_) => Some(ReworkDrafting {
+        Closeout::Reworked(rework) => Some(ReworkDrafting {
+            rework: rework.section.clone(),
             title: node
                 .title
                 .clone()
@@ -4123,10 +4135,15 @@ pub(crate) enum Closeout<'a> {
 pub(crate) struct Reworking {
     /// Whether the op stated the title, which then outranks the drafter's.
     pub(crate) title_stated: bool,
+    /// The `## Rework` section its worker and drafter are composed with, after the node's
+    /// own task; `None` for a draft its launch reworks in place, which no op asked of.
+    pub(crate) section: Option<String>,
 }
 
 /// What a rework's drafting dispatch is shown beside the task.
 struct ReworkDrafting {
+    /// The `## Rework` section its worker was composed with, shown after the task.
+    rework: Option<String>,
     /// The title the change request carries now.
     title: String,
     /// The branch the change is drafted against.
@@ -4363,7 +4380,13 @@ fn drafting_task(
     stack: Option<&crate::stack::Stack>,
     reworked: Option<&ReworkDrafting>,
 ) -> String {
-    let mut task = format!("{DRAFTING_TASK}\n\n{}", node.rendered_task());
+    let mut task = format!(
+        "{DRAFTING_TASK}\n\n{}",
+        crate::composition::with_rework(
+            node.rendered_task(),
+            reworked.and_then(|reworked| reworked.rework.as_deref())
+        )
+    );
     if let Some(stack) = stack {
         task.push_str(&format!("\n\n{}", stack.drafting_section()));
     }
