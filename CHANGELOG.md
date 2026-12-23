@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.139.5](https://github.com/nickderobertis/onepipeline/compare/v0.139.4...v0.139.5) - 2026-12-23
+
+### Fixed
+
+- *(deps)* link the oneharness-core that gives supervised sealed Codex turns their domain's network ([#2123](https://github.com/nickderobertis/onepipeline/pull/2123))
+
 ## [0.139.4](https://github.com/nickderobertis/onepipeline/compare/v0.139.3...v0.139.4) - 2026-12-23
 
 ### Fixed
