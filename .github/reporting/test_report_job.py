@@ -75,6 +75,9 @@ OWN_RUN_FIGURES = {'onepipeline-ci-check-time': 6549.0, 'onepipeline-ci-job-coun
 HEADROOM_BUDGET = 'onepipeline-cache-headroom'
 NO_SAVED_RESULT = 'no saved result was found on this run'
 RESULTS_ARTIFACT = 'budget-check-results-test-linux'
+# What a push to the base branch saves: the compact history every later pull request reads.
+HISTORY_ARTIFACT = 'budget-history'
+HISTORY_FILE = 'budget-history.json'
 # Hexadecimal digests zip to about half their size, so this many bytes of them make an artifact of
 # about the 50 KB the budget's workload states.
 RESULTS_ARTIFACT_BYTES = 100_000
@@ -118,14 +121,11 @@ def table(text, columns):
 def reason(row, report_only):
     """The one phrase the core contract gives a row needing attention, from its saved verdict and flag."""
     if row.get('verdict') == 'over':
-        phrase = 'Over limit · flagged' if row.get('flag') else 'Over limit'
+        phrase = 'Over limit · outside expected range' if row.get('flag') else 'Over limit'
     elif row.get('verdict') == 'error':
         phrase = 'Error'
-    elif row.get('sd') == 0:
-        phrase = 'Flagged (was constant)'
     else:
-        sigma = f'{row.get("sigma_change") or 0:+.1f}'
-        phrase = f'Flagged {"+0.0" if sigma == "-0.0" else sigma} SD'
+        phrase = 'Outside expected range'
     return f'{phrase} (report-only)' if report_only else phrase
 
 
@@ -334,6 +334,8 @@ class Journey(unittest.TestCase):
         self.addCleanup(self.host.close)
         self.repository = harness.Repository()
         self.addCleanup(self.repository.close)
+        # GitHub answers a commit listing from the repository itself, as the compact history reads it.
+        self.host.repository = self.repository
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.scratch = Path(scratch.name)
@@ -427,7 +429,7 @@ class Journey(unittest.TestCase):
         self.assertEqual([row.get(key) for key in ('mean', 'percent_change', 'sigma_change')], [None] * 3, message)
         sections = comment_layout(self.host.comments[0]['body'])['sections']
         cells, = [section[id] for section in (sections['attention'], sections['within']) if id in section]
-        self.assertTrue(cells[1].endswith(f'<br>baseline {row["baseline_n"]}/5'), message or cells)
+        self.assertTrue(cells[1].endswith(f'<br>baseline {row["baseline_n"]}/5<br>No expected range'), message or cells)
 
     def base_push(self):
         self.repository.git('checkout', '--quiet', 'main')
@@ -442,7 +444,7 @@ class Journey(unittest.TestCase):
         head = self.repository.commit('change')
         self.host.head = head
         return self.run_job('pull_request', head, event=harness.event_pull_request(1, head, self.base_sha, **event),
-                            base_ref='main', register=False)
+                            base_ref='main')
 
     def upload_saved_results(self):
         """`test-linux`'s upload step from `ci.yml`, run as the runner takes it, through the real upload code."""
@@ -451,7 +453,8 @@ class Journey(unittest.TestCase):
         self.assertEqual(step['with']['path'], 'target/budget-results/')
         job = self.job('pull_request', '0' * 40)
         context = {'inputs': {}, 'github': job.github, 'steps': {}, 'runner': {'temp': str(job.temp)}}
-        outcome, _ = job._artifact_action(step, harness.Expression(context), job.temp / 'upload-output')
+        # The harness files what an upload was given under its step's id, which this step does not need.
+        outcome, _ = job._artifact_action({'id': 'upload', **step}, harness.Expression(context), job.temp / 'upload-output')
         self.assertEqual(outcome, 'success', job.stdout)
 
     def pull_request_with_saved_results(self, **event):
@@ -463,7 +466,7 @@ class Journey(unittest.TestCase):
         shutil.rmtree(self.repository.path / 'target', ignore_errors=True)
         (self.repository.path / 'node_modules').unlink(missing_ok=True)
         return self.run_job('pull_request', head, event=harness.event_pull_request(1, head, self.base_sha, **event),
-                            base_ref='main', register=False, same_run=True)
+                            base_ref='main', same_run=True)
 
     def executed(self):
         return sorted(self.counts.read_text().split()) if self.counts.exists() else []
@@ -577,15 +580,22 @@ class RealCatalog(Journey):
     def test_a_base_push_saves_the_own_budget_as_history_a_later_pull_request_reads_as_a_baseline(self):
         base = self.base_push()
         self.assertEqual(base.exit_code, 0, base.stdout)
-        files = self.host.artifact_files(base.run_id)
-        history = json.loads(files['rolling-history.json'].decode())
-        self.assertEqual([run['head_sha'] for run in history['runs']], [self.base_sha])
-        kept = {result['id']: result for result in history['runs'][0]['results']['results']}
+        self.assertEqual(base.outcomes['history-upload'], 'success', base.stdout)
+        pack = json.loads(self.host.artifact_files(base.run_id, HISTORY_ARTIFACT)[HISTORY_FILE].decode())
+        self.assertEqual([pack['commits'][run['commit']]['sha'] for run in pack['runs']], [self.base_sha])
+        # Each result is its budget's index in the file's catalog, then its figure.
+        kept = {pack['budgets'][result[0]]['id']: result[1] for result in pack['runs'][0]['results']}
         self.assertEqual(list(kept), [OWN_BUDGET], 'the only measurement this catalog has is what the history holds')
-        self.assertIsNotNone(kept[OWN_BUDGET]['actual'], 'the entry was saved before the budget was measured')
+        self.assertIsNotNone(kept[OWN_BUDGET], 'the entry was saved before the budget was measured')
 
+        self.host.clear_requests()
         pull = self.pull_request()
         self.assertEqual(pull.exit_code, 0, pull.stdout)
+        self.assertNotIn('history-upload', pull.outcomes, 'a pull request saves no history')
+        self.assertNotIn(HISTORY_ARTIFACT, [item['name'] for item in self.host.artifacts[str(pull.run_id)]])
+        # Its baseline is the base push's compact file: one listing of it, and one download.
+        self.assertEqual(self.host.count(rf'/artifacts\?name={HISTORY_ARTIFACT}&'), 1)
+        self.assertEqual(self.host.count(r'/artifacts\?name=budget-results&'), 0, 'no rolling file was read')
         row = pull.rows()[OWN_BUDGET]
         self.assertEqual(row['baseline_n'], 1, row)
         self.assert_too_few_to_compare(OWN_BUDGET, row, 'one sample is read, and is too few to compare yet')
@@ -716,7 +726,7 @@ class SavedResults(Journey):
         base = self.run_job('push', merge)
         self.assertEqual(base.exit_code, 0, base.stdout)
         self.assertEqual(self.executed(), [], "a budget's command ran on the base push")
-        self.assertEqual(self.host.count(f'/commits/{merge}/pulls$'), 1)
+        self.assertEqual(self.host.count(rf'/commits/{merge}/pulls(\?|$)'), 1)
         history = json.loads(self.host.artifact_files(base.run_id)['rolling-history.json'].decode())
         entry = next(run for run in history['runs'] if run['head_sha'] == merge)
         kept = {result['id']: result for result in entry['results']['results']}
@@ -1060,7 +1070,7 @@ class Workload(Journey):
         self.host.head = head
         figures = []
         for event_name, sha, options in (
-            ('pull_request', head, {'base_ref': 'main', 'register': False, 'event': harness.event_pull_request(1, head, heads[-1])}),
+            ('pull_request', head, {'base_ref': 'main', 'event': harness.event_pull_request(1, head, heads[-1])}),
             ('push', None, {'attempt': 2, 'register': False}),
         ):
             self.host.clear_requests()
