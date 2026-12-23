@@ -1344,6 +1344,353 @@ fn a_sealed_workers_sends_leave_only_through_their_export() {
     );
 }
 
+/// The verbs a sealed worker sends, each made through its dispatch's relay and
+/// directly, by name: a submission its domain's checks pass and one the direct path
+/// refuses, for `ask`, `surface`, `decline-ruling`, `reply` and the human-item writes.
+/// A declined ruling declines `a0`, the ruling the first answered question minted.
+/// Every human-item verb the relay admits is sent: each write submitted and refused,
+/// and the reads — `show`, and `list`, `report` and `config`, whose only refusal is
+/// an argument that does not parse, which the relay refuses as malformed by design
+/// — over an item nothing here changes. A phase raise is refused in any domain, so
+/// its relayed refusal is compared here and its submission outside one, in
+/// `tests/e2e/sealed_sandbox.rs`.
+/// Every one but a `reply` is sent with a standard input that is a pipe nothing
+/// closes, as an agent's tool shell hands one; a `reply` reads its envelope from a file.
+const RELAYED_SENDS: &[(&str, &str)] = &[
+    ("ask", "ask --timeout 300 'which table holds it?' <&3"),
+    ("ask-refused", "ask --timeout 300 '   ' <&3"),
+    (
+        "surface",
+        "surface \"$ONEPIPELINE_RUN_ID\" --kind finding --message 'split the parser' <&3",
+    ),
+    (
+        "surface-refused",
+        "surface another-run --kind finding --message 'split the parser' <&3",
+    ),
+    (
+        "decline",
+        "decline-ruling \"$ONEPIPELINE_RUN_ID\" --ruling a0 --reason 'the clean reason' <&3",
+    ),
+    (
+        "decline-refused",
+        "decline-ruling \"$ONEPIPELINE_RUN_ID\" --ruling r-1 --reason 'the clean reason' <&3",
+    ),
+    (
+        "reply",
+        "reply \"$ONEPIPELINE_RUN_ID\" < \"$root/amend.json\"",
+    ),
+    ("reply-refused", "reply another-run < \"$root/amend.json\""),
+    (
+        "raise",
+        "human-items raise --input \"$root/raise-$route.json\" <&3",
+    ),
+    (
+        "raise-refused",
+        "human-items raise --input \"$root/raise-invalid.json\" <&3",
+    ),
+    (
+        "raise-phase-refused",
+        "human-items raise --phase review --context \"$root/context-$route.json\" <&3",
+    ),
+    (
+        "answer",
+        "human-items answer \"$(cat \"$root/item-answer-$route\")\" --text 'ask the cleared person' <&3",
+    ),
+    (
+        "answer-refused",
+        "human-items answer no-such-item --text 'ask the cleared person' <&3",
+    ),
+    (
+        "answer-batch",
+        "human-items answer-batch --input \"$root/batch-$route.json\" <&3",
+    ),
+    (
+        "answer-batch-refused",
+        "human-items answer-batch --input \"$root/batch-refused.json\" <&3",
+    ),
+    (
+        "answer-batch-malformed-refused",
+        "human-items answer-batch --input \"$root/batch-malformed.json\" <&3",
+    ),
+    (
+        "dismiss",
+        "human-items dismiss \"$(cat \"$root/item-dismiss-$route\")\" --reason 'not needed' <&3",
+    ),
+    (
+        "dismiss-refused",
+        "human-items dismiss no-such-item --reason 'not needed' <&3",
+    ),
+    (
+        "note",
+        "human-items note \"$(cat \"$root/item-dismiss-$route\")\" --text 'settled elsewhere' <&3",
+    ),
+    (
+        "note-refused",
+        "human-items note no-such-item --text 'settled elsewhere' <&3",
+    ),
+    (
+        "complete",
+        "human-items complete \"$(cat \"$root/item-complete-$route\")\" <&3",
+    ),
+    ("complete-refused", "human-items complete no-such-item <&3"),
+    (
+        "reopen",
+        "human-items reopen \"$(cat \"$root/item-complete-$route\")\" <&3",
+    ),
+    (
+        "reopen-refused",
+        "human-items reopen \"$(cat \"$root/item-stable\")\" <&3",
+    ),
+    (
+        "show",
+        "human-items show \"$(cat \"$root/item-stable\")\" --json <&3",
+    ),
+    ("show-refused", "human-items show no-such-item --json <&3"),
+    ("list", "human-items list --json --session s-stable <&3"),
+    ("report", "human-items report --json --session s-stable <&3"),
+    ("config", "human-items config --json <&3"),
+];
+
+/// What one of [`RELAYED_SENDS`] returned by `route`: its exit, standard output and
+/// standard error.
+fn returned(world: &World, name: &str, route: &str) -> (String, String, String) {
+    let read = |stream: &str| {
+        std::fs::read_to_string(world.root.join(format!("sent-{name}-{route}.{stream}")))
+            .unwrap_or_else(|why| panic!("`{name}` sent {route} wrote no {stream}: {why}"))
+    };
+    (read("exit").trim().to_owned(), read("out"), read("err"))
+}
+
+/// `text` with every run of ASCII digits and hex letters holding a digit — an id, a
+/// correlation, a ruling reference, a timestamp — made one placeholder, so two
+/// submissions of one send compare equal where they differ only in what names them.
+fn unnamed(text: &str) -> String {
+    let mut out = String::new();
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        if run.chars().any(|c| c.is_ascii_digit()) {
+            out.push('#');
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_hexdigit() {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// Each verb a sealed worker sends through its dispatch's relay returns as the same
+/// call made directly does — from the sandbox, or, for a human-item write, which
+/// reaches no store from there, in the domain as the dispatch from outside it — in a
+/// domain whose checks pass it: `ask`, `surface`,
+/// `decline-ruling`, `reply` and the human-item writes each exit 0 with the direct
+/// call's output where submitted, and with the direct call's refusal, byte for byte,
+/// where refused — and none waits on a standard input the direct call never reads.
+/// A relayed `ask` raises its planner question carrying `domain`, and the answer
+/// given to it is what the asking process prints.
+#[cfg(unix)]
+#[test]
+fn each_relayed_verb_returns_as_its_direct_call_does() {
+    let world = sealed_world("sealed-verbs");
+    for kind in ["question", "proposal", "reply"] {
+        checks_kind(&world, kind);
+    }
+    let root = world.root.display().to_string();
+    std::fs::write(
+        world.root.join("amend.json"),
+        json!({"version": 2, "commands": [{"op": "amend", "id": "vaulted", "text": "keep the parser split"}]})
+            .to_string(),
+    )
+    .expect("the envelope");
+    let write = |name: &str, value: &Value| {
+        std::fs::write(world.root.join(name), value.to_string()).expect("an input file");
+    };
+    // The item the reads are made over, owned by a session of its own and changed by
+    // nothing, so a read made during the run and one made after it see the same.
+    write(
+        "raise-stable.json",
+        &json!({
+            "schema_version": 1, "dedup_key": "stable", "kind": "question",
+            "title": "Decide the stable item", "body": "Nothing changes it.",
+            "priority": "low", "owner": {"session": "s-stable", "run": null, "plan": null},
+            "block": {"scope": "nothing"}, "approval": null
+        }),
+    );
+    let stable = world.run(&[
+        "human-items",
+        "raise",
+        "--input",
+        &world.root.join("raise-stable.json").display().to_string(),
+    ]);
+    stable.exited(0);
+    std::fs::write(
+        world.root.join("item-stable"),
+        stable.json()["item"]["item"]["id"]
+            .as_str()
+            .expect("the stable item's id"),
+    )
+    .expect("the item's id");
+    write(
+        "raise-invalid.json",
+        &json!({"schema_version": 1, "kind": "question"}),
+    );
+    std::fs::write(world.root.join("batch-malformed.json"), "no answers here")
+        .expect("the malformed batch");
+    write(
+        "batch-refused.json",
+        &json!({"answers": [{"id": "no-such-item", "text": "ask the cleared person"}]}),
+    );
+    for route in ["relayed", "direct"] {
+        for (what, kind) in [
+            ("answer", "question"),
+            ("batch", "question"),
+            ("dismiss", "question"),
+            ("complete", "task"),
+        ] {
+            let item = reply::raised(&world, &format!("{what}-{route}"), kind);
+            if what == "batch" {
+                write(
+                    &format!("batch-{route}.json"),
+                    &json!({"answers": [{"id": item, "text": "ask the cleared person"}]}),
+                );
+            } else {
+                std::fs::write(world.root.join(format!("item-{what}-{route}")), item)
+                    .expect("the item's id");
+            }
+        }
+        write(
+            &format!("raise-{route}.json"),
+            &json!({
+                "schema_version": 1, "dedup_key": format!("sealed-raise-{route}"), "kind": "question",
+                "title": "Decide the parser", "body": "Which way it splits.",
+                "priority": "low", "owner": {"session": "s-sealed", "run": null, "plan": null},
+                "block": {"scope": "nothing"}, "approval": null
+            }),
+        );
+        write(
+            &format!("context-{route}.json"),
+            &json!({"owner": {"session": "s-sealed", "run": null, "plan": null}, "dedup_key": format!("phase-{route}")}),
+        );
+    }
+    let one = crate::harness::binary().display().to_string();
+    let mut shell = format!(
+        "root='{root}'\nmkfifo \"$root/held-stdin\" && exec 3<>\"$root/held-stdin\"\n\
+         send() {{ name=$1; shift; \"$@\" > \"$root/sent-$name.out\" 2> \"$root/sent-$name.err\"; echo $? > \"$root/sent-$name.exit\"; }}\n"
+    );
+    // A human-item write's direct call is made outside the sandbox, below: the
+    // sandbox reaches no human-item store, which is why its writes go by the relay.
+    let mut outside = shell.replace("held-stdin", "held-stdin-outside");
+    for (name, send) in RELAYED_SENDS {
+        shell.push_str(&format!(
+            "route=relayed; send {name}-relayed '{one}' {send}\n"
+        ));
+        if send.starts_with("human-items") {
+            outside.push_str(&format!(
+                "route=direct; send {name}-direct '{one}' {send}\n"
+            ));
+        } else {
+            shell.push_str(&format!(
+                "route=direct; send {name}-direct env -u ONEPIPELINE_RELAY_SPOOL '{one}' {send}\n"
+            ));
+        }
+    }
+    shell.push_str("exec 3>&-\ntrue\n");
+    outside.push_str("exec 3>&-\n");
+    world.script("harness.work", "public work");
+    world.script("harness.shell", &shell);
+    let drafting = world.pr_author_graph();
+    let run = "sealed-verbs";
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    world
+        .run_on(
+            world.agentgraph_cmd(&["start", &path, "--detach", "--pr-author-graph", &drafting]),
+            "start the sealed sender",
+        )
+        .exited(0);
+    // Answer each question the worker asks, relayed and direct alike, until its run ends.
+    let mut questions: Vec<Value> = Vec::new();
+    world.until("the sealed worker's run to end", |world| {
+        for surface in world.queued_surfaces(run) {
+            if surface["kind"] == "planner-question"
+                && !questions
+                    .iter()
+                    .any(|asked| asked["correlation"] == surface["correlation"])
+            {
+                let correlation = surface["correlation"].as_str().unwrap_or_default();
+                world
+                    .run_with_stdin(
+                        &["reply", run, "--correlation", correlation],
+                        &json!({"version": 2, "completion": false, "message": "the fixtures table"})
+                            .to_string(),
+                    )
+                    .exited(0);
+                questions.push(surface);
+            }
+        }
+        world.run_file(run, "result.json").is_file()
+    });
+    // The human-item writes made directly, as the relay makes them: in the domain, as
+    // the dispatch, from outside its sandbox.
+    let mut direct = world.cmd_on(Path::new("sh"), &["-c", &outside]);
+    direct
+        .env("ONEHARNESS_DOMAIN", DOMAIN)
+        .env(
+            "ONEPIPELINE_SEALED_CONFIG",
+            world.graphs().join("oneharness-worker.toml"),
+        )
+        .env("ONEPIPELINE_RUN_ID", run)
+        .env("ONEPIPELINE_NODE_ID", "vaulted")
+        .env_remove("ONEPIPELINE_RELAY_SPOOL");
+    world
+        .run_on(direct, "the human-item writes made directly")
+        .exited(0);
+    assert_eq!(questions.len(), 2, "{questions:?}\n{}", world.dump());
+    for question in &questions {
+        assert_eq!(question["domain"], DOMAIN, "{question}");
+    }
+    for (name, _) in RELAYED_SENDS {
+        let relayed = returned(&world, name, "relayed");
+        let direct = returned(&world, name, "direct");
+        if name.ends_with("-refused") {
+            assert_ne!(
+                relayed.0, "0",
+                "`{name}` relayed was not refused: {relayed:?}"
+            );
+            assert_eq!(
+                relayed, direct,
+                "`{name}` relayed returned unlike its direct call"
+            );
+        } else {
+            assert_eq!(
+                relayed.0, "0",
+                "`{name}` relayed was not submitted: {relayed:?}"
+            );
+            // A human-item write's input names its route, so each route's is its own.
+            let routed = |text: &str| unnamed(&text.replace("-relayed", "-direct"));
+            assert_eq!(
+                (routed(&relayed.1), routed(&relayed.2)),
+                (unnamed(&direct.1), unnamed(&direct.2)),
+                "`{name}` relayed returned unlike its direct call"
+            );
+            assert_eq!(relayed.0, direct.0, "`{name}`");
+        }
+    }
+    let answer: Value = serde_json::from_str(&returned(&world, "ask", "relayed").1)
+        .expect("the relayed ask prints its answer");
+    assert_eq!(
+        answer["reply"]["reply"]["message"], "the fixtures table",
+        "{answer}"
+    );
+}
+
 /// A domain declaring no `proposal` check fails every proposal closed: a canary-free
 /// finding from a sealed worker raises the text-free task item, and nothing of it is
 /// queued.

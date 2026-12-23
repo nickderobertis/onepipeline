@@ -119,7 +119,7 @@ fn asking(world: &World, run: &str) -> (Child, String) {
 }
 
 /// A human item raised without a domain: a `question` or a `task`, holding nothing.
-fn raised(world: &World, dedup: &str, kind: &str) -> String {
+pub(super) fn raised(world: &World, dedup: &str, kind: &str) -> String {
     let input = json!({
         "schema_version": 1, "dedup_key": dedup, "kind": kind,
         "title": format!("Decide {dedup}"), "body": "What it needs from a person.",
