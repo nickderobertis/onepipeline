@@ -405,7 +405,6 @@ fn a_rework_s_instructions_reach_its_worker_and_never_the_stored_task() {
         json!([rework("a", "say what the review asked in a.md")]),
     )
     .exited(0);
-    // The run ends with the replacement failed, which is the ending it scripted.
     let adopted = adopt(&world, run);
     assert_eq!(
         settled(&world, run, "a-rework-1")["status"],

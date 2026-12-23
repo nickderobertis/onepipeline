@@ -58,7 +58,6 @@ pub(crate) fn step(
     crate::boundary::with_section(task, boundary)
 }
 
-/// `task` followed by a rework's `## Rework` section, where there is one.
 pub(crate) fn with_rework(task: String, rework: Option<&str>) -> String {
     match rework {
         Some(section) => format!("{}\n\n{}", task.trim_end(), section),
