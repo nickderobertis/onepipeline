@@ -1758,9 +1758,9 @@ dependencies = [
 
 [[package]]
 name = "oneharness-core"
-version = "0.43.3"
+version = "0.43.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "625cbabaa8497fd18f86467386a704c4c7d75528c0aed8eb22eff590518e4827"
+checksum = "95610bf252e3e17ac2840099c1a4a4028a884191dc93899042e428ca517792cd"
 dependencies = [
  "chacha20poly1305",
  "fs2",
