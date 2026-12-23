@@ -18,7 +18,7 @@
 // request's state, title and description can be read offline. `harness.rs` carries the same
 // suppression and the full rationale.
 
-use crate::harness::{double, git, lifecycle, plan_of, World};
+use crate::harness::{double, git, lifecycle, plan_of, posix_script, shell_path, World};
 use crate::stacked_drafts::{
     change_from, changed_against, held_as_draft, service, settled, tasks_of, team_world, text,
 };
@@ -382,12 +382,20 @@ fn a_rework_s_instructions_reach_its_worker_and_never_the_stored_task() {
     node["context"] = json!(note);
     let approved = text(&node["task"], "a's task").to_owned();
     let reviewer = double("envelope-reviewer").to_string_lossy().into_owned();
+    let offered_to_hook = world.root.join("offered.json");
+    let hook = posix_script(
+        &world.root,
+        "plan-edit-hook",
+        &format!("cat > '{}'", shell_path(&offered_to_hook)),
+    )
+    .display()
+    .to_string();
     let project = launched(
         &world,
         run,
         vec![node],
         1,
-        &["--envelope-reviewer", &reviewer],
+        &["--envelope-reviewer", &reviewer, "--plan-edit-hook", &hook],
     );
     assert_eq!(settled(&world, run, "a")["outcome"], "change-review-draft");
 
@@ -460,6 +468,30 @@ fn a_rework_s_instructions_reach_its_worker_and_never_the_stored_task() {
     let metadata = &stored["item"]["metadata"];
     assert_eq!(metadata["onepipeline.amendment"], amendment, "{stored}");
     assert!(metadata["onepipeline.context"].is_null(), "{stored}");
+
+    // The plan-edit hook is shown the replacement as its next dispatch would be given it,
+    // the rework's section included.
+    let ruling = "a.md quotes the review.";
+    reply(
+        &world,
+        run,
+        json!([{"op": "amend", "id": "a-rework-1", "text": ruling}]),
+    )
+    .exited(0);
+    let offer: Value =
+        serde_json::from_slice(&std::fs::read(&offered_to_hook).expect("the hook was offered it"))
+            .expect("the hook is handed JSON");
+    assert_eq!(offer["node"]["id"], "a-rework-1", "{offer}");
+    let shown = text(&offer["task"]["body"], "the task shown");
+    assert!(
+        shown.starts_with(approved.trim_end()) && shown.contains(ruling),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("\n## Rework\n").count(), 1, "{shown}");
+    assert!(
+        shown.contains("say what the review asked in a.md"),
+        "{shown}"
+    );
 
     // A retry written from the store passes a review holding it to the approved task.
     world.script("reviewer.approved-task", &body);
