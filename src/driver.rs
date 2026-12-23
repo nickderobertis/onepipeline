@@ -2549,6 +2549,10 @@ fn start(args: &StartArgs) -> Result<i32> {
             settlement.payload(),
         )?;
     }
+    for kept in &continuation.keeping {
+        eprintln!("{}", kept.said(&format!("launch '{run}'")));
+        engine::raise(&paths, &mut open, kept.surface())?;
+    }
     // Each withdrawn node's open draft closed, and its branch deleted, before the first
     // dispatch: see `crate::withdrawals`.
     if !continuation.withdrawing.is_empty() {
