@@ -362,7 +362,8 @@ fn a_draft_in_review_is_reworked_on_its_own_branch_and_change_request() {
 
 /// A rework's instructions are the dispatch's, never the task's: the replacement's
 /// worker is composed with the `## Rework` section and the run's record keeps what it
-/// asked, while the plan store holds the body the plan approved — so a retry of the
+/// asked, while the plan store holds the body the plan approved, with the node's amendment
+/// still a field of its own beside it — so a retry of the
 /// replacement written from that store carries the approved task, and a host's review
 /// holding a retry to its approved rendering passes it.
 #[test]
@@ -375,7 +376,10 @@ fn a_rework_s_instructions_reach_its_worker_and_never_the_stored_task() {
     // one the run takes.
     world.script("a-rework-1.fail", "1");
     let run = "approved";
-    let node = lifecycle("a", &[]);
+    let mut node = lifecycle("a", &[]);
+    let (amendment, note) = ("- a.md names the review.", "the cache was rebuilt");
+    node["amendment"] = json!(amendment);
+    node["context"] = json!(note);
     let approved = text(&node["task"], "a's task").to_owned();
     let reviewer = double("envelope-reviewer").to_string_lossy().into_owned();
     let project = launched(
@@ -415,6 +419,12 @@ fn a_rework_s_instructions_reach_its_worker_and_never_the_stored_task() {
         "{task}"
     );
     assert!(task.contains(COMMENT_URL), "{task}");
+    // The node's amendment is rendered into it once, and the note its first dispatch
+    // took is spent rather than repeated.
+    assert_eq!(task.matches(amendment).count(), 1, "{task}");
+    assert!(!task.contains(note), "{task}");
+    let first = tasks_of(&world, run, "a", "engineer");
+    assert!(first[0].contains(note), "{first:?}");
     // The run's record keeps it.
     let reworked = committed(&world, run)
         .into_iter()
@@ -447,6 +457,9 @@ fn a_rework_s_instructions_reach_its_worker_and_never_the_stored_task() {
     let body = text(&stored["item"]["content"], "the stored task").to_owned();
     assert_eq!(body.trim_end(), approved.trim_end(), "{stored}");
     assert!(!body.contains("## Rework"), "{body}");
+    let metadata = &stored["item"]["metadata"];
+    assert_eq!(metadata["onepipeline.amendment"], amendment, "{stored}");
+    assert!(metadata["onepipeline.context"].is_null(), "{stored}");
 
     // A retry written from the store passes a review holding it to the approved task.
     world.script("reviewer.approved-task", &body);

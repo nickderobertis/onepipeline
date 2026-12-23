@@ -1793,8 +1793,9 @@ fn a_replacement_inherits_the_targets_it_inherits_deps_with_or_states_its_own() 
 
 /// A `reparent` may state the release target of each dependency it leaves the node
 /// with: a stated one is recorded on its edge and on the `reparent` record, a retained
-/// dependency it names none for keeps the target it had, and a `consumes` key naming a
-/// dependency outside the result is refused with nothing applied.
+/// dependency it names none for keeps the target it had, one it does name takes the new
+/// target, and a `consumes` key naming a dependency outside the result is refused with
+/// nothing applied.
 #[test]
 fn a_reparent_states_the_targets_of_its_new_dependencies_and_keeps_the_retained_ones() {
     let world = World::new("edit-reparent-consumes");
@@ -1872,6 +1873,30 @@ fn a_reparent_states_the_targets_of_its_new_dependencies_and_keeps_the_retained_
     world.until_store("the reparent to reach the project", |world| {
         consumes_on_the_board(world, &run, "ship")
             == Some(json!({"packager": "wheel", "repair": "crate"}))
+    });
+
+    // A target stated for a retained dependency replaces the one its edge had, and
+    // the other retained one's stands.
+    let overridden = json!({"packager": "sdist", "repair": "crate"});
+    world
+        .run_with_stdin(
+            &["reply", &run],
+            &envelope(json!([
+                {"op": "reparent", "id": "ship", "deps": ["packager", "repair"],
+                 "consumes": {"packager": "sdist"}},
+            ])),
+        )
+        .exited(0);
+    world.until("the second reparent to commit", |world| {
+        committed(world, &run).len() == 2
+    });
+    let last = operations(&world, &run)
+        .into_iter()
+        .rfind(|operation| operation["kind"] == "reparent")
+        .expect("the second reparent is on the record");
+    assert_eq!(last["consumes"], overridden, "{last}");
+    world.until_store("the replaced target to reach the project", |world| {
+        consumes_on_the_board(world, &run, "ship").as_ref() == Some(&overridden)
     });
 }
 
