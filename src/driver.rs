@@ -2549,6 +2549,12 @@ fn start(args: &StartArgs) -> Result<i32> {
             settlement.payload(),
         )?;
     }
+    // Each withdrawn change a remaining node still continues is kept, and said: see
+    // `crate::withdrawals::retention_of`.
+    for kept in &continuation.keeping {
+        eprintln!("{}", kept.said(&format!("launch '{run}'")));
+        engine::raise(&paths, &mut open, kept.surface())?;
+    }
     // Each withdrawn node's open draft closed, and its branch deleted, before the first
     // dispatch: see `crate::withdrawals`.
     if !continuation.withdrawing.is_empty() {

@@ -15342,3 +15342,36 @@ request budget is added. The existing `store-operations.jsonl` attributes bounda
 `status-repair-launch` and `status-repair-closeout`, and the exceptional failed-write/resumption
 ownership read to phase `ownership-guard`. A one-source run adds at most four boundary
 operations (read and correction at each boundary), with the launch read reused in this build.
+
+## 191. A withdrawn change a remaining node still continues is kept — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`**, beside the amendment *A withdrawn
+node's draft is closed, and a withdrawn task put back is new work* and entry 188's explicit
+drop, on the manager's ruling `a15`. Replacing a failed node while keeping its branch is the
+standard recovery, and closing the withdrawn node's draft deletes the branch the replacement
+publishes from — which also closes every draft stacked on it. So a launch, and a `drop` that
+asks `close_change_request`, compares each withdrawn change's repository and head branch, as
+its settlement records them, with every remaining node's effective branch pin: the plan's
+`branch`, else the branch the launch pins the node to, else the one its settlement or the run
+records.
+
+- **Kept.** While any such node is unfinished — never settled, or settled `failed`,
+  `cancelled` or `parked`, whose branch is kept for its retry — the change, its branch and
+  every draft stacked on it stay, and a drop's refusal of a retained draft stacked on a removed
+  parent does not apply to a parent so kept. stderr says `onepipeline: <launch '<run>' | drop>
+  keeps the change request <url> and branch '<branch>' of withdrawn node '<id>' open, because
+  node '<continuer>'[, node '<continuer>'] still continue(s) that branch; …`, and a non-blocking
+  `check-in`, which the journal records as it records every surface, names the change, the
+  branch and the continuing nodes.
+- **Handed over.** A remaining node on that branch that settled `done` recording the change as
+  its own adopted it: it is never closed, nor its branch deleted, on the withdrawn node's
+  account. stderr says `onepipeline: launch '<run>' leaves the change request <url> and branch
+  '<branch>' of withdrawn node '<id>' to node '<taker>', which settled done with it as its own
+  change`, and a `check-in` names the change, the branch and that node.
+- **Then the usual rules.** Once the last continuing node is withdrawn itself, or settles
+  `done` with another change or none, the change is closed — or left alone where it landed —
+  exactly as the amendment says.
+
+No stored or serialized shape changes: a kept change writes no `onepipeline.withdrawal` and
+gains no `withdrawn` entry on the launch record, so each launch decides again from the store,
+and its `check-in` is raised again while the change stays kept. Command syntax is unchanged.
