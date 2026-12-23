@@ -1460,7 +1460,17 @@ onejudge = "0.29.3"
 # `tests/e2e/sealed_network.rs` holds both. Inside `^0.43`, so `oneagentgraph` and
 # `onejudge` resolve this one copy with it, and `crates/testfakes`'s `oneharness`
 # 0.40.3 is the CLI cut beside it.
-oneharness-core = "0.43.3"
+#
+# **0.43.6 gives a supervised sealed Codex turn its domain's network and
+# workspace**: a sealed Codex worker driven as a controlled turn reaches the
+# network and writable workspace its domain declares, and a read-only Codex judge
+# reaches its domain's network, where earlier cores ran both with no network and
+# a read-only disk. The engine runs those turns in process through this core, so
+# the fix reaches a dispatch only through this floor. Inside `^0.43`, so
+# `oneagentgraph` and `onejudge` admit it under their existing requirements and
+# the lock resolves this one copy; `crates/testfakes`'s `oneharness` requires
+# `^0.43.3`, which admits it too.
+oneharness-core = "0.43.6"
 # The sibling's own test-support crate, from the **same** revision as the library
 # it implements — here by resolving both from the registry at the releases cut
 # from one commit, each release of this crate requiring the exact `onevcs` it was
