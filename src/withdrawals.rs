@@ -89,8 +89,8 @@ pub(crate) enum Retention {
 /// A withdrawn node's open change request that is kept, on the branch it is kept with, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Keeping {
-    // llmlint: ignore[invalid_states_unrepresentable] a node id is the plain `String` the plan's own `Node::id` is; `Withdrawing::node` carries the same reason.
     /// The withdrawn node.
+    // llmlint: ignore[invalid_states_unrepresentable] a node id is the plain `String` the plan's own `Node::id` is; `Withdrawing::node` carries the same reason.
     pub(crate) node: String,
     /// The open change request kept.
     pub(crate) change_url: onevcs::Url,
