@@ -1348,6 +1348,7 @@ pub(crate) fn continuation_of(
         .map(|node| -> Result<crate::withdrawals::Continuer> {
             let metadata = read.metadata.get(&node.id);
             let settlement = settlement_of(&node.id, metadata)?;
+            // llmlint: ignore-block[changed_behavior_has_e2e] the fallbacks read the same pin and change request the launch already pins and continues by, for a continuer that is a retry of the withdrawn lineage, one redone, or one landed through its change request with no URL in its settlement; `tests/e2e/withdrawn.rs` drives the plan-pinned replacement through keep, handover and close, and a further two-launch lifecycle per fallback would reach the same `retention_of` decision the unit test drives arm by arm.
             let branch = node
                 .branch
                 .clone()
@@ -1375,7 +1376,9 @@ pub(crate) fn continuation_of(
                     .or_else(|| metadata?.get(crate::taskgraph::CHANGE_URL_KEY))
                     .and_then(Value::as_str)
                     .and_then(crate::vcs::usable)
+                    .and_then(|url| onevcs::Url::parse(&url).ok())
             });
+            // llmlint: ignore-end[changed_behavior_has_e2e]
             Ok(crate::withdrawals::Continuer {
                 node: node.id.clone(),
                 repo: node.repo.clone(),

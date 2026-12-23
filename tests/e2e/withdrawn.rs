@@ -2060,8 +2060,8 @@ fn a_failed_replacement_keeps_the_withdrawn_draft_until_it_is_withdrawn_itself()
     );
 }
 
-/// An explicit drop asking to close a draft whose branch a remaining node is pinned to keeps
-/// it as a launch does: the draft, its branch and the draft stacked on it stay open, the drop
+/// An explicit drop asking to close a draft whose branch two remaining nodes are pinned to
+/// keeps it as a launch does: the draft, its branch and the draft stacked on it stay open, the drop
 /// says so on stderr and on a `check-in`, and nothing is recorded on the dropped task.
 #[test]
 fn explicit_drop_keeps_a_draft_whose_branch_a_remaining_node_continues() {
@@ -2090,12 +2090,18 @@ fn explicit_drop_keeps_a_draft_whose_branch_a_remaining_node_continues() {
         .expect("c's branch")
         .to_owned();
     let stacked_number = crate::continuation::changes_from(&world, &stacked)[0]["number"].clone();
-    let mut replacement = lifecycle("a2", &[]);
-    replacement["branch"] = json!(branch);
+    let replacements: Vec<Value> = ["a2", "a3"]
+        .into_iter()
+        .map(|id| {
+            let mut replacement = lifecycle(id, &[]);
+            replacement["branch"] = json!(branch);
+            json!({"op": "add", "node": replacement})
+        })
+        .collect();
     world
         .run_with_stdin(
             &["reply", name],
-            &json!({"version": 4, "commands": [{"op": "add", "node": replacement}]}).to_string(),
+            &json!({"version": 4, "commands": replacements}).to_string(),
         )
         .exited(0);
 
@@ -2103,10 +2109,15 @@ fn explicit_drop_keeps_a_draft_whose_branch_a_remaining_node_continues() {
     dropped.exited(0);
     dropped.err_has(&format!(
         "onepipeline: drop keeps the change request {change_url} and branch '{branch}' of \
-         withdrawn node 'a' open, because node 'a2' still continues that branch"
+         withdrawn node 'a' open, because node 'a2', node 'a3' still continue that branch"
     ));
     assert_eq!(
-        check_ins_naming(&world, name, &[&change_url, &branch, "'a2'", "kept open"]).len(),
+        check_ins_naming(
+            &world,
+            name,
+            &[&change_url, &branch, "node 'a2', node 'a3'", "kept open"]
+        )
+        .len(),
         1,
         "{:#?}",
         world.queued_surfaces(name)
@@ -2122,4 +2133,45 @@ fn explicit_drop_keeps_a_draft_whose_branch_a_remaining_node_continues() {
         .events_of(name, "edit-committed")
         .iter()
         .any(|event| event["payload"]["command"]["op"] == "drop"));
+}
+
+/// `a2`, pinned to the branch `a` publishes on, continues it after `a` and adopts its change
+/// request: an explicit drop of `a` asking to close it hands the change over to `a2` instead,
+/// saying so on stderr and on a `check-in`, and the draft and its branch stay.
+#[test]
+fn explicit_drop_hands_a_draft_over_to_the_node_that_adopted_it() {
+    let name = "explicit-adopted";
+    let world = crate::continuation::team_world(name);
+    world.script("a.work-anew", "a's change");
+    world.script("a2.work-anew", "a2's change");
+    // `team_world` cuts each branch as `me/<plan>/<node>`.
+    let branch = format!("me/{name}/a");
+    // Independent, so `a2` is not stacked on the branch it continues; one dispatch at a time
+    // runs it after `a`.
+    let mut adopter = lifecycle("a2", &[]);
+    adopter["branch"] = json!(branch);
+    let project = drafted_plan(&world, name, vec![lifecycle("a", &[]), adopter]);
+    relaunch(&world, name, &project).exited(0);
+    let stored = crate::continuation::stored_settlements(&world, &project);
+    assert_eq!(stored["a"]["branch"], json!(branch));
+    assert_eq!(stored["a2"]["change_url"], stored["a"]["change_url"]);
+    let change_url = stored["a"]["change_url"]
+        .as_str()
+        .expect("a's change")
+        .to_owned();
+    let number = crate::continuation::changes_from(&world, &branch)[0]["number"].clone();
+
+    let dropped = explicit_drop(&world, name, "a", "detach", Some(true));
+    dropped.exited(0);
+    dropped.err_has(&format!(
+        "onepipeline: drop leaves the change request {change_url} and branch '{branch}' of \
+         withdrawn node 'a' to node 'a2', which settled done with it as its own change"
+    ));
+    assert_eq!(
+        check_ins_naming(&world, name, &[&change_url, &branch, "'a2'", "handed over"]).len(),
+        1,
+        "{:#?}",
+        world.queued_surfaces(name)
+    );
+    still_kept(&world, &project, &number, &branch);
 }

@@ -70,26 +70,32 @@ pub(crate) enum Finished {
     Unfinished,
     /// Settled `done`, at the change request its settlement records, where it records one.
     Done {
-        // llmlint: ignore[invalid_states_unrepresentable] the change request as the settlement wrote it, compared with the withdrawn one's as text.
         /// The change request its settlement records.
-        change_url: Option<String>,
+        change_url: Option<onevcs::Url>,
     },
 }
 
 /// Why a withdrawn node's open change request is kept rather than closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Retention {
+    // llmlint: ignore-block[invalid_states_unrepresentable] a node id is the plain `String` the plan's own `Node::id` is, which every map of the run keys by; `Continuer::node` carries the same reason.
     /// These remaining nodes, in plan order, still continue its branch unfinished.
     Continued(Vec<String>),
     /// This remaining node settled `done` with the change as its own: it was handed over.
     HandedOver(String),
+    // llmlint: ignore-end[invalid_states_unrepresentable]
 }
 
-/// A withdrawn node whose open change request is kept, and why.
+/// A withdrawn node's open change request that is kept, on the branch it is kept with, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Keeping {
+    // llmlint: ignore[invalid_states_unrepresentable] a node id is the plain `String` the plan's own `Node::id` is; `Withdrawing::node` carries the same reason.
     /// The withdrawn node.
-    pub(crate) withdrawing: Withdrawing,
+    pub(crate) node: String,
+    /// The open change request kept.
+    pub(crate) change_url: onevcs::Url,
+    /// Its head branch, kept with it.
+    pub(crate) branch: crate::vcs::BranchName,
     /// Why its change stays.
     pub(crate) retention: Retention,
 }
@@ -108,17 +114,15 @@ pub(crate) fn retention_of(
     let mut keeping = Vec::new();
     for withdrawn in withdrawing {
         match retention(&withdrawn, remaining) {
-            Some(retention) => keeping.push(Keeping {
-                withdrawing: withdrawn,
-                retention,
-            }),
+            Some(kept) => keeping.push(kept),
             None => closing.push(withdrawn),
         }
     }
     (closing, keeping)
 }
 
-fn retention(withdrawn: &Withdrawing, remaining: &[Continuer]) -> Option<Retention> {
+// llmlint: ignore[changed_behavior_has_e2e] a pure decision over the continuers it is handed, each arm driven by `tests::a_withdrawn_change_is_kept_while_a_continuing_node_is_unfinished_and_handed_to_its_taker`; `tests/e2e/withdrawn.rs` drives its keep and handover arms through the launch and the drop that build those continuers, and a journey per further arm would repeat a two-launch repository lifecycle to reach the same branch of this function.
+fn retention(withdrawn: &Withdrawing, remaining: &[Continuer]) -> Option<Keeping> {
     let WithdrawnState::Open { change_url } = &withdrawn.state else {
         return None;
     };
@@ -132,46 +136,31 @@ fn retention(withdrawn: &Withdrawing, remaining: &[Continuer]) -> Option<Retenti
                 && node.branch.as_deref() == Some(branch.as_str())
         })
         .collect();
-    let own = |recorded: &str| {
-        onevcs::Url::parse(recorded).is_ok_and(|recorded| recorded.as_str() == change_url.as_str())
-    };
-    if let Some(taker) = continuing.iter().find(|node| {
-        matches!(&node.finished, Finished::Done { change_url: Some(recorded) } if own(recorded))
-    }) {
-        return Some(Retention::HandedOver(taker.node.clone()));
-    }
+    let taker = continuing.iter().find(|node| {
+        matches!(&node.finished, Finished::Done { change_url: Some(recorded) } if recorded == change_url)
+    });
     let unfinished: Vec<String> = continuing
         .iter()
         .filter(|node| node.finished == Finished::Unfinished)
         .map(|node| node.node.clone())
         .collect();
-    (!unfinished.is_empty()).then_some(Retention::Continued(unfinished))
+    let retention = match taker {
+        Some(taker) => Retention::HandedOver(taker.node.clone()),
+        None if !unfinished.is_empty() => Retention::Continued(unfinished),
+        None => return None,
+    };
+    Some(Keeping {
+        node: withdrawn.node.clone(),
+        change_url: change_url.clone(),
+        branch: branch.clone(),
+        retention,
+    })
 }
 
 impl Keeping {
-    /// The change request kept.
-    pub(crate) fn change_url(&self) -> &str {
-        match &self.withdrawing.state {
-            WithdrawnState::Open { change_url } => change_url.as_str(),
-            // llmlint: ignore[changed_behavior_has_e2e] `retention_of` keeps only an open change, so a landed one never reaches here.
-            WithdrawnState::Landed(references) => {
-                references.change_url().map_or("", onevcs::Url::as_str)
-            }
-        }
-    }
-
-    /// The head branch kept.
-    pub(crate) fn branch(&self) -> &str {
-        self.withdrawing
-            .branch
-            .as_ref()
-            .map_or("", crate::vcs::BranchName::as_str)
-    }
-
     /// The line `actor` — `launch '<run>'` or `drop` — says the keep on.
     pub(crate) fn said(&self, actor: &str) -> String {
-        let node = &self.withdrawing.node;
-        let (url, branch) = (self.change_url(), self.branch());
+        let (node, url, branch) = (&self.node, self.change_url.as_str(), self.branch.as_str());
         match &self.retention {
             Retention::Continued(by) => format!(
                 "onepipeline: {actor} keeps the change request {url} and branch '{branch}' of \
@@ -190,8 +179,7 @@ impl Keeping {
 
     /// The non-blocking `check-in` the keep raises, naming the change, the branch and the node.
     pub(crate) fn surface(&self) -> crate::channel::Surface {
-        let node = &self.withdrawing.node;
-        let (url, branch) = (self.change_url(), self.branch());
+        let (node, url, branch) = (&self.node, self.change_url.as_str(), self.branch.as_str());
         let message = match &self.retention {
             Retention::Continued(by) => format!(
                 "node '{node}' was withdrawn from the plan, and its change request {url} is kept \
@@ -433,13 +421,16 @@ pub(crate) fn stage_drop(
             Continuer {
                 node: node.id.clone(),
                 repo: node.repo.clone(),
+                // llmlint: ignore[changed_behavior_has_e2e] a remaining node with no plan pin is on the dropped change's branch only as a retry of the dropped lineage, whose branch the run records; the drop journey drives the plan-pinned continuer through the same `retention_of`, and staging a retry beside it would add a lifecycle to reach that one decision again.
                 branch: node
                     .branch
                     .clone()
                     .or_else(|| state.branches.get(&node.id).cloned()),
                 finished: if done {
                     Finished::Done {
-                        change_url: state.known_change_url(&node.id),
+                        change_url: state
+                            .known_change_url(&node.id)
+                            .and_then(|url| onevcs::Url::parse(&url).ok()),
                     }
                 } else {
                     Finished::Unfinished
@@ -452,7 +443,7 @@ pub(crate) fn stage_drop(
     let unkept: std::collections::BTreeSet<&str> = removed
         .iter()
         .copied()
-        .filter(|id| !keeping.iter().any(|kept| kept.withdrawing.node == *id))
+        .filter(|id| !keeping.iter().any(|kept| kept.node == *id))
         .collect();
     crate::continuation::validate_withdrawn_stack(candidate, &state.board_settlements, &unkept)?;
     Ok(crate::engine::Staged::DropWithdrawal(Box::new(
@@ -725,7 +716,7 @@ mod tests {
 
     fn done(change_url: &str) -> Finished {
         Finished::Done {
-            change_url: Some(change_url.to_owned()),
+            change_url: Some(onevcs::Url::parse(change_url).expect("a URL")),
         }
     }
 
