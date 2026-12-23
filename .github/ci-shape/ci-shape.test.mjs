@@ -9,7 +9,8 @@
 //   composite actions, and never through its reusable workflow from ci.yml;
 // - release branches take the ordinary four-job path without shortcuts;
 // - `budgets`, last and however the others ended, on every pull request and every push to main,
-//   through the action at the release `.github/reporting/action-release/` vendors;
+//   through the action at the release `.github/reporting/action-release/` vendors, each push to
+//   main in a concurrency group of its own and saving `budget-history`;
 // - `timed`, on every push to main and no pull request, running `just ci-timed` alone — whose
 //   one list is `scripts/ci-job.sh`'s `timed` case — and keeping what it checked as
 //   `budget-check-results-timed`, with no push to main ever cancelled or replaced while it waits;
@@ -157,6 +158,49 @@ describe("ci.yml's four jobs", () => {
   });
 });
 
+// A group admits one pending run and replaces it with the next, so each push to main is a
+// group of its own, by commit, while one pull request's pushes share theirs: at the workflow
+// and at the `budgets` job alike. Each `${{ }}` of a group is evaluated as GitHub does.
+function groupingProblems(workflow) {
+  const render = (template, github) =>
+    String(template).replace(/\$\{\{(.*?)\}\}/g, (_, expression) =>
+      String(evaluate(expression, { github })),
+    );
+  const problems = [];
+  for (const [level, group] of [
+    ["the workflow", workflow.concurrency?.group],
+    ["`budgets`", workflow.jobs?.budgets?.concurrency?.group],
+  ]) {
+    const push = (sha) =>
+      render(group, { event_name: "push", ref: "refs/heads/main", sha, event: {} });
+    if (group === undefined || push("1".repeat(40)) === push("2".repeat(40)))
+      problems.push(`${level} puts two pushes to main in one group`);
+    const pull = (sha) =>
+      render(group, {
+        event_name: "pull_request",
+        ref: "refs/pull/7/merge",
+        sha,
+        event: { pull_request: { number: 7 } },
+      });
+    if (pull("1".repeat(40)) !== pull("2".repeat(40)))
+      problems.push(`${level} splits one pull request's pushes`);
+  }
+  return problems;
+}
+
+// A push to main saves `budget-history` unless the action is told to collect only or is given
+// no artifact name to save it under.
+function historyProblems(workflow) {
+  const given = steps(workflow.jobs?.budgets ?? {}).find((step) =>
+    uses(step).startsWith(`${REPORT_ACTION}@`),
+  )?.with ?? {};
+  const problems = [];
+  if ("collect-only" in given) problems.push("`budgets` hands the action collect-only");
+  if ("history-artifact-name" in given && !String(given["history-artifact-name"] ?? "").trim())
+    problems.push("`budgets` names no history artifact");
+  return problems;
+}
+
 describe("the `budgets` job", () => {
   const job = ci.jobs?.budgets ?? {};
   const pinned = steps(job)
@@ -189,27 +233,45 @@ describe("the `budgets` job", () => {
       "budgets",
       "timed",
     ]);
-    // A group admits one pending run and replaces it with the next, so each push to main is
-    // a group of its own, while one pull request's pushes share theirs.
-    // A template, each `${{ }}` of it evaluated as GitHub does.
-    const render = (template, github) =>
-      template.replace(/\$\{\{(.*?)\}\}/g, (_, expression) =>
-        String(evaluate(expression, { github })),
-      );
-    for (const group of [ci.concurrency.group, job.concurrency.group]) {
-      const push = (sha) =>
-        render(group, { event_name: "push", ref: "refs/heads/main", sha, event: {} });
-      assert.notEqual(push("1".repeat(40)), push("2".repeat(40)), group);
-      const pull = (sha) =>
-        render(group, {
-          event_name: "pull_request",
-          ref: "refs/pull/7/merge",
-          sha,
-          event: { pull_request: { number: 7 } },
-        });
-      assert.equal(pull("1".repeat(40)), pull("2".repeat(40)), group);
-    }
+    assert.deepEqual(groupingProblems(ci), []);
     assert.equal(ci.jobs.timed.concurrency, undefined, "`timed` sets a concurrency of its own");
+  });
+
+  const GROUPINGS = {
+    "the workflow grouped by branch": [(flow) => {
+      flow.concurrency.group = "ci-${{ github.ref }}";
+    }, "the workflow puts two pushes to main in one group"],
+    "`budgets` grouped by branch": [(flow) => {
+      flow.jobs.budgets.concurrency.group = "budget-report-${{ github.ref }}";
+    }, "`budgets` puts two pushes to main in one group"],
+    "`budgets` grouped by event alone": [(flow) => {
+      flow.jobs.budgets.concurrency.group = "budget-report-${{ github.sha }}";
+    }, "`budgets` splits one pull request's pushes"],
+    "`budgets` collecting only": [(flow) => {
+      steps(flow.jobs.budgets).find((step) => uses(step).startsWith(`${REPORT_ACTION}@`)).with[
+        "collect-only"
+      ] = "true";
+    }, "`budgets` hands the action collect-only"],
+    "`budgets` naming an empty history artifact": [(flow) => {
+      steps(flow.jobs.budgets).find((step) => uses(step).startsWith(`${REPORT_ACTION}@`)).with[
+        "history-artifact-name"
+      ] = "";
+    }, "`budgets` names no history artifact"],
+  };
+  for (const [name, [alter, expected]] of Object.entries(GROUPINGS)) {
+    it(`refuses ${name}`, () => {
+      const flow = structuredClone(ci);
+      alter(flow);
+      const problems = [...groupingProblems(flow), ...historyProblems(flow)];
+      assert.ok(problems.includes(expected), `expected "${expected}" among: ${problems.join("; ") || "none"}`);
+    });
+  }
+
+  it("leaves history saving on for a push to main: no collect-only, and a history artifact name", () => {
+    assert.deepEqual(historyProblems(ci), []);
+    const declared = parse(readFileSync(join(vendored, "action.yml"), "utf8")).inputs;
+    assert.equal(declared["collect-only"].default, "false");
+    assert.equal(declared["history-artifact-name"].default, "budget-history");
   });
 
   it("reads and writes only what the action declares, with one comment writer at a time", () => {
