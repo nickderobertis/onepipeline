@@ -1258,7 +1258,7 @@ fn the_contract_states_the_planner_channel_documents_path_version_and_source() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), DOCUMENT_VERSION);
     assert_eq!(
-        divergence_block("191.")["bundle_versions"]["planner_channel"],
+        divergence_block("192.")["bundle_versions"]["planner_channel"],
         DOCUMENT_VERSION,
         "the planner-channel version must be the one the newest entry raising it records"
     );
@@ -8589,7 +8589,7 @@ const RULINGS: &[(&str, &str)] = &[
     // The 0.11.2 link: the marked bus copy is re-decided against it, wording kept.
     ("167.", "decided against `onemessagebus` 0.11.2"),
     ("188.", "close_change_request"),
-    ("191.", "**`reparent` takes an optional `consumes`**"),
+    ("192.", "**`reparent` takes an optional `consumes`**"),
 ];
 
 /// A plan spanning sources, as the contract's block states it: the store's own two member
@@ -15632,7 +15632,7 @@ fn the_retained_driver_record_is_admitted_by_the_journal_contract() {
 fn reparent_consumes_is_an_optional_target_map_omitted_when_empty() {
     assert!(CONTRACT.contains("**`reparent` takes an optional `consumes`**"));
     assert!(CONTRACT.contains("defaulting to empty and omitted when empty"));
-    let ruled = divergence_block("191.");
+    let ruled = divergence_block("192.");
     assert_eq!(ruled["reparent"]["consumes"]["default"], json!({}));
     for schema in [
         include_str!("../schemas/reply-envelope-v4.schema.json"),

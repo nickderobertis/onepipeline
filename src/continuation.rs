@@ -947,6 +947,10 @@ pub(crate) struct Continuation {
     /// no record of its close yet, in the order the store answered them: what the launch closes
     /// before its first dispatch.
     pub(crate) withdrawing: Vec<Withdrawing>,
+    /// Each withdrawn task whose open change request the launch keeps instead, because a
+    /// remaining node continues its branch or took the change over, in the order the store
+    /// answered them: see [`crate::withdrawals::retention_of`].
+    pub(crate) keeping: Vec<crate::withdrawals::Keeping>,
     /// Each unchanged draft continued `done` and restacked onto a draft reworked in place, in
     /// plan order.
     pub(crate) restacked: Vec<crate::ledger::Restacked>,
@@ -976,6 +980,9 @@ pub(crate) struct Withdrawing {
     /// The task's qualified id, which the record of the close is written onto.
     pub(crate) task: QualifiedId,
     // llmlint: ignore-end[invalid_states_unrepresentable]
+    /// The head branch its settlement records the change on, where it records one: what a
+    /// remaining node continuing that branch keeps the change open by.
+    pub(crate) branch: Option<crate::vcs::BranchName>,
     /// Whether its change is open to close, or landed.
     pub(crate) state: WithdrawnState,
 }
@@ -1167,6 +1174,7 @@ pub(crate) fn withdrawing_tasks(
             node: node.clone(),
             repo: task.repo.clone(),
             task: task.id.clone(),
+            branch: settlement.branch(),
             state,
         });
     }
@@ -1329,6 +1337,63 @@ pub(crate) fn continuation_of(
             ),
         );
     }
+    // A withdrawn change a remaining node still continues is kept rather than closed. Each
+    // node's effective pin is the plan's, else the branch this launch pins it to, else the
+    // branch its settlement records; a node redone or not settled `done` is unfinished.
+    let continuers: Vec<crate::withdrawals::Continuer> = read
+        .plan
+        .tasks
+        .iter()
+        .filter(|node| !restored.contains_key(node.id.as_str()))
+        .map(|node| -> Result<crate::withdrawals::Continuer> {
+            let metadata = read.metadata.get(&node.id);
+            let settlement = settlement_of(&node.id, metadata)?;
+            // llmlint: ignore-block[changed_behavior_has_e2e] the fallbacks read the same pin and change request the launch already pins and continues by, for a continuer that is a retry of the withdrawn lineage, one redone, or one landed through its change request with no URL in its settlement; `tests/e2e/withdrawn.rs` drives the plan-pinned replacement through keep, handover and close, and a further two-launch lifecycle per fallback would reach the same `retention_of` decision the unit test drives arm by arm.
+            let branch = node
+                .branch
+                .clone()
+                .or_else(|| {
+                    continued
+                        .pinned
+                        .iter()
+                        .find(|(id, _)| id == &node.id)
+                        .map(|(_, branch)| branch.as_str().to_owned())
+                })
+                .or_else(|| {
+                    settlement
+                        .as_ref()
+                        .and_then(Stored::branch)
+                        .map(|branch| branch.as_str().to_owned())
+                });
+            let done = settlement.as_ref().filter(|settlement| {
+                settlement.status == crate::payload::Status::Done
+                    && !redone.iter().any(|redone| redone.node == node.id)
+            });
+            let change_url = done.and_then(|settlement| {
+                settlement
+                    .fields
+                    .get("change_url")
+                    .or_else(|| metadata?.get(crate::taskgraph::CHANGE_URL_KEY))
+                    .and_then(Value::as_str)
+                    .and_then(crate::vcs::usable)
+                    .and_then(|url| onevcs::Url::parse(&url).ok())
+            });
+            // llmlint: ignore-end[changed_behavior_has_e2e]
+            Ok(crate::withdrawals::Continuer {
+                node: node.id.clone(),
+                repo: node.repo.clone(),
+                branch,
+                finished: match done {
+                    Some(_) => crate::withdrawals::Finished::Done { change_url },
+                    None => crate::withdrawals::Finished::Unfinished,
+                },
+            })
+        })
+        .collect::<Result<_>>()?;
+    let (withdrawing, keeping) =
+        crate::withdrawals::retention_of(std::mem::take(&mut continued.withdrawing), &continuers);
+    continued.withdrawing = withdrawing;
+    continued.keeping = keeping;
     continued.redone = redone;
     Ok(continued)
 }
