@@ -1093,9 +1093,10 @@ fn the_busy_review_round_ends_answered_and_true_and_records_what_it_spent() {
         "writes that changed nothing: {unchanged:?}"
     );
     // Each reworked node's item moves as it did before writes that changed nothing were
-    // dropped: the Queued claim taking it off review with the rework's task and record — no
-    // reopen, since `in review` closes nothing — its start, its dispatch once, and its
-    // settlement — and ends there, a draft waiting on its author again.
+    // dropped: the Queued claim taking it off review with the rework's record — its approved
+    // task stays the item's body, since the rework's instructions are composed at dispatch
+    // and never written back — no reopen, since `in review` closes nothing — its start, its
+    // dispatch once, and its settlement — and ends there, a draft waiting on its author again.
     let tasks = world.store_tasks(&project);
     for (node, from, to) in reworked {
         let wrote: Vec<(&Value, &Value)> = projections[from..to]
@@ -1109,10 +1110,7 @@ fn the_busy_review_round_ends_answered_and_true_and_records_what_it_spent() {
         assert_eq!(
             wrote,
             [
-                (
-                    &json!({"content": 1, "status": 1, "metadata": 1}),
-                    &json!(0)
-                ),
+                (&json!({"status": 1, "metadata": 1}), &json!(0)),
                 (&json!({"status": 1}), &json!(0)),
                 (&json!({"metadata": 1}), &json!(0)),
                 (&json!({"status": 1, "metadata": 1}), &json!(0)),
