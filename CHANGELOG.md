@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.139.6](https://github.com/nickderobertis/onepipeline/compare/v0.139.5...v0.139.6) - 2026-12-23
+
+### Fixed
+
+- *(withdrawal)* keep a withdrawn change and its branch while a live node still continues that branch ([#2132](https://github.com/nickderobertis/onepipeline/pull/2132))
+
 ## [0.139.5](https://github.com/nickderobertis/onepipeline/compare/v0.139.4...v0.139.5) - 2026-12-23
 
 ### Fixed
