@@ -5438,7 +5438,6 @@ fn a_persona_naming_artifacts_gives_its_judge_a_prompt_naming_them() {
 /// The heading onejudge lists the images a turn could not carry under.
 const OMITTED_IMAGES_HEADING: &str = "IMAGES NOT ATTACHED";
 
-/// One grey PNG of `width` by `height` pixels.
 fn grey_png(width: u32, height: u32, shade: u8) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
@@ -5452,7 +5451,6 @@ fn grey_png(width: u32, height: u32, shade: u8) -> Vec<u8> {
     bytes
 }
 
-/// The image phase of [`a_persona_naming_artifacts_gives_its_judge_a_prompt_naming_them`].
 fn the_judge_is_attached_the_named_images_then_the_change_up_to_the_cap(world: &World) {
     use oneharness_core::domain::lean::{base64_encode, cut_image, image_capacity, ImageInput};
     use oneharness_core::io::lean::images_fitting;
