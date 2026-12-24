@@ -230,7 +230,8 @@ pub(crate) fn standing(
     match checked {
         (AttestationState::Valid, _) => (PlanOutputState::Valid, None),
         (_, Some(VoidReason::BarMoved)) => void(PlanOutputVoidReason::BarMoved),
-        _ => void(PlanOutputVoidReason::ContentMoved),
+        (_, Some(VoidReason::ImagesUnbound)) => void(PlanOutputVoidReason::ImagesUnbound),
+        (_, Some(VoidReason::ContentMoved) | None) => void(PlanOutputVoidReason::ContentMoved),
     }
 }
 

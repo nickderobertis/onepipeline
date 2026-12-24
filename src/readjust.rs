@@ -888,7 +888,15 @@ fn reopen(
     let reopened = crate::vcs::reopen_change(&onevcs::ReopenRequest {
         repo: draft.repo.clone(),
         change,
-        restore_base_at: parent_head.clone(),
+        restore_base_at: Some(parent_head.clone()),
+    })?;
+    // `onevcs` refuses a commit to restore at while the base still exists, so a reopen this
+    // asked for restored one.
+    let restored_base = reopened.restored_base.ok_or_else(|| {
+        Error::Invalid(format!(
+            "{} was reopened without the deleted base it was to be restored on",
+            draft.url
+        ))
     })?;
     emit(
         paths,
@@ -898,7 +906,7 @@ fn reopen(
         &crate::payload::ChangeReopened {
             node: draft.node.clone(),
             change_url: draft.url.clone(),
-            restored_base: reopened.restored_base,
+            restored_base,
         },
     )
 }

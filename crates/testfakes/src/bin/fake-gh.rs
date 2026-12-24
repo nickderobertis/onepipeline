@@ -193,6 +193,14 @@ fn main() -> ExitCode {
         {
             check_suites(&args, &dir, path)
         }
+        (Some("api"), Some(path))
+            if path.starts_with("repos/") && path.contains("/actions/runs/") =>
+        {
+            workflow_run(&args, path)
+        }
+        (Some("api"), Some(path)) if path.starts_with("repos/") && path.contains("/contents/") => {
+            workflow_file(&args, &dir, path)
+        }
         (Some("api"), Some(path)) if path.starts_with("repos/") => protection(&args, &dir, path),
         (Some("pr"), Some("create")) => holding_the_records(&dir, || create(&args, &dir)),
         (Some("pr"), Some("list")) => list(&args, &dir),
@@ -716,6 +724,58 @@ fn job_log(args: &[String], path: &str) -> ExitCode {
     // The same text `gh run view --log` printed, so a journey reading back the
     // artifact a check's log was stored as reads it whichever way it was asked for.
     println!("the host's job log for job {job}");
+    ExitCode::SUCCESS
+}
+
+/// The workflow file every check this host reports ran from.
+const WORKFLOW: &str = ".github/workflows/ci.yml";
+
+/// `gh api repos/O/R/actions/runs/<id>`
+///
+/// One workflow run's record, which `onevcs` 0.78.1 on reads for the file a skipped
+/// required check ran from (onevcs #844). Every check here links a job of run 1.
+fn workflow_run(args: &[String], path: &str) -> ExitCode {
+    if args.len() != 2 {
+        return fake::refuse(&format!("gh api {path} takes no flags here: {args:?}"));
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    let ["repos", owner, name, "actions", "runs", "1"] = segments.as_slice() else {
+        return fake::refuse(&format!("gh api path '{path}' names no run of this host's"));
+    };
+    if owner.is_empty() || name.is_empty() {
+        return fake::refuse(&format!("gh api path '{path}' has an empty segment"));
+    }
+    println!("{}", serde_json::json!({"id": 1, "path": WORKFLOW}));
+    ExitCode::SUCCESS
+}
+
+/// `gh api repos/O/R/contents/.github/workflows/ci.yml?ref=SHA -H 'Accept: …raw+json'`
+///
+/// The text of [`WORKFLOW`], which `onevcs` 0.78.1 on reads for whether a lift starts a new
+/// run of a check that was skipped on the draft. It runs on `ready_for_review` exactly where
+/// [`runs_on_ready`] has a ready change report a later run.
+fn workflow_file(args: &[String], dir: &Path, path: &str) -> ExitCode {
+    if args[2..] != ["-H", "Accept: application/vnd.github.raw+json"] {
+        return fake::refuse(&format!(
+            "gh api {path} asks for the file raw and nothing else: {args:?}"
+        ));
+    }
+    let named = path.split_once(&format!("/contents/{WORKFLOW}?ref="));
+    let Some((_, sha)) = named.filter(|(repo, _)| {
+        matches!(repo.split('/').collect::<Vec<_>>()[..], ["repos", owner, name]
+            if !owner.is_empty() && !name.is_empty())
+    }) else {
+        return fake::refuse(&format!("gh api path '{path}' names no workflow file here"));
+    };
+    if Sha::parse(sha).is_none() {
+        return fake::refuse(&format!("gh api path '{path}' names no commit"));
+    }
+    let ready = if runs_on_ready(dir) {
+        ", ready_for_review"
+    } else {
+        ""
+    };
+    println!("on:\n  pull_request:\n    types: [opened, synchronize, reopened{ready}]\njobs: {{}}");
     ExitCode::SUCCESS
 }
 
@@ -1690,11 +1750,12 @@ fn pull(args: &[String], dir: &Path, path: &str) -> ExitCode {
     answered(&report_pull(dir, &opened, state))
 }
 
-/// `gh api repos/O/N/pulls?head=O:H&base=B&state=open&per_page=100 --include`
+/// `gh api repos/O/N/pulls?head=O:H[&base=B]&state=open&per_page=100 --include`
 ///
 /// Every change request this host still has open from `head` into `base`, the REST
 /// listing `onevcs` 0.69.0 asks where it asked `gh pr list` before, and answered for
-/// the reason [`list`] gives.
+/// the reason [`list`] gives. Naming no `base`, it is every one open from `head` whatever
+/// its base, which is what a publication asks from `onevcs` 0.78.1 on (onevcs #844).
 fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
     if let Some(why) = fake::node_script(dir, "gh", "change-read.fail") {
         eprintln!("HTTP 403: {why}");
@@ -1714,24 +1775,26 @@ fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
         Err(why) => return fake::refuse(&format!("gh api {path}: {why}")),
     };
     let keys: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
-    if keys != ["head", "base", "state", "per_page"]
+    if keys != ["head", "state", "per_page"]
+        && keys != ["head", "base", "state", "per_page"]
         && keys != ["head", "base", "state", "per_page", "page"]
     {
         return fake::refuse(&format!(
             "gh api {path} asks a listing this host has not been written an answer to"
         ));
     }
-    let value = |key: &str| {
+    let named = |key: &str| {
         pairs
             .iter()
             .find(|(named, _)| named == key)
             .map(|(_, value)| value.as_str())
-            .unwrap_or_default()
     };
+    let value = |key: &str| named(key).unwrap_or_default();
+    let base = named("base");
     let closed = value("state") == "closed";
     if !matches!(value("state"), "open" | "closed")
         || value("per_page") != "100"
-        || (closed && value("page") != "1")
+        || (closed && (value("page") != "1" || base.is_none()))
         || (!closed && !value("page").is_empty())
     {
         return fake::refuse(&format!("gh api {path} asks for an unsupported pulls page"));
@@ -1739,8 +1802,7 @@ fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
     let Some(head) = value("head").strip_prefix(&format!("{owner}:")) else {
         return fake::refuse(&format!("gh api {path} names a head outside {owner}"));
     };
-    let base = value("base");
-    if head.is_empty() || base.is_empty() {
+    if head.is_empty() || base == Some("") {
         return fake::refuse(&format!("gh api {path} names an empty head or base"));
     }
     {
@@ -1757,7 +1819,11 @@ fn list_pulls(args: &[String], dir: &Path, path: &str) -> ExitCode {
     }
     let pulls: Vec<serde_json::Value> = opened_changes(dir)
         .into_iter()
-        .filter(|change| change.repo == repo && change.head == head && change.base == base)
+        .filter(|change| {
+            change.repo == repo
+                && change.head == head
+                && base.is_none_or(|base| change.base == base)
+        })
         .filter_map(|change| {
             let state = recorded(dir, &change_key(dir, &change))?;
             (if closed {
@@ -2253,11 +2319,16 @@ fn scripted_checks(dir: &Path, id: &str, repo: &str, change: Change) -> Vec<Chec
         .collect()
 }
 
-/// Whether a ready change reports a later run than its draft did: the workflow
-/// re-runs on `ready_for_review`, unless `gh.no-ready-trigger` says it has no such
-/// trigger and a lift starts nothing.
+/// Whether the workflow here runs on `ready_for_review`: unless `gh.no-ready-trigger` says
+/// it has no such trigger.
+fn runs_on_ready(dir: &Path) -> bool {
+    !dir.join("gh.no-ready-trigger").exists()
+}
+
+/// Whether a ready change reports a later run than its draft did: a lift starts one
+/// where the workflow [`runs_on_ready`].
 fn reran_on_lift(dir: &Path, change: Change) -> bool {
-    change != Change::Draft && !dir.join("gh.no-ready-trigger").exists()
+    change != Change::Draft && runs_on_ready(dir)
 }
 
 /// Whether change request `id` is a draft whose head is still being worked on, which

@@ -8590,6 +8590,10 @@ const RULINGS: &[(&str, &str)] = &[
     ("167.", "decided against `onemessagebus` 0.11.2"),
     ("188.", "close_change_request"),
     ("192.", "**`reparent` takes an optional `consumes`**"),
+    (
+        "193.",
+        "and `images-unbound` when the document references a local image",
+    ),
 ];
 
 /// A plan spanning sources, as the contract's block states it: the store's own two member
@@ -15490,7 +15494,8 @@ fn the_plan_outputs_are_what_the_contract_names() {
         json!([
             PlanOutputVoidReason::ContentMoved,
             PlanOutputVoidReason::BarMoved,
-            PlanOutputVoidReason::PlanChanged
+            PlanOutputVoidReason::PlanChanged,
+            PlanOutputVoidReason::ImagesUnbound
         ])
     );
     assert_eq!(
