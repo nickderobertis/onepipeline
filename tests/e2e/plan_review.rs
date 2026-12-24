@@ -21,10 +21,10 @@ use serde_json::{json, Value};
 use crate::harness::{agent, global, plan_of, posix_script, shell_path, World, REFUSED};
 
 /// The attestation kind every journey reviews under.
-const KIND: &str = "plan-review";
+pub(crate) const KIND: &str = "plan-review";
 
 /// The bar every journey reviews against.
-const BAR: &str = "sha256:the-bar";
+pub(crate) const BAR: &str = "sha256:the-bar";
 
 /// The `--by` every journey attests as.
 const BY: &str = "review-plan";
@@ -88,7 +88,7 @@ fn exit(verdict: &str) -> i32 {
 }
 
 /// An agent node carrying a title, so a run's write-back leaves its title as it stands.
-fn titled(id: &str, deps: &[&str]) -> Value {
+pub(crate) fn titled(id: &str, deps: &[&str]) -> Value {
     let mut node = agent(id, deps);
     node["title"] = json!(format!("feat: {id}"));
     node
@@ -161,7 +161,7 @@ fn offered(world: &World) -> Vec<String> {
 }
 
 /// The qualified id of the task carrying `node` in `project`.
-fn task_id(world: &World, project: &str, node: &str) -> String {
+pub(crate) fn task_id(world: &World, project: &str, node: &str) -> String {
     world
         .store_tasks(project)
         .into_iter()
@@ -468,7 +468,7 @@ fn formatted(id: &str) -> Value {
     node
 }
 
-/// Every record a review attests carries the versioned canonical-Markdown digest — version 3,
+/// Every record a review attests carries the versioned canonical-Markdown digest — version 4,
 /// the one the linked engine writes — and reads valid to the linked engine's check; a tracker that rewrites only each task's Markdown
 /// presentation (its bullet characters and its fence) leaves every record valid, so a second
 /// review judges none of them again.
@@ -491,8 +491,8 @@ fn a_review_records_canonical_digests_and_a_presentation_rewrite_is_judged_again
     ] {
         assert_eq!(
             checked_version(&world, record, &held),
-            ("valid".to_owned(), Some(3)),
-            "{held}'s review is not a valid version-3 record"
+            ("valid".to_owned(), Some(4)),
+            "{held}'s review is not a valid version-4 record"
         );
     }
 
@@ -544,7 +544,7 @@ fn a_review_records_canonical_digests_and_a_presentation_rewrite_is_judged_again
     for node in ["route", "docs"] {
         assert_eq!(
             checked_version(&world, MetadataRecord::Task, &id(node)),
-            ("valid".to_owned(), Some(3)),
+            ("valid".to_owned(), Some(4)),
             "{node}"
         );
     }
@@ -962,7 +962,7 @@ fn doc_key(id: &str) -> String {
 }
 
 /// A launch config naming the hook and the host root `root`.
-fn config_with_root(world: &World, root: &std::path::Path) -> String {
+pub(crate) fn config_with_root(world: &World, root: &std::path::Path) -> String {
     let path = world.root.join("review-outputs-launch.json");
     std::fs::write(
         &path,
@@ -1055,7 +1055,7 @@ fn output_attested(world: &World, id: &str) -> bool {
 
 /// Each output's `plan-review` attestation, as `plan outputs` answers it from `root` with
 /// `extra`: its state and reason, by output id.
-fn reviewed_outputs(
+pub(crate) fn reviewed_outputs(
     world: &World,
     project: &str,
     root: &std::path::Path,
@@ -1589,7 +1589,7 @@ fn without_outputs_or_with_none_registered_the_review_is_the_one_before() {
 }
 
 /// The file the store keeps output `id` in.
-fn output_file(world: &World, id: &str) -> PathBuf {
+pub(crate) fn output_file(world: &World, id: &str) -> PathBuf {
     let held = global(id);
     let document = world
         .store_call(|engine| async move { engine.document(&held).await })

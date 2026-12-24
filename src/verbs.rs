@@ -2159,7 +2159,9 @@ pub fn render_template_checked(checked: &TemplateChecked) -> String {
 /// true` — by ascending qualified id, with every attestation of a kind its metadata records and
 /// the state the store's own document attestation check answers for it.
 /// A review `plan review` recorded against the plan as it no longer stands answers `void` with
-/// `plan-changed`. A host root registering no output answers none.
+/// `plan-changed`, and one recorded before reviews bound an image's bytes, of a document
+/// referencing a local image, with `images-unbound`. A host root registering no output answers
+/// none.
 ///
 /// # Errors
 ///

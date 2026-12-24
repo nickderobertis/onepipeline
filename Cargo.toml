@@ -1106,11 +1106,20 @@ oneagentgraph = "0.22.0"
 # releases between add onevcs's record of the GitHub requests its gh makes, which
 # asks nothing of this crate. onevcs-testing 0.23.15 pins it exactly, so the two
 # move together.
-onevcs = "0.76.2"
+# 0.78.1 is the floor because it carries four fixes every run reaches through this
+# library: a change request reopens over a base that still exists (onevcs #841, which
+# makes `ReopenRequest.restore_base_at` and `Reopened.restored_base` optional), a
+# republished stack keeps one change request per head and settles path-filter skips
+# (#844), a returned pool slot is cleared of untracked nested repositories and an
+# undeclared submodule is refused rather than preserved (#846), and a dispatch's `gh`
+# still runs when the usage shim's recorder is gone (#843). A requirement because
+# `^0.76` admits no 0.78.x; onevcs-testing 0.23.19 pins it exactly.
+onevcs = "0.78.1"
 # The GitHub usage record's labels and manager session: `src/usage.rs` sets what this
 # process's own calls are recorded under, and hands the same to every process it launches.
-# The `onevcs` and `onetaskgraph` above link the same release, so it resolves once.
-onevcs-usage = "0.1.1"
+# The `onevcs` and `onetaskgraph` above link the same release, so it resolves once; 0.1.2 is
+# the one `onevcs` 0.78.1 requires.
+onevcs-usage = "0.1.2"
 # The wire core, and the only bus package in this graph. The agent stack's
 # vocabulary — the envelope, its labels, the three sources, the four phases, the
 # filter grammar, the reader, the merge and the event schema families — is
@@ -1496,7 +1505,7 @@ oneharness-core = "0.44.0"
 # pair to the newest each requirement permits and refuses a lock carrying either
 # twice, so the versions stay on the line below and in the lock rather than being
 # restated here.
-onevcs-testing = "=0.23.15"
+onevcs-testing = "=0.23.19"
 # The store, linked: `src/taskgraph.rs` says how the engine calls it. `-plugin-api` is
 # named for the values the store answers with, and `-local-md` for the plugin
 # `crates/testfakes` hosts in process.
@@ -1787,17 +1796,22 @@ onevcs-testing = "=0.23.15"
 # there and starts without being reviewed again.
 # **0.21.0 records every board request** its GitHub Projects source sends into the
 # `onevcs-usage` store, under the labels this process sets (`src/usage.rs`).
+# **0.22.0 binds a review to its images' bytes** (`digest_version` 4, onetaskgraph #4257): a
+# record of an earlier version over a document referencing a local image reads void with the new
+# `VoidReason::ImagesUnbound`, which `plan outputs` reports as `images-unbound`. No run is
+# refused for one: `tests/e2e/launched_reviews.rs` drives, adopts and edits such runs. It is
+# breaking for that variant.
 # `privateterms`, which builds the publication-boundary matcher each `onepipeline start` runs, is
 # no requirement here: it arrives through this crate's and `onevcs`'s own caret requirements, so a
 # release of it is taken by moving `Cargo.lock` alone.
-onetaskgraph-core = "=0.21.1"
-onetaskgraph-plugin-api = "=0.21.1"
-onetaskgraph-local-md = "=0.21.1"
+onetaskgraph-core = "=0.22.0"
+onetaskgraph-plugin-api = "=0.22.0"
+onetaskgraph-local-md = "=0.22.0"
 # Test-support only: the Linear plugin the store links through its `linear` feature, named
 # directly so `tests/e2e/linear_loopback.rs` drives its public `TaskSource` and reads the
 # GraphQL documents it sends (`onetaskgraph_linear::graphql`) — the one statement of what
 # the loopback Linear answers. Exact and at the family's one release, like the three above.
-onetaskgraph-linear = "=0.21.1"
+onetaskgraph-linear = "=0.22.0"
 # Test-support only: the budget checker's own library, at exactly the release `justfile`'s
 # `onebudgetspec-version` installs. Pinned here so `just engines-current` reads its pin.
 onebudgetspec-core = "=0.2.0"

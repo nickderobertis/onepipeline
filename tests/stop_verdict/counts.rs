@@ -70,17 +70,21 @@ const fn counts(git: u64, processes: u64, files: u64) -> Counts {
 /// processes at scale 1 where it started 55, and 3 on the host shape where it started 11; the
 /// files read move with it by no more than a dozen either way. Every verdict is the one the
 /// earlier counts gave, and 0.76.1 still counts the earlier numbers.
+///
+/// `onevcs` 0.78.1 links `git2` 0.22, whose libgit2 2.0 reads a repository's `.git/config` once
+/// more each time it opens one: 127 more opens at scale 1 and 75 to 142 on the host shape, every
+/// one of them that file, with the git executions and processes unchanged.
 pub(super) const EXPECTED: [(&str, Counts); 11] = [
-    ("scale-1 none cold stop-guard", counts(4, 4, 6528)),
-    ("scale-1 none warm stop-guard", counts(1, 1, 2810)),
-    ("scale-1 owed cold stop-guard", counts(4, 4, 6527)),
-    ("scale-1 owed warm stop-guard", counts(1, 1, 2809)),
+    ("scale-1 none cold stop-guard", counts(4, 4, 6655)),
+    ("scale-1 none warm stop-guard", counts(1, 1, 2937)),
+    ("scale-1 owed cold stop-guard", counts(4, 4, 6654)),
+    ("scale-1 owed warm stop-guard", counts(1, 1, 2936)),
     ("scale-1 unreadable cold stop-guard", counts(0, 0, 50)),
     ("scale-1 unreadable warm stop-guard", counts(0, 0, 50)),
-    ("host-shaped unpublished --host", counts(3, 3, 4456)),
-    ("host-shaped unpublished --acknowledge", counts(3, 3, 5611)),
-    ("host-shaped none stop-guard", counts(3, 3, 3979)),
-    ("host-shaped owed stop-guard", counts(3, 3, 3979)),
+    ("host-shaped unpublished --host", counts(3, 3, 4564)),
+    ("host-shaped unpublished --acknowledge", counts(3, 3, 5753)),
+    ("host-shaped none stop-guard", counts(3, 3, 4054)),
+    ("host-shaped owed stop-guard", counts(3, 3, 4054)),
     ("host-shaped unreadable stop-guard", counts(0, 0, 50)),
 ];
 

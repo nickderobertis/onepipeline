@@ -617,7 +617,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -902,14 +902,13 @@ dependencies = [
 
 [[package]]
 name = "git2"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddddbf932745a6be37109b6112d3ee09696106f848449069d3a57bba937ab82e"
+checksum = "c497be5cd0f0d090cea6eb2dfc4a241900a884379509ab78d7cca2a30f5b8150"
 dependencies = [
  "bitflags",
  "libc",
  "libgit2-sys",
- "log",
 ]
 
 [[package]]
@@ -1528,9 +1527,9 @@ dependencies = [
 
 [[package]]
 name = "libgit2-sys"
-version = "0.18.8+1.9.7"
+version = "0.19.0+2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f7c568b25d7489bc3fb2988ed69ab111d2944d2f5fec3d5c987fe545ea97b50"
+checksum = "0124c60fca92c1c21f68e342143c8f40e8731af94856c6bfde41ef0ee2de0750"
 dependencies = [
  "cc",
  "libc",
@@ -1843,9 +1842,9 @@ dependencies = [
 
 [[package]]
 name = "oneharness-core"
-version = "0.44.0"
+version = "0.44.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f2e28622cdb1c521baed8abd2f059e98710bd5c1ae3b4951d6ec771d84b1b88"
+checksum = "c4c1dbc77b422412063f96b8f7ab61ced767d0a2ef3ddd76b2469de8b840e0f4"
 dependencies = [
  "chacha20poly1305",
  "fs2",
@@ -1971,9 +1970,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-core"
-version = "0.21.1"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "661022d27607b853d1ec7f00e8a84a124c33310cabc5efd3dcaa68b2a0d4fc60"
+checksum = "7c997d4012f7c68920d3e1ee9a9c13f682fba0961e803b35bc6768daaf1216b7"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2001,9 +2000,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-github-projects"
-version = "0.21.1"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a52330f8733b77ad436b9385a324cad2c47d555ba55f6d194fd6b9037e90e104"
+checksum = "440901dd23c27b1e457b904f0db4a6801b9e337772a131c22b1e5ba947ea8574"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2022,9 +2021,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-in-memory"
-version = "0.21.1"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "246207336f6dc7bc90357587ebb9caf6dbde541e76accdc57c4305df85c8940b"
+checksum = "41abf4ed2364d3a95a4c976d5ac56445065144859ea5d94fe24aed2b55b2eb5d"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2036,9 +2035,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-linear"
-version = "0.21.1"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9283aa89a87d8b2db7dc4e4f8243efa056697045900611fae22d5a0b03c8405f"
+checksum = "0dba83d8325b302771eabfef61fddffcac0cdf4d2a11acd1c0415d35b79c8c03"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2057,9 +2056,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-local-md"
-version = "0.21.1"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efa0b8891a7cf3260c2421bae13b614cb244fa1e9ccb92f6b3d41fdf60037506"
+checksum = "cc32b9da24b0d10368a502a51fced7c601b228f2f93796201185303afa08c64e"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2074,9 +2073,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-plugin-api"
-version = "0.21.1"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "518c98a67bc5489b97e4b2742fd0f22b79e46ee1cb9a980d57d823280d445ac0"
+checksum = "61abbeddc6f5b0d4af2d88e8fe3fe8f90ec186e6eaa6a5afec4336cc49597c1e"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2093,9 +2092,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs"
-version = "0.76.2"
+version = "0.78.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7d76e8a0a30c1458dcd72b9f2ff78b9eb23e02f36c13f4f66e685e22c05d32c"
+checksum = "45eb708586a098b285c27a5845bab47b7e5ec064d758ae45205d717718343bfa"
 dependencies = [
  "clap",
  "dunce",
@@ -2130,9 +2129,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs-testing"
-version = "0.23.15"
+version = "0.23.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3026d251c8e907861ed24c8118286b9d2dcc35cbe6a286624e33460580981bab"
+checksum = "3de98e5bb6ae2ef6d4d9cf19f7e19ee29e0689161f878699a943f72e20c60b28"
 dependencies = [
  "flate2",
  "onevcs",
@@ -2146,9 +2145,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs-usage"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e25b7abccb6fcc2b73c2b0db6ac3e70d84492680411a06678c79f9a7cad5297"
+checksum = "25e7ea448ff8205bdefe8e6ecf171c73cfccd3c30655ddd875593d7d1833e07f"
 dependencies = [
  "flate2",
  "serde",
@@ -2158,9 +2157,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs-usage-report"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "822a0ed176465083e2ed6c6eb4c6226f0108cdb956907b1bbee4d836d8b169ff"
+checksum = "eb12c784f7a523920ff271c0ddf2e7dcc060c24dcd45538e741ef9b1aca4496a"
 dependencies = [
  "flate2",
  "onevcs-usage",
@@ -2576,7 +2575,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2633,7 +2632,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3038,7 +3037,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3614,7 +3613,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

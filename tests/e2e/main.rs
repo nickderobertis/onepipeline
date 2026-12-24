@@ -213,6 +213,12 @@ mod journal_scaling;
 // project edged narrower than the crate would drop it out of `nx affected` for the very
 // changes it exists to catch.
 mod landing;
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] two journeys of a few seconds,
+// each one short run: what they exercise is `driver`, `engine`, `edits`, `planreview` and
+// `planoutputs` together over the linked store, so the narrowest edge they can honestly sit
+// behind is the crate's.
+mod launched_reviews;
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] two journeys, about ten
 // seconds together — one detached run and a handful of `onemessagebus` invocations, the
 // shape and cost of `channel` and `boundary` in this same target — and what they hold is

@@ -351,6 +351,9 @@ pub enum PlanOutputVoidReason {
     BarMoved,
     /// `plan review` recorded it against the plan as it stood then, and the plan has changed.
     PlanChanged,
+    /// The document references a local image, and the record predates reviews binding an
+    /// image's bytes, so it cannot say which image was reviewed.
+    ImagesUnbound,
 }
 
 impl PlanOutputVoidReason {
@@ -360,6 +363,7 @@ impl PlanOutputVoidReason {
             Self::ContentMoved => "content-moved",
             Self::BarMoved => "bar-moved",
             Self::PlanChanged => "plan-changed",
+            Self::ImagesUnbound => "images-unbound",
         }
     }
 }

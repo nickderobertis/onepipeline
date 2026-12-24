@@ -15399,3 +15399,15 @@ planner-channel bundle advances from 3.3.0 to 3.4.0. The `reparent` sentence bes
   "bundle_versions": {"planner_channel": "3.4.0"}
 }
 ```
+
+## 193. A review that predates image binding is void as `images-unbound` — RESOLVED
+
+**Ruling:** manager ruling `a0` of the plan that links onetaskgraph 0.22.0 fixes that `plan outputs`
+reports a version-2 or version-3 review of a document referencing a local image `void` with reason
+`images-unbound`, the linked store's own answer, and that a run already launched over one keeps
+driving, is adopted and takes live edits, none refused for it.
+
+`PlanOutputVoidReason` gains `ImagesUnbound`; it is `#[non_exhaustive]`, so the variant is additive.
+The order entry 187 states is unchanged: `bar-moved`, then `plan-changed`, then the store's own
+answer, this reason among them. The read's sentence and the `reasons` list in the contract record
+this ruling.

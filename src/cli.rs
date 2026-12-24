@@ -380,9 +380,10 @@ pub enum PlanCommand {
     /// template the host root registers with `plan_output: true`; they are listed by ascending
     /// qualified id, one line each, `<id>  [<template>]  <title>`, with one indented line per
     /// attestation, `  <kind>: <state>`, and ` (<reason>)` when void. A review `plan review`
-    /// recorded against the plan as it no longer stands is `void (plan-changed)`. Exits 0 when
-    /// the listing was read, an empty one included, and 2 when the project cannot be read or
-    /// the registration is refused.
+    /// recorded against the plan as it no longer stands is `void (plan-changed)`, and one that
+    /// predates image binding, of a document showing a local image, `void (images-unbound)`.
+    /// Exits 0 when the listing was read, an empty one included, and 2 when the project cannot
+    /// be read or the registration is refused.
     Outputs(PlanOutputsArgs),
 }
 
