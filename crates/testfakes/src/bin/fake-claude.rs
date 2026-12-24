@@ -1103,6 +1103,20 @@ fn streamed_prompt() -> Option<Asked> {
     asked
 }
 
+/// Whether `data` is padded base64 of bytes that open as a PNG does.
+fn is_base64_png(data: &str) -> bool {
+    // The whole characters of the encoded signature; the next one also carries bits of
+    // the byte after it.
+    const SIGNATURE: &str = "iVBORw0KGg";
+    let digits = data.trim_end_matches('=');
+    data.starts_with(SIGNATURE)
+        && data.len() % 4 == 0
+        && data.len() - digits.len() <= 2
+        && digits
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+}
+
 /// The content blocks of one `user` frame, read: a text block directly before an
 /// image is that image's label, and every other text block is the prompt's.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the provider's wire shape,
@@ -1119,7 +1133,7 @@ fn asked_in(blocks: &[serde_json::Value]) -> Option<Asked> {
                 let (Some("base64"), Some("image/png"), Some(data)) = (
                     source["type"].as_str(),
                     source["media_type"].as_str(),
-                    source["data"].as_str().filter(|data| !data.is_empty()),
+                    source["data"].as_str().filter(|data| is_base64_png(data)),
                 ) else {
                     fake::fail("a stream-json image block carries no base64 PNG");
                 };

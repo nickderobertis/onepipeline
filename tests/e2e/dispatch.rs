@@ -5369,10 +5369,6 @@ fn judge_prompts(world: &World) -> Vec<String> {
 /// `oneharness` CLI, so what the provider double records is what a real provider would be
 /// sent: the named images, then as much of the change as fits, each labelled with its
 /// path, and a prompt naming the rest.
-// llmlint: ignore[plan_criteria_require_realistic_proof] Manager ruling `c0.0`: this pin
-// adoption extends the existing dispatch journey, because only a dispatch exercises
-// artifact priority, the cap and the omitted-image disclosure through the engine; the
-// version move itself is proved by a one-off report.
 #[test]
 fn a_persona_naming_artifacts_gives_its_judge_a_prompt_naming_them() {
     let world = World::new("real-judge-artifacts");
