@@ -1103,18 +1103,16 @@ fn streamed_prompt() -> Option<Asked> {
     asked
 }
 
-/// Whether `data` is padded base64 of bytes that open as a PNG does.
+/// Whether `data` is base64 of a PNG the linked core can read the size of.
 fn is_base64_png(data: &str) -> bool {
-    // The whole characters of the encoded signature; the next one also carries bits of
-    // the byte after it.
-    const SIGNATURE: &str = "iVBORw0KGg";
-    let digits = data.trim_end_matches('=');
-    data.starts_with(SIGNATURE)
-        && data.len() % 4 == 0
-        && data.len() - digits.len() <= 2
-        && digits
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+    use base64::Engine as _;
+    use oneharness_core::domain::lean::{ImageFormat, ImageInput};
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .is_ok_and(|bytes| {
+            ImageInput::from_bytes("", "", &bytes)
+                .is_some_and(|image| image.format() == ImageFormat::Png)
+        })
 }
 
 /// The content blocks of one `user` frame, read: a text block directly before an
@@ -1123,11 +1121,13 @@ fn is_base64_png(data: &str) -> bool {
 // gated by `tests/e2e/dispatch.rs`'s artifacts journey: the released `oneharness` writes
 // these frames, so a shape it stops writing is a refusal here or an image missing there.
 fn asked_in(blocks: &[serde_json::Value]) -> Option<Asked> {
-    let mut texts: Vec<&str> = Vec::new();
+    let mut prompt = String::new();
     let mut images = Vec::new();
+    // The text block just read, until what follows it says whose it is.
+    let mut last: Option<&str> = None;
     for block in blocks {
         match (block["type"].as_str(), block["text"].as_str()) {
-            (Some("text"), Some(text)) => texts.push(text),
+            (Some("text"), Some(text)) => prompt.push_str(last.replace(text).unwrap_or_default()),
             (Some("image"), None) => {
                 let source = &block["source"];
                 let (Some("base64"), Some("image/png"), Some(data)) = (
@@ -1137,8 +1137,8 @@ fn asked_in(blocks: &[serde_json::Value]) -> Option<Asked> {
                 ) else {
                     fake::fail("a stream-json image block carries no base64 PNG");
                 };
-                let Some(label) = texts.pop() else {
-                    fake::fail("a stream-json image block has no text block labelling it");
+                let Some(label) = last.take() else {
+                    fake::fail("a stream-json image block follows no text block labelling it");
                 };
                 images.push(LabelledImage {
                     label: label.to_owned(),
@@ -1150,7 +1150,8 @@ fn asked_in(blocks: &[serde_json::Value]) -> Option<Asked> {
             )),
         }
     }
-    Asked::with_images(texts.concat(), images)
+    prompt.push_str(last.unwrap_or_default());
+    Asked::with_images(prompt, images)
 }
 
 /// Stop reading stdin, so nothing written to it later reaches this process.

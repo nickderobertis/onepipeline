@@ -56,9 +56,8 @@ oneharness-core = { workspace = true }
 # dev-dependency): a two-party member's onejudge spawns `oneharness run` for each
 # turn, and `tests/e2e/dispatch.rs`'s
 # `a_judged_codex_turn_starts_with_plugins_off_unless_its_config_opts_in` drives
-# that real process — over the one `oneharness-core` above, since 0.25.2 requires
-# `^0.28.2`, 0.31.0 `^0.34.0`, 0.33.0 `^0.36.0`, 0.34.0 `^0.37.0`, 0.40.3 `^0.43.3` and 0.41.0 `^0.44.0` —
-# with only `codex` doubled. The
+# that real process — over the one `oneharness-core` above, which this release must
+# require too — with only `codex` doubled. The
 # `oneharness-cli` bin below is that same CLI's shell over this one dependency,
 # so a journey can name the released CLI from this package's own build.
 #
@@ -66,6 +65,8 @@ oneharness-core = { workspace = true }
 # a dev-dependency; this package is test-support and publishes nothing, so the
 # dependency reaches no artifact either way.
 oneharness = "0.41.0"
+# What `fake-claude` decodes an attached image with, to refuse one that is no PNG.
+base64 = "0.22"
 # The graph document's own reader, so the observer double runs the judge-side
 # provider the graph *declares* rather than one it remembered: a graph that named
 # a different provider would otherwise still be supervised by this copy.
