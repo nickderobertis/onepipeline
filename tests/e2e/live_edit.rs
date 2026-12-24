@@ -1791,6 +1791,208 @@ fn a_replacement_inherits_the_targets_it_inherits_deps_with_or_states_its_own() 
     assert_eq!(result["state"], "complete", "{result}");
 }
 
+/// A `reparent` may state the release target of each dependency it leaves the node
+/// with: a stated one is recorded on its edge and on the `reparent` record, a retained
+/// dependency it names none for keeps the target it had, one it does name takes the new
+/// target, and a `consumes` key naming a dependency outside the result is refused with
+/// nothing applied.
+#[test]
+fn a_reparent_states_the_targets_of_its_new_dependencies_and_keeps_the_retained_ones() {
+    let world = World::new("edit-reparent-consumes");
+    let mut ship = agent("ship", &["slow", "packager"]);
+    ship["consumes"] = json!({"slow": "crate", "packager": "wheel"});
+    let run = live(
+        &world,
+        "retargeted",
+        vec![
+            agent("slow", &[]),
+            agent("packager", &[]),
+            agent("repair", &[]),
+            ship,
+        ],
+        &["slow", "packager", "repair"],
+    );
+
+    let ship_now = |world: &World| {
+        world.run(&["status", &run, "--json"]).json()["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|node| node["id"] == "ship").cloned())
+            .expect("ship is on the run")
+    };
+    let before = ship_now(&world);
+    world
+        .run_with_stdin(
+            &["reply", &run],
+            &envelope(json!([
+                {"op": "reparent", "id": "ship", "deps": ["packager", "repair"],
+                 "consumes": {"slow": "crate"}},
+            ])),
+        )
+        .exited(REFUSED)
+        .err_has("`consumes` names 'slow', which is not one of the dependencies");
+    assert!(
+        committed(&world, &run).is_empty(),
+        "a refused reparent committed"
+    );
+    assert_eq!(
+        ship_now(&world),
+        before,
+        "a refused reparent changed the node"
+    );
+
+    world
+        .run_with_stdin(
+            &["reply", &run],
+            &envelope(json!([
+                {"op": "reparent", "id": "ship", "deps": ["packager", "repair"],
+                 "consumes": {"repair": "crate"}},
+            ])),
+        )
+        .exited(0);
+    world.until("the reparent to commit", |world| {
+        committed(world, &run) == vec!["reparent".to_string()]
+    });
+    let added = added_edges(&world, &run);
+    assert!(
+        added.contains(&("repair".into(), "ship".into(), Some("crate".into()))),
+        "the stated target is not on the new edge: {added:?}"
+    );
+    assert!(
+        added.contains(&("packager".into(), "ship".into(), Some("wheel".into()))),
+        "the retained dep's target did not survive the reparent: {added:?}"
+    );
+    let reparented = operations(&world, &run)
+        .into_iter()
+        .find(|operation| operation["kind"] == "reparent")
+        .expect("the reparent is on the record");
+    assert_eq!(
+        reparented["consumes"],
+        json!({"packager": "wheel", "repair": "crate"}),
+        "{reparented}"
+    );
+    world.until_store("the reparent to reach the project", |world| {
+        consumes_on_the_board(world, &run, "ship")
+            == Some(json!({"packager": "wheel", "repair": "crate"}))
+    });
+
+    // A target stated for a retained dependency replaces the one its edge had, and
+    // the other retained one's stands.
+    let overridden = json!({"packager": "sdist", "repair": "crate"});
+    world
+        .run_with_stdin(
+            &["reply", &run],
+            &envelope(json!([
+                {"op": "reparent", "id": "ship", "deps": ["packager", "repair"],
+                 "consumes": {"packager": "sdist"}},
+            ])),
+        )
+        .exited(0);
+    world.until("the second reparent to commit", |world| {
+        committed(world, &run).len() == 2
+    });
+    let last = operations(&world, &run)
+        .into_iter()
+        .rfind(|operation| operation["kind"] == "reparent")
+        .expect("the second reparent is on the record");
+    assert_eq!(last["consumes"], overridden, "{last}");
+    world.until_store("the replaced target to reach the project", |world| {
+        consumes_on_the_board(world, &run, "ship").as_ref() == Some(&overridden)
+    });
+}
+
+/// `engine` releases `crate` and names no default target, so a `published` consumer
+/// of it has to say which target it waits on.
+fn releasing_crate_with_no_default(script: &str) -> String {
+    format!(
+        "version: 1\n\
+         repositories:\n\
+         \x20 - match: {{host: github.com, owner: owner, name: engine}}\n\
+         \x20   targets:\n\
+         \x20   - name: crate\n\
+         \x20     style: automated\n\
+         \x20     probe: {{script: {script}, timeout_seconds: 30}}\n\
+         default:\n\x20 adoption: fast\n"
+    )
+}
+
+/// A held release consumer reparented onto a repair producer in another repository:
+/// stating no target for it is refused as onevcs refuses a wait that can never
+/// complete, with nothing applied, and stating one applies and the node then waits
+/// on that target's release.
+#[test]
+fn a_held_consumer_reparented_onto_a_producer_waits_on_the_target_it_names() {
+    let world = World::new("edit-reparent-release");
+    world.write_graphs();
+    // Published straight to its base, so the producer settles `done` and what holds
+    // the consumer is the release alone.
+    world.repository("local-direct", &[]);
+    let engine = world.extra_repository("engine");
+    let (script, _no_release) = world.probe_in(&engine, "engine");
+    world.releases(&releasing_crate_with_no_default(&script));
+    world.script("engine.work", "the repair\n");
+    let mut producer = lifecycle("engine", &[]);
+    producer["repo"] = json!("engine");
+    let mut held = lifecycle("held", &["gate"]);
+    held["adoption"] = json!("published");
+    let run = live(
+        &world,
+        "repaired",
+        vec![producer, agent("gate", &[]), held],
+        &["gate"],
+    );
+
+    let before = world.run(&["status", &run, "--json"]).json();
+    world
+        .run_with_stdin(
+            &["reply", &run],
+            &envelope(json!([
+                {"op": "reparent", "id": "held", "deps": ["gate", "engine"]},
+            ])),
+        )
+        .exited(REFUSED)
+        .err_has("onevcs: node 'held': `adoption`: dependency 'engine': published-no-target");
+    assert!(
+        committed(&world, &run).is_empty(),
+        "a refused reparent committed"
+    );
+    assert_eq!(
+        world.run(&["status", &run, "--json"]).json()["nodes"],
+        before["nodes"],
+        "a refused reparent changed the run"
+    );
+
+    world
+        .run_with_stdin(
+            &["reply", &run],
+            &envelope(json!([
+                {"op": "reparent", "id": "held", "deps": ["gate", "engine"],
+                 "consumes": {"engine": "crate"}},
+            ])),
+        )
+        .exited(0)
+        .err_lacks("onevcs:");
+    world.until("the reparent to commit", |world| {
+        committed(world, &run) == vec!["reparent".to_string()]
+    });
+
+    world.release("gate.go");
+    world.until("the held node to wait on the crate release", |world| {
+        crate::harness::awaiting(world, &run, "held")
+            .first()
+            .is_some_and(|entry| entry["target"] == "crate")
+    });
+    let entries = crate::harness::awaiting(&world, &run, "held");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["identity"], json!("github.com/owner/engine"));
+    assert!(
+        !world
+            .events_of(&run, "node-dispatched")
+            .iter()
+            .any(|event| event["labels"]["node"] == "held"),
+        "the held node was dispatched with its producer unreleased"
+    );
+}
+
 /// An `add` states its own targets, and a `reparent` keeps the ones whose dep
 /// survives and drops the one whose dep it discarded.
 ///

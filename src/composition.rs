@@ -1,11 +1,13 @@
 //! The task a node's dispatch is given, composed in one place.
 //!
-//! A dispatch composes a node's task from the node and four things the run knows at the
+//! A dispatch composes a node's task from the node and five things the run knows at the
 //! moment it dispatches: the out-of-repository dependencies its branch builds against (the
 //! reference block), the stack it is drafted on, the manager's notes a resumed attempt
-//! carries, and — in a mixed plan — its side of the repository boundary. The direct dispatch,
-//! the lifecycle step dispatch and the plan-edit hook all compose through [`direct`] and
-//! [`step`], and the hook gathers those four through [`Inputs::now`] from the same state the
+//! carries, the `## Rework` section a rework's replacement is dispatched with — read off the
+//! run's `rework-requested` record, never off the node's stored task — and, in a mixed plan,
+//! its side of the repository boundary. The direct dispatch, the lifecycle step dispatch and
+//! the plan-edit hook all compose through [`direct`] and [`step`], and the hook gathers those
+//! five through [`Inputs::now`] from the same state the
 //! dispatching loop holds — so what the hook is shown is what the next dispatch is given.
 //!
 //! Where the node's task or amendment carries a merge-path-verified group, each group heading
@@ -33,23 +35,48 @@ pub(crate) fn direct(
 }
 
 /// The task one step of a lifecycle node is given: the step's own prose with the node's
-/// amendment, note and references, the notes a resumed attempt carries, the Stack section
-/// where the node is drafted on stack parents, and the boundary section last.
+/// amendment, note and references, the notes a resumed attempt carries, the `## Rework`
+/// section where the node is a rework's replacement, the Stack section where the node is
+/// drafted on stack parents, and the boundary section last.
 pub(crate) fn step(
     step: &Step,
     node: &Node,
     references: &[CrossRepoReference],
     notes: &[crate::note::RecordedNote],
+    rework: Option<&str>,
     stack: Option<&crate::stack::Stack>,
     boundary: Option<&str>,
 ) -> String {
-    let task =
-        crate::criteria_groups::instructed(&step.rendered_task_carrying(node, references, notes));
+    let task = with_rework(
+        crate::criteria_groups::instructed(&step.rendered_task_carrying(node, references, notes)),
+        rework,
+    );
     let task = match stack {
         Some(stack) => format!("{task}\n\n{}", stack.task_section()),
         None => task,
     };
     crate::boundary::with_section(task, boundary)
+}
+
+pub(crate) fn with_rework(task: String, rework: Option<&str>) -> String {
+    match rework {
+        Some(section) => format!("{}\n\n{}", task.trim_end(), section),
+        None => task,
+    }
+}
+
+/// The `## Rework` section `node`'s dispatch is composed with, where the run's record holds a
+/// `rework-requested` whose replacement it is: the reason, the instruction and the comments
+/// that record kept. Composed here rather than stored on the node, so the task the plan store
+/// is written from stays the approved one.
+pub(crate) fn rework_of(state: &RunState, node: &str) -> Option<String> {
+    state
+        .reworks
+        .values()
+        .find(|rework| rework.replacement == node)
+        .map(|rework| {
+            crate::edits::rework_section(&rework.reason, &rework.instruction, &rework.comments)
+        })
 }
 
 /// Everything beside the node a dispatch composes its task from, as the run stands now.
@@ -58,6 +85,8 @@ pub(crate) struct Inputs {
     pub(crate) node: Node,
     pub(crate) references: Vec<CrossRepoReference>,
     pub(crate) notes: Vec<crate::note::RecordedNote>,
+    /// The `## Rework` section, where the node is a rework's replacement.
+    pub(crate) rework: Option<String>,
     pub(crate) stack: Option<crate::stack::Stack>,
     pub(crate) boundary: Option<String>,
     /// The steps a resumed attempt has already finished, which its dispatch skips.
@@ -94,6 +123,7 @@ impl Inputs {
             .flatten();
         let plan = crate::boundary::plan_now(state);
         let boundary = crate::boundary::section(&crate::boundary::of_run(&plan), &plan, node);
+        let rework = rework_of(state, &node.id);
         let (node, notes, completed) = match resuming {
             Some(continuation) => (
                 continuation.node.clone(),
@@ -118,6 +148,7 @@ impl Inputs {
             node,
             references,
             notes,
+            rework,
             stack,
             boundary,
             completed,
@@ -143,6 +174,7 @@ impl Inputs {
                 node,
                 &self.references,
                 &self.notes,
+                self.rework.as_deref(),
                 self.stack.as_ref(),
                 self.boundary.as_deref(),
             ),
@@ -173,6 +205,7 @@ pub(crate) fn at_rest(
             node: node.clone(),
             references: Vec::new(),
             notes: Vec::new(),
+            rework: None,
             stack: None,
             boundary: boundary.map(str::to_owned),
             completed: Vec::new(),
@@ -196,7 +229,7 @@ pub(crate) fn at_rest(
             node.id
         ));
     }
-    Ok(step(found, node, &[], &[], None, boundary))
+    Ok(step(found, node, &[], &[], None, None, boundary))
 }
 
 /// The task `node`'s next dispatch would be given by a driver starting on the run now: its

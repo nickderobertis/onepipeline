@@ -2159,11 +2159,14 @@ fn a_publication_whose_fence_the_board_refuses_starts_once_a_later_write_lands()
         "the fence was written again only {retried_after:?} after the refusal, which is no \
          sooner than the shipped retry"
     );
-    // Ended on its own — its lock let go — so the span record a profile reads this journey's
-    // fence waits from is written before the world is torn down.
-    world.until("the driver to end", |world| {
-        world.run_file(run, "result.json").is_file() && !world.run_file(run, "owner.lock").exists()
+    // The run is over and its driver ends of itself — which is when a profiled driver writes
+    // the `wait:fence` span that
+    // `profiling::a_profiled_journeys_waits_are_recorded_under_what_they_waited_on` reads: its
+    // lock is let go before that, and teardown would otherwise end the driver first.
+    world.until("the run to settle", |world| {
+        world.run_file(run, "result.json").is_file()
     });
+    world.until_driver_exited(run);
     let x = settled(&world, run, "x");
     assert_eq!(x["outcome"], "change-review-draft", "{x}");
     assert_eq!(created_from(&world).len(), 1);

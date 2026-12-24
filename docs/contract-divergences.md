@@ -15375,3 +15375,27 @@ records.
 No stored or serialized shape changes: a kept change writes no `onepipeline.withdrawal` and
 gains no `withdrawn` entry on the launch record, so each launch decides again from the store,
 and its `check-in` is raised again while the change stays kept. Command syntax is unchanged.
+
+## 192. Reparent states the release targets of its resulting dependencies — RESOLVED
+
+**Ruling:** the manager's plan contract for onepipeline#2122 fixes
+`Command::Reparent { id, deps, consumes: BTreeMap<String, TargetName> }`. On the wire `consumes` is
+optional, defaulting to empty and omitted when empty, with the dependency-id-to-target shape of a
+node's own `consumes`. Retained edges keep their targets; each entry sets the target of a dependency
+in the resulting `deps`, and a key naming a dependency outside them is refused. The resulting node
+is validated with its new dependencies and targets together before anything applies, and the
+journal's `reparent` operation records the resulting targets as `consumes`, omitted when empty. The
+public Rust enum field is a pre-1.0 minor interface break.
+
+The envelope stays at version 4: this adds a command field, as entry 188 did. The v4 golden
+includes a reparent stating a target; v2 and v3 remain unchanged, and an envelope without the
+field validates and reads unchanged. Older engines refuse the unknown field. The generated
+planner-channel bundle advances from 3.3.0 to 3.4.0. The `reparent` sentence beside the
+`Command::Drop` paragraph in the contract records this ruling.
+
+```json
+{
+  "reparent": {"consumes": {"default": {}, "omit_when": "empty", "example": {"repair": "crate"}}},
+  "bundle_versions": {"planner_channel": "3.4.0"}
+}
+```

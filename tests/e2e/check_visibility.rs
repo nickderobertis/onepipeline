@@ -1235,11 +1235,11 @@ fn a_release_wait_names_what_holds_the_release_and_whether_each_check_blocks() {
     );
 
     world.until("the record to carry the holdup", |world| {
-        crate::adoption::awaiting(world, &run, "consumer")
+        crate::harness::awaiting(world, &run, "consumer")
             .first()
             .is_some_and(|entry| entry.get("holdup").is_some())
     });
-    let entry = crate::adoption::awaiting(&world, &run, "consumer")[0].clone();
+    let entry = crate::harness::awaiting(&world, &run, "consumer")[0].clone();
     let holdup = &entry["holdup"];
     assert!(holdup["read_at"].is_string(), "{holdup}");
     let change = &holdup["changes"][0];
@@ -1797,11 +1797,11 @@ fn a_release_wait_with_no_release_change_open_says_so() {
         },
     );
     world.until("the record to carry the holdup", |world| {
-        crate::adoption::awaiting(world, &run, "consumer")
+        crate::harness::awaiting(world, &run, "consumer")
             .first()
             .is_some_and(|entry| entry.get("holdup").is_some())
     });
-    let entry = crate::adoption::awaiting(&world, &run, "consumer")[0].clone();
+    let entry = crate::harness::awaiting(&world, &run, "consumer")[0].clone();
     assert_eq!(entry["holdup"]["changes"], serde_json::json!([]), "{entry}");
     // The listing found nothing, so nothing was read about any change request.
     assert!(holdup_reads(&world)
@@ -1827,7 +1827,7 @@ fn a_refused_holdup_read_keeps_the_last_answer_until_one_is_answered() {
         ],
     );
     let read_at = |world: &World| {
-        crate::adoption::awaiting(world, &run, "consumer")
+        crate::harness::awaiting(world, &run, "consumer")
             .first()
             .and_then(|entry| entry["holdup"]["read_at"].as_str().map(str::to_owned))
     };
@@ -2007,7 +2007,7 @@ fn a_holdup_that_changes_raises_the_wait_again_with_what_holds_the_release_now()
         crate::adoption::wait_surface(world, &run, "consumer").contains(&now)
     });
     world.until("the record to carry it", |world| {
-        crate::adoption::awaiting(world, &run, "consumer")
+        crate::harness::awaiting(world, &run, "consumer")
             .first()
             .is_some_and(|entry| {
                 entry["holdup"]["changes"][0]["failing"]

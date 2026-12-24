@@ -10202,12 +10202,18 @@ fn start_ready(
         {
             Some(rework) => Coursed::Rework(crate::lifecycle::Reworking {
                 title_stated: rework.title.is_some(),
+                section: Some(crate::edits::rework_section(
+                    &rework.reason,
+                    &rework.instruction,
+                    &rework.comments,
+                )),
             }),
             None if carried_for(launch, state, &node.id)
                 .is_some_and(crate::ledger::Carried::in_place) =>
             {
                 Coursed::Rework(crate::lifecycle::Reworking {
                     title_stated: false,
+                    section: None,
                 })
             }
             None => Coursed::Work,
@@ -16862,6 +16868,7 @@ mod tests {
                 dependents: crate::channel::Dependents::Detach,
             },
             edits::Operation::Reparent {
+                consumes: Default::default(),
                 node: node(),
                 from: vec![],
                 to: vec!["slow".into()],

@@ -1258,7 +1258,7 @@ fn the_contract_states_the_planner_channel_documents_path_version_and_source() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), DOCUMENT_VERSION);
     assert_eq!(
-        divergence_block("188.")["bundle_versions"]["planner_channel"],
+        divergence_block("192.")["bundle_versions"]["planner_channel"],
         DOCUMENT_VERSION,
         "the planner-channel version must be the one the newest entry raising it records"
     );
@@ -8589,6 +8589,7 @@ const RULINGS: &[(&str, &str)] = &[
     // The 0.11.2 link: the marked bus copy is re-decided against it, wording kept.
     ("167.", "decided against `onemessagebus` 0.11.2"),
     ("188.", "close_change_request"),
+    ("192.", "**`reparent` takes an optional `consumes`**"),
 ];
 
 /// A plan spanning sources, as the contract's block states it: the store's own two member
@@ -15625,4 +15626,65 @@ fn the_retained_driver_record_is_admitted_by_the_journal_contract() {
         .expect("the released identity is a journal claim");
     assert_eq!(entry["driver"]["record_version"], 1);
     assert_eq!(entry["driver"]["released"], true);
+}
+
+#[test]
+fn reparent_consumes_is_an_optional_target_map_omitted_when_empty() {
+    assert!(CONTRACT.contains("**`reparent` takes an optional `consumes`**"));
+    assert!(CONTRACT.contains("defaulting to empty and omitted when empty"));
+    let ruled = divergence_block("192.");
+    assert_eq!(ruled["reparent"]["consumes"]["default"], json!({}));
+    for schema in [
+        include_str!("../schemas/reply-envelope-v4.schema.json"),
+        include_str!("../schemas/planner-channel.json"),
+    ] {
+        let schema: Value = serde_json::from_str(schema).expect("a schema");
+        let v4 = schema["schemas"]
+            .as_array()
+            .and_then(|schemas| {
+                schemas
+                    .iter()
+                    .find(|entry| entry["id"] == "agent.reply-envelope@4")
+            })
+            .map_or(&schema, |entry| &entry["schema"]);
+        let field = &v4["$defs"]["Command"]["properties"]["consumes"];
+        assert_eq!(field["type"], "object", "{v4}");
+        assert_eq!(field["additionalProperties"]["type"], "string", "{v4}");
+        assert!(
+            !v4["$defs"]["Command"]["required"]
+                .as_array()
+                .expect("required")
+                .contains(&json!("consumes")),
+            "consumes must stay optional"
+        );
+    }
+    // The layout's registered v4 document admits an envelope with it and one without.
+    let registry = onepipeline::channel::layout::registry();
+    let v4 = onemessagebus::SchemaId::literal("agent", "reply-envelope", 4);
+    for command in [
+        json!({"op": "reparent", "id": "held", "deps": ["gate"]}),
+        json!({"op": "reparent", "id": "held", "deps": ["gate", "repair"],
+            "consumes": ruled["reparent"]["consumes"]["example"]}),
+    ] {
+        registry
+            .check(&v4, &json!({"version": 4, "commands": [command]}))
+            .unwrap_or_else(|why| panic!("{command} is refused by the v4 document: {why}"));
+    }
+    // Absent, it reads as empty and is written back absent: the reparent it always was.
+    let bare = json!({"op": "reparent", "id": "held", "deps": ["gate"]});
+    let command: Edit = serde_json::from_value(bare.clone()).expect("a reparent");
+    assert!(matches!(&command, Edit::Reparent { consumes, .. } if consumes.is_empty()));
+    assert_eq!(serde_json::to_value(command).expect("round trip"), bare);
+    // Stated, it round-trips as the node's own `consumes` shape.
+    let stated = json!({"op": "reparent", "id": "held", "deps": ["gate", "repair"],
+        "consumes": ruled["reparent"]["consumes"]["example"]});
+    let command: Edit = serde_json::from_value(stated.clone()).expect("a reparent");
+    assert!(matches!(&command, Edit::Reparent { consumes, .. }
+        if consumes.get("repair").map(ToString::to_string).as_deref() == Some("crate")));
+    assert_eq!(serde_json::to_value(command).expect("round trip"), stated);
+    for invalid in [json!(null), json!(["crate"]), json!({"repair": 1})] {
+        let mut wire = bare.clone();
+        wire["consumes"] = invalid;
+        assert!(serde_json::from_value::<Edit>(wire).is_err());
+    }
 }

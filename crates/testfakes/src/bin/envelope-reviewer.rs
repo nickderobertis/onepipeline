@@ -24,6 +24,10 @@
 //!   `reviewer.flood`     present → after refusing, write this many bytes more to
 //!                        stderr, the way a review that dumps its whole trace
 //!                        does; the caller's refusal must not grow with it
+//!   `reviewer.approved-task` present → refuse every envelope changing a node
+//!                        whose `task` is not this file's text exactly, declaring
+//!                        that node: a host's review that a task still renders as
+//!                        it was approved
 //!
 //! It names itself in every refusal, so a journey about which of three names a
 //! launch resolved reads the answer off `onepipeline reply`'s own stderr. Every
@@ -324,6 +328,19 @@ fn main() -> std::process::ExitCode {
     // verdict.
     if marker(&dir.join("reviewer.silent")) {
         return std::process::ExitCode::from(5);
+    }
+
+    if let Ok(approved) = std::fs::read_to_string(dir.join("reviewer.approved-task")) {
+        if let Some(changed) = envelope.changes.iter().find(|change| {
+            change.node.task.as_ref().map(|task| task.0.as_str()) != Some(approved.as_str())
+        }) {
+            eprintln!("{OBJECTION_PREFIX} {}", changed.node.id.0);
+            eprintln!(
+                "{invoked_as}: node '{}' does not carry its approved task",
+                changed.node.id.0
+            );
+            return std::process::ExitCode::from(1);
+        }
     }
 
     match scenario(&dir.join("reviewer.refuse")) {

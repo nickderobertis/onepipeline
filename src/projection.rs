@@ -3784,6 +3784,7 @@ mod tests {
             (
                 "reparent",
                 crate::channel::Command::Reparent {
+                    consumes: Default::default(),
                     id: "ship".into(),
                     deps: vec!["packager".into(), "docs".into()],
                 },
@@ -5947,6 +5948,7 @@ mod tests {
                 &[(
                     "operations",
                     json!([Operation::Reparent {
+                        consumes: Default::default(),
                         node: "approve".into(),
                         from: vec!["build".into()],
                         to: vec!["build".into(), "docs".into()],

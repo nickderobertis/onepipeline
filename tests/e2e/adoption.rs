@@ -32,8 +32,8 @@ use std::path::{Path, PathBuf};
 
 use crate::harness::{
     a_parked_run_is_read_as_driven, a_watch_armed_active_outlasts_the_run_turning_parked, agent,
-    counts, end_driver, human, lifecycle, plan_of, project_id, reporting, rows, until_parked,
-    Counts, Repository, ScheduledWait, World, LOOP_STATS_ENV, REFUSED,
+    awaiting, counts, end_driver, human, lifecycle, plan_of, project_id, reporting, rows,
+    until_parked, Counts, Repository, ScheduledWait, World, LOOP_STATS_ENV, REFUSED,
 };
 use crate::run_end_hooks::{hook, invocations, records, HOOK_TIMEOUT, RECORD_ENV};
 use oneagentgraph::event::{session_label, SESSION_LABEL};
@@ -1488,16 +1488,6 @@ fn dispatched(world: &World, run: &str, node: &str) -> bool {
         .any(|event| event["labels"]["node"] == node)
 }
 
-/// The `awaiting` entries of the last `release-wait` raised about one node.
-pub(crate) fn awaiting(world: &World, run: &str, node: &str) -> Vec<Value> {
-    world
-        .events_of(run, "release-wait")
-        .into_iter()
-        .rfind(|event| event["labels"]["node"] == node)
-        .and_then(|event| event["payload"]["awaiting"].as_array().cloned())
-        .unwrap_or_default()
-}
-
 /// The answer the last `release-wait` recorded for the one release a node awaits.
 ///
 /// `None` before any wait has been raised about it, which is a run that has not
@@ -2547,11 +2537,11 @@ fn a_published_node_is_held_until_the_release_answers_and_by_nothing_else() {
             "a node the wait held was failed: {event}"
         );
     }
-    // And its driver lets the run go on its own, so the span record a profile reads this
-    // journey's release waits from is written before the world is torn down.
-    world.until("the driver to let the run go", |world| {
-        !world.run_file(&run, "owner.lock").exists()
-    });
+    // And its driver ends of itself — which is when a profiled driver writes the
+    // `wait:release-poll` span that
+    // `profiling::a_profiled_journeys_waits_are_recorded_under_what_they_waited_on` reads: its
+    // lock is let go before that, and teardown would otherwise end the driver first.
+    world.until_driver_exited(&run);
 }
 
 // llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the edge this journey needs

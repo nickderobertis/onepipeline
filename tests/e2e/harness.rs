@@ -10332,6 +10332,16 @@ pub fn lifecycle(id: &str, deps: &[&str]) -> Value {
     })
 }
 
+/// The `awaiting` entries of the last `release-wait` raised about one node.
+pub fn awaiting(world: &World, run: &str, node: &str) -> Vec<Value> {
+    world
+        .events_of(run, "release-wait")
+        .into_iter()
+        .rfind(|event| event["labels"]["node"] == node)
+        .and_then(|event| event["payload"]["awaiting"].as_array().cloned())
+        .unwrap_or_default()
+}
+
 /// Hold one node's every `node-settled` record and its `status <RUN> --json`
 /// entry to carrying **no** `awaiting`: the field is written only on a node held
 /// for a release it adopted early, and an older reader must never meet it on any

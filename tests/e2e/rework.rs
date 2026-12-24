@@ -18,7 +18,7 @@
 // request's state, title and description can be read offline. `harness.rs` carries the same
 // suppression and the full rationale.
 
-use crate::harness::{double, git, lifecycle, plan_of, World};
+use crate::harness::{double, git, lifecycle, plan_of, posix_script, shell_path, World};
 use crate::stacked_drafts::{
     change_from, changed_against, held_as_draft, service, settled, tasks_of, team_world, text,
 };
@@ -358,6 +358,168 @@ fn a_draft_in_review_is_reworked_on_its_own_branch_and_change_request() {
     assert_eq!(continued["branch"], replacement["branch"], "{continued}");
     assert_eq!(continued["head"], replacement["head"], "{continued}");
     assert_eq!(opened_from(&world, &a_branch), 1);
+}
+
+/// A rework's instructions are the dispatch's, never the task's: the replacement's
+/// worker is composed with the `## Rework` section and the run's record keeps what it
+/// asked, while the plan store holds the body the plan approved, with the node's amendment
+/// still a field of its own beside it — so a retry of the
+/// replacement written from that store carries the approved task, and a host's review
+/// holding a retry to its approved rendering passes it.
+#[test]
+fn a_rework_s_instructions_reach_its_worker_and_never_the_stored_task() {
+    let world = team_world("rework-approved");
+    world.script("a.work", "a's change\n");
+    world.script("a-rework-1.work", "a's change, as the review asked\n");
+    world.script("a-rework-1.work-file", "a");
+    // The reworked dispatch fails, so the retry a manager writes from the store is
+    // one the run takes.
+    world.script("a-rework-1.fail", "1");
+    let run = "approved";
+    let mut node = lifecycle("a", &[]);
+    let (amendment, note) = ("- a.md names the review.", "the cache was rebuilt");
+    node["amendment"] = json!(amendment);
+    node["context"] = json!(note);
+    let approved = text(&node["task"], "a's task").to_owned();
+    let reviewer = double("envelope-reviewer").to_string_lossy().into_owned();
+    let offered_to_hook = world.root.join("offered.json");
+    let hook = posix_script(
+        &world.root,
+        "plan-edit-hook",
+        &format!("cat > '{}'", shell_path(&offered_to_hook)),
+    )
+    .display()
+    .to_string();
+    let project = launched(
+        &world,
+        run,
+        vec![node],
+        1,
+        &["--envelope-reviewer", &reviewer, "--plan-edit-hook", &hook],
+    );
+    assert_eq!(settled(&world, run, "a")["outcome"], "change-review-draft");
+
+    reply(
+        &world,
+        run,
+        json!([rework("a", "say what the review asked in a.md")]),
+    )
+    .exited(0);
+    let adopted = adopt(&world, run);
+    assert_eq!(
+        settled(&world, run, "a-rework-1")["status"],
+        "failed",
+        "{}\n{}",
+        adopted.stdout,
+        adopted.stderr
+    );
+
+    // The reworked dispatch was composed with what the rework asked, after the
+    // approved task.
+    let tasks = tasks_of(&world, run, "a-rework-1", "engineer");
+    let task = tasks
+        .first()
+        .unwrap_or_else(|| panic!("a-rework-1 was never dispatched: {:#?}", world.journal(run)));
+    assert!(task.starts_with(approved.trim_end()), "{task}");
+    assert!(
+        task.contains("\n## Rework\n") && task.contains("say what the review asked in a.md"),
+        "{task}"
+    );
+    assert!(task.contains(COMMENT_URL), "{task}");
+    // The node's amendment is rendered into it once, and the note its first dispatch
+    // took is spent rather than repeated.
+    assert_eq!(task.matches(amendment).count(), 1, "{task}");
+    assert!(!task.contains(note), "{task}");
+    let first = tasks_of(&world, run, "a", "engineer");
+    assert!(first[0].contains(note), "{first:?}");
+    // The run's record keeps it.
+    let reworked = committed(&world, run)
+        .into_iter()
+        .find(|operation| operation["kind"] == "rework-requested")
+        .unwrap_or_else(|| panic!("no rework on the record: {:#?}", world.journal(run)));
+    assert_eq!(
+        reworked["instruction"], "say what the review asked in a.md",
+        "{reworked}"
+    );
+    // And the replacement the graph holds carries the approved body alone.
+    let added = committed(&world, run)
+        .into_iter()
+        .find(|operation| {
+            operation["kind"] == "node-added" && operation["node"]["id"] == "a-rework-1"
+        })
+        .unwrap_or_else(|| panic!("no replacement on the record: {:#?}", world.journal(run)));
+    assert_eq!(added["node"]["task"], approved.as_str(), "{added}");
+
+    // The plan store's task is the approved body, with the rework kept beside it.
+    let reworked_task = |world: &World| {
+        world
+            .store_tasks(&project)
+            .into_iter()
+            .find(|task| task["item"]["metadata"]["onepipeline.rework"]["replaces"] == "a")
+    };
+    world.until_store("the rework to reach the store", |world| {
+        reworked_task(world).is_some()
+    });
+    let stored = reworked_task(&world).expect("found above");
+    let body = text(&stored["item"]["content"], "the stored task").to_owned();
+    assert_eq!(body.trim_end(), approved.trim_end(), "{stored}");
+    assert!(!body.contains("## Rework"), "{body}");
+    let metadata = &stored["item"]["metadata"];
+    assert_eq!(metadata["onepipeline.amendment"], amendment, "{stored}");
+    assert!(metadata["onepipeline.context"].is_null(), "{stored}");
+
+    // The plan-edit hook is shown the replacement as its next dispatch would be given it,
+    // the rework's section included.
+    let ruling = "a.md quotes the review.";
+    reply(
+        &world,
+        run,
+        json!([{"op": "amend", "id": "a-rework-1", "text": ruling}]),
+    )
+    .exited(0);
+    let offer: Value =
+        serde_json::from_slice(&std::fs::read(&offered_to_hook).expect("the hook was offered it"))
+            .expect("the hook is handed JSON");
+    assert_eq!(offer["node"]["id"], "a-rework-1", "{offer}");
+    let shown = text(&offer["task"]["body"], "the task shown");
+    assert!(
+        shown.starts_with(approved.trim_end()) && shown.contains(ruling),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("\n## Rework\n").count(), 1, "{shown}");
+    assert!(
+        shown.contains("say what the review asked in a.md"),
+        "{shown}"
+    );
+
+    // A retry written from the store passes a review holding it to the approved task.
+    world.script("reviewer.approved-task", &body);
+    let mut retried = lifecycle("a-r2", &[]);
+    retried["task"] = json!(body);
+    reply(
+        &world,
+        run,
+        json!([{"op": "retry", "id": "a-rework-1", "node": retried}]),
+    )
+    .exited(0);
+    let offered = std::fs::read_to_string(world.fakes.join("reviewer.jsonl"))
+        .expect("the reviewer was offered the envelopes");
+    let reviewed: Vec<Value> = offered
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a recorded envelope"))
+        .collect();
+    assert!(
+        reviewed.iter().any(|record| {
+            record["envelope"]["changes"]
+                .as_array()
+                .is_some_and(|changes| {
+                    changes
+                        .iter()
+                        .any(|change| change["op"] == "retry" && change["node"]["id"] == "a-r2")
+                })
+        }),
+        "the reviewer was never offered the retry: {offered}"
+    );
 }
 
 /// The `title_check` a drafter answers when the title still says what the change
