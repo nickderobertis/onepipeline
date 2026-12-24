@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.140.0](https://github.com/nickderobertis/onepipeline/compare/v0.139.6...v0.140.0) - 2026-12-24
+
+### Added
+
+- *(edits)* [**breaking**] keep a reworked task's approved body, and let reparent name new dependencies' release targets ([#2131](https://github.com/nickderobertis/onepipeline/pull/2131))
+
+### Fixed
+
+- *(deps)* [**breaking**] link the oneagentgraph and onejudge that show every dispatch judge its images labelled ([#2135](https://github.com/nickderobertis/onepipeline/pull/2135))
+
 ## [0.139.6](https://github.com/nickderobertis/onepipeline/compare/v0.139.5...v0.139.6) - 2026-12-23
 
 ### Fixed
