@@ -5363,6 +5363,12 @@ fn judge_prompts(world: &World) -> Vec<String> {
 /// evidence worktree, and an absolute one that exists. The run naming none goes
 /// first, so the section appearing afterwards is the persona's doing rather than
 /// something every judge prompt of this build carries.
+///
+/// Last, the persona names **images** and the worker's change adds and modifies more
+/// than the judge's harness chain carries in one turn. That dispatch spawns the released
+/// `oneharness` CLI, so what the provider double records is what a real provider would be
+/// sent: the named images, then as much of the change as fits, each labelled with its
+/// path, and a prompt naming the rest.
 #[test]
 fn a_persona_naming_artifacts_gives_its_judge_a_prompt_naming_them() {
     let world = World::new("real-judge-artifacts");
@@ -5424,6 +5430,175 @@ fn a_persona_naming_artifacts_gives_its_judge_a_prompt_naming_them() {
             prompt.contains(&design) && !prompt.contains(&format!("{design} (does not exist)")),
             "the absolute artifact is not named to the judge as the file it is:\n{prompt}"
         );
+    }
+
+    the_judge_is_attached_the_named_images_then_the_change_up_to_the_cap(&world);
+}
+
+/// The heading onejudge lists the images a turn could not carry under.
+const OMITTED_IMAGES_HEADING: &str = "IMAGES NOT ATTACHED";
+
+fn grey_png(width: u32, height: u32, shade: u8) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("the PNG header is written");
+    writer
+        .write_image_data(&vec![shade; width as usize * height as usize])
+        .expect("the PNG's pixels are written");
+    writer.finish().expect("the PNG is ended");
+    bytes
+}
+
+fn the_judge_is_attached_the_named_images_then_the_change_up_to_the_cap(world: &World) {
+    use oneharness_core::domain::lean::{base64_encode, cut_image, image_capacity, ImageInput};
+    use oneharness_core::io::lean::images_fitting;
+
+    // The one harness `write_graphs` puts on both sides' chain.
+    const HARNESS: &str = "claude-code";
+    const MODIFIED: &str = "000-modified.png";
+    // Last in path order, so only its being named can put it ahead of the rest.
+    const NAMED: &str = "zzz-named.png";
+
+    let repo = world.repository("local-direct", &[]);
+    let shots = repo.checkout.join("shots");
+    std::fs::create_dir_all(&shots).expect("the repository's image directory");
+    std::fs::write(shots.join(MODIFIED), grey_png(8, 8, 1)).expect("the base's image is written");
+    crate::harness::git(world, &repo.checkout, &["add", "-A"]);
+    crate::harness::git(
+        world,
+        &repo.checkout,
+        &["commit", "-q", "-m", "docs: add a shot"],
+    );
+    crate::harness::git(world, &repo.checkout, &["push", "-q", "origin", "main"]);
+
+    // What the worker's one tool call copies over its worktree.
+    let change = world.root.join("change");
+    let staged = change.join("shots");
+    std::fs::create_dir_all(&staged).expect("a directory for the worker's change");
+    std::fs::write(staged.join(MODIFIED), grey_png(8, 8, 2)).expect("the modified image");
+    std::fs::write(staged.join(NAMED), grey_png(8, 8, 3)).expect("the named image");
+    let outside = world.graphs().join("reference.png");
+    std::fs::write(&outside, grey_png(8, 8, 4)).expect("the reference image is written");
+
+    // Strips the harness is sent in many parts each: a file per part would put
+    // hundreds of paths on one command line, past what Windows takes. Added until the
+    // chain leaves two of them out.
+    let mut unnamed = vec![MODIFIED.to_owned()];
+    let fitting = loop {
+        let named = [staged.join(NAMED), outside.clone()];
+        let candidates: Vec<_> = named
+            .into_iter()
+            .chain(unnamed.iter().map(|name| staged.join(name)))
+            .collect();
+        let fitting = images_fitting(&[HARNESS], &candidates).expect("the images are readable");
+        if fitting + 2 <= candidates.len() {
+            break fitting - 2;
+        }
+        assert!(
+            unnamed.len() < 100,
+            "{HARNESS} carries any number of images"
+        );
+        let strip = format!("strip-{:03}.png", unnamed.len());
+        let shade = u8::try_from(unnamed.len() + 10).expect("a shade per strip");
+        std::fs::write(staged.join(&strip), grey_png(8, 80_000, shade))
+            .expect("a strip is written");
+        unnamed.push(strip);
+    };
+    assert!(
+        fitting > 1,
+        "no strip fits, so nothing here shows the change filling the turn"
+    );
+
+    std::fs::write(
+        world.graphs().join("illustrated.yaml"),
+        format!(
+            "name: illustrated\nsystem_prompt: Ship it.\nuser:\n  persona: Review it.\n  \
+             artifacts:\n    - shots/{NAMED}\n    - '{}'\n",
+            outside.display()
+        ),
+    )
+    .expect("the persona naming images is written");
+    world.script(
+        "harness.shell",
+        &format!("cp -R '{}/.' .", crate::harness::shell_path(&change)),
+    );
+    let mut node = crate::harness::lifecycle("illustrated", &[]);
+    node["persona"] = Value::from("./illustrated.yaml");
+    let path = world.plan("illustrated", &plan_of("illustrated", vec![node]));
+    let mut launch = world.agentgraph_cmd(&["start", &path, "--attach"]);
+    launch.env(
+        "ONEAGENTGRAPH_ONEHARNESS_BIN",
+        crate::harness::double("oneharness-cli"),
+    );
+    world
+        .run_on(launch, "start the illustrated run")
+        .exited(0)
+        .settled();
+
+    let worktree = std::path::PathBuf::from(two_party_worktree(world, "illustrated"));
+    let in_worktree = |name: &str| worktree.join("shots").join(name).display().to_string();
+    let (carried, left_out) = unnamed.split_at(fitting);
+    let mut expected: Vec<Value> = Vec::new();
+    let attached = [
+        (in_worktree(NAMED), staged.join(NAMED)),
+        (outside.display().to_string(), outside.clone()),
+    ]
+    .into_iter()
+    .chain(
+        carried
+            .iter()
+            .map(|name| (in_worktree(name), staged.join(name))),
+    );
+    for (label, file) in attached {
+        let bytes = std::fs::read(&file).expect("the image reads back");
+        let image = ImageInput::from_bytes(&label, &label, &bytes).expect("it is an image");
+        for part in cut_image(&image, image_capacity(HARNESS).as_ref()).expect("it is cut") {
+            expected.push(json!([part.label(), base64_encode(part.bytes())]));
+        }
+    }
+    let not_attached: Vec<String> = left_out
+        .iter()
+        .map(|name| format!("  - {} (not attached)", in_worktree(name)))
+        .collect();
+
+    let asked: Vec<Vec<String>> = world
+        .invocations()
+        .into_iter()
+        .filter(|call| call["tool"] == "claude-images")
+        .map(|call| serde_json::from_value(call["args"].clone()).expect("strings are recorded"))
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .any(|turn| turn[0].contains(SUPERVISOR_OPENING)),
+        "the provider was never handed a judge's turn with images:\n{}",
+        world.dump()
+    );
+    for turn in &asked {
+        let (prompt, images) = (&turn[0], &turn[1..]);
+        let received: Vec<Value> = images.chunks(2).map(|image| json!(image)).collect();
+        let labels = |images: &[Value]| -> Vec<String> {
+            images.iter().map(|image| image[0].to_string()).collect()
+        };
+        assert_eq!(
+            labels(&received),
+            labels(&expected),
+            "the judge was not attached the named images and then the change's, in order"
+        );
+        assert!(
+            received == expected,
+            "an image reached the judge under another image's label"
+        );
+        let disclosed: Vec<&str> = prompt
+            .split_once(OMITTED_IMAGES_HEADING)
+            .unwrap_or_else(|| panic!("the prompt names no image left out:\n{prompt}"))
+            .1
+            .lines()
+            .filter(|line| line.ends_with("(not attached)"))
+            .collect();
+        assert_eq!(disclosed, not_attached, "{prompt}");
     }
 }
 

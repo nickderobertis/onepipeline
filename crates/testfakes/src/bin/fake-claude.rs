@@ -501,7 +501,7 @@ const FORMATS: [&str; 2] = ["json", "stream-json"];
 const INPUT_FORMATS: [&str; 2] = ["text", "stream-json"];
 
 fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
-    let Some(prompt) = prompt(args) else {
+    let Some(Asked { prompt, images }) = asked(args) else {
         return fake::refuse("claude -p was given no prompt, on the argv or on stdin");
     };
     // Both are decisions `oneharness` made rather than values it passed through:
@@ -556,6 +556,15 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
             scratch.clone(),
         ],
     );
+    // The images beside the prompt they arrived with, each as its label and then its
+    // base64 bytes, in the order the frame carries them.
+    if !images.is_empty() {
+        let attached = images
+            .into_iter()
+            .flat_map(|image| [image.label, image.data]);
+        let recorded: Vec<String> = std::iter::once(prompt.clone()).chain(attached).collect();
+        fake::record(dir, "claude-images", &recorded);
+    }
     // The system text beside the prompt it arrived with, where the turn was given
     // one: a two-party member's agent side carries onejudge's instructions there,
     // and oneharness delivers a run's required skills through the same channel.
@@ -975,16 +984,39 @@ fn scratch_reading(prompt: &str, phase: &str) -> String {
     scratch
 }
 
-/// The prompt this turn was given.
+/// What a turn was asked: its prompt, and the images attached to it in order.
+struct Asked {
+    prompt: String,
+    images: Vec<LabelledImage>,
+}
+
+impl Asked {
+    /// A prompt with no image beside it, or `None` when it is blank.
+    fn text(prompt: String) -> Option<Self> {
+        Self::with_images(prompt, Vec::new())
+    }
+
+    fn with_images(prompt: String, images: Vec<LabelledImage>) -> Option<Self> {
+        (!prompt.trim().is_empty()).then_some(Self { prompt, images })
+    }
+}
+
+/// One attached image: the text block directly before it, and its base64 bytes.
+struct LabelledImage {
+    label: String,
+    data: String,
+}
+
+/// What this turn was asked.
 ///
 /// Claude Code takes it as the positional after `-p`, and off **stdin** when
 /// oneharness decides the prompt is too large for an argv — which a node's task
 /// prose reaches easily, so both forms are live here rather than only the one
 /// that is easier to read.
-fn prompt(args: &[String]) -> Option<String> {
+fn asked(args: &[String]) -> Option<Asked> {
     let at = args.iter().position(|arg| arg == "-p")?;
     match args.get(at + 1) {
-        Some(next) if !next.starts_with('-') => Some(next.clone()),
+        Some(next) if !next.starts_with('-') => Asked::text(next.clone()),
         _ if fake::flag(args, "--input-format").as_deref() == Some("stream-json") => {
             streamed_prompt()
         }
@@ -992,13 +1024,14 @@ fn prompt(args: &[String]) -> Option<String> {
             use std::io::Read;
             let mut text = String::new();
             std::io::stdin().read_to_string(&mut text).ok()?;
-            (!text.trim().is_empty()).then_some(text)
+            Asked::text(text)
         }
     }
 }
 
-/// The prompt of a control-enabled run: the text of the first `user` frame on
-/// stdin, in the shape oneharness's own `prompt_frame` writes.
+/// The prompt of a control-enabled run, or of a run with images: the first `user`
+/// frame on stdin, in the shape oneharness's own `prompt_frame` and
+/// `claude_image_frame` write.
 ///
 /// Once it is read this double closes its stdin, which makes it a harness that
 /// offers **no out-of-band control**: oneharness keeps the stream open to write
@@ -1008,11 +1041,11 @@ fn prompt(args: &[String]) -> Option<String> {
 /// to the ask, so a held turn is still there when a cancellation's deadline
 /// arrives — and closing is what keeps it so now that oneharness asks for
 /// control of every turn it can.
-fn streamed_prompt() -> Option<String> {
+fn streamed_prompt() -> Option<Asked> {
     use std::io::BufRead;
     let mut stdin = std::io::stdin().lock();
     let mut line = String::new();
-    let text = loop {
+    let asked = loop {
         line.clear();
         if stdin.read_line(&mut line).ok()? == 0 {
             return None;
@@ -1063,21 +1096,62 @@ fn streamed_prompt() -> Option<String> {
                 "a stream-json user frame carries no content block array: {frame}"
             ));
         };
-        break blocks
-            .iter()
-            .map(
-                |block| match (block["type"].as_str(), block["text"].as_str()) {
-                    (Some("text"), Some(text)) => text,
-                    _ => fake::fail(&format!(
-                    "a stream-json user frame carries a block that is not a text block: {block}"
-                )),
-                },
-            )
-            .collect::<String>();
+        break asked_in(blocks);
     };
     drop(stdin);
     deaf_to_control();
-    (!text.trim().is_empty()).then_some(text)
+    asked
+}
+
+/// Whether `data` is base64 of a PNG the linked core can read the size of.
+fn is_base64_png(data: &str) -> bool {
+    use base64::Engine as _;
+    use oneharness_core::domain::lean::{ImageFormat, ImageInput};
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .is_ok_and(|bytes| {
+            ImageInput::from_bytes("", "", &bytes)
+                .is_some_and(|image| image.format() == ImageFormat::Png)
+        })
+}
+
+/// The content blocks of one `user` frame, read: a text block directly before an
+/// image is that image's label, and every other text block is the prompt's.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the provider's wire shape,
+// gated by `tests/e2e/dispatch.rs`'s artifacts journey: the released `oneharness` writes
+// these frames, so a shape it stops writing is a refusal here or an image missing there.
+fn asked_in(blocks: &[serde_json::Value]) -> Option<Asked> {
+    let mut prompt = String::new();
+    let mut images = Vec::new();
+    // The text block just read, until what follows it says whose it is.
+    let mut last: Option<&str> = None;
+    for block in blocks {
+        match (block["type"].as_str(), block["text"].as_str()) {
+            (Some("text"), Some(text)) => prompt.push_str(last.replace(text).unwrap_or_default()),
+            (Some("image"), None) => {
+                let source = &block["source"];
+                let (Some("base64"), Some("image/png"), Some(data)) = (
+                    source["type"].as_str(),
+                    source["media_type"].as_str(),
+                    source["data"].as_str().filter(|data| is_base64_png(data)),
+                ) else {
+                    fake::fail("a stream-json image block carries no base64 PNG");
+                };
+                let Some(label) = last.take() else {
+                    fake::fail("a stream-json image block follows no text block labelling it");
+                };
+                images.push(LabelledImage {
+                    label: label.to_owned(),
+                    data: data.to_owned(),
+                });
+            }
+            _ => fake::fail(&format!(
+                "a stream-json user frame carries a block that is neither text nor an image: {block}"
+            )),
+        }
+    }
+    prompt.push_str(last.unwrap_or_default());
+    Asked::with_images(prompt, images)
 }
 
 /// Stop reading stdin, so nothing written to it later reaches this process.
