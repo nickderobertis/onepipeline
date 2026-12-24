@@ -21,7 +21,7 @@ use onetaskgraph_plugin_api::{DependencyKind, ItemKind, Location};
 use serde_json::{json, Value};
 
 use crate::harness::{end_driver, global, plan_of, World, STORE_SOURCE};
-use crate::plan_outputs::{json_of, outputs_root, rendered, resolved};
+use crate::plan_outputs::{json_of, outputs, outputs_root, rendered, resolved};
 use crate::plan_review::{config_with_root, review, reviewed_outputs, task_id, titled, BAR, KIND};
 use crate::templates::{otg, text, write};
 
@@ -170,7 +170,8 @@ fn amended(world: &World, run: &str, ruling: &str, nth: usize) {
 
 /// Drive a run launched over reviews recorded at `version` through a live edit, its driver's
 /// death, an adoption, a second live edit and its end, the listing answering the illustrated
-/// design's review `images-unbound` throughout.
+/// design's review `images-unbound` throughout, as
+/// JSON and as text.
 fn a_run_over_reviews_at(version: u32) {
     let run = &format!("launchedv{version}");
     let world = World::new(run);
@@ -203,6 +204,25 @@ fn a_run_over_reviews_at(version: u32) {
                 "{when}, asked {asked:?}"
             );
         }
+        // The listing a person reads words each state and reason exactly as the JSON does.
+        let read = outputs(&world, &project, &["--template-root", &text(&root)]);
+        read.exited(0);
+        let worded: Vec<&str> = read
+            .stdout
+            .lines()
+            .filter(|line| line.starts_with("  "))
+            .collect();
+        let spelled: Vec<String> = expected
+            .iter()
+            .map(
+                |(_, state, reason)| match (state.as_str(), reason.as_str()) {
+                    (Some(state), Some(reason)) => format!("  {KIND}: {state} ({reason})"),
+                    (Some(state), None) => format!("  {KIND}: {state}"),
+                    (None, _) => panic!("no state in {expected:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(worded, spelled, "{when}, read as text");
     };
     reported("before the launch");
     let checked = otg(
