@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.141.0](https://github.com/nickderobertis/onepipeline/compare/v0.140.0...v0.141.0) - 2026-12-24
+
+### Fixed
+
+- *(deps)* [**breaking**] link the onevcs and onetaskgraph that keep one change per head and bind reviews to image content ([#2138](https://github.com/nickderobertis/onepipeline/pull/2138))
+
 ## [0.140.0](https://github.com/nickderobertis/onepipeline/compare/v0.139.6...v0.140.0) - 2026-12-24
 
 ### Added
