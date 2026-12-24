@@ -761,7 +761,10 @@ fn workflow_file(args: &[String], dir: &Path, path: &str) -> ExitCode {
         ));
     }
     let named = path.split_once(&format!("/contents/{WORKFLOW}?ref="));
-    let Some((_, sha)) = named.filter(|(repo, _)| repo.split('/').count() == 3) else {
+    let Some((_, sha)) = named.filter(|(repo, _)| {
+        matches!(repo.split('/').collect::<Vec<_>>()[..], ["repos", owner, name]
+            if !owner.is_empty() && !name.is_empty())
+    }) else {
         return fake::refuse(&format!("gh api path '{path}' names no workflow file here"));
     };
     if Sha::parse(sha).is_none() {
