@@ -1494,7 +1494,14 @@ onejudge = "0.31.0"
 # and `io::lean::images_fitting` answers how many a chain carries. A **requirement**:
 # `^0.43.6` admits no 0.44.x pre-1.0. `crates/testfakes`'s `oneharness` 0.41.0 is the
 # CLI cut beside it, and the oldest `onejudge` 0.31.0 hands images to.
-oneharness-core = "0.44.0"
+#
+# **0.44.4 reads and writes a domain's binary store format**, which `oneharness` 0.41.6
+# writes and no earlier core opens: below it, a sealed launch over shared files that CLI
+# has written is refused `confidentiality domain authentication failed`. It still opens
+# the JSON format before it. `tests/e2e/sealed.rs`'s
+# `a_sealed_launch_opens_shared_files_*` journeys hold both. Inside `^0.44`, so every
+# other linked consumer resolves this one copy.
+oneharness-core = "0.44.4"
 # The sibling's own test-support crate, from the **same** revision as the library
 # it implements — here by resolving both from the registry at the releases cut
 # from one commit, each release of this crate requiring the exact `onevcs` it was

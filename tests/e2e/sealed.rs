@@ -1141,6 +1141,68 @@ fn a_failed_sealed_attempt_leaves_no_plaintext_and_records_its_sessions() {
     );
 }
 
+/// A sealed node launched in a domain that shares `terms.yaml`, stored there as
+/// `oneharness-core` `release` itself wrote it (`tests/fixtures/sealed-domain/`), opens
+/// its live area: its worker reads the file decrypted, and what it copied is published.
+#[cfg(unix)]
+fn launches_over_shared_files_written_by(release: &str) {
+    let run = format!("sealed-files-{}", release.replace('.', "-"));
+    let world = sealed_world(&run);
+    let config = world.graphs().join("oneharness-worker.toml");
+    let declared = std::fs::read_to_string(&config).expect("the worker's config");
+    let root = format!("[domains.{DOMAIN}]\n");
+    assert!(declared.contains(&root), "{declared}");
+    std::fs::write(
+        &config,
+        declared.replace(&root, &format!("{root}files = [\"terms.yaml\"]\n")),
+    )
+    .expect("the shared file is declared");
+    // The key the fixtures were recorded under, in place of the one `init` drew.
+    std::fs::write(world.root.join("vault.key"), [0x5a; 32]).expect("the recorded key");
+    let files = world.root.join("vault-root").join("files");
+    std::fs::create_dir_all(&files).expect("the domain's shared files");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/sealed-domain")
+            .join(format!("oneharness-core-{release}"))
+            .join("terms.yaml.sealed"),
+        files.join("terms.yaml"),
+    )
+    .expect("the recorded shared file");
+
+    run_sealed(
+        &world,
+        &run,
+        &format!(
+            "cp \"$ONEHARNESS_DOMAIN_FILES/terms.yaml\" terms.md && git add terms.md \
+             && {COMMIT} -m terms"
+        ),
+    );
+    assert_eq!(outcome(&world, &run), json!("merged"), "{}", world.dump());
+    assert_eq!(
+        git(
+            &world,
+            &world.root.join("origin.git"),
+            &["show", "main:terms.md"]
+        ),
+        format!("written-by: oneharness-core {release}\n")
+    );
+}
+
+/// The format a current `oneharness` CLI writes a domain's shared files in.
+#[cfg(unix)]
+#[test]
+fn a_sealed_launch_opens_shared_files_in_the_binary_format() {
+    launches_over_shared_files_written_by("0.44.4");
+}
+
+/// The format of a domain no `oneharness` has written to since its binary one shipped.
+#[cfg(unix)]
+#[test]
+fn a_sealed_launch_opens_shared_files_in_the_older_json_format() {
+    launches_over_shared_files_written_by("0.44.2");
+}
+
 /// Declare the fixture check for `kind` too, beside the `branch` one.
 fn checks_kind(world: &World, kind: &str) {
     let path = world.graphs().join("oneharness-worker.toml");
