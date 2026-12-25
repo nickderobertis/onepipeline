@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.141.1](https://github.com/nickderobertis/onepipeline/compare/v0.141.0...v0.141.1) - 2026-12-25
+
+### Fixed
+
+- *(deps)* link the oneharness-core that reads and writes sealed files stored once ([#2144](https://github.com/nickderobertis/onepipeline/pull/2144))
+
 ## [0.141.0](https://github.com/nickderobertis/onepipeline/compare/v0.140.0...v0.141.0) - 2026-12-24
 
 ### Fixed
