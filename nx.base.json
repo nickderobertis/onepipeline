@@ -192,6 +192,7 @@
       "{workspaceRoot}/tests/e2e/**/*",
       "{workspaceRoot}/tests/fixtures/check-visibility/**/*",
       "{workspaceRoot}/tests/fixtures/human-items-v0.115/**/*",
+      "{workspaceRoot}/tests/fixtures/sealed-domain/**/*",
       "{workspaceRoot}/tests/golden/**/*",
       "{workspaceRoot}/tests/recorded/**/*",
       "{workspaceRoot}/examples/**/*",

@@ -383,6 +383,7 @@
         "tests/e2e/sealed_sandbox.rs",
         "tests/e2e/sealed_network.rs",
         "tests/e2e/sealed_model_server.py",
+        "tests/fixtures/sealed-domain/**",
         "docs/contract.md",
         "docs/contract-divergences.md",
         "tests/e2e/dispatch_env_hook.sh",
