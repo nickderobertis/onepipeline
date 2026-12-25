@@ -1,7 +1,7 @@
 name: onebudgetspec budget report
 description: >-
   Settle every budget once, from a saved result or ordinary onebudgetspec check, compare it with
-  the base branch's rolling history and keep one standing report on the pull request.
+  the base branch's history and keep one standing report on the pull request.
 branding:
   icon: bar-chart-2
   color: blue
@@ -21,14 +21,17 @@ inputs:
     required: false
     default: ci-report
   artifact-name:
-    description: Name of the artifact holding the results and the rolling history.
+    description: >-
+      Name of the artifact holding each run's results. A base push's also holds
+      history-update.json, the runs it filled in for missing base commits.
     required: false
     default: budget-results
   history-artifact-name:
     description: >-
-      Name of the artifact each base push saves budget-history.json in: the compact history of
-      up to 200 base commits that every later pull request reads its baseline from. A pull
-      request never saves one.
+      Name of the artifact earlier releases saved their checkpoints, budget-history.json, in, which
+      is read and never written. Each base push saves the history since the newest checkpoint in the
+      budget-history-rolling artifact, and a new checkpoint there once every checkpoints.every base
+      commits (20 by default). Pull requests read their baseline from both and save neither.
     required: false
     default: budget-history
   collect-only:
@@ -127,13 +130,14 @@ runs:
         name: ${{ inputs.artifact-name }}
         path: ${{ steps.report.outputs.out }}
         if-no-files-found: warn
-    - name: Save the base history
+    - name: Save the rolling base history
       id: history-upload
-      if: always() && steps.finish.outputs.history-upload == 'true'
+      # The entry carries this run's results, so it is not saved where they are lost.
+      if: always() && steps.finish.outputs.history-upload == 'true' && steps.final-upload.outcome != 'failure'
       continue-on-error: true
       uses: actions/upload-artifact@v4
       with:
-        name: ${{ inputs.history-artifact-name }}
+        name: ${{ steps.finish.outputs.rolling-artifact }}
         path: ${{ steps.report.outputs.history-out }}
         if-no-files-found: warn
     - name: Conclude with the ordinary budget verdict
@@ -141,5 +145,7 @@ runs:
       shell: bash
       env:
         FINAL_UPLOAD: ${{ steps.final-upload.outcome }}
+        HISTORY_UPLOAD: ${{ steps.history-upload.outcome }}
         ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        ROLLING_ARTIFACT: ${{ steps.finish.outputs.rolling-artifact }}
       run: bash "$GITHUB_ACTION_PATH/action/run.sh" conclude

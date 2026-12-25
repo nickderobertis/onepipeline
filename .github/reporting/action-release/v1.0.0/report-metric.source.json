@@ -1,0 +1,6 @@
+{
+  "_llmlint": "llmlint: ignore-file[contracts_have_one_source_or_a_drift_gate] Recorded from an immutable release under its tag, which cannot change. The ci-shape checks that read it are offline by design, so report-job:test's Pin tests derive the digest again from the release's source at this tag and find the metric name in it.",
+  "metric": "report-command-seconds",
+  "source": "crates/onebudgetspec-github-action/src/finish.rs",
+  "source_sha256": "5d44dc94cce9c1915d51729e68bbf720eb2984c5bc9e2cbdec0c71a69f5fa0dd"
+}

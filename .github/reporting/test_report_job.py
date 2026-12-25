@@ -1,6 +1,6 @@
 """This repository's `budgets` job, through the released action, and the telemetry it records.
 
-Each journey reads the job out of `ci.yml` and runs what its `uses:` pins with its `with:` inputs:
+Each journey reads the job out of `ci.yml` and runs the vendored release of what its `uses:` pins with its `with:` inputs:
 action.yml's own steps, the released driver and plugin archive, the published core wheel, the real
 `gh`, onevcs and `actions/upload-artifact` code. Only GitHub's API and artifact services, the release
 host and the package index are doubled, by the harness the action ships at that same tag. The
@@ -9,7 +9,7 @@ checkout holds this repository's real budgets files and the commands they name, 
 pinned checker really saved.
 
 The workload recorded for `onepipeline-budget-report-command-seconds`: the real catalog's 38 rows, one
-rolling file of 20 commits and one saved-results artifact of about 50 KB, with a retried rate limit; a
+history bundle of 20 commits with its checkpoint and one saved-results artifact of about 50 KB, with a retried rate limit; a
 base push also reads the merged pull request's run. It asserts behaviour and never a cost: the figures
 are written to `.telemetry/report-job.json` and printed.
 """
@@ -30,7 +30,6 @@ import tarfile
 import tempfile
 import unittest
 import urllib.request
-import zipfile
 
 import yaml
 
@@ -75,9 +74,12 @@ OWN_RUN_FIGURES = {'onepipeline-ci-check-time': 6549.0, 'onepipeline-ci-job-coun
 HEADROOM_BUDGET = 'onepipeline-cache-headroom'
 NO_SAVED_RESULT = 'no saved result was found on this run'
 RESULTS_ARTIFACT = 'budget-check-results-test-linux'
-# What a push to the base branch saves: the compact history every later pull request reads.
-HISTORY_ARTIFACT = 'budget-history'
-HISTORY_FILE = 'budget-history.json'
+# What a push to the base branch saves: its own run, every base commit since the newest checkpoint and,
+# where the action's default of 20 commits have passed since the last one, a checkpoint of the whole history.
+HISTORY_ARTIFACT = 'budget-history-rolling'
+RUN_FILE = 'budget-run.json'
+UPDATE_FILE = 'history-update.json'
+CHECKPOINT_FILE = 'budget-history.json'
 # Hexadecimal digests zip to about half their size, so this many bytes of them make an artifact of
 # about the 50 KB the budget's workload states.
 RESULTS_ARTIFACT_BYTES = 100_000
@@ -189,10 +191,24 @@ def action_step():
     return steps[0]
 
 
+def pinned_major(uses):
+    """The major tag a reference to the action names, which its releases move; any other reference is refused."""
+    reference = uses.removeprefix(f'{ACTION}@')
+    assert reference == 'v1', f'the job does not pin the action at @v1: {uses}'
+    return reference
+
+
+def vendored_release(major):
+    """The one exact release of `major` vendored here. `major` is never resolved live, so a release of
+    the action fails nothing in this repository."""
+    releases = [path.name for path in (HERE / 'action-release').iterdir()]
+    assert len(releases) == 1 and re.fullmatch(rf'{major}\.\d+\.\d+', releases[0]), f'not one {major} release: {releases}'
+    return releases[0]
+
+
 def released_action():
-    """The action at the workflow's pin: its tree, its harness and its real payload."""
-    tag = action_step()['uses'].split('@', 1)[1]
-    assert re.fullmatch(r'v\d+\.\d+\.\d+', tag), f'the job pins no exact release: {tag}'
+    """The action at the vendored release of the workflow's pin: its tree, its harness and its real payload."""
+    tag = vendored_release(pinned_major(action_step()['uses']))
     version = tag.removeprefix('v')
     directory = ROOT / 'target' / 'report-job' / f'action-{tag}'
     target = {('Linux', 'x86_64'): 'x86_64-unknown-linux-gnu', ('Linux', 'aarch64'): 'aarch64-unknown-linux-gnu',
@@ -319,13 +335,6 @@ def recording_dbus_launch(directory, record):
     stand_in = directory / 'dbus-launch'
     stand_in.write_text(f'#!/bin/sh\necho called >> {shlex.quote(str(record))}\nexit 1\n')
     stand_in.chmod(0o755)
-
-
-def zip_of(name, content):
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w') as archive:
-        archive.writestr(name, content)
-    return buffer.getvalue()
 
 
 class Journey(unittest.TestCase):
@@ -474,6 +483,15 @@ class Journey(unittest.TestCase):
     def budget_run(self, job):
         return job.saved('budget-run.json')
 
+    def saved_history(self, base):
+        """The run a base push saved in its history bundle, and every base commit's run its update carries."""
+        files = self.host.artifact_files(base.run_id, HISTORY_ARTIFACT)
+        self.assertEqual(set(files), {RUN_FILE, UPDATE_FILE}, 'no checkpoint is due')
+        update = json.loads(files[UPDATE_FILE].decode())
+        self.assertEqual(update['schema_version'], 2)
+        runs = [commit['push']['run'] for commit in update['rolled']['commits'] if commit['push']]
+        return json.loads(files[RUN_FILE].decode()), runs
+
     def verdicts(self, job):
         return {result['id']: result for result in self.budget_run(job)['results']['results']}
 
@@ -572,7 +590,7 @@ class RealCatalog(Journey):
         self.assertEqual(len(self.host.comments), posted)
         base_files = self.host.artifact_files(base.run_id)
         pull_files = self.host.artifact_files(pull.run_id)
-        self.assertEqual(set(base_files), {*pull_files, 'rolling-history.json'}, 'only history is added')
+        self.assertEqual(set(base_files), {*pull_files, UPDATE_FILE}, 'only history is added')
         saved = json.loads(base_files['budget-run.json'].decode())
         self.assertEqual([result['id'] for result in saved['results']['results']], [OWN_BUDGET])
         self.assertEqual(self.host.count(r'/runs/\d+/jobs'), len(OWN_RUN_FIGURES), "only the pull request's run was read")
@@ -581,10 +599,10 @@ class RealCatalog(Journey):
         base = self.base_push()
         self.assertEqual(base.exit_code, 0, base.stdout)
         self.assertEqual(base.outcomes['history-upload'], 'success', base.stdout)
-        pack = json.loads(self.host.artifact_files(base.run_id, HISTORY_ARTIFACT)[HISTORY_FILE].decode())
-        self.assertEqual([pack['commits'][run['commit']]['sha'] for run in pack['runs']], [self.base_sha])
-        # Each result is its budget's index in the file's catalog, then its figure.
-        kept = {pack['budgets'][result[0]]['id']: result[1] for result in pack['runs'][0]['results']}
+        run, runs = self.saved_history(base)
+        self.assertEqual([entry['head_sha'] for entry in runs], [self.base_sha])
+        self.assertEqual(runs[0], run, 'the update carries the run the bundle holds')
+        kept = {result['id']: result['actual'] for result in run['results']['results']}
         self.assertEqual(list(kept), [OWN_BUDGET], 'the only measurement this catalog has is what the history holds')
         self.assertIsNotNone(kept[OWN_BUDGET], 'the entry was saved before the budget was measured')
 
@@ -593,9 +611,9 @@ class RealCatalog(Journey):
         self.assertEqual(pull.exit_code, 0, pull.stdout)
         self.assertNotIn('history-upload', pull.outcomes, 'a pull request saves no history')
         self.assertNotIn(HISTORY_ARTIFACT, [item['name'] for item in self.host.artifacts[str(pull.run_id)]])
-        # Its baseline is the base push's compact file: one listing of it, and one download.
+        # Its baseline is the base push's bundle: one listing of it, and one download.
         self.assertEqual(self.host.count(rf'/artifacts\?name={HISTORY_ARTIFACT}&'), 1)
-        self.assertEqual(self.host.count(r'/artifacts\?name=budget-results&'), 0, 'no rolling file was read')
+        self.assertEqual(self.host.count(r'/artifacts\?name=budget-results&'), 0, 'no results artifact was listed')
         row = pull.rows()[OWN_BUDGET]
         self.assertEqual(row['baseline_n'], 1, row)
         self.assert_too_few_to_compare(OWN_BUDGET, row, 'one sample is read, and is too few to compare yet')
@@ -727,8 +745,9 @@ class SavedResults(Journey):
         self.assertEqual(base.exit_code, 0, base.stdout)
         self.assertEqual(self.executed(), [], "a budget's command ran on the base push")
         self.assertEqual(self.host.count(rf'/commits/{merge}/pulls(\?|$)'), 1)
-        history = json.loads(self.host.artifact_files(base.run_id)['rolling-history.json'].decode())
-        entry = next(run for run in history['runs'] if run['head_sha'] == merge)
+        run, runs = self.saved_history(base)
+        entry = next(run for run in runs if run['head_sha'] == merge)
+        self.assertEqual(entry, run, 'the update carries the run the bundle holds')
         kept = {result['id']: result for result in entry['results']['results']}
         for id, result in saved.items():
             self.assertEqual(kept[id]['actual'], result['actual'], id)
@@ -797,8 +816,8 @@ class MixedCatalog(Journey):
 
         fifth = self.base_push()
         self.assertEqual(fifth.exit_code, 0)
-        history = json.loads(self.host.artifact_files(fifth.run_id)['rolling-history.json'].decode())
-        self.assertEqual(len(history['runs']), 5, 'one rolling file carries the base commits')
+        _, runs = self.saved_history(fifth)
+        self.assertEqual(len(runs), 5, 'one update carries the base commits')
         self.repository.git('checkout', '--quiet', '-B', 'change', self.base_sha)
         self.repository.write('packages/demo/bundle-size', '900\n')
         worse = self.pull_request_head()
@@ -834,7 +853,7 @@ class MixedCatalog(Journey):
         self.assertIn('not delivered', posted.summary)
         self.host.write_status = None
 
-        self.host.refuse.append({'path': r'actions/runs/\d+$', 'status': 429, 'times': 1})
+        self.host.refuse.append({'path': rf'artifacts\?name={HISTORY_ARTIFACT}&', 'status': 429, 'times': 1})
         unread = self.pull_request()
         self.assertEqual(unread.exit_code, 0, unread.stdout)
         self.assertIn('baseline unavailable', unread.markdown())
@@ -993,6 +1012,12 @@ class NamedInputs(unittest.TestCase):
 
 
 class Pin(unittest.TestCase):
+    def test_the_pin_is_the_moving_major_tag_and_every_other_reference_is_refused(self):
+        self.assertEqual(pinned_major(f'{ACTION}@v1'), 'v1')
+        for reference in ('main', 'master', 'refs/heads/main', 'v1-next', 'release/v1', 'V1', 'v2', 'v1.0', 'v1.0.0', '0' * 40, ''):
+            with self.subTest(reference), self.assertRaisesRegex(AssertionError, 'does not pin the action at @v1'):
+                pinned_major(f'{ACTION}@{reference}')
+
     def test_the_vendored_definition_is_the_release_the_workflow_pins(self):
         vendored = HERE / 'action-release' / TAG
         self.assertEqual((vendored / 'action.yml').read_bytes(), (ACTION_TREE / 'dist/action.yml').read_bytes())
@@ -1045,14 +1070,22 @@ class Workload(Journey):
         first = self.run_job('push', heads[-1])
         self.assertEqual(first.exit_code, 0, first.stdout)
 
-        # One real run, explicitly synthetic scalars copied once per real commit.
-        history = {'schema_version': 1, 'repository': harness.REPOSITORY, 'base_ref': 'main', 'runs': [
-            {**first.saved('budget-run.json'), 'head_sha': head, 'run_id': str(500 + index), 'attempt': 1}
-            for index, head in enumerate(heads)]}
+        # One real run, explicitly synthetic scalars copied once per real commit before the last, whose own
+        # push then rolls them into one bundle and, being the 20th, saves the checkpoint in it.
         self.host.artifacts.clear()
         self.host.runs.clear()
-        self.host.add_run(519, heads[-1], minute=519)
-        self.host.attach(519, 'budget-results', zip_of('rolling-history.json', json.dumps(history)))
+        for index, head in enumerate(heads[:-1]):
+            run = {**first.saved(RUN_FILE), 'head_sha': head, 'run_id': str(500 + index), 'attempt': 1}
+            self.host.add_run(500 + index, head, minute=500 + index)
+            self.host.attach(500 + index, 'budget-results', harness.zipped({
+                RUN_FILE: json.dumps(run), UPDATE_FILE: json.dumps({**first.saved(UPDATE_FILE), 'head_sha': head})}))
+        rollover = self.run_job('push', heads[-1])
+        self.assertEqual(rollover.exit_code, 0, rollover.stdout)
+        bundle = self.host.artifact_files(rollover.run_id, HISTORY_ARTIFACT)
+        self.assertEqual(set(bundle), {RUN_FILE, UPDATE_FILE, CHECKPOINT_FILE})
+        self.assertEqual(harness.held(json.loads(bundle[CHECKPOINT_FILE].decode())), heads)
+        # The bundle alone carries the history from here.
+        self.host.artifacts = {str(rollover.run_id): self.host.artifacts[str(rollover.run_id)]}
 
         saved = sorted(set(catalog()) - set(OMITTED) - {OWN_BUDGET, HEADROOM_BUDGET, *OWN_RUN_FIGURES})
         details = [hashlib.sha256(str(index).encode()).hexdigest() for index in range(RESULTS_ARTIFACT_BYTES // 64)]

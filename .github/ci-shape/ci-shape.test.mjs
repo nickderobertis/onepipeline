@@ -9,7 +9,7 @@
 //   composite actions, and never through its reusable workflow from ci.yml;
 // - release branches take the ordinary four-job path without shortcuts;
 // - `budgets`, last and however the others ended, on every pull request and every push to main,
-//   through the action at the release `.github/reporting/action-release/` vendors, each push to
+//   through the action at `@v1`, whose release `.github/reporting/action-release/` vendors, each push to
 //   main in a concurrency group of its own and saving `budget-history`;
 // - `timed`, on every push to main and no pull request, running `just ci-timed` alone — whose
 //   one list is `scripts/ci-job.sh`'s `timed` case — and keeping what it checked as
@@ -201,13 +201,26 @@ function historyProblems(workflow) {
   return problems;
 }
 
+// The action is pinned at the major tag its releases move, never at a branch, a commit or one release.
+function pinProblems(workflow) {
+  const pins = steps(workflow.jobs?.budgets ?? {})
+    .map(uses)
+    .filter((name) => name.startsWith(REPORT_ACTION));
+  if (pins.length !== 1) return [`\`budgets\` runs the action ${pins.length} times`];
+  return pins[0] === `${REPORT_ACTION}@v1` ? [] : [`\`budgets\` runs ${pins[0]}, not the action at @v1`];
+}
+
+// The one release vendored: offline, and never read from the tag, which names no exact release.
+function vendoredRelease() {
+  const releases = readdirSync(join(github, "reporting", "action-release"));
+  assert.equal(releases.length, 1, `one vendored release, not ${releases.join(", ")}`);
+  assert.match(releases[0], /^v1\.\d+\.\d+$/);
+  return join(github, "reporting", "action-release", releases[0]);
+}
+
 describe("the `budgets` job", () => {
   const job = ci.jobs?.budgets ?? {};
-  const pinned = steps(job)
-    .map(uses)
-    .filter((name) => name.startsWith(`${REPORT_ACTION}@`));
-  const tag = pinned[0]?.split("@")[1];
-  const vendored = join(github, "reporting", "action-release", String(tag));
+  const vendored = vendoredRelease();
 
   it("waits on every pull-request job and runs however they ended", () => {
     // Not on `timed`, which enforces its own budgets (manager ruling a1): the pinned action
@@ -286,9 +299,17 @@ describe("the `budgets` job", () => {
     assert.equal(checkout.with["persist-credentials"], false);
   });
 
-  it("pins one exact release, whose vendored definition is the bytes that release lists", () => {
-    assert.equal(pinned.length, 1);
-    assert.match(tag, /^v\d+\.\d+\.\d+$/);
+  it("pins the action at @v1, and refuses a branch, a commit or an exact release", () => {
+    assert.deepEqual(pinProblems(ci), []);
+    for (const reference of ["main", "master", "refs/heads/main", "v1-next", "v2", "v1.0.0", "0".repeat(40), ""]) {
+      const flow = structuredClone(ci);
+      const step = steps(flow.jobs.budgets).find((each) => uses(each).startsWith(`${REPORT_ACTION}@`));
+      step.uses = `${REPORT_ACTION}@${reference}`;
+      assert.deepEqual(pinProblems(flow), [`\`budgets\` runs ${step.uses}, not the action at @v1`]);
+    }
+  });
+
+  it("vendors one exact release, whose definition is the bytes that release lists", () => {
     const listed = readFileSync(join(vendored, "SHA256SUMS"), "utf8")
       .split("\n")
       .filter(Boolean)
