@@ -1214,7 +1214,8 @@ fn a_send_the_reply_export_cannot_screen_is_refused() {
 /// environment in its own working directory: a command named by no absolute path is
 /// `follow-up-draft-unconfigured`, one that cannot start is refused, neither runs
 /// anything; a configured one runs with the relay's variables, `ONEPIPELINE_RELAYED=1`
-/// and no spool; and `onepipeline follow-up-draft`, which no command line of this
+/// and no spool; a failing one whose sealed configuration does not open is answered as
+/// it failed; and `onepipeline follow-up-draft`, which no command line of this
 /// binary spells, spools nothing.
 // Its child is sandboxed by `bwrap`, which is Linux's.
 #[cfg(target_os = "linux")]
@@ -1315,6 +1316,27 @@ fn the_relay_serving_no_dispatch_runs_a_follow_up_draft_under_its_own_environmen
     .exited(0);
     assert_eq!(read("exit").trim(), "2", "{}", read("stderr"));
     assert_eq!(filed(&world).len(), 2);
+    // A failing command whose sealed configuration does not open is answered with its own
+    // exit and words, and no check named.
+    std::fs::write(world.root.join("filing.status"), "7").expect("its status");
+    relay(
+        &world,
+        &script,
+        &[
+            (
+                "ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT",
+                filing.display().to_string(),
+            ),
+            (
+                onepipeline::sealed::send::CONFIG_ENV,
+                world.root.join("no-such-config").display().to_string(),
+            ),
+        ],
+    )
+    .exited(0);
+    assert_eq!(read("exit").trim(), "7", "{}", read("stderr"));
+    assert_eq!(read("stderr"), "filed-stderr\n");
+    assert_eq!(filed(&world).len(), 3);
     // A command that fills its standard error before it reads its input, given more
     // input than a pipe holds, still finishes: the input is written beside the wait.
     std::fs::write(world.root.join("filing.status"), "flood").expect("its status");
@@ -1338,6 +1360,6 @@ fn the_relay_serving_no_dispatch_runs_a_follow_up_draft_under_its_own_environmen
     assert_eq!(read("exit").trim(), "0", "{}", read("stderr").len());
     assert_eq!(read("stderr").len(), 262_144 + "filed-stderr\n".len());
     let records = filed(&world);
-    assert_eq!(records.len(), 3, "{}", records.len());
-    assert_eq!(records[2]["stdin"].as_str().map(str::len), Some(262_144));
+    assert_eq!(records.len(), 4, "{}", records.len());
+    assert_eq!(records[3]["stdin"].as_str().map(str::len), Some(262_144));
 }

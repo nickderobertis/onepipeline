@@ -23,6 +23,7 @@ const RECORD_KIND: &str = "export";
 
 /// The export kind `onefollowup` screens a draft from a domain under, as its README states:
 /// `content` holds the draft's `title`, its `text` and its `fields`.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the filing command is a program the host names at launch, nothing this workspace links or installs, so no check here can read the shape it exports. Entry 195 of `docs/contract-divergences.md` records the shape; a command that exports in another is answered with its own words and no check named, which loses detail and discloses nothing.
 const FOLLOW_UP: &str = "follow-up";
 
 /// One check that held an export, and what it reported in closed vocabularies.

@@ -278,7 +278,8 @@ fn assert_event_closed(event: &Value) {
         "scratch-retained" => &["ending", "dirs", "total_bytes"],
         "driver-exited" => &["pid", "settlement", "reason", "last_answered_command"],
         "driver-adopted" => &["adoption", "pid", "owed_until_closed"],
-        "human-item-raised" | "human-item-answered" => {
+        // The last is the ended run's own, for each item nobody answered.
+        "human-item-raised" | "human-item-answered" | "human-item-auto-resolved" => {
             let item = BTreeSet::from(ITEM);
             assert!(keys(&event["payload"]["item"]).is_subset(&item), "{event}");
             &[
@@ -531,11 +532,13 @@ const BIRTH: &str = "1961-02-17";
 
 /// `onefollowup`'s half of a relayed draft, as its README states it: export the draft under
 /// kind `follow-up` through the released CLI, and file it on a pass alone, a fail leaving
-/// only its fixed words on standard error.
+/// only its fixed words on standard error. A draft saying `no store` fails unexported.
 const FILING: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
 root = sys.argv[0].rsplit("/", 1)[0]
 title, body = sys.argv[sys.argv.index("--title") + 1], sys.stdin.read().strip() + "\n"
+if "no store" in body:
+    sys.exit("onefollowup: no store")
 content = {"title": title, "text": body, "fields": {"node": os.environ["ONEPIPELINE_NODE_ID"]}}
 exported = subprocess.run([open(os.path.join(root, "oneharness.path")).read(), "domain", "export", "--domain", os.environ["ONEHARNESS_DOMAIN"], "--kind", "follow-up", "--live-history", "--input", "-", "--json", "--config", os.environ["ONEPIPELINE_SEALED_CONFIG"]], input=json.dumps({"content": content}), capture_output=True, text=True)
 if json.loads(exported.stdout)["verdict"] != "pass":
@@ -585,6 +588,9 @@ fn sending(world: &World, run: &str, sends: &[Send]) {
             .display()
             .to_string();
         let command = match *kind {
+            _ if *name == "decline" => {
+                format!("{one} decline-ruling \"$ONEPIPELINE_RUN_ID\" --ruling r-1 < '{input}'")
+            }
             "question" => format!("{one} ask --timeout 100 --file '{input}'"),
             "proposal" => {
                 format!("{one} surface \"$ONEPIPELINE_RUN_ID\" --kind finding '{input}'")
@@ -725,14 +731,24 @@ fn every_other_kind_held_names_the_check_and_what_it_found() {
             send("draft-judged", "follow-up", judged("fourth")),
             "held by: export-judge; decision: other; category: other",
         ),
+        (
+            send("decline", "proposal", found(6)),
+            "held by: deidentify; kinds: SSN 6, DATE 1",
+        ),
         // Past the relay no human-item store is reached, so the hold is a refusal.
         (
             send("direct", "question", found(5)),
             "held by: deidentify; kinds: SSN 5, DATE 1",
         ),
     ];
-    let (sends, lines): (Vec<Send>, Vec<&str>) = cases.into_iter().unzip();
+    let (mut sends, lines): (Vec<Send>, Vec<&str>) = cases.into_iter().unzip();
+    // Its filing command fails before any export, so no check held it.
+    sends.push(send("draft-unfiled", "follow-up", "no store".to_owned()));
     sending(&world, run, &sends);
+    assert_eq!(
+        sent(&world, "draft-unfiled"),
+        ["onefollowup: no store", "exit 1"]
+    );
 
     let items = sealed_items(&world);
     let mut raised = items.iter();
@@ -789,11 +805,10 @@ fn every_other_kind_held_names_the_check_and_what_it_found() {
         .lines()
         .map(|line| serde_json::from_str(line).expect("an event"))
         .collect();
-    assert_eq!(
-        raised.len(),
-        items.len() + 3,
-        "one event a hold and an answer"
-    );
+    let holds = raised
+        .iter()
+        .filter(|event| event["kind"] == "human-item-raised");
+    assert_eq!(holds.count(), items.len(), "{raised:#?}");
     let journal = world.journal(run);
     let during = journal
         .iter()
