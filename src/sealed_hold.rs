@@ -16,6 +16,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ledger::RunPaths;
+
 /// The store kind `oneharness-core` keeps each export's record under. It publishes neither
 /// that nor the record's shape, so the tests below export through the linked release and
 /// fail where either moves.
@@ -302,6 +304,49 @@ pub(super) fn follow_up_held_by(
 /// check that held it.
 pub(super) fn lines(held_by: &[HeldBy]) -> String {
     held_by.iter().map(|held| format!("\n{held}")).collect()
+}
+
+/// A send whose hold the run's journal records as `send-held`. A held branch is none of
+/// these: its settlement records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum HeldSend {
+    /// An `onepipeline ask`.
+    Question,
+    /// Any other surface, a declined ruling among them.
+    Proposal,
+    /// A reply envelope or a human-item write.
+    Reply,
+    /// A draft the relay's filing command exported.
+    FollowUp,
+}
+
+/// Journal that a send of kind `export`, made by `node` where a dispatch made it, was held
+/// by `held_by` in the run at `paths`.
+///
+/// A journal that refuses the record leaves the hold as it stands, said on stderr: the send
+/// is held either way.
+pub(super) fn journal(
+    paths: &RunPaths,
+    node: Option<&str>,
+    export: HeldSend,
+    held_by: Vec<HeldBy>,
+) {
+    // llmlint: ignore[changed_behavior_has_e2e] a journal that refuses one append and admits the run's others is a host fault no journey can stage, as `skills.rs` says of its own record; the emit itself is driven for every kind in `tests/e2e/sealed_held_by.rs`.
+    let written =
+        crate::journal::object(&crate::payload::SendHeld { export, held_by }).and_then(|payload| {
+            crate::journal::Journal::open(paths).emit(
+                crate::event::PipelineKind::SendHeld,
+                crate::journal::labels(&paths.run, node),
+                payload,
+            )
+        });
+    if let Err(why) = written {
+        eprintln!(
+            "onepipeline: a sealed send was held, and run '{}''s journal did not record it: {why}",
+            paths.run
+        );
+    }
 }
 
 /// The word `value`, a unit of one of the enumerations here, is serialized as.

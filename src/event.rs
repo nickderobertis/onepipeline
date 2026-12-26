@@ -503,6 +503,11 @@ pub enum PipelineKind {
     /// `SKILL.md` that worker receives. Its payload is [`crate::skills::SkillsLinked`].
     /// It stays in the run's journal: the repository it links may be private.
     SkillsLinked,
+    /// A question, proposal, reply or follow-up draft a sealed process sent was held by its
+    /// domain's export: `export`, which of the four it was, and `held_by`, the checks that
+    /// held it, as a held branch's `node-settled` carries them. Labelled with the sending
+    /// node where the sender was a dispatch. It carries no state change.
+    SendHeld,
 }
 
 impl PipelineKind {
@@ -586,6 +591,7 @@ impl PipelineKind {
             Self::HookMigrated => "hook-migrated",
             Self::StoreRequestUnanswered => "store-request-unanswered",
             Self::SkillsLinked => "skills-linked",
+            Self::SendHeld => "send-held",
         }
     }
 
@@ -703,6 +709,7 @@ pub const PIPELINE_KINDS: &[PipelineKind] = &[
     PipelineKind::HookMigrated,
     PipelineKind::StoreRequestUnanswered,
     PipelineKind::SkillsLinked,
+    PipelineKind::SendHeld,
 ];
 
 /// The id of a stored artifact.

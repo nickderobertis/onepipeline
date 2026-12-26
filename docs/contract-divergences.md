@@ -15439,10 +15439,22 @@ branch*, which the task of the change that adds it states.
 export*, which extends entry 194 from a held branch to every kind, as the task of the change that
 adds it states.
 
-- **No schema moves.** A held question, proposal, reply or follow-up draft writes no event and no
-  `held.json`, so `held_by` reaches its records as the lines entry 194 gives an item, and the
-  events bundle stays where that entry put it. `sealed::send::reply_refusal` keeps its signature
-  and its text, the lines following it.
+- **One kind is added.** `send-held`, last in `PIPELINE_KINDS`, journalled once per held question,
+  proposal, reply or follow-up draft: `export`, which of the four it was, and the `held_by` entry
+  194 defines. A held branch writes none, its `node-settled` being that record. The published
+  bundle moves to `2.18.0`: a stream an earlier build wrote still validates, and a reader that
+  predates the kind skips it.
+- **The other records take the lines entry 194 gives an item**: the item, the sender's answer, the
+  reply's refusal and the relay's answer. `sealed::send::reply_refusal` keeps its signature and its
+  text, the lines following it; its *nothing was appended* is of what the send carried.
+- **A hold with no run is journalled nowhere.** A human-item write names no run, so one from a
+  cleared manager no run dispatched is told to its sender alone.
 - **A follow-up draft is screened by its filing command, not the engine.** The engine reads the
   record that export left, known by `onefollowup`'s kind `follow-up` and the draft's body. A command
   that exports in any other shape is answered as before, naming no check.
+
+```json
+{
+  "bundle_versions": {"events": "2.18.0"}
+}
+```

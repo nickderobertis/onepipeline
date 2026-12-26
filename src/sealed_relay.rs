@@ -356,22 +356,41 @@ pub(crate) struct FollowUp {
 }
 
 impl FollowUp {
-    /// The domain the command exports from, opened as its own environment names it: what
-    /// is laid over the relay's, then the relay's. `None` where it names none that opens,
-    /// and the answer then names no check.
+    /// What the command's environment gives `variable`: what is laid over the relay's,
+    /// then the relay's.
+    fn named(&self, variable: &str) -> Option<String> {
+        self.env
+            .iter()
+            .find(|(key, _)| key == variable)
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var(variable).ok())
+    }
+
+    /// The domain the command exports from. `None` where its environment names none that
+    /// opens, and the answer then names no check.
     fn domain(&self) -> Option<oneharness_core::io::confidentiality::Domain> {
-        let named = |variable: &str| {
-            self.env
-                .iter()
-                .find(|(key, _)| key == variable)
-                .map(|(_, value)| value.clone())
-                .or_else(|| std::env::var(variable).ok())
-        };
         super::send::domain_at(
-            &named(super::send::DOMAIN_ENV)?,
-            Path::new(&named(super::send::CONFIG_ENV)?),
+            &self.named(super::send::DOMAIN_ENV)?,
+            Path::new(&self.named(super::send::CONFIG_ENV)?),
         )
         .ok()
+    }
+
+    /// Journal that the draft was held by `held_by`, to the run the command's environment
+    /// names. A relay started for no run has no journal to write.
+    fn journal_hold(&self, held_by: Vec<hold_reason::HeldBy>) {
+        let run = self
+            .named(crate::agentgraph::RUN_ID_ENV)
+            .and_then(|run| super::send::run_named(&run));
+        if let Some(run) = run {
+            let node = self.named(crate::dispatchenv::NODE_ID_ENV);
+            hold_reason::journal(
+                &run,
+                node.as_deref(),
+                hold_reason::HeldSend::FollowUp,
+                held_by,
+            );
+        }
     }
 }
 
@@ -381,7 +400,8 @@ impl FollowUp {
 /// standard input, in `follow_up.dir`, under the relay's environment with the
 /// spool removed and `follow_up.env` and [`RELAYED_ENV`] set. Answered with the
 /// command's exit and standard error, and none of its standard output; where it failed
-/// and its export was held, a line for each check that held it follows.
+/// and its export was held, a line for each check that held it follows, and the run's
+/// journal records the hold.
 fn follow_up_draft(follow_up: &FollowUp, request: &RelayRequest) -> RelayResponse {
     let refused = |why: String| RelayResponse {
         exit: crate::error::EXIT_REFUSED,
@@ -444,6 +464,7 @@ fn follow_up_draft(follow_up: &FollowUp, request: &RelayRequest) -> RelayRespons
                     stderr.truncate(stderr.trim_end().len());
                     stderr.push_str(&hold_reason::lines(&held_by));
                     stderr.push('\n');
+                    follow_up.journal_hold(held_by);
                 }
             }
             RelayResponse {

@@ -98,6 +98,9 @@ const LABELS: &[&str] = &[
     "significance",
 ];
 
+/// Every kind of send a `send-held` may name.
+const SENDS: [&str; 4] = ["question", "proposal", "reply", "follow-up"];
+
 /// Every field of the item a hold raises.
 const ITEM: [&str; 16] = [
     "schema_version",
@@ -257,7 +260,7 @@ fn assert_closed(held_by: &Value) {
 }
 
 /// `event`, one a hold journalled, is of a kind a hold writes and carries only that kind's
-/// fields, `held_by` on the settlement alone and closed there.
+/// fields, `held_by` on the settlement or the held send alone and closed there.
 fn assert_event_closed(event: &Value) {
     let known: &[&str] = match event["kind"].as_str().expect("an event has a kind") {
         "session-opened" => &["token", "branch", "sealed"],
@@ -273,6 +276,12 @@ fn assert_event_closed(event: &Value) {
                 "status",
                 "task_digest",
             ]
+        }
+        "send-held" => {
+            assert_closed(&event["payload"]["held_by"]);
+            let export = event["payload"]["export"].as_str().unwrap_or_default();
+            assert!(SENDS.contains(&export), "{event}");
+            &["export", "held_by"]
         }
         "decision-pending" => &["reference", "kind", "unblocks"],
         "scratch-retained" => &["ending", "dirs", "total_bytes"],
@@ -664,7 +673,8 @@ fn sent(world: &World, name: &str) -> Vec<String> {
 /// A question, a proposal, a reply and a follow-up draft, each held once by `deidentify`,
 /// once by `export-judge`, and a question by a judge that gives no answer line: each send's
 /// result or refusal, and the item a held question or proposal raises, name the check and
-/// what it found in the words a held branch's item gives them; every event each hold
+/// what it found in the words a held branch's item gives them; each hold's own `send-held` on
+/// the run's journal carries the same as a held branch's `held_by`; every event each hold
 /// journalled carries only the fields its kind has; and nothing planted leaves the domain.
 #[cfg(unix)]
 #[test]
@@ -694,54 +704,76 @@ fn every_other_kind_held_names_the_check_and_what_it_found() {
         format!("{NAME} gave {values}, born {BIRTH}, in {CONVERSATION}, {FILE}")
     };
     let judged = |which: &str| format!("{NAME} asked of a {which} rash in {CONVERSATION}, {FILE}");
+    let found_by = |kinds: &[(&str, u64)]| {
+        let kinds: Vec<Value> = kinds
+            .iter()
+            .map(|(kind, count)| json!({"kind": kind, "count": count}))
+            .collect();
+        json!([{"check": "deidentify", "kinds": kinds}])
+    };
+    let judged_by = |decision: &str, category: &str| json!([{"check": "export-judge", "decision": decision, "category": category}]);
     let cases = [
         (
             send("ask-found", "question", found(1)),
             "held by: deidentify; kinds: SSN 1, DATE 1",
+            found_by(&[("SSN", 1), ("DATE", 1)]),
         ),
         (
             send("ask-judged", "question", judged("first")),
             "held by: export-judge; decision: protected; category: health-detail",
+            judged_by("protected", "health-detail"),
         ),
         (
             send("ask-unreported", "question", judged("fifth")),
             "held by: export-judge; decision: unreported; category: unreported",
+            judged_by("unreported", "unreported"),
         ),
         (
             send("surface-found", "proposal", found(2)),
             "held by: deidentify; kinds: SSN 2, DATE 1",
+            found_by(&[("SSN", 2), ("DATE", 1)]),
         ),
         (
             send("surface-judged", "proposal", judged("second")),
             "held by: export-judge; decision: uncertain; category: person-name",
+            judged_by("uncertain", "person-name"),
         ),
         (
             send("reply-found", "reply", found(3)),
             "held by: deidentify; kinds: SSN 3, DATE 1",
+            found_by(&[("SSN", 3), ("DATE", 1)]),
         ),
         (
             send("reply-judged", "reply", judged("third")),
             "held by: export-judge; decision: protected; category: contact",
+            judged_by("protected", "contact"),
         ),
         (
             send("draft-found", "follow-up", found(4)),
             "held by: deidentify; kinds: SSN 4, DATE 1",
+            found_by(&[("SSN", 4), ("DATE", 1)]),
         ),
         (
             send("draft-judged", "follow-up", judged("fourth")),
             "held by: export-judge; decision: other; category: other",
+            judged_by("other", "other"),
         ),
         (
             send("decline", "proposal", found(6)),
             "held by: deidentify; kinds: SSN 6, DATE 1",
+            found_by(&[("SSN", 6), ("DATE", 1)]),
         ),
         // Past the relay no human-item store is reached, so the hold is a refusal.
         (
             send("direct", "question", found(5)),
             "held by: deidentify; kinds: SSN 5, DATE 1",
+            found_by(&[("SSN", 5), ("DATE", 1)]),
         ),
     ];
-    let (mut sends, lines): (Vec<Send>, Vec<&str>) = cases.into_iter().unzip();
+    let (mut sends, holds): (Vec<Send>, Vec<(&str, Value)>) = cases
+        .into_iter()
+        .map(|(send, line, held_by)| (send, (line, held_by)))
+        .unzip();
     // Its filing command fails before any export, so no check held it.
     sends.push(send("draft-unfiled", "follow-up", "no store".to_owned()));
     sending(&world, run, &sends);
@@ -752,7 +784,7 @@ fn every_other_kind_held_names_the_check_and_what_it_found() {
 
     let items = sealed_items(&world);
     let mut raised = items.iter();
-    for (Send { name, kind, .. }, line) in sends.iter().zip(lines) {
+    for (Send { name, kind, .. }, (line, _)) in sends.iter().zip(&holds) {
         let said = sent(&world, name);
         let (opening, rest): (&str, &[&str]) = match (*name, *kind) {
             ("direct", _) => (
@@ -771,7 +803,7 @@ fn every_other_kind_held_names_the_check_and_what_it_found() {
             _ => ("onefollowup: domain export verdict: fail", &["exit 1"]),
         };
         assert!(said[0].starts_with(opening), "{name}: {said:?}");
-        assert_eq!(said[1], line, "{name}: {said:?}");
+        assert_eq!(said[1], *line, "{name}: {said:?}");
         assert_eq!(said[2..], *rest, "{name}: {said:?}");
         for planted in PLANTED.iter().chain([&BIRTH]) {
             let said = said.join("\n").to_lowercase();
@@ -794,7 +826,7 @@ fn every_other_kind_held_names_the_check_and_what_it_found() {
             ]
         );
         assert!(body[4].starts_with("sealed history ids: "), "{body:?}");
-        assert_eq!(body[5..body.len() - 2], [line], "{name}: {body:?}");
+        assert_eq!(body[5..body.len() - 2], [*line], "{name}: {body:?}");
     }
     assert_eq!(raised.next(), None, "a refused send raised an item");
     assert!(!world.root.join("filed.json").exists());
@@ -805,11 +837,33 @@ fn every_other_kind_held_names_the_check_and_what_it_found() {
         .lines()
         .map(|line| serde_json::from_str(line).expect("an event"))
         .collect();
-    let holds = raised
+    let raises = raised
         .iter()
         .filter(|event| event["kind"] == "human-item-raised");
-    assert_eq!(holds.count(), items.len(), "{raised:#?}");
+    assert_eq!(raises.count(), items.len(), "{raised:#?}");
     let journal = world.journal(run);
+    // The worker makes one send after another, so the journal holds their holds in order.
+    let mut journalled = journal.iter().filter(|event| event["kind"] == "send-held");
+    for (Send { name, kind, .. }, (_, held_by)) in sends.iter().zip(&holds) {
+        let event = journalled
+            .next()
+            .unwrap_or_else(|| panic!("{name}'s hold is not on the journal: {}", world.dump()));
+        assert_eq!(
+            event["payload"],
+            json!({"export": kind, "held_by": held_by}),
+            "{name}"
+        );
+        assert_eq!(
+            event["labels"],
+            json!({"run_id": run, "node": "vaulted"}),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        journalled.next(),
+        None,
+        "a send no check held is journalled"
+    );
     let during = journal
         .iter()
         .filter(|event| event["source"] == "pipeline")
@@ -889,6 +943,7 @@ fn every_other_kind_both_checks_pass_keeps_the_records_it_had() {
     assert!(filed.contains(&text("draft-clean")), "{filed}");
     let runs = world.run_file("", ".");
     assert_eq!(sealed_items(&world), Vec::<Value>::new());
+    assert_eq!(world.events_of(run, "send-held"), Vec::<Value>::new());
     assert_eq!(holding_in_any_case(&runs, "held_by"), Vec::<String>::new());
     assert_eq!(holding_in_any_case(&runs, "held by:"), Vec::<String>::new());
 }

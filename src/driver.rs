@@ -391,6 +391,7 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
                     &crate::sealed::ReplyExport::Envelope {
                         envelope: envelope.clone(),
                     },
+                    Some(&paths),
                 )?;
                 return said(&verbs::reply_parsed(
                     &paths,

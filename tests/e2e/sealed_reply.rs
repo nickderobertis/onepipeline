@@ -624,18 +624,60 @@ fn leaves(value: &Value, into: &mut Vec<String>) {
 }
 
 /// Each canary placement, sent by `route`, is refused with exit 2 and leaves every
-/// store byte-identical.
+/// store byte-identical, but for the one `send-held` a held reply adds to its run's journal.
 fn canaries_refused(world: &World, run: &str, correlation: &str, route: Route) {
     for (what, send) in canary_sends(world, &format!("{route:?}").to_lowercase()) {
         let before = stores(world);
+        let journal = world.run_file(run, "events.jsonl");
+        let before_journal = std::fs::read_to_string(&journal).expect("the run's journal");
         let sent = make(world, run, &send, correlation, route);
         assert_eq!(
             sent.code, 2,
             "{route:?} {what} was not refused: {}{}",
             sent.stdout, sent.stderr
         );
+        // A reply its export held is the run's own to record, and nothing else is: a write to
+        // a human item names no run, and a key neither type declares is refused unexported.
+        let exported = sent
+            .stderr
+            .contains("reply export fail: nothing was appended");
+        let mut records = Vec::new();
+        if exported && matches!(send, Send::Reply(_)) {
+            let journal = std::fs::read_to_string(&journal).expect("the run's journal");
+            records.extend(
+                journal[before_journal.len()..]
+                    .lines()
+                    .map(|line| serde_json::from_str::<Value>(line).expect("an event")),
+            );
+            let [hold] = &records[..] else {
+                panic!("{route:?} {what} is not one record: {records:?}");
+            };
+            assert_eq!(hold["kind"], "send-held", "{hold}");
+            // The fixture check goes by a name of its own.
+            assert_eq!(
+                hold["payload"],
+                json!({"export": "reply", "held_by": [{"check": "other"}]}),
+                "{hold}"
+            );
+            assert_eq!(hold["labels"], json!({"run_id": run}), "{hold}");
+        }
+        let mut moved = moved(&before, &stores(world));
+        if !records.is_empty() {
+            // The journal's append stamp, and what the engine folds of it, follow it.
+            let run_dir = world.run_file(run, "");
+            moved.retain(|path| {
+                ![
+                    "events.jsonl",
+                    "events.append.json",
+                    "summary.json",
+                    "checkpoint.json",
+                ]
+                .iter()
+                .any(|name| *path == run_dir.join(name))
+            });
+        }
         assert_eq!(
-            moved(&before, &stores(world)),
+            moved,
             Vec::<PathBuf>::new(),
             "{route:?} {what} moved a store"
         );
@@ -728,7 +770,7 @@ fn clean_sends_appended(world: &World, run: &str, tag: &str, spare: &str, route:
 }
 
 /// A cleared manager's direct sends: each canary placement is refused with exit 2
-/// and every store left byte-identical and canary-free; each canary-free reply and
+/// and every store left canary-free, holding nothing of it but that it was held; each canary-free reply and
 /// human-item write passes its `reply` check, is appended as the value checked and
 /// nothing beyond it; and the same sends in no domain are appended unchecked.
 #[test]
@@ -848,6 +890,17 @@ fn a_relayed_reply_is_checked_against_the_senders_own_sealed_history() {
             "{name}: {said}"
         );
     }
+    // Each is journalled to the run its sender was dispatched by, the answer naming none itself.
+    let held: Vec<(Value, Value)> = world
+        .events_of(run, "send-held")
+        .into_iter()
+        .map(|event| (event["labels"].clone(), event["payload"].clone()))
+        .collect();
+    let hold = (
+        json!({"run_id": run, "node": "vaulted"}),
+        json!({"export": "reply", "held_by": [{"check": "other"}]}),
+    );
+    assert_eq!(held, [hold.clone(), hold]);
     let elsewhere = sent(&world, "reply-elsewhere");
     assert!(
         elsewhere.contains("own dispatch's run") && elsewhere.ends_with("exit 2\n"),
