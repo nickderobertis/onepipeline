@@ -115,7 +115,7 @@ pub(crate) fn screen(
         let _ = STAMPED.set(name.to_owned());
         return Ok(Screened::Pass);
     }
-    let item = crate::sealed::item::raise(paths, node, name, kind, &verdict, &history_ids)
+    let item = crate::sealed::item::raise(paths, node, name, kind, &verdict, &[], &history_ids)
         .map_err(|why| {
             Error::Refused(format!(
                 "the sealed send was held and its item could not be raised: {why}"

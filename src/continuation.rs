@@ -474,10 +474,11 @@ pub(crate) fn dispatch_of(
 /// Every key a stored settlement may carry: the registered `node-settled` document's, and
 /// `remote`, which the settling writer adds beside them for a node whose branch it put on an
 /// origin. `continued` is this build's own record of a launch, and never a stored field.
-const SETTLEMENT_KEYS: [&str; 16] = [
+const SETTLEMENT_KEYS: [&str; 17] = [
     crate::payload::TASK_DIGEST,
     crate::payload::SETTLED_RUN,
     crate::payload::SETTLED_INPUTS,
+    crate::payload::SETTLED_HELD_BY,
     "status",
     "outcome",
     "detail",

@@ -15411,3 +15411,24 @@ driving, is adopted and takes live edits, none refused for it.
 The order entry 187 states is unchanged: `bar-moved`, then `plan-changed`, then the store's own
 answer, this reason among them. The read's sentence and the `reasons` list in the contract record
 this ruling.
+
+## 194. A held branch's records name the check that held it — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *What held a
+branch*, which the task of the change that adds it states.
+
+- **Three records gain `held_by`, omitted when empty**: `node-settled`, the run's
+  `sealed/<node>.held.json`, and, as lines, the hold's item. No earlier field moves, and
+  `sealed::item::body` keeps its signature and its text.
+- **`export-judge` gains a line to print.** `oneharness-core`'s verdict carries a check's name and
+  outcome alone, so the kinds are read from the check's stdout in the domain's export record. A
+  judge that prints no `{"decision", "category"}` line is named with both `unreported`.
+- **An earlier build refuses the new records.** Its `held.json` reader and its reader of a stored
+  settlement both refuse an unknown key, so a run holding a branch must not be handed to one.
+- The events bundle moves to `2.17.0`.
+
+```json
+{
+  "bundle_versions": {"events": "2.17.0"}
+}
+```

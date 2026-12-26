@@ -37,6 +37,12 @@ mod network;
 // honestly sit behind — the grounds `mod sealed` states in `tests/e2e/main.rs`.
 #[path = "sealed_reply.rs"]
 mod reply;
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] these journeys hold a sealed
+// branch through the engine's dispatch, closeout, domain store and human items together, so
+// they sit behind the crate's edge as `mod reply` does.
+#[path = "sealed_held_by.rs"]
+mod held_by;
 use serde_json::{json, Value};
 
 /// The synthetic value only a sealed node's work carries.
@@ -452,6 +458,16 @@ fn a_sealed_nodes_failing_branch_is_held_and_nothing_crosses() {
     )
     .expect("the held branch is recorded");
     assert!(held.contains("vault:onepipeline-held/"), "{held}");
+    // The domain's check has a name of its own, which no record repeats.
+    let other = json!([{"check": "other"}]);
+    let record: Value = serde_json::from_str(&held).expect("the held record is JSON");
+    assert_eq!(record["held_by"], other, "{held}");
+    assert_eq!(settled[settled.len() - 1]["payload"]["held_by"], other);
+    let item = sealed_items(&world)[0]["item"]["body"].to_string();
+    assert!(
+        item.contains("\\nheld by: other\\n") && !item.contains("canary"),
+        "{item}"
+    );
     assert_eq!(
         holding(&world.root.join("vault-root"), CANARY),
         Vec::<PathBuf>::new(),
