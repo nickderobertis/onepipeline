@@ -28,6 +28,9 @@ pub mod send;
 #[path = "sealed_relay.rs"]
 pub mod relay;
 
+#[path = "sealed_hold.rs"]
+pub(crate) mod hold_reason;
+
 /// The word an edit moving a node between domains is refused with.
 pub const DOMAIN_CHANGE: &str = "domain-change";
 
@@ -556,6 +559,7 @@ pub(crate) fn hold(
     live: &Live,
     token: &onevcs::SessionToken,
     verdict: &export::Verdict,
+    held_by: Vec<hold_reason::HeldBy>,
     history_ids: Vec<String>,
 ) -> crate::lifecycle::SealedCloseout {
     use crate::graph::NodeStatus;
@@ -569,12 +573,11 @@ pub(crate) fn hold(
     };
     // Held, the node waits on its item: blocked, its run open, until a cleared
     // person completes it and the branch is exported again.
-    let held = || {
-        SealedCloseout::Settled(Box::new(crate::engine::Settlement::plain(
-            &node.id,
-            NodeStatus::Waiting,
-            Some(EXPORT_HELD),
-        )))
+    let held = |held_by| {
+        SealedCloseout::Settled(Box::new(crate::engine::Settlement {
+            held_by,
+            ..crate::engine::Settlement::plain(&node.id, NodeStatus::Waiting, Some(EXPORT_HELD))
+        }))
     };
     let bundle = match crate::vcs::session_close(token) {
         Ok(closed) => closed.sealed_bundle,
@@ -583,8 +586,8 @@ pub(crate) fn hold(
     let Some(bundle) = bundle else {
         return settle(crate::engine::INFRASTRUCTURE_FAILURE);
     };
-    let ids = match held::keep(live, &paths.run, &node.id, &bundle, history_ids) {
-        Ok(held) => held.history_ids,
+    let kept = match held::keep(live, &paths.run, &node.id, &bundle, history_ids, held_by) {
+        Ok(kept) => kept,
         Err(_) => return settle(crate::engine::INFRASTRUCTURE_FAILURE),
     };
     if let Err(why) = item::raise(
@@ -593,7 +596,8 @@ pub(crate) fn hold(
         &live.name,
         export::Kind::Branch,
         verdict,
-        &ids,
+        &kept.held_by,
+        &kept.history_ids,
     ) {
         eprintln!(
             "onepipeline: node '{}' is held in domain '{}' and its item could not be raised: \
@@ -601,7 +605,7 @@ pub(crate) fn hold(
             node.id, live.name
         );
     }
-    held()
+    held(kept.held_by)
 }
 
 /// Whether node `node`, at `status`, is held `export-held` and its latest
@@ -877,6 +881,10 @@ pub(crate) mod held {
         pub(crate) bundle: oneharness_core::io::confidentiality::SealedRef,
         /// The sealed sessions the held branch's content came from.
         pub(crate) history_ids: Vec<String>,
+        /// The checks that held it, in closed words and counts. Omitted when empty: the
+        /// engine refused the export itself, or an earlier build wrote the record.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub(crate) held_by: Vec<super::hold_reason::HeldBy>,
     }
 
     fn file(run: &str, node: &str) -> std::path::PathBuf {
@@ -896,7 +904,7 @@ pub(crate) mod held {
     }
 
     /// Keep `bundle` in `live`'s domain store as node `node`'s held branch, remove the
-    /// plaintext bundle, and record the reference with `history_ids`.
+    /// plaintext bundle, and record the reference with `history_ids` and `held_by`.
     ///
     /// # Errors
     ///
@@ -908,6 +916,7 @@ pub(crate) mod held {
         node: &str,
         bundle: &std::path::Path,
         history_ids: Vec<String>,
+        held_by: Vec<super::hold_reason::HeldBy>,
     ) -> Result<Held> {
         let bytes = std::fs::read(bundle);
         let _ = std::fs::remove_file(bundle);
@@ -931,6 +940,7 @@ pub(crate) mod held {
             domain: live.name.clone(),
             bundle: reference,
             history_ids,
+            held_by,
         };
         let path = file(run, node);
         if let Some(parent) = path.parent() {
@@ -981,9 +991,12 @@ pub(crate) mod held {
 /// The export path: every outbound item from a sealed node goes through its
 /// domain's `Domain::export`, and only a `pass` leaves.
 pub mod export {
+    use super::hold_reason::{self, HeldBy};
     use super::Result;
     use crate::error::Error;
-    use oneharness_core::io::confidentiality::{Domain, ExportOutcome, ExportRequest};
+    use oneharness_core::io::confidentiality::{
+        CheckVerdict, Domain, ExportOutcome, ExportRequest,
+    };
     use serde_json::Value;
     use std::path::{Path, PathBuf};
 
@@ -1082,15 +1095,31 @@ pub mod export {
         content: Value,
         history_ids: Vec<String>,
     ) -> Verdict {
-        match domain.export(ExportRequest {
-            kind: kind.word().to_owned(),
-            content,
-            history_ids,
-        }) {
-            Ok(verdict) if verdict.verdict == ExportOutcome::Pass => Verdict::Pass,
-            Ok(verdict) if verdict.checks.is_empty() => Verdict::Fail(Some(Refusal::NoCheck)),
-            Ok(_) => Verdict::Fail(None),
-            Err(_) => Verdict::Fail(Some(Refusal::DomainError)),
+        ask(
+            domain,
+            ExportRequest {
+                kind: kind.word().to_owned(),
+                content,
+                history_ids,
+            },
+        )
+        .0
+    }
+
+    /// `domain`'s verdict on `request`, and what each of its checks answered.
+    fn ask(domain: &Domain, request: ExportRequest) -> (Verdict, Vec<CheckVerdict>) {
+        match domain.export(request) {
+            Ok(answer) => {
+                let verdict = match answer.verdict {
+                    ExportOutcome::Pass => Verdict::Pass,
+                    ExportOutcome::Fail if answer.checks.is_empty() => {
+                        Verdict::Fail(Some(Refusal::NoCheck))
+                    }
+                    ExportOutcome::Fail => Verdict::Fail(None),
+                };
+                (verdict, answer.checks)
+            }
+            Err(_) => (Verdict::Fail(Some(Refusal::DomainError)), Vec::new()),
         }
     }
 
@@ -1232,8 +1261,9 @@ pub mod export {
     pub(crate) enum Branch {
         /// The screened tree crossed as one commit on the base.
         Released(onevcs::Released),
-        /// Nothing crossed.
-        Held(Verdict),
+        /// Nothing crossed: the verdict, and the checks that held it where the engine
+        /// did not refuse it itself.
+        Held(Verdict, Vec<HeldBy>),
     }
 
     /// How many times a candidate that changed under a passed export is prepared
@@ -1259,11 +1289,18 @@ pub mod export {
             let candidate = crate::vcs::prepare_release(token)?;
             let content = match branch_content(title, worktree, &candidate)? {
                 Ok(content) => content,
-                Err(refusal) => return Ok(Branch::Held(Verdict::Fail(Some(refusal)))),
+                Err(refusal) => return Ok(Branch::Held(Verdict::Fail(Some(refusal)), Vec::new())),
             };
-            let verdict = check(domain, Kind::Branch, content, history_ids.to_vec());
+            let request = ExportRequest {
+                kind: Kind::Branch.word().to_owned(),
+                content,
+                history_ids: history_ids.to_vec(),
+            };
+            let before = hold_reason::records(domain);
+            let (verdict, checks) = ask(domain, request.clone());
             if verdict != Verdict::Pass {
-                return Ok(Branch::Held(verdict));
+                let held_by = hold_reason::held_by(domain, &before, &request, &checks);
+                return Ok(Branch::Held(verdict, held_by));
             }
             let message = onevcs::ReleaseMessage {
                 subject: title.to_owned(),
@@ -1273,13 +1310,18 @@ pub mod export {
                 return Ok(Branch::Released(released));
             }
         }
-        Ok(Branch::Held(Verdict::Fail(Some(Refusal::CandidateChanged))))
+        Ok(Branch::Held(
+            Verdict::Fail(Some(Refusal::CandidateChanged)),
+            Vec::new(),
+        ))
     }
 }
 
 /// The text-free item a failed export raises for a cleared person: it names only the
-/// node, its domain, the outbound kind, the verdict and the node's sealed history ids.
+/// node, its domain, the outbound kind, the verdict, the node's sealed history ids and, for
+/// a held branch, the checks that held it.
 pub mod item {
+    use super::hold_reason::HeldBy;
     use crate::human_items::HumanItemKind;
     use crate::ledger::RunPaths;
 
@@ -1295,15 +1337,28 @@ pub mod item {
         verdict: &super::export::Verdict,
         history_ids: &[String],
     ) -> String {
+        body_naming(node, domain, kind, verdict, history_ids, &[])
+    }
+
+    /// [`body`], with a line for each check that held the export.
+    fn body_naming(
+        node: &str,
+        domain: &str,
+        kind: super::export::Kind,
+        verdict: &super::export::Verdict,
+        history_ids: &[String],
+        held_by: &[HeldBy],
+    ) -> String {
         let (kind, verdict) = (kind.word(), verdict.word());
         let ids = if history_ids.is_empty() {
             "(none)".to_owned()
         } else {
             history_ids.join(" ")
         };
+        let checks: String = held_by.iter().map(|held| format!("{held}\n")).collect();
         format!(
             "node: {node}\ndomain: {domain}\nkind: {kind}\nverdict: {verdict}\n\
-             sealed history ids: {ids}\n\nRead each in a cleared session with \
+             sealed history ids: {ids}\n{checks}\nRead each in a cleared session with \
              `oneharness history show --domain {domain} <id>`."
         )
     }
@@ -1320,6 +1375,7 @@ pub mod item {
         domain: &str,
         kind: super::export::Kind,
         verdict: &super::export::Verdict,
+        held_by: &[HeldBy],
         history_ids: &[String],
     ) -> Result<String, String> {
         let item_kind = match kind {
@@ -1333,7 +1389,7 @@ pub mod item {
             node,
             item_kind,
             TITLE,
-            body(node, domain, kind, verdict, history_ids),
+            body_naming(node, domain, kind, verdict, history_ids, held_by),
             crate::sys::now_millis(),
         )
     }

@@ -1048,7 +1048,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("190.")["bundle_versions"]["events"],
+        divergence_block("194.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -14934,6 +14934,42 @@ fn the_sealed_item_is_the_one_the_contract_states() {
         format!("{body}\n"),
         fenced_blocks("text sealed-item-body")[0]
     );
+}
+
+/// The held settlement the section states is one `node-settled`'s document admits, and
+/// that document refuses any word, field or text its closed sets do not name.
+#[test]
+fn a_held_settlement_carries_only_the_closed_words_the_contract_states() {
+    use onepipeline::event::PipelineKind;
+    use onepipeline::payload::{registry, schema_of};
+    let id = schema_of(PipelineKind::NodeSettled);
+    let registry = registry();
+    let stated: Value = serde_json::from_str(&fenced_blocks("json sealed-held-by")[0]).unwrap();
+    registry
+        .check(&id, &stated)
+        .unwrap_or_else(|why| panic!("the stated settlement is refused: {why}"));
+    for (at, value) in [
+        ("/held_by/0/kinds/0/kind", json!("Orlaith Quenby")),
+        ("/held_by/0/kinds/0/count", json!("912-55-0147")),
+        ("/held_by/1/decision", json!("it names Orlaith Quenby")),
+        ("/held_by/1/category", json!("Orlaith Quenby")),
+        ("/held_by/0/check", json!("Orlaith Quenby")),
+        (
+            "/held_by/0/kinds/0",
+            json!({"kind": "SSN", "count": 1, "value": "912-55-0147"}),
+        ),
+        (
+            "/held_by/1",
+            json!({"check": "export-judge", "decision": "protected", "category": "date", "reason": "x"}),
+        ),
+    ] {
+        let mut wrong = stated.clone();
+        *wrong.pointer_mut(at).expect("a field the block states") = value;
+        assert!(
+            registry.check(&id, &wrong).is_err(),
+            "admitted at {at}: {wrong}"
+        );
+    }
 }
 
 /// Every word and name the section gives the engine's sealed surface is the code's.

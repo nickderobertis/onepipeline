@@ -1,5 +1,5 @@
 {
-  "version": "2.16.0",
+  "version": "2.17.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -1139,6 +1139,16 @@
             },
             "description": "The releases a node held for them still awaits, one per release in the\norder its reference rows list them: present exactly on a `complete-but-held`\nsettlement and on a `complete-but-draft` one awaiting a release, and absent\nfrom every other. What a view reads the wait off, rather than the detail."
           },
+          "held_by": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/HeldBy"
+            },
+            "description": "The export checks that held a sealed node's branch, each by name with the kinds of\nvalue it found, in fixed words and counts alone: present exactly on an\n`export-held` settlement a check held. Entry 194 of `docs/contract-divergences.md`."
+          },
           "task_digest": {
             "anyOf": [
               {
@@ -1421,6 +1431,209 @@
               "target"
             ],
             "description": "One release a held node still awaits."
+          },
+          "HeldBy": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kinds": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/KindCount"
+                    },
+                    "description": "Each kind it found, once, in the enumeration's order."
+                  },
+                  "check": {
+                    "type": "string",
+                    "const": "deidentify"
+                  }
+                },
+                "required": [
+                  "check",
+                  "kinds"
+                ],
+                "description": "The deterministic detector. No kinds means it held the export without\nreporting a finding, as when it could not run."
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "decision": {
+                    "$ref": "#/$defs/JudgeDecision",
+                    "description": "What it decided."
+                  },
+                  "category": {
+                    "$ref": "#/$defs/JudgeCategory",
+                    "description": "The one category it gave."
+                  },
+                  "check": {
+                    "type": "string",
+                    "const": "export-judge"
+                  }
+                },
+                "required": [
+                  "check",
+                  "decision",
+                  "category"
+                ],
+                "description": "The export judge."
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "check": {
+                    "type": "string",
+                    "const": "other"
+                  }
+                },
+                "required": [
+                  "check"
+                ],
+                "additionalProperties": false,
+                "description": "A check the domain declares under any other name."
+              }
+            ],
+            "description": "One check that held an export, and what it reported in closed vocabularies."
+          },
+          "KindCount": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/DetectorKind",
+                "description": "The detector's own name for it."
+              },
+              "count": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0,
+                "description": "How many findings carried it."
+              }
+            },
+            "required": [
+              "kind",
+              "count"
+            ],
+            "description": "How many findings of one kind the detector reported."
+          },
+          "DetectorKind": {
+            "type": "string",
+            "enum": [
+              "KNOWN_VALUE",
+              "PRIVATE_TERM",
+              "SPOKEN_DATE",
+              "SPOKEN_PHONE",
+              "SPOKEN_IDENTIFIER",
+              "SPOKEN_EMAIL",
+              "SPELLED_OUT",
+              "EMAIL",
+              "SSN",
+              "MRN",
+              "PHONE",
+              "DATE",
+              "ADDRESS",
+              "PATIENT",
+              "HCW",
+              "HOSPITAL",
+              "VENDOR",
+              "ID",
+              "PERSON",
+              "DATE_TIME",
+              "PHONE_NUMBER",
+              "EMAIL_ADDRESS",
+              "US_SSN",
+              "LOCATION",
+              "MEDICAL_RECORD_NUMBER",
+              "US_STREET_ADDRESS",
+              "US_DRIVER_LICENSE",
+              "US_BANK_NUMBER",
+              "US_PASSPORT",
+              "US_ITIN",
+              "NRP",
+              "IP_ADDRESS",
+              "URL",
+              "CREDIT_CARD",
+              "IBAN_CODE",
+              "other"
+            ],
+            "description": "The fixed labels of the `oneanonymizer` detector: its own steps', its `presidio` and\n`stanford` plugins', and the Presidio entities the first of those asks for. A label a\nworkflow makes up, as a `patterns` step may, is [`Other`](Self::Other)."
+          },
+          "JudgeDecision": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "protected",
+                "description": "The content holds a protected value."
+              },
+              {
+                "type": "string",
+                "const": "uncertain",
+                "description": "It might, and the judge could not rule it out."
+              },
+              {
+                "type": "string",
+                "const": "unreported",
+                "description": "The check reported no decision, as when its judge never answered."
+              },
+              {
+                "type": "string",
+                "const": "other",
+                "description": "It reported a decision outside this enumeration."
+              }
+            ],
+            "description": "What the export judge decided."
+          },
+          "JudgeCategory": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "person-name",
+                "description": "A person's name."
+              },
+              {
+                "type": "string",
+                "const": "date",
+                "description": "A date tied to a person."
+              },
+              {
+                "type": "string",
+                "const": "contact",
+                "description": "A phone number, an email address or another way to reach a person."
+              },
+              {
+                "type": "string",
+                "const": "location",
+                "description": "A street address or another place tied to a person."
+              },
+              {
+                "type": "string",
+                "const": "identifier",
+                "description": "A record, member, account or government number."
+              },
+              {
+                "type": "string",
+                "const": "health-detail",
+                "description": "A health detail tied to a person."
+              },
+              {
+                "type": "string",
+                "const": "private-term",
+                "description": "A term the domain declares private."
+              },
+              {
+                "type": "string",
+                "const": "unreported",
+                "description": "The check reported no category."
+              },
+              {
+                "type": "string",
+                "const": "other",
+                "description": "It reported a category outside this enumeration."
+              }
+            ],
+            "description": "The category of value the export judge gave for its decision."
           },
           "Sha256Digest": {
             "description": "`sha256:` and 64 lowercase hex digits.",

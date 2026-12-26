@@ -37,6 +37,12 @@ mod network;
 // honestly sit behind — the grounds `mod sealed` states in `tests/e2e/main.rs`.
 #[path = "sealed_reply.rs"]
 mod reply;
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] these journeys hold a sealed
+// branch through the engine's dispatch, closeout, domain store and human items together, so
+// they sit behind the crate's edge as `mod reply` does.
+#[path = "sealed_held_by.rs"]
+mod held_by;
 use serde_json::{json, Value};
 
 /// The synthetic value only a sealed node's work carries.

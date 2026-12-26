@@ -511,6 +511,9 @@ pub struct Settlement {
     /// settlement and an awaiting-release `complete-but-draft` one, and empty on
     /// every other — which is what keeps `node-settled`'s `awaiting` off them.
     pub(crate) awaiting: Vec<crate::payload::Awaited>,
+    /// The export checks that held a sealed node's branch, and empty on every settlement
+    /// no check held.
+    pub(crate) held_by: Vec<crate::sealed::hold_reason::HeldBy>,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
@@ -543,6 +546,7 @@ impl Settlement {
             restacked: None,
             readjusted: None,
             awaiting: Vec::new(),
+            held_by: Vec::new(),
         }
     }
 }
@@ -13413,6 +13417,12 @@ fn settle(
     }
     if !settlement.awaiting.is_empty() {
         payload.insert(journal::SETTLED_AWAITING.into(), json!(settlement.awaiting));
+    }
+    if !settlement.held_by.is_empty() {
+        payload.insert(
+            crate::payload::SETTLED_HELD_BY.into(),
+            json!(settlement.held_by),
+        );
     }
     let launch = ledger::read_json::<LaunchRecord>(&paths.launch()).ok();
     // The digest of the node's task as the launch read it, which is the task its dispatch was

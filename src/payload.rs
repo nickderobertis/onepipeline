@@ -585,6 +585,11 @@ pub(crate) struct NodeSettled {
     /// from every other. What a view reads the wait off, rather than the detail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) awaiting: Option<Vec<Awaited>>,
+    /// The export checks that held a sealed node's branch, each by name with the kinds of
+    /// value it found, in fixed words and counts alone: present exactly on an
+    /// `export-held` settlement a check held. Entry 194 of `docs/contract-divergences.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) held_by: Option<Vec<crate::sealed::hold_reason::HeldBy>>,
     /// The content digest of the node's task as its settling dispatch began, taken as the
     /// linked `onetaskgraph` takes an attestation's `content_digest`, leaving out every task
     /// key `plan writeback-keys` lists: what a later launch compares the task against to tell
@@ -617,6 +622,10 @@ pub(crate) struct NodeSettled {
 
 /// The settlement field naming the run that wrote it: [`NodeSettled::run`].
 pub(crate) const SETTLED_RUN: &str = "run";
+
+/// The settlement field naming the export checks that held a sealed node's branch:
+/// [`NodeSettled::held_by`].
+pub(crate) const SETTLED_HELD_BY: &str = "held_by";
 
 /// The settlement field recording each dependency's result as of the node's last `done`
 /// settlement: [`NodeSettled::inputs`].

@@ -1501,15 +1501,15 @@ fn sealed_closeout(
     let title = node.title.clone().unwrap_or_else(|| node.id.clone());
     // A re-export reads the sessions its held content came from.
     let history_ids = saved.unwrap_or_else(|| live.history_ids());
-    let verdict =
+    let (verdict, held_by) =
         match crate::sealed::export::branch(&live.domain, token, worktree, &title, &history_ids) {
             Ok(crate::sealed::export::Branch::Released(released)) => {
                 return SealedCloseout::Released(released)
             }
-            Ok(crate::sealed::export::Branch::Held(verdict)) => verdict,
+            Ok(crate::sealed::export::Branch::Held(verdict, held_by)) => (verdict, held_by),
             Err(_) => return failed(engine::INFRASTRUCTURE_FAILURE),
         };
-    crate::sealed::hold(paths, node, live, token, &verdict, history_ids)
+    crate::sealed::hold(paths, node, live, token, &verdict, held_by, history_ids)
 }
 
 /// What a lifecycle node's execution is, beyond its own task.
