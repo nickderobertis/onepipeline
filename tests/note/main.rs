@@ -6144,12 +6144,14 @@ const SECOND_LIVE_NOTE: &str = "also keep the public API of src/lib.rs unchanged
 /// still unanswered, are each taken by a turn they interrupt, in the order they
 /// were admitted: the journal records the first before the second, the relayed
 /// `turn-interrupted` answering the first's offer comes before the one answering
-/// the second's, and the double records the held turn aborted by the first and a
-/// later turn aborted by the second — each replacement running on its own note
+/// the second's, and the double records the held turn aborted by the first and its
+/// replacement aborted by the second — each replacement running on its own note
 /// alone.
 ///
-/// Every worker turn is held and never released, so each note's only way into a
-/// turn is to interrupt it: a note that waited for a turn's end could not pass.
+/// The held turn and each replacement (`turn.hold-replacement`) stay held until
+/// both notes are recorded, so each note's only way into a turn is to interrupt
+/// it: a note that waited for a turn's end could not pass, and no judge turn opens
+/// between the two for the second to reach instead.
 /// Unix only, like every journey here that interrupts a turn.
 #[cfg(unix)]
 #[test]
@@ -6157,6 +6159,7 @@ fn two_live_notes_to_one_running_node_interrupt_its_turns_in_admission_order() {
     let world = World::new("note-live-order");
     let run = "liveorder";
     world.script("harness.control", "serve");
+    world.script("turn.hold-replacement", "hold");
     held_conversation(&world, run, vec![agent("build", &[])]);
     let held = held_worker_prompt(&world);
 
@@ -6243,27 +6246,26 @@ fn two_live_notes_to_one_running_node_interrupt_its_turns_in_admission_order() {
         aborted[0], held,
         "the first note did not interrupt the held turn"
     );
-    let ended = ended(&world);
-    let ran_on = |text: &str, other: &str| {
-        ended
-            .iter()
-            .position(|prompt| prompt.contains(text))
-            .inspect(|&at| {
-                assert!(
-                    !ended[at].contains(other),
-                    "a replacement turn ran on both notes:\n{}",
-                    ended[at]
-                );
-            })
-            .unwrap_or_else(|| panic!("no replacement turn ran on {text:?}:\n{ended:#?}"))
-    };
     assert!(
-        ran_on(NOTE, SECOND_LIVE_NOTE) < ran_on(SECOND_LIVE_NOTE, NOTE),
-        "the second live note's turn ran before the first's"
+        aborted[1].contains(NOTE) && !aborted[1].contains(SECOND_LIVE_NOTE),
+        "the second note did not interrupt the turn the first opened, on its note alone:\n{}",
+        aborted[1]
     );
+
+    release(&world.fakes, "turn.go");
+    release(&world.fakes, "turn.settle");
     world.until("the run to settle", |world| {
         !world.events_of(run, "node-settled").is_empty()
     });
+    let ended = ended(&world);
+    let replacement = ended
+        .iter()
+        .find(|prompt| prompt.contains(SECOND_LIVE_NOTE))
+        .unwrap_or_else(|| panic!("no turn ran on the second live note:\n{ended:#?}"));
+    assert!(
+        !replacement.contains(NOTE),
+        "the second note's replacement turn ran on both notes:\n{replacement}"
+    );
 }
 
 /// The `inbox:` line `status` prints for the note at `index` of envelope `id`.

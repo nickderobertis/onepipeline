@@ -1,10 +1,10 @@
-//! What a held `branch` export's records say outside the domain: the check that held it
-//! and the kinds of value it found, and nothing the held material carries.
+//! What a held export's records say outside the domain, whatever its kind: the check that
+//! held it and the kinds of value it found, and nothing the held material carries.
 //!
 //! The domain declares the two checks a real one does, `deidentify` and `export-judge`,
 //! each a stand-in that prints what the real one would — `oneanonymizer`'s JSON findings,
 //! and a judge's reasoning beside its decision line — quoting the invented values planted
-//! in the sealed work.
+//! in the sealed work and in what the sealed worker sends.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -98,9 +98,33 @@ const LABELS: &[&str] = &[
     "significance",
 ];
 
+/// Every kind of send a `send-held` may name.
+const SENDS: [&str; 4] = ["question", "proposal", "reply", "follow-up"];
+
+/// Every field of the item a hold raises.
+const ITEM: [&str; 16] = [
+    "schema_version",
+    "id",
+    "dedup_key",
+    "kind",
+    "title",
+    "body",
+    "priority",
+    "owner",
+    "block",
+    "approval",
+    "state",
+    "resolution",
+    "tracker",
+    "created_at",
+    "updated_at",
+    "choices",
+];
+
 /// Both stand-ins, by name. `deidentify` reports each value `<root>/detector.json` labels,
-/// everywhere the export's added lines carry it; `export-judge` fails when
-/// `<root>/judge.txt` stands, printing it.
+/// everywhere the export carries it: in a branch's added lines, and in every string of any
+/// other content. `export-judge` fails when `<root>/judge.txt` stands, printing it, or when
+/// the content carries a word `<root>/judge.json` names, printing that word's answer.
 const CHECKS: &str = r#"import json, os, sys
 name, root = sys.argv[1], sys.argv[2]
 request = json.load(sys.stdin)
@@ -109,23 +133,38 @@ if name == "export-judge":
     if os.path.exists(answer):
         print(open(answer).read())
         sys.exit(1)
+    answers = os.path.join(root, "judge.json")
+    if os.path.exists(answers):
+        for word, answer in json.load(open(answers)).items():
+            if word in json.dumps(request["content"]):
+                print(answer)
+                sys.exit(1)
     sys.exit(0)
 with open(os.path.join(root, "detector.json")) as labels:
     labels = json.load(labels)
-added = [line[1:] for line in request["content"]["diff"].splitlines() if line.startswith("+") and not line.startswith("+++")]
+def strings(value):
+    if isinstance(value, str):
+        return value.splitlines()
+    inner = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+    return [line for item in inner for line in strings(item)]
+if request["kind"] == "branch":
+    source = request["content"]["paths"][0]
+    added = [line[1:] for line in request["content"]["diff"].splitlines() if line.startswith("+") and not line.startswith("+++")]
+else:
+    source, added = request["kind"], strings(request["content"])
 found = 0
 for number, line in enumerate(added, 1):
     for value, label in labels:
         at = line.find(value)
         while at >= 0:
             found += 1
-            print(json.dumps({"source": request["content"]["paths"][0], "start": at, "end": at + len(value), "label": label, "plugin": "stanford", "score": 0.99, "value": value, "line": number}))
+            print(json.dumps({"source": source, "start": at, "end": at + len(value), "label": label, "plugin": "stanford", "score": 0.99, "value": value, "line": number}))
             at = line.find(value, at + 1)
 print(json.dumps({"summary": {"findings": found, "sources": 1}}))
 sys.exit(1 if found else 0)
 "#;
 
-/// A sealed world whose domain screens a branch with `deidentify` and `export-judge`, the
+/// A sealed world whose domain screens every kind with `deidentify` and `export-judge`, the
 /// detector labelling the values `labels` pairs, and whose worker writes `work` to [`FILE`].
 fn screened_world(name: &str, work: &str, labels: &Value) -> World {
     let world = sealed_world(name);
@@ -151,7 +190,12 @@ fn screened_world(name: &str, work: &str, labels: &Value) -> World {
             ]))
         })
         .collect();
-    config["domains"][super::DOMAIN]["export"]["branch"] = toml::Value::Array(checks);
+    for kind in ["branch", "question", "proposal", "reply", "follow-up"] {
+        config["domains"][super::DOMAIN]["export"]
+            .as_table_mut()
+            .expect("the domain's exports")
+            .insert(kind.to_owned(), toml::Value::Array(checks.clone()));
+    }
     std::fs::write(&path, config.to_string()).expect("the checks are declared");
     world.script("harness.work", work);
     world.script("harness.work-file", FILE);
@@ -216,7 +260,7 @@ fn assert_closed(held_by: &Value) {
 }
 
 /// `event`, one a hold journalled, is of a kind a hold writes and carries only that kind's
-/// fields, `held_by` on the settlement alone and closed there.
+/// fields, `held_by` on the settlement or the held send alone and closed there.
 fn assert_event_closed(event: &Value) {
     let known: &[&str] = match event["kind"].as_str().expect("an event has a kind") {
         "session-opened" => &["token", "branch", "sealed"],
@@ -233,10 +277,38 @@ fn assert_event_closed(event: &Value) {
                 "task_digest",
             ]
         }
+        "send-held" => {
+            assert_closed(&event["payload"]["held_by"]);
+            let export = event["payload"]["export"].as_str().unwrap_or_default();
+            assert!(SENDS.contains(&export), "{event}");
+            &["export", "held_by"]
+        }
         "decision-pending" => &["reference", "kind", "unblocks"],
         "scratch-retained" => &["ending", "dirs", "total_bytes"],
         "driver-exited" => &["pid", "settlement", "reason", "last_answered_command"],
         "driver-adopted" => &["adoption", "pid", "owed_until_closed"],
+        // The last is the ended run's own, for each item nobody answered.
+        "human-item-raised" | "human-item-answered" | "human-item-auto-resolved" => {
+            let item = BTreeSet::from(ITEM);
+            assert!(keys(&event["payload"]["item"]).is_subset(&item), "{event}");
+            &[
+                "schema_version",
+                "item_id",
+                "owner",
+                "action",
+                "item",
+                "resolution",
+            ]
+        }
+        // A person's answer to a held question's item, told to the run.
+        "planner-surface-queued" => &[
+            "surface",
+            "kind",
+            "message",
+            "source",
+            "blocking",
+            "correlation",
+        ],
         _ => panic!("no event of a hold: {event}"),
     };
     for (fields, known) in [
@@ -462,4 +534,416 @@ fn a_branch_both_checks_pass_keeps_the_records_it_had() {
     );
     assert!(!world.run_file(run, "sealed/vaulted.held.json").exists());
     assert_eq!(sealed_items(&world), Vec::<Value>::new());
+}
+
+/// Another invented value the sealed worker's sends carry.
+const BIRTH: &str = "1961-02-17";
+
+/// `onefollowup`'s half of a relayed draft, as its README states it: export the draft under
+/// kind `follow-up` through the released CLI, and file it on a pass alone, a fail leaving
+/// only its fixed words on standard error. A draft saying `no store` fails unexported.
+const FILING: &str = r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+root = sys.argv[0].rsplit("/", 1)[0]
+title, body = sys.argv[sys.argv.index("--title") + 1], sys.stdin.read().strip() + "\n"
+if "no store" in body:
+    sys.exit("onefollowup: no store")
+content = {"title": title, "text": body, "fields": {"node": os.environ["ONEPIPELINE_NODE_ID"]}}
+exported = subprocess.run([open(os.path.join(root, "oneharness.path")).read(), "domain", "export", "--domain", os.environ["ONEHARNESS_DOMAIN"], "--kind", "follow-up", "--live-history", "--input", "-", "--json", "--config", os.environ["ONEPIPELINE_SEALED_CONFIG"]], input=json.dumps({"content": content}), capture_output=True, text=True)
+if json.loads(exported.stdout)["verdict"] != "pass":
+    sys.exit("onefollowup: domain export verdict: fail")
+with open(os.path.join(root, "filed.json"), "w") as filed:
+    json.dump(content, filed)
+"#;
+
+/// One send the sealed worker makes: its name, the export kind it goes through, and the
+/// words it carries.
+struct Send {
+    name: &'static str,
+    kind: &'static str,
+    text: String,
+}
+
+fn send(name: &'static str, kind: &'static str, text: String) -> Send {
+    Send { name, kind, text }
+}
+
+/// Run `run`'s one sealed node, whose worker makes each of `sends` through its dispatch's
+/// relay — but `direct`, sent past it — while a person answers each question it asks.
+fn sending(world: &World, run: &str, sends: &[Send]) {
+    use std::os::unix::fs::PermissionsExt;
+    let one = crate::harness::binary().display().to_string();
+    let file = |name: &str, text: &str| {
+        let path = world.root.join(name);
+        std::fs::write(&path, text).expect("a send's file");
+        path
+    };
+    let filing = file("filing.py", FILING);
+    std::fs::set_permissions(&filing, std::fs::Permissions::from_mode(0o755))
+        .expect("the filing command is executable");
+    let cli = crate::harness::double("oneharness-cli");
+    file("oneharness.path", &cli.display().to_string());
+    let drafting = file("drafting.py", super::reply::DRAFTING);
+    let mut script = String::new();
+    for Send { name, kind, text } in sends {
+        let carried = match *kind {
+            "reply" => {
+                json!({"version": 2, "commands": [{"op": "amend", "id": "vaulted", "text": text}]})
+                    .to_string()
+            }
+            _ => text.clone(),
+        };
+        let input = file(&format!("{name}.input"), &carried)
+            .display()
+            .to_string();
+        let command = match *kind {
+            _ if *name == "decline" => {
+                format!("{one} decline-ruling \"$ONEPIPELINE_RUN_ID\" --ruling r-1 < '{input}'")
+            }
+            "question" => format!("{one} ask --timeout 100 --file '{input}'"),
+            "proposal" => {
+                format!("{one} surface \"$ONEPIPELINE_RUN_ID\" --kind finding '{input}'")
+            }
+            "reply" => format!("{one} reply \"$ONEPIPELINE_RUN_ID\" < '{input}'"),
+            "follow-up" => format!(
+                "python3 '{}' --title 'Split the parser' < '{input}'",
+                drafting.display()
+            ),
+            _ => panic!("no send of kind {kind}"),
+        };
+        let past = if *name == "direct" {
+            "env -u ONEPIPELINE_RELAY_SPOOL "
+        } else {
+            ""
+        };
+        let sent = world
+            .root
+            .join(format!("sent-{name}"))
+            .display()
+            .to_string();
+        script.push_str(&format!(
+            "{past}{command} > '{sent}.out' 2> '{sent}'; code=$?; cat '{sent}.out' >> '{sent}'; \
+             echo \"exit $code\" >> '{sent}'; "
+        ));
+    }
+    world.script("harness.shell", &format!("{script}true"));
+    let graph = world.pr_author_graph();
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    let mut start =
+        world.agentgraph_cmd(&["start", &path, "--detach", "--pr-author-graph", &graph]);
+    start.env("ONEPIPELINE_RELAY_FOLLOW_UP_DRAFT", &filing);
+    world.run_on(start, "start the sealed sender").exited(0);
+    let mut answered = BTreeSet::new();
+    world.until("the sealed sender's run to end", |world| {
+        for surface in world.queued_surfaces(run) {
+            let asked = surface["correlation"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if surface["kind"] == "planner-question" && answered.insert(asked.clone()) {
+                world
+                    .run_with_stdin(
+                        &["reply", run, "--correlation", &asked],
+                        &json!({"version": 2, "completion": false, "message": "cleared answer"})
+                            .to_string(),
+                    )
+                    .exited(0);
+            }
+        }
+        for item in sealed_items(world) {
+            let id = item["item"]["id"].as_str().unwrap_or_default().to_owned();
+            if item["item"]["kind"] == "question" && answered.insert(id.clone()) {
+                world
+                    .run(&["human-items", "answer", &id, "--text", "cleared answer"])
+                    .exited(0);
+            }
+        }
+        world.run_file(run, "result.json").is_file()
+    });
+}
+
+/// What the send `name` printed, line by line: its standard error, its output, its exit.
+fn sent(world: &World, name: &str) -> Vec<String> {
+    super::sent(world, name)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A question, a proposal, a reply and a follow-up draft, each held once by `deidentify`,
+/// once by `export-judge`, and a question by a judge that gives no answer line: each send's
+/// result or refusal, and the item a held question or proposal raises, name the check and
+/// what it found in the words a held branch's item gives them; each hold's own `send-held` on
+/// the run's journal carries the same as a held branch's `held_by`; every event each hold
+/// journalled carries only the fields its kind has; and nothing planted leaves the domain.
+#[cfg(unix)]
+#[test]
+fn every_other_kind_held_names_the_check_and_what_it_found() {
+    let run = "sealed-sends-held";
+    let world = screened_world(run, "public work", &json!([[SSN, "SSN"], [BIRTH, "DATE"]]));
+    let reasoning = format!("{FILE} names {NAME}, {SSN}, from {CONVERSATION}.");
+    let answer = |decision: &str, category: &str| {
+        let line = json!({"decision": decision, "category": category, "reason": reasoning});
+        format!("{reasoning}\n{line}")
+    };
+    std::fs::write(
+        world.root.join("judge.json"),
+        json!({
+            "first rash": answer("protected", "health-detail"),
+            "second rash": answer("uncertain", "person-name"),
+            "third rash": answer("protected", "contact"),
+            "fourth rash": answer(&reasoning, NAME),
+            "fifth rash": reasoning,
+        })
+        .to_string(),
+    )
+    .expect("the judge's answers");
+    // The detector counts what each send alone carries, and the judge answers each alone.
+    let found = |times: usize| {
+        let values = vec![SSN; times].join(" and ");
+        format!("{NAME} gave {values}, born {BIRTH}, in {CONVERSATION}, {FILE}")
+    };
+    let judged = |which: &str| format!("{NAME} asked of a {which} rash in {CONVERSATION}, {FILE}");
+    let found_by = |kinds: &[(&str, u64)]| {
+        let kinds: Vec<Value> = kinds
+            .iter()
+            .map(|(kind, count)| json!({"kind": kind, "count": count}))
+            .collect();
+        json!([{"check": "deidentify", "kinds": kinds}])
+    };
+    let judged_by = |decision: &str, category: &str| json!([{"check": "export-judge", "decision": decision, "category": category}]);
+    let cases = [
+        (
+            send("ask-found", "question", found(1)),
+            "held by: deidentify; kinds: SSN 1, DATE 1",
+            found_by(&[("SSN", 1), ("DATE", 1)]),
+        ),
+        (
+            send("ask-judged", "question", judged("first")),
+            "held by: export-judge; decision: protected; category: health-detail",
+            judged_by("protected", "health-detail"),
+        ),
+        (
+            send("ask-unreported", "question", judged("fifth")),
+            "held by: export-judge; decision: unreported; category: unreported",
+            judged_by("unreported", "unreported"),
+        ),
+        (
+            send("surface-found", "proposal", found(2)),
+            "held by: deidentify; kinds: SSN 2, DATE 1",
+            found_by(&[("SSN", 2), ("DATE", 1)]),
+        ),
+        (
+            send("surface-judged", "proposal", judged("second")),
+            "held by: export-judge; decision: uncertain; category: person-name",
+            judged_by("uncertain", "person-name"),
+        ),
+        (
+            send("reply-found", "reply", found(3)),
+            "held by: deidentify; kinds: SSN 3, DATE 1",
+            found_by(&[("SSN", 3), ("DATE", 1)]),
+        ),
+        (
+            send("reply-judged", "reply", judged("third")),
+            "held by: export-judge; decision: protected; category: contact",
+            judged_by("protected", "contact"),
+        ),
+        (
+            send("draft-found", "follow-up", found(4)),
+            "held by: deidentify; kinds: SSN 4, DATE 1",
+            found_by(&[("SSN", 4), ("DATE", 1)]),
+        ),
+        (
+            send("draft-judged", "follow-up", judged("fourth")),
+            "held by: export-judge; decision: other; category: other",
+            judged_by("other", "other"),
+        ),
+        (
+            send("decline", "proposal", found(6)),
+            "held by: deidentify; kinds: SSN 6, DATE 1",
+            found_by(&[("SSN", 6), ("DATE", 1)]),
+        ),
+        // Past the relay no human-item store is reached, so the hold is a refusal.
+        (
+            send("direct", "question", found(5)),
+            "held by: deidentify; kinds: SSN 5, DATE 1",
+            found_by(&[("SSN", 5), ("DATE", 1)]),
+        ),
+    ];
+    let (mut sends, holds): (Vec<Send>, Vec<(&str, Value)>) = cases
+        .into_iter()
+        .map(|(send, line, held_by)| (send, (line, held_by)))
+        .unzip();
+    // Its filing command fails before any export, so no check held it.
+    sends.push(send("draft-unfiled", "follow-up", "no store".to_owned()));
+    sending(&world, run, &sends);
+    assert_eq!(
+        sent(&world, "draft-unfiled"),
+        ["onefollowup: no store", "exit 1"]
+    );
+
+    let items = sealed_items(&world);
+    let mut raised = items.iter();
+    for (Send { name, kind, .. }, (line, _)) in sends.iter().zip(&holds) {
+        let said = sent(&world, name);
+        let (opening, rest): (&str, &[&str]) = match (*name, *kind) {
+            ("direct", _) => (
+                "onepipeline: refused: the sealed send was held",
+                &["exit 2"],
+            ),
+            (_, "question") => (
+                "onepipeline: the question is held for a cleared person: human item ",
+                &["cleared answer", "exit 0"],
+            ),
+            (_, "proposal") => ("held for a cleared person: human item ", &["exit 0"]),
+            (_, "reply") => (
+                "onepipeline: refused: reply export fail: nothing was appended",
+                &["exit 2"],
+            ),
+            _ => ("onefollowup: domain export verdict: fail", &["exit 1"]),
+        };
+        assert!(said[0].starts_with(opening), "{name}: {said:?}");
+        assert_eq!(said[1], *line, "{name}: {said:?}");
+        assert_eq!(said[2..], *rest, "{name}: {said:?}");
+        for planted in PLANTED.iter().chain([&BIRTH]) {
+            let said = said.join("\n").to_lowercase();
+            assert!(!said.contains(&planted.to_lowercase()), "{name}: {said}");
+        }
+        if *name == "direct" || !["question", "proposal"].contains(kind) {
+            continue;
+        }
+        let item = &raised.next().expect("the hold raised its item")["item"];
+        let id = item["id"].as_str().expect("the item's id");
+        assert!(said[0].ends_with(id), "{name}: {said:?}");
+        let body: Vec<&str> = item["body"].as_str().expect("a body").lines().collect();
+        assert_eq!(
+            body[..4],
+            [
+                "node: vaulted",
+                "domain: vault",
+                &format!("kind: {kind}"),
+                "verdict: fail"
+            ]
+        );
+        assert!(body[4].starts_with("sealed history ids: "), "{body:?}");
+        assert_eq!(body[5..body.len() - 2], [*line], "{name}: {body:?}");
+    }
+    assert_eq!(raised.next(), None, "a refused send raised an item");
+    assert!(!world.root.join("filed.json").exists());
+
+    let raised = std::fs::read_to_string(world.run_file("human-items", "events.ndjson"))
+        .expect("the human-item journal");
+    let raised: Vec<Value> = raised
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an event"))
+        .collect();
+    let raises = raised
+        .iter()
+        .filter(|event| event["kind"] == "human-item-raised");
+    assert_eq!(raises.count(), items.len(), "{raised:#?}");
+    let journal = world.journal(run);
+    // The worker makes one send after another, so the journal holds their holds in order.
+    let mut journalled = journal.iter().filter(|event| event["kind"] == "send-held");
+    for (Send { name, kind, .. }, (_, held_by)) in sends.iter().zip(&holds) {
+        let event = journalled
+            .next()
+            .unwrap_or_else(|| panic!("{name}'s hold is not on the journal: {}", world.dump()));
+        assert_eq!(
+            event["payload"],
+            json!({"export": kind, "held_by": held_by}),
+            "{name}"
+        );
+        assert_eq!(
+            event["labels"],
+            json!({"run_id": run, "node": "vaulted"}),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        journalled.next(),
+        None,
+        "a send no check held is journalled"
+    );
+    let during = journal
+        .iter()
+        .filter(|event| event["source"] == "pipeline")
+        .skip_while(|event| event["kind"] != "node-dispatched")
+        .skip(1)
+        .take_while(|event| event["kind"] != "node-settled");
+    for event in raised.iter().chain(during) {
+        assert_event_closed(event);
+    }
+    for planted in PLANTED.iter().chain([&BIRTH]) {
+        assert_eq!(
+            holding_in_any_case(&world.run_file("", "."), planted),
+            Vec::<String>::new()
+        );
+    }
+}
+
+/// A question, a proposal, a reply and a follow-up draft both checks pass each leave as they
+/// always did: the question and the finding are queued with their domain and no other field,
+/// the reply is appended, the draft is filed, and no item is raised nor any check named.
+#[cfg(unix)]
+#[test]
+fn every_other_kind_both_checks_pass_keeps_the_records_it_had() {
+    let run = "sealed-sends-passed";
+    let world = screened_world(run, "public work", &json!([[SSN, "SSN"]]));
+    let text = |name: &str| format!("the public words of {name}");
+    let sends = [
+        ("ask-clean", "question"),
+        ("surface-clean", "proposal"),
+        ("reply-clean", "reply"),
+        ("draft-clean", "follow-up"),
+    ]
+    .map(|(name, kind)| send(name, kind, text(name)));
+    sending(&world, run, &sends);
+
+    for Send { name, .. } in &sends {
+        let said = sent(&world, name);
+        assert_eq!(said.last().map(String::as_str), Some("exit 0"), "{said:?}");
+        assert!(!said.join("\n").contains("held"), "{name}: {said:?}");
+    }
+    assert_eq!(sent(&world, "draft-clean"), ["exit 0"]);
+    let queued = world.queued_surfaces(run);
+    let surface = |kind: &str| {
+        queued
+            .iter()
+            .find(|surface| surface["kind"] == kind)
+            .unwrap_or_else(|| panic!("no {kind}: {queued:?}"))
+    };
+    let known = [
+        "event",
+        "id",
+        "kind",
+        "message",
+        "source",
+        "blocking",
+        "queued_at",
+        "domain",
+    ];
+    let asked = ["asker", "correlation", "workstream"];
+    for (kind, name, more) in [
+        ("planner-question", "ask-clean", &asked[..]),
+        ("finding", "surface-clean", &[]),
+    ] {
+        let surface = surface(kind);
+        assert_eq!(surface["message"], text(name), "{surface}");
+        assert_eq!(surface["domain"], super::DOMAIN, "{surface}");
+        let fields = known.iter().chain(more).copied();
+        assert_eq!(keys(surface), BTreeSet::from_iter(fields), "{surface}");
+    }
+    let edits = world.events_of(run, "edit-committed");
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(
+        edits[0]["payload"]["command"],
+        json!({"op": "amend", "id": "vaulted", "text": text("reply-clean")})
+    );
+    let filed = std::fs::read_to_string(world.root.join("filed.json")).expect("the draft is filed");
+    assert!(filed.contains(&text("draft-clean")), "{filed}");
+    let runs = world.run_file("", ".");
+    assert_eq!(sealed_items(&world), Vec::<Value>::new());
+    assert_eq!(world.events_of(run, "send-held"), Vec::<Value>::new());
+    assert_eq!(holding_in_any_case(&runs, "held_by"), Vec::<String>::new());
+    assert_eq!(holding_in_any_case(&runs, "held by:"), Vec::<String>::new());
 }

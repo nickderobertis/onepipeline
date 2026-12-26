@@ -851,14 +851,9 @@ mod control {
     enum State {
         #[default]
         Idle,
-        #[cfg_attr(
-            not(unix),
-            expect(
-                dead_code,
-                reason = "only the unix `bind` opens a control socket, so no other target puts a turn in flight"
-            )
-        )]
-        InFlight { taken: Option<Redirect> },
+        InFlight {
+            taken: Option<Redirect>,
+        },
     }
 
     struct Bound {
@@ -933,6 +928,18 @@ mod control {
         match std::mem::take(&mut *state) {
             State::InFlight { taken } => taken,
             State::Idle => None,
+        }
+    }
+
+    /// Put the turn back in flight for the replacement a redirect opened, so that
+    /// replacement can be held and redirected in its turn. Called before the
+    /// redirect is answered: a requester that has its answer may send the next one
+    /// at once, and the real run would take it.
+    pub(super) fn reopen() {
+        if let Some(Some(bound)) = BOUND.get() {
+            let _ = std::fs::remove_file(&bound.marker);
+            *bound.state.lock().unwrap_or_else(PoisonError::into_inner) =
+                State::InFlight { taken: None };
         }
     }
 
@@ -1497,22 +1504,35 @@ fn work(
         None
     };
     let mut ran_on = prompt.to_string();
-    let redirect = match &gates {
-        Some([go, _]) => control::hold(&dir.join(go)),
-        None => None,
+    let hold = || {
+        gates
+            .as_ref()
+            .and_then(|[go, _]| control::hold(&dir.join(go)))
     };
-    if let Some(redirect) = redirect {
+    let mut redirect = hold();
+    let redirected = redirect.is_some();
+    // A replacement turn ends as soon as it opens, unless a journey scripts
+    // `turn.hold-replacement`: then it is held on the same gate, so a redirect
+    // that follows finds it live and aborts it in turn.
+    let hold_replacement = fake::node_script(dir, "turn", "hold-replacement").is_some();
+    while let Some(taken) = redirect {
         // Aborted: the held turn never ends on its own, and its replacement
         // opens on the redirect's input — recorded as the prompt it is.
-        fake::record(dir, TURN_ABORTED, &[prompt.to_string()]);
-        let mut replacement = vec![redirect.input.clone()];
+        fake::record(dir, TURN_ABORTED, &[ran_on]);
+        let mut replacement = vec![taken.input.clone()];
         for config in configs {
             replacement.push(std::fs::read_to_string(config).unwrap_or_default());
         }
         fake::record(dir, "oneharness-config", &replacement);
-        ran_on.clone_from(&redirect.input);
-        redirect.delivered();
-    } else if let Some([go, settle]) = gates {
+        ran_on = taken.input.clone();
+        if hold_replacement {
+            control::reopen();
+        }
+        taken.delivered();
+        redirect = if hold_replacement { hold() } else { None };
+    }
+    // A redirected turn never makes the calls a released one does.
+    if let Some([go, settle]) = gates.filter(|_| !redirected) {
         // The call a held turn makes once released: a journey names its command
         // with `turn.held-call`, and it is `cargo llvm-cov --workspace` otherwise;
         // and what it returned with `turn.held-output`, [`OBSERVED`] otherwise.

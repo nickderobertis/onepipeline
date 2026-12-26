@@ -1,5 +1,5 @@
-//! What a held `branch` export's records say of it outside the domain: which of the
-//! domain's checks held it, and the kind of value that check found — never the value.
+//! What a held export's records say of it outside the domain, whatever its kind: which of
+//! the domain's checks held it, and the kind of value that check found — never the value.
 //!
 //! A check's output stays in the domain's encrypted export record, since a detector's
 //! findings carry the values themselves. It is read there and reduced to these types,
@@ -16,10 +16,17 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ledger::RunPaths;
+
 /// The store kind `oneharness-core` keeps each export's record under. It publishes neither
 /// that nor the record's shape, so the tests below export through the linked release and
 /// fail where either moves.
 const RECORD_KIND: &str = "export";
+
+/// The export kind `onefollowup` screens a draft from a domain under, as its README states:
+/// `content` holds the draft's `title`, its `text` and its `fields`.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the filing command is a program the host names at launch, nothing this workspace links or installs, so no check here can read the shape it exports. Entry 195 of `docs/contract-divergences.md` records the shape; a command that exports in another is answered with its own words and no check named, which loses detail and discloses nothing.
+const FOLLOW_UP: &str = "follow-up";
 
 /// One check that held an export, and what it reported in closed vocabularies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -215,9 +222,13 @@ pub(super) fn records(domain: &Domain) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// The record `domain` kept of `request`, among those written since `before`: another node's
-/// export may have written one meanwhile, so it is known by its content.
-fn record_of(domain: &Domain, before: &BTreeSet<String>, request: &ExportRequest) -> Option<Value> {
+/// The newest record in `domain`'s store that `is_it` knows by its content, among those written
+/// since `before`: another node's export may have written one meanwhile.
+fn record_of(
+    domain: &Domain,
+    before: &BTreeSet<String>,
+    is_it: impl Fn(&Value) -> bool,
+) -> Option<Value> {
     let store = domain.store().ok()?;
     // Newest first: a record's name is a time-ordered UUID.
     let written = records(domain);
@@ -227,13 +238,7 @@ fn record_of(domain: &Domain, before: &BTreeSet<String>, request: &ExportRequest
             .parse::<SealedRef>()
             .ok()?;
         let bytes = store.get(&reference, super::held::READER).ok()?;
-        serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .filter(|record| {
-                record["kind"] == request.kind.as_str()
-                    && record["content"] == request.content
-                    && record["history_ids"] == serde_json::json!(request.history_ids)
-            })
+        serde_json::from_slice::<Value>(&bytes).ok().filter(&is_it)
     })
 }
 
@@ -245,7 +250,11 @@ pub(super) fn held_by(
     request: &ExportRequest,
     checks: &[CheckVerdict],
 ) -> Vec<HeldBy> {
-    let record = record_of(domain, before, request);
+    let record = record_of(domain, before, |record| {
+        record["kind"] == request.kind.as_str()
+            && record["content"] == request.content
+            && record["history_ids"] == serde_json::json!(request.history_ids)
+    });
     checks
         .iter()
         .enumerate()
@@ -261,6 +270,85 @@ pub(super) fn held_by(
         .collect()
 }
 
+/// Which checks held the follow-up draft of body `text`, whose filing command exported it
+/// itself, by the record that export wrote since `before`; none where no check held it. The
+/// command trims the body, so it is matched trimmed.
+pub(super) fn follow_up_held_by(
+    domain: &Domain,
+    before: &BTreeSet<String>,
+    text: &str,
+) -> Vec<HeldBy> {
+    let record = record_of(domain, before, |record| {
+        record["kind"] == FOLLOW_UP
+            && record["content"]["text"]
+                .as_str()
+                .is_some_and(|exported| exported.trim() == text.trim())
+    });
+    let checks = record
+        .as_ref()
+        .and_then(|record| record["checks"].as_array());
+    checks
+        .into_iter()
+        .flatten()
+        .filter(|check| check["verdict"] != serde_json::json!(CheckOutcome::Pass))
+        .map(|check| {
+            reported(
+                check["name"].as_str().unwrap_or_default(),
+                check["stdout"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// What a hold's own words are followed by, wherever it is told in text: a new line for each
+/// check that held it.
+pub(super) fn lines(held_by: &[HeldBy]) -> String {
+    held_by.iter().map(|held| format!("\n{held}")).collect()
+}
+
+/// A send whose hold the run's journal records as `send-held`. A held branch is none of
+/// these: its settlement records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum HeldSend {
+    /// An `onepipeline ask`.
+    Question,
+    /// Any other surface, a declined ruling among them.
+    Proposal,
+    /// A reply envelope or a human-item write.
+    Reply,
+    /// A draft the relay's filing command exported.
+    FollowUp,
+}
+
+/// Journal that a send of kind `export`, made by `node` where a dispatch made it, was held
+/// by `held_by` in the run at `paths`.
+///
+/// A journal that refuses the record leaves the hold as it stands, said on stderr: the send
+/// is held either way.
+pub(super) fn journal(
+    paths: &RunPaths,
+    node: Option<&str>,
+    export: HeldSend,
+    held_by: Vec<HeldBy>,
+) {
+    // llmlint: ignore[changed_behavior_has_e2e] a journal that refuses one append and admits the run's others is a host fault no journey can stage, as `skills.rs` says of its own record; the emit itself is driven for every kind in `tests/e2e/sealed_held_by.rs`.
+    let written =
+        crate::journal::object(&crate::payload::SendHeld { export, held_by }).and_then(|payload| {
+            crate::journal::Journal::open(paths).emit(
+                crate::event::PipelineKind::SendHeld,
+                crate::journal::labels(&paths.run, node),
+                payload,
+            )
+        });
+    if let Err(why) = written {
+        eprintln!(
+            "onepipeline: a sealed send was held, and run '{}''s journal did not record it: {why}",
+            paths.run
+        );
+    }
+}
+
 /// The word `value`, a unit of one of the enumerations here, is serialized as.
 fn spelled(value: impl Serialize) -> String {
     match serde_json::to_value(value) {
@@ -270,7 +358,7 @@ fn spelled(value: impl Serialize) -> String {
 }
 
 impl std::fmt::Display for HeldBy {
-    /// The line a text-free item gives it.
+    /// The line a text-free item, a send's result or a refusal gives it.
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Deidentify { kinds } if kinds.is_empty() => {
