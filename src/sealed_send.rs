@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 pub const CONFIG_ENV: &str = "ONEPIPELINE_SEALED_CONFIG";
 
 /// The variable oneharness names a process's domain by.
-const DOMAIN_ENV: &str = "ONEHARNESS_DOMAIN";
+pub(super) const DOMAIN_ENV: &str = "ONEHARNESS_DOMAIN";
 
 /// The refusal word of a sealed surface whose kind is no engine constant.
 pub const SURFACE_KIND_UNKNOWN: &str = "surface-kind-unknown";
@@ -73,6 +73,8 @@ pub(crate) enum Screened {
     Held {
         /// The item raised.
         item: String,
+        /// What the sender is told: the item, and each check that held the send.
+        said: String,
     },
 }
 
@@ -110,18 +112,22 @@ pub(crate) fn screen(
     };
     let content: Value =
         serde_json::to_value(content).map_err(|why| Error::Invalid(why.to_string()))?;
-    let verdict = crate::sealed::export::check(&domain, kind, content, history_ids.clone());
+    let (verdict, held_by) =
+        crate::sealed::export::check(&domain, kind, content, history_ids.clone());
     if verdict == crate::sealed::export::Verdict::Pass {
         let _ = STAMPED.set(name.to_owned());
         return Ok(Screened::Pass);
     }
-    let item = crate::sealed::item::raise(paths, node, name, kind, &verdict, &[], &history_ids)
-        .map_err(|why| {
-            Error::Refused(format!(
-                "the sealed send was held and its item could not be raised: {why}"
-            ))
-        })?;
-    Ok(Screened::Held { item })
+    let checks = crate::sealed::hold_reason::lines(&held_by);
+    let item =
+        crate::sealed::item::raise(paths, node, name, kind, &verdict, &held_by, &history_ids)
+            .map_err(|why| {
+                Error::Refused(format!(
+                    "the sealed send was held and its item could not be raised: {why}{checks}"
+                ))
+            })?;
+    let said = format!("held for a cleared person: human item {item}{checks}");
+    Ok(Screened::Held { item, said })
 }
 
 /// The node a sealed send is for: the dispatch's own, never a caller's word.
@@ -198,16 +204,15 @@ pub fn reply_refusal(verdict: &crate::sealed::export::Verdict) -> String {
 
 /// Screen `content`, a reply or human-item write from a process in domain `name`,
 /// under kind `reply`, reading the sender's own live area's history: `Ok` on a
-/// pass, and on a fail or any error the refusal [`reply_refusal`] states, before
-/// anything is appended. The domain is opened from [`CONFIG_ENV`].
+/// pass, and on a fail or any error the refusal [`reply_refusal`] states, followed by a
+/// line for each check that held it, before anything is appended. The domain is opened from [`CONFIG_ENV`].
 ///
 /// # Errors
 ///
 /// [`Error::Refused`] for every outcome but a pass.
 pub(crate) fn screen_reply(name: &str, content: &crate::sealed::ReplyExport) -> Result<()> {
     use crate::sealed::export::{check, Kind, Refusal, Verdict};
-    let refused = |verdict: &Verdict| Error::Refused(reply_refusal(verdict));
-    let errored = || refused(&Verdict::Fail(Some(Refusal::DomainError)));
+    let errored = || Error::Refused(reply_refusal(&Verdict::Fail(Some(Refusal::DomainError))));
     let domain = domain(name).map_err(|_| errored())?;
     let history_ids = match domain.inherited_live() {
         Ok(None) => Vec::new(),
@@ -216,8 +221,12 @@ pub(crate) fn screen_reply(name: &str, content: &crate::sealed::ReplyExport) -> 
     };
     let content = serde_json::to_value(content).map_err(|_| errored())?;
     match check(&domain, Kind::Reply, content, history_ids) {
-        Verdict::Pass => Ok(()),
-        verdict => Err(refused(&verdict)),
+        (Verdict::Pass, _) => Ok(()),
+        (verdict, held_by) => Err(Error::Refused(format!(
+            "{}{}",
+            reply_refusal(&verdict),
+            crate::sealed::hold_reason::lines(&held_by)
+        ))),
     }
 }
 

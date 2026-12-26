@@ -447,14 +447,16 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
                     title: Some(args.ruling.clone()),
                     text: reason.clone(),
                 };
-                if let crate::sealed::send::Screened::Held { item } = crate::sealed::send::screen(
-                    &domain,
-                    crate::sealed::export::Kind::Proposal,
-                    &content,
-                    &paths,
-                    &crate::sealed::send::node()?,
-                )? {
-                    println!("held for a cleared person: human item {item}");
+                if let crate::sealed::send::Screened::Held { said, .. } =
+                    crate::sealed::send::screen(
+                        &domain,
+                        crate::sealed::export::Kind::Proposal,
+                        &content,
+                        &paths,
+                        &crate::sealed::send::node()?,
+                    )?
+                {
+                    println!("{said}");
                     return Ok(EXIT_SUCCESS);
                 }
             }
@@ -484,14 +486,16 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
                     title: None,
                     text: message.clone(),
                 };
-                if let crate::sealed::send::Screened::Held { item } = crate::sealed::send::screen(
-                    &domain,
-                    crate::sealed::export::Kind::Proposal,
-                    &content,
-                    paths,
-                    &crate::sealed::send::node()?,
-                )? {
-                    println!("held for a cleared person: human item {item}");
+                if let crate::sealed::send::Screened::Held { said, .. } =
+                    crate::sealed::send::screen(
+                        &domain,
+                        crate::sealed::export::Kind::Proposal,
+                        &content,
+                        paths,
+                        &crate::sealed::send::node()?,
+                    )?
+                {
+                    println!("{said}");
                     return Ok(EXIT_SUCCESS);
                 }
             }
@@ -922,16 +926,16 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
                     text: question.as_str().to_owned(),
                     about: args.about.clone(),
                 };
-                if let crate::sealed::send::Screened::Held { item } = crate::sealed::send::screen(
-                    domain,
-                    crate::sealed::export::Kind::Question,
-                    &content,
-                    paths,
-                    &crate::sealed::send::node()?,
-                )? {
-                    eprintln!(
-                        "onepipeline: the question is held for a cleared person: human item {item}"
-                    );
+                if let crate::sealed::send::Screened::Held { item, said } =
+                    crate::sealed::send::screen(
+                        domain,
+                        crate::sealed::export::Kind::Question,
+                        &content,
+                        paths,
+                        &crate::sealed::send::node()?,
+                    )?
+                {
+                    eprintln!("onepipeline: the question is {said}");
                     let answer = crate::human_items::runtime::await_answer(
                         paths,
                         &item,

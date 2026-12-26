@@ -920,7 +920,7 @@ sys.exit(int(status))
 
 /// The sealed process's half: spool a `follow-up-draft` of its argv and input by
 /// rename, wait for the relay's answer, and print and exit with it.
-const DRAFTING: &str = r#"import json, os, sys, time
+pub(super) const DRAFTING: &str = r#"import json, os, sys, time
 spool = os.environ["ONEPIPELINE_RELAY_SPOOL"]
 name = "draft-%d" % os.getpid()
 request = {"verb": "follow-up-draft", "args": sys.argv[1:], "stdin": sys.stdin.read()}

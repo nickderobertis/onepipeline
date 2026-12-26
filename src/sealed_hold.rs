@@ -1,5 +1,5 @@
-//! What a held `branch` export's records say of it outside the domain: which of the
-//! domain's checks held it, and the kind of value that check found — never the value.
+//! What a held export's records say of it outside the domain, whatever its kind: which of
+//! the domain's checks held it, and the kind of value that check found — never the value.
 //!
 //! A check's output stays in the domain's encrypted export record, since a detector's
 //! findings carry the values themselves. It is read there and reduced to these types,
@@ -20,6 +20,10 @@ use serde_json::Value;
 /// that nor the record's shape, so the tests below export through the linked release and
 /// fail where either moves.
 const RECORD_KIND: &str = "export";
+
+/// The export kind `onefollowup` screens a draft from a domain under, as its README states:
+/// `content` holds the draft's `title`, its `text` and its `fields`.
+const FOLLOW_UP: &str = "follow-up";
 
 /// One check that held an export, and what it reported in closed vocabularies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -215,9 +219,13 @@ pub(super) fn records(domain: &Domain) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// The record `domain` kept of `request`, among those written since `before`: another node's
-/// export may have written one meanwhile, so it is known by its content.
-fn record_of(domain: &Domain, before: &BTreeSet<String>, request: &ExportRequest) -> Option<Value> {
+/// The newest record in `domain`'s store that `is_it` knows by its content, among those written
+/// since `before`: another node's export may have written one meanwhile.
+fn record_of(
+    domain: &Domain,
+    before: &BTreeSet<String>,
+    is_it: impl Fn(&Value) -> bool,
+) -> Option<Value> {
     let store = domain.store().ok()?;
     // Newest first: a record's name is a time-ordered UUID.
     let written = records(domain);
@@ -227,13 +235,7 @@ fn record_of(domain: &Domain, before: &BTreeSet<String>, request: &ExportRequest
             .parse::<SealedRef>()
             .ok()?;
         let bytes = store.get(&reference, super::held::READER).ok()?;
-        serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .filter(|record| {
-                record["kind"] == request.kind.as_str()
-                    && record["content"] == request.content
-                    && record["history_ids"] == serde_json::json!(request.history_ids)
-            })
+        serde_json::from_slice::<Value>(&bytes).ok().filter(&is_it)
     })
 }
 
@@ -245,7 +247,11 @@ pub(super) fn held_by(
     request: &ExportRequest,
     checks: &[CheckVerdict],
 ) -> Vec<HeldBy> {
-    let record = record_of(domain, before, request);
+    let record = record_of(domain, before, |record| {
+        record["kind"] == request.kind.as_str()
+            && record["content"] == request.content
+            && record["history_ids"] == serde_json::json!(request.history_ids)
+    });
     checks
         .iter()
         .enumerate()
@@ -261,6 +267,42 @@ pub(super) fn held_by(
         .collect()
 }
 
+/// Which checks held the follow-up draft of body `text`, whose filing command exported it
+/// itself, by the record that export wrote since `before`; none where no check held it. The
+/// command trims the body, so it is matched trimmed.
+pub(super) fn follow_up_held_by(
+    domain: &Domain,
+    before: &BTreeSet<String>,
+    text: &str,
+) -> Vec<HeldBy> {
+    let record = record_of(domain, before, |record| {
+        record["kind"] == FOLLOW_UP
+            && record["content"]["text"]
+                .as_str()
+                .is_some_and(|exported| exported.trim() == text.trim())
+    });
+    let checks = record
+        .as_ref()
+        .and_then(|record| record["checks"].as_array());
+    checks
+        .into_iter()
+        .flatten()
+        .filter(|check| check["verdict"] != serde_json::json!(CheckOutcome::Pass))
+        .map(|check| {
+            reported(
+                check["name"].as_str().unwrap_or_default(),
+                check["stdout"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// What a hold's own words are followed by, wherever it is told in text: a new line for each
+/// check that held it.
+pub(super) fn lines(held_by: &[HeldBy]) -> String {
+    held_by.iter().map(|held| format!("\n{held}")).collect()
+}
+
 /// The word `value`, a unit of one of the enumerations here, is serialized as.
 fn spelled(value: impl Serialize) -> String {
     match serde_json::to_value(value) {
@@ -270,7 +312,7 @@ fn spelled(value: impl Serialize) -> String {
 }
 
 impl std::fmt::Display for HeldBy {
-    /// The line a text-free item gives it.
+    /// The line a text-free item, a send's result or a refusal gives it.
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Deidentify { kinds } if kinds.is_empty() => {

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{
-    RelayRequest, RelayResponse, RelayVerb, FOLLOW_UP_DRAFT_UNCONFIGURED, RELAYED_ENV,
+    hold_reason, RelayRequest, RelayResponse, RelayVerb, FOLLOW_UP_DRAFT_UNCONFIGURED, RELAYED_ENV,
     RELAY_FOLLOW_UP_DRAFT_ENV, RELAY_SPOOL_ENV,
 };
 
@@ -355,12 +355,33 @@ pub(crate) struct FollowUp {
     pub(crate) dir: PathBuf,
 }
 
+impl FollowUp {
+    /// The domain the command exports from, opened as its own environment names it: what
+    /// is laid over the relay's, then the relay's. `None` where it names none that opens,
+    /// and the answer then names no check.
+    fn domain(&self) -> Option<oneharness_core::io::confidentiality::Domain> {
+        let named = |variable: &str| {
+            self.env
+                .iter()
+                .find(|(key, _)| key == variable)
+                .map(|(_, value)| value.clone())
+                .or_else(|| std::env::var(variable).ok())
+        };
+        super::send::domain_at(
+            &named(super::send::DOMAIN_ENV)?,
+            Path::new(&named(super::send::CONFIG_ENV)?),
+        )
+        .ok()
+    }
+}
+
 /// Run a `follow-up-draft` request: the command the relay's own
 /// [`RELAY_FOLLOW_UP_DRAFT_ENV`] names — an absolute path, never one the request
 /// names — with the request's arguments as its argv and no shell, its input on
 /// standard input, in `follow_up.dir`, under the relay's environment with the
 /// spool removed and `follow_up.env` and [`RELAYED_ENV`] set. Answered with the
-/// command's exit and standard error, and none of its standard output.
+/// command's exit and standard error, and none of its standard output; where it failed
+/// and its export was held, a line for each check that held it follows.
 fn follow_up_draft(follow_up: &FollowUp, request: &RelayRequest) -> RelayResponse {
     let refused = |why: String| RelayResponse {
         exit: crate::error::EXIT_REFUSED,
@@ -376,6 +397,8 @@ fn follow_up_draft(follow_up: &FollowUp, request: &RelayRequest) -> RelayRespons
              absolute command, so nothing ran"
         ));
     };
+    let domain = follow_up.domain();
+    let before = domain.as_ref().map(hold_reason::records);
     let child = std::process::Command::new(&program)
         .args(&request.args)
         .current_dir(&follow_up.dir)
@@ -412,11 +435,23 @@ fn follow_up_draft(follow_up: &FollowUp, request: &RelayRequest) -> RelayRespons
         let _ = input.join();
     }
     match output {
-        Ok(output) => RelayResponse {
-            exit: output.status.code().unwrap_or(crate::error::EXIT_REFUSED),
-            stdout: String::new(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        },
+        Ok(output) => {
+            let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            if let (false, Some(domain), Some(before)) = (output.status.success(), &domain, &before)
+            {
+                let held_by = hold_reason::follow_up_held_by(domain, before, &request.stdin);
+                if !held_by.is_empty() {
+                    stderr.truncate(stderr.trim_end().len());
+                    stderr.push_str(&hold_reason::lines(&held_by));
+                    stderr.push('\n');
+                }
+            }
+            RelayResponse {
+                exit: output.status.code().unwrap_or(crate::error::EXIT_REFUSED),
+                stdout: String::new(),
+                stderr,
+            }
+        }
         Err(why) => refused(format!("the follow-up-draft command did not finish: {why}")),
     }
 }

@@ -15432,3 +15432,17 @@ branch*, which the task of the change that adds it states.
   "bundle_versions": {"events": "2.17.0"}
 }
 ```
+
+## 195. Every held export names the check that held it — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *What held an
+export*, which extends entry 194 from a held branch to every kind, as the task of the change that
+adds it states.
+
+- **No schema moves.** A held question, proposal, reply or follow-up draft writes no event and no
+  `held.json`, so `held_by` reaches its records as the lines entry 194 gives an item, and the
+  events bundle stays where that entry put it. `sealed::send::reply_refusal` keeps its signature
+  and its text, the lines following it.
+- **A follow-up draft is screened by its filing command, not the engine.** The engine reads the
+  record that export left, known by `onefollowup`'s kind `follow-up` and the draft's body. A command
+  that exports in any other shape is answered as before, naming no check.

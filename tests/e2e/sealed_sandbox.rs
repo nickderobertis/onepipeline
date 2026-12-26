@@ -309,8 +309,9 @@ const CLEAN_REASON: &str = "the-fixtures-table-is-retired";
 #[cfg(target_os = "linux")]
 /// Hold one raised item to the text-free shape: priority `high`, the fixed title,
 /// blocking node `vaulted`, and a body naming only that node, its domain, the
-/// outbound `kind`, the `verdict` and its sealed history ids, then the one line on
-/// how a cleared person reads them — nothing else, and no canary.
+/// outbound `kind`, the `verdict`, its sealed history ids and, where the check rather than
+/// the engine failed it, that check — `other`, its own name being none the engine knows —
+/// then the one line on how a cleared person reads them: nothing else, and no canary.
 fn text_free(raised: &Value, kind: &str, verdict: &str) {
     let item = &raised["item"];
     assert_eq!(item["priority"], "high", "{item}");
@@ -325,7 +326,6 @@ fn text_free(raised: &Value, kind: &str, verdict: &str) {
     );
     let body = item["body"].as_str().unwrap_or_default();
     let lines: Vec<&str> = body.lines().collect();
-    assert_eq!(lines.len(), 7, "{body}");
     assert_eq!(lines[0], "node: vaulted", "{body}");
     assert_eq!(lines[1], format!("domain: {DOMAIN}"), "{body}");
     assert_eq!(lines[2], format!("kind: {kind}"), "{body}");
@@ -340,14 +340,14 @@ fn text_free(raised: &Value, kind: &str, verdict: &str) {
             }),
         "the history ids line holds more than sealed ids: {body}"
     );
-    assert_eq!(lines[5], "", "{body}");
-    assert_eq!(
-        lines[6],
-        format!(
-            "Read each in a cleared session with `oneharness history show --domain {DOMAIN} <id>`."
-        ),
-        "{body}"
+    let read = format!(
+        "Read each in a cleared session with `oneharness history show --domain {DOMAIN} <id>`."
     );
+    let rest: &[&str] = match verdict {
+        "fail" => &["held by: other", "", &read],
+        _ => &["", &read],
+    };
+    assert_eq!(lines[5..], *rest, "{body}");
     for canary in [CANARY, KIND_CANARY] {
         assert!(!raised.to_string().contains(canary), "{raised}");
     }
