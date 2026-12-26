@@ -458,6 +458,16 @@ fn a_sealed_nodes_failing_branch_is_held_and_nothing_crosses() {
     )
     .expect("the held branch is recorded");
     assert!(held.contains("vault:onepipeline-held/"), "{held}");
+    // The domain's check has a name of its own, which no record repeats.
+    let other = json!([{"check": "other"}]);
+    let record: Value = serde_json::from_str(&held).expect("the held record is JSON");
+    assert_eq!(record["held_by"], other, "{held}");
+    assert_eq!(settled[settled.len() - 1]["payload"]["held_by"], other);
+    let item = sealed_items(&world)[0]["item"]["body"].to_string();
+    assert!(
+        item.contains("\\nheld by: other\\n") && !item.contains("canary"),
+        "{item}"
+    );
     assert_eq!(
         holding(&world.root.join("vault-root"), CANARY),
         Vec::<PathBuf>::new(),

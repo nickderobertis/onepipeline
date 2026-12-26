@@ -16,7 +16,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The store kind `oneharness-core` keeps each export's record under.
+/// The store kind `oneharness-core` keeps each export's record under. It publishes neither
+/// that nor the record's shape, so the tests below export through the linked release and
+/// fail where either moves.
 const RECORD_KIND: &str = "export";
 
 /// One check that held an export, and what it reported in closed vocabularies.
@@ -54,6 +56,7 @@ pub(crate) struct KindCount {
 /// The fixed labels of the `oneanonymizer` detector: its own steps', its `presidio` and
 /// `stanford` plugins', and the Presidio entities the first of those asks for. A label a
 /// workflow makes up, as a `patterns` step may, is [`Other`](Self::Other).
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the set is closed here on purpose: a word may leave a domain only because this crate names it. The detector is a tool a domain's check runs, nothing this workspace links, so no check here can read its labels; one it gains is counted as `other`, which loses detail and discloses nothing.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -250,7 +253,9 @@ pub(super) fn held_by(
         .map(|(at, check)| {
             let stdout = record
                 .as_ref()
-                .and_then(|record| record["checks"][at]["stdout"].as_str());
+                .map(|record| &record["checks"][at])
+                .filter(|recorded| recorded["name"] == check.name.as_str())
+                .and_then(|recorded| recorded["stdout"].as_str());
             reported(&check.name, stdout.unwrap_or_default())
         })
         .collect()
@@ -331,5 +336,51 @@ mod tests {
             assert_eq!(serde_json::from_value::<HeldBy>(written).unwrap(), held);
             assert!(!held.to_string().contains("Orlaith"), "{held}");
         }
+    }
+
+    /// A hold is read from its own export's record in the real store, though another export
+    /// wrote a newer one meanwhile; with no record of it, its check is named with nothing
+    /// reported.
+    #[cfg(unix)]
+    #[test]
+    fn a_hold_is_read_from_its_own_export_record_or_reports_nothing() {
+        let root = std::env::temp_dir().join(format!("onepipeline-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // The check reports the label its export's content asks it to.
+        let config = format!(
+            "[domains.vault]\nroot = {:?}\nkey = {{ file = {:?} }}\nbilling = \"api-key\"\n\n\
+             [[domains.vault.export.branch]]\nname = \"deidentify\"\n\
+             command = [\"sh\", \"-c\", \"grep -q SSN && echo '{{\\\"label\\\":\\\"SSN\\\"}}' \
+             || echo '{{\\\"label\\\":\\\"MRN\\\"}}'; exit 1\"]\n",
+            root.join("vault"),
+            root.join("vault.key"),
+        );
+        let mut config = oneharness_core::domain::config::parse(&config).unwrap();
+        config.domain = Some("vault".to_owned());
+        let domain = Domain::from_config(&config).unwrap().unwrap();
+        domain.init().unwrap();
+        let request = |text: &str| ExportRequest {
+            kind: "branch".to_owned(),
+            content: json!({"diff": text}),
+            history_ids: Vec::new(),
+        };
+        let found = |kinds: Value| json!([{"check": "deidentify", "kinds": kinds}]);
+        let read = |before: &BTreeSet<String>, request: &ExportRequest, checks: &[CheckVerdict]| {
+            serde_json::to_value(held_by(&domain, before, request, checks)).unwrap()
+        };
+
+        let before = records(&domain);
+        let checks = domain.export(request("SSN")).unwrap().checks;
+        domain.export(request("another node's")).unwrap();
+        assert_eq!(
+            read(&before, &request("SSN"), &checks),
+            found(json!([{"kind": "SSN", "count": 1}]))
+        );
+        assert_eq!(
+            read(&records(&domain), &request("SSN"), &checks),
+            found(json!([]))
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

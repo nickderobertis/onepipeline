@@ -321,7 +321,8 @@ fn a_branch_deidentify_holds_names_the_check_and_each_kind_it_found() {
 
 /// A branch the export judge holds: each record gives its decision and category and none
 /// of its reasoning. Exported again with both checks failing and the judge answering in its
-/// own words, each record names both and gives the judge's answer as `other`.
+/// own words, each record names both and gives the judge's answer as `other`; and again
+/// with neither check able to report, each names both and says nothing was reported.
 #[cfg(unix)]
 #[test]
 fn a_branch_the_export_judge_holds_gives_its_decision_and_category_alone() {
@@ -333,8 +334,10 @@ fn a_branch_the_export_judge_holds_gives_its_decision_and_category_alone() {
     );
     let judge = world.root.join("judge.txt");
     let reasoning = format!("{FILE} names {NAME}, {SSN}, from {CONVERSATION}.");
+    let first = json!({"decision": "uncertain", "category": "date"});
     let answer = json!({"decision": "protected", "category": "health-detail", "reason": reasoning});
-    std::fs::write(&judge, format!("{reasoning}\n{answer}\n")).expect("the judge's answer");
+    std::fs::write(&judge, format!("{first}\n{reasoning}\n{answer}\n"))
+        .expect("the judge's answers");
     launch(&world, run);
     assert_held(
         &world,
@@ -363,6 +366,24 @@ fn a_branch_the_export_judge_holds_gives_its_decision_and_category_alone() {
         &[
             "held by: deidentify; kinds: US_SSN 1",
             "held by: export-judge; decision: other; category: other",
+        ],
+    );
+
+    std::fs::remove_file(world.root.join("detector.json")).expect("the detector cannot run");
+    std::fs::write(&judge, &reasoning).expect("the judge gives no answer line");
+    complete_newest_item(&world);
+    settled_times(&world, run, 3);
+    world.until("the third item", |world| sealed_items(world).len() == 3);
+    assert_held(
+        &world,
+        run,
+        &json!([
+            {"check": "deidentify", "kinds": []},
+            {"check": "export-judge", "decision": "unreported", "category": "unreported"},
+        ]),
+        &[
+            "held by: deidentify; kinds: (none reported)",
+            "held by: export-judge; decision: unreported; category: unreported",
         ],
     );
 }
