@@ -76,6 +76,28 @@ const CATEGORIES: [&str; 9] = [
     "other",
 ];
 
+/// Every field of an event beside its payload's, and every label a hold's events carry.
+const ENVELOPE: &[&str] = &[
+    "v",
+    "ts",
+    "stream",
+    "seq",
+    "source",
+    "kind",
+    "phase",
+    "labels",
+    "payload",
+    "artifacts",
+];
+const LABELS: &[&str] = &[
+    "run_id",
+    "node",
+    "persona",
+    "session",
+    "identity",
+    "significance",
+];
+
 /// Both stand-ins, by name. `deidentify` reports each value `<root>/detector.json` labels,
 /// everywhere the export's added lines carry it; `export-judge` fails when
 /// `<root>/judge.txt` stands, printing it.
@@ -193,9 +215,43 @@ fn assert_closed(held_by: &Value) {
     }
 }
 
+/// `event`, one a hold journalled, is of a kind a hold writes and carries only that kind's
+/// fields, `held_by` on the settlement alone and closed there.
+fn assert_event_closed(event: &Value) {
+    let known: &[&str] = match event["kind"].as_str().expect("an event has a kind") {
+        "session-opened" => &["token", "branch", "sealed"],
+        "session-closed" => &["token", "sealed_bundle"],
+        "node-settled" => {
+            assert_closed(&event["payload"]["held_by"]);
+            &[
+                "base",
+                "branch",
+                "held_by",
+                "outcome",
+                "run",
+                "status",
+                "task_digest",
+            ]
+        }
+        "decision-pending" => &["reference", "kind", "unblocks"],
+        "scratch-retained" => &["ending", "dirs", "total_bytes"],
+        "driver-exited" => &["pid", "settlement", "reason", "last_answered_command"],
+        "driver-adopted" => &["adoption", "pid", "owed_until_closed"],
+        _ => panic!("no event of a hold: {event}"),
+    };
+    for (fields, known) in [
+        (event, ENVELOPE),
+        (&event["labels"], LABELS),
+        (&event["payload"], known),
+    ] {
+        let known = BTreeSet::from_iter(known.iter().copied());
+        assert!(keys(fields).is_subset(&known), "{event}");
+    }
+}
+
 /// The newest hold's three records each give `held_by`, in the item's words `lines`; every
-/// event the hold journalled carries only fields of the closed schema or of a settlement;
-/// and nothing planted is anywhere outside the domain.
+/// event the hold journalled carries only the fields its kind has; and nothing planted is
+/// anywhere outside the domain.
 fn assert_held(world: &World, run: &str, held_by: &Value, lines: &[&str]) {
     assert_closed(held_by);
     let journal = world.journal(run);
@@ -207,23 +263,13 @@ fn assert_held(world: &World, run: &str, held_by: &Value, lines: &[&str]) {
     assert_eq!(settled["held_by"], *held_by, "{settled}\n{}", world.dump());
     assert_eq!(settled["status"], "waiting", "{settled}");
     assert_eq!(settled["outcome"], "export-held", "{settled}");
-    for event in &journal {
-        if event["kind"] == "node-settled" {
-            assert_closed(&event["payload"]["held_by"]);
-            let known = BTreeSet::from([
-                "base",
-                "branch",
-                "held_by",
-                "outcome",
-                "run",
-                "status",
-                "task_digest",
-            ]);
-            let carried = keys(&event["payload"]);
-            assert!(carried.is_subset(&known), "{carried:?}");
-        } else {
-            assert!(event["payload"].get("held_by").is_none(), "{event}");
-        }
+    // The hold begins where its branch's session is opened for the export.
+    let opened = journal[..at]
+        .iter()
+        .rposition(|event| event["kind"] == "session-opened" && event["payload"]["sealed"] == true)
+        .unwrap_or_else(|| panic!("no export was opened: {}", world.dump()));
+    for event in &journal[opened..] {
+        assert_event_closed(event);
     }
 
     let held = std::fs::read_to_string(world.run_file(run, "sealed/vaulted.held.json"))
