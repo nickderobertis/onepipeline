@@ -2796,7 +2796,9 @@ fn live_command(
     let command = match write_of(command, &actor)? {
         Ok(write) => {
             if let Some(domain) = crate::sealed::send::ambient() {
-                crate::sealed::send::screen_reply(&domain, &write.export())?;
+                // The write names no run, so a hold is journalled to its dispatch's own.
+                let run = crate::sealed::send::dispatched_run();
+                crate::sealed::send::screen_reply(&domain, &write.export(), run.as_ref())?;
             }
             return match write {
                 Write::Action(action) => {

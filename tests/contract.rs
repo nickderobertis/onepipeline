@@ -1048,7 +1048,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("194.")["bundle_versions"]["events"],
+        divergence_block("195.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -7251,7 +7251,7 @@ fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
     // undocumented wire; a kind the contract lists and the enum does not carry is
     // a promise nothing keeps. `PIPELINE_KINDS` is what `Journal::emit` accepts,
     // so this is the emitted set and not a second copy of it.
-    assert_eq!(PIPELINE_KINDS.len(), 77, "the closed set changed size");
+    assert_eq!(PIPELINE_KINDS.len(), 78, "the closed set changed size");
     // The paragraph's closed list is the enum's, kind for kind and in its order — entry
     // 159 brought it up to date, and this keeps it there.
     let paragraph = CONTRACT
@@ -7276,8 +7276,8 @@ fn the_contract_enumerates_exactly_this_librarys_own_event_kinds() {
     );
 
     // The newest kind is last in the list above; what it carries is held by
-    // `a_dispatch_requiring_skills_records_the_payload_the_contract_documents`.
-    assert_eq!(listed.last().map(String::as_str), Some("skills-linked"));
+    // `a_record_of_a_hold_carries_only_the_closed_words_the_contract_states`.
+    assert_eq!(listed.last().map(String::as_str), Some("send-held"));
 
     // A kind is carried everywhere the vocabulary is held: the list above, the payload
     // document, the committed bundle and the recorded envelope per kind. This one's
@@ -14936,18 +14936,32 @@ fn the_sealed_item_is_the_one_the_contract_states() {
     );
 }
 
-/// The held settlement the section states is one `node-settled`'s document admits, and
-/// that document refuses any word, field or text its closed sets do not name.
+/// The held settlement and the `send-held` the section states are each one its kind's
+/// document admits, and each document refuses any word, field or text the closed sets do
+/// not name.
 #[test]
-fn a_held_settlement_carries_only_the_closed_words_the_contract_states() {
+fn a_record_of_a_hold_carries_only_the_closed_words_the_contract_states() {
     use onepipeline::event::PipelineKind;
     use onepipeline::payload::{registry, schema_of};
-    let id = schema_of(PipelineKind::NodeSettled);
     let registry = registry();
-    let stated: Value = serde_json::from_str(&fenced_blocks("json sealed-held-by")[0]).unwrap();
-    registry
-        .check(&id, &stated)
-        .unwrap_or_else(|why| panic!("the stated settlement is refused: {why}"));
+    let stated = |fence: &str| -> Value { serde_json::from_str(&fenced_blocks(fence)[0]).unwrap() };
+    let settled = (
+        schema_of(PipelineKind::NodeSettled),
+        stated("json sealed-held-by"),
+    );
+    let sent = (
+        schema_of(PipelineKind::SendHeld),
+        stated("json sealed-send-held"),
+    );
+    assert_eq!(sent.0.to_string(), "agent.pipeline.send-held@2");
+    for (id, stated) in [&settled, &sent] {
+        registry
+            .check(id, stated)
+            .unwrap_or_else(|why| panic!("the stated {id} is refused: {why}"));
+    }
+    let mut elsewhere = sent.1.clone();
+    elsewhere["export"] = json!("Orlaith Quenby");
+    assert!(registry.check(&sent.0, &elsewhere).is_err());
     for (at, value) in [
         ("/held_by/0/kinds/0/kind", json!("Orlaith Quenby")),
         ("/held_by/0/kinds/0/count", json!("912-55-0147")),
@@ -14963,12 +14977,14 @@ fn a_held_settlement_carries_only_the_closed_words_the_contract_states() {
             json!({"check": "export-judge", "decision": "protected", "category": "date", "reason": "x"}),
         ),
     ] {
-        let mut wrong = stated.clone();
-        *wrong.pointer_mut(at).expect("a field the block states") = value;
-        assert!(
-            registry.check(&id, &wrong).is_err(),
-            "admitted at {at}: {wrong}"
-        );
+        for (id, stated) in [&settled, &sent] {
+            let mut wrong = stated.clone();
+            *wrong.pointer_mut(at).expect("a field the block states") = value.clone();
+            assert!(
+                registry.check(id, &wrong).is_err(),
+                "{id} admitted at {at}: {wrong}"
+            );
+        }
     }
 }
 

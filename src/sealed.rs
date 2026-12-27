@@ -1087,23 +1087,27 @@ pub mod export {
         }
     }
 
-    /// Ask `domain` whether `content` of `kind` may leave, reading `history_ids`.
-    /// Fails closed: a domain that cannot answer fails it.
+    /// Ask `domain` whether `content` of `kind` may leave, reading `history_ids`, and
+    /// name the checks that held it. Fails closed: a domain that cannot answer fails it,
+    /// naming none.
     pub(crate) fn check(
         domain: &Domain,
         kind: Kind,
         content: Value,
         history_ids: Vec<String>,
-    ) -> Verdict {
-        ask(
-            domain,
-            ExportRequest {
-                kind: kind.word().to_owned(),
-                content,
-                history_ids,
-            },
-        )
-        .0
+    ) -> (Verdict, Vec<HeldBy>) {
+        let request = ExportRequest {
+            kind: kind.word().to_owned(),
+            content,
+            history_ids,
+        };
+        let before = hold_reason::records(domain);
+        let (verdict, checks) = ask(domain, request.clone());
+        let held_by = match verdict {
+            Verdict::Pass => Vec::new(),
+            Verdict::Fail(_) => hold_reason::held_by(domain, &before, &request, &checks),
+        };
+        (verdict, held_by)
     }
 
     /// `domain`'s verdict on `request`, and what each of its checks answered.
@@ -1291,15 +1295,8 @@ pub mod export {
                 Ok(content) => content,
                 Err(refusal) => return Ok(Branch::Held(Verdict::Fail(Some(refusal)), Vec::new())),
             };
-            let request = ExportRequest {
-                kind: Kind::Branch.word().to_owned(),
-                content,
-                history_ids: history_ids.to_vec(),
-            };
-            let before = hold_reason::records(domain);
-            let (verdict, checks) = ask(domain, request.clone());
+            let (verdict, held_by) = check(domain, Kind::Branch, content, history_ids.to_vec());
             if verdict != Verdict::Pass {
-                let held_by = hold_reason::held_by(domain, &before, &request, &checks);
                 return Ok(Branch::Held(verdict, held_by));
             }
             let message = onevcs::ReleaseMessage {
@@ -1318,8 +1315,8 @@ pub mod export {
 }
 
 /// The text-free item a failed export raises for a cleared person: it names only the
-/// node, its domain, the outbound kind, the verdict, the node's sealed history ids and, for
-/// a held branch, the checks that held it.
+/// node, its domain, the outbound kind, the verdict, the node's sealed history ids and the
+/// checks that held it.
 pub mod item {
     use super::hold_reason::HeldBy;
     use crate::human_items::HumanItemKind;
@@ -1355,10 +1352,10 @@ pub mod item {
         } else {
             history_ids.join(" ")
         };
-        let checks: String = held_by.iter().map(|held| format!("{held}\n")).collect();
+        let checks = super::hold_reason::lines(held_by);
         format!(
             "node: {node}\ndomain: {domain}\nkind: {kind}\nverdict: {verdict}\n\
-             sealed history ids: {ids}\n{checks}\nRead each in a cleared session with \
+             sealed history ids: {ids}{checks}\n\nRead each in a cleared session with \
              `oneharness history show --domain {domain} <id>`."
         )
     }

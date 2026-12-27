@@ -2400,6 +2400,19 @@ pub(crate) struct SkillsLinked {
     pub(crate) skills: Vec<LinkedSkill>,
 }
 
+/// `send-held`: one question, proposal, reply or follow-up draft its domain's export held.
+/// Entry 195 of `docs/contract-divergences.md`.
+// llmlint: ignore[boundary_inputs_validated] the rule stated at this module's head: no payload document denies unknown fields, so a newer build's record still reads.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct SendHeld {
+    /// Which kind of send it was.
+    pub(crate) export: crate::sealed::hold_reason::HeldSend,
+    /// The checks that held it, as [`NodeSettled::held_by`] gives a branch's. Omitted when
+    /// empty: the engine refused the export itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) held_by: Vec<crate::sealed::hold_reason::HeldBy>,
+}
+
 /// One required skill of a `skills-linked` record.
 // llmlint: ignore[boundary_inputs_validated] the rule stated at this module's head: no payload document denies unknown fields, so a newer build's record still reads.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3298,6 +3311,7 @@ payload_messages! {
     HookMigrated => "hook-migrated";
     StoreRequestUnanswered => "store-request-unanswered";
     SkillsLinked => "skills-linked";
+    SendHeld => "send-held";
 }
 
 /// Whether a retained numeric field is the zero a new record leaves it at.
@@ -3523,7 +3537,8 @@ mod tests {
     /// re-dispatch carrying `branch` and `attempt`, `hook-migrated` as the verb
     /// writes it for a run nothing drives and with the `envelope` a driver that
     /// appended it names, `store-request-unanswered` refused, failed in transport
-    /// and rate limited — is recorded once in each.
+    /// and rate limited, `send-held` by each check and by the engine's own refusal —
+    /// is recorded once in each.
     const RECORDED: &str = include_str!("../tests/recorded/pipeline-kinds.jsonl");
 
     /// Every recorded envelope is admitted by its kind's registered document, every

@@ -9,13 +9,16 @@ use oneharness_core::io::confidentiality::Domain;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::ledger::RunPaths;
+use crate::sealed::export::Kind;
+use crate::sealed::hold_reason::{self, HeldSend};
 
 /// The variable a sealed dispatch is told its sealed member's own oneharness
 /// configuration by — the declaration its domain is opened from.
 pub const CONFIG_ENV: &str = "ONEPIPELINE_SEALED_CONFIG";
 
 /// The variable oneharness names a process's domain by.
-const DOMAIN_ENV: &str = "ONEHARNESS_DOMAIN";
+pub(super) const DOMAIN_ENV: &str = "ONEHARNESS_DOMAIN";
 
 /// The refusal word of a sealed surface whose kind is no engine constant.
 pub const SURFACE_KIND_UNKNOWN: &str = "surface-kind-unknown";
@@ -73,6 +76,8 @@ pub(crate) enum Screened {
     Held {
         /// The item raised.
         item: String,
+        /// What the sender is told: the item, and each check that held the send.
+        said: String,
     },
 }
 
@@ -85,7 +90,7 @@ pub(crate) enum Screened {
 /// The domain that cannot be opened, and the item that could not be raised.
 pub(crate) fn screen(
     name: &str,
-    kind: crate::sealed::export::Kind,
+    kind: Kind,
     content: &impl serde::Serialize,
     paths: &crate::ledger::RunPaths,
     node: &str,
@@ -110,18 +115,31 @@ pub(crate) fn screen(
     };
     let content: Value =
         serde_json::to_value(content).map_err(|why| Error::Invalid(why.to_string()))?;
-    let verdict = crate::sealed::export::check(&domain, kind, content, history_ids.clone());
+    let (verdict, held_by) =
+        crate::sealed::export::check(&domain, kind, content, history_ids.clone());
     if verdict == crate::sealed::export::Verdict::Pass {
         let _ = STAMPED.set(name.to_owned());
         return Ok(Screened::Pass);
     }
-    let item = crate::sealed::item::raise(paths, node, name, kind, &verdict, &[], &history_ids)
-        .map_err(|why| {
-            Error::Refused(format!(
-                "the sealed send was held and its item could not be raised: {why}"
-            ))
-        })?;
-    Ok(Screened::Held { item })
+    let sent = match kind {
+        Kind::Question => Some(HeldSend::Question),
+        Kind::Proposal => Some(HeldSend::Proposal),
+        Kind::Reply => Some(HeldSend::Reply),
+        Kind::Branch => None,
+    };
+    if let Some(sent) = sent {
+        hold_reason::journal(paths, Some(node), sent, held_by.clone());
+    }
+    let checks = hold_reason::lines(&held_by);
+    let item =
+        crate::sealed::item::raise(paths, node, name, kind, &verdict, &held_by, &history_ids)
+            .map_err(|why| {
+                Error::Refused(format!(
+                    "the sealed send was held and its item could not be raised: {why}{checks}"
+                ))
+            })?;
+    let said = format!("held for a cleared person: human item {item}{checks}");
+    Ok(Screened::Held { item, said })
 }
 
 /// The node a sealed send is for: the dispatch's own, never a caller's word.
@@ -146,6 +164,19 @@ pub(crate) fn own_run(paths: &crate::ledger::RunPaths) -> Result<()> {
             crate::agentgraph::RUN_ID_ENV
         ))),
     }
+}
+
+/// The run at `run` under this process's runs root, where `run` names one that exists.
+pub(super) fn run_named(run: &str) -> Option<RunPaths> {
+    crate::ledger::is_valid_run_id(run)
+        .then(|| RunPaths::new(run))
+        .filter(RunPaths::exists)
+}
+
+/// The run this process's own dispatch belongs to, or `None` for a process dispatched by
+/// nothing.
+pub(crate) fn dispatched_run() -> Option<RunPaths> {
+    run_named(&std::env::var(crate::agentgraph::RUN_ID_ENV).ok()?)
 }
 
 /// Refuse a reply from a dispatched process naming any run but its dispatch's own,
@@ -198,16 +229,21 @@ pub fn reply_refusal(verdict: &crate::sealed::export::Verdict) -> String {
 
 /// Screen `content`, a reply or human-item write from a process in domain `name`,
 /// under kind `reply`, reading the sender's own live area's history: `Ok` on a
-/// pass, and on a fail or any error the refusal [`reply_refusal`] states, before
-/// anything is appended. The domain is opened from [`CONFIG_ENV`].
+/// pass, and on a fail or any error the refusal [`reply_refusal`] states, followed by a
+/// line for each check that held it, before anything of it is appended. A hold is journalled
+/// to `run`, the run it was sent to, naming the sending node where a dispatch of that run
+/// sent it. The domain is opened from [`CONFIG_ENV`].
 ///
 /// # Errors
 ///
 /// [`Error::Refused`] for every outcome but a pass.
-pub(crate) fn screen_reply(name: &str, content: &crate::sealed::ReplyExport) -> Result<()> {
-    use crate::sealed::export::{check, Kind, Refusal, Verdict};
-    let refused = |verdict: &Verdict| Error::Refused(reply_refusal(verdict));
-    let errored = || refused(&Verdict::Fail(Some(Refusal::DomainError)));
+pub(crate) fn screen_reply(
+    name: &str,
+    content: &crate::sealed::ReplyExport,
+    run: Option<&RunPaths>,
+) -> Result<()> {
+    use crate::sealed::export::{check, Refusal, Verdict};
+    let errored = || Error::Refused(reply_refusal(&Verdict::Fail(Some(Refusal::DomainError))));
     let domain = domain(name).map_err(|_| errored())?;
     let history_ids = match domain.inherited_live() {
         Ok(None) => Vec::new(),
@@ -216,8 +252,19 @@ pub(crate) fn screen_reply(name: &str, content: &crate::sealed::ReplyExport) -> 
     };
     let content = serde_json::to_value(content).map_err(|_| errored())?;
     match check(&domain, Kind::Reply, content, history_ids) {
-        Verdict::Pass => Ok(()),
-        verdict => Err(refused(&verdict)),
+        (Verdict::Pass, _) => Ok(()),
+        (verdict, held_by) => {
+            let refusal = format!(
+                "{}{}",
+                reply_refusal(&verdict),
+                hold_reason::lines(&held_by)
+            );
+            if let Some(run) = run {
+                let node = own_run(run).and_then(|()| node()).ok();
+                hold_reason::journal(run, node.as_deref(), HeldSend::Reply, held_by);
+            }
+            Err(Error::Refused(refusal))
+        }
     }
 }
 
