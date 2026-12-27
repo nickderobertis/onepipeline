@@ -4875,21 +4875,31 @@ enum Found {
     AwaitingApproval,
 }
 
-/// A `change-auto` driver dies watching its open draft's checks. The next host dispatches
+/// A `change-auto` driver leaves an open draft: it dies watching the draft's checks, or, where
+/// the store is to name the change, settles the task failed on red ones. The next host dispatches
 /// the task on the same branch, lands the same change request, and runs what waits on it.
 /// Where the record cannot be trusted, it dispatches nothing and says what to check; where
 /// approval is required, it leaves the draft for a person.
 fn interrupted_draft(name: &str, found: Found) {
     let world = takeover_world(name, 1)
         .on_journey_clock()
+        .with_env("ONEPIPELINE_PUBLICATION_ATTEMPTS", "1")
         .with_env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "300");
+    let settles_failed = matches!(found, Found::ByUrl | Found::FromAnotherBranch);
     let approvals = if found == Found::AwaitingApproval {
         "required"
     } else {
         "none"
     };
     rules(&world, "change-auto", approvals, None);
-    world.script("gh.checks", "lint in_progress - required");
+    world.script(
+        "gh.checks",
+        if settles_failed {
+            RED
+        } else {
+            "lint in_progress - required"
+        },
+    );
     world.script("x.work-anew", "x's work\n");
     let run = "self-merging";
     let project = author(
@@ -4908,20 +4918,27 @@ fn interrupted_draft(name: &str, found: Found) {
     let branch = change["head"].as_str().expect("branch").to_owned();
     assert!(held_as_draft(&world, &number), "{change}");
     let url = format!("https://github.com/owner/service/pull/{number}");
-    crate::harness::end_driver(&world, run);
-    if matches!(found, Found::ByUrl | Found::FromAnotherBranch) {
+    if settles_failed {
+        world.until("the failed run to settle", |world| {
+            world.run_file(run, "result.json").is_file()
+        });
+        remove_the_runs_root(&world);
+        assert_eq!(
+            stored_settlements(&world, &project)["x"]["change_url"],
+            json!(url)
+        );
+    } else {
+        crate::harness::end_driver(&world, run);
+    }
+    if found == Found::FromAnotherBranch {
+        // A person pins the task to another branch in its plan.
         restate(
             &world,
             &project,
             "x",
-            "onepipeline.change_url",
-            json!(url.clone()),
+            "onepipeline.branch",
+            json!("me/another"),
         );
-    }
-    if found == Found::FromAnotherBranch {
-        let mut dispatch = item_metadata(&world, &project, "x")["onepipeline.dispatch"].clone();
-        dispatch["branch"] = json!("me/another");
-        restate(&world, &project, "x", "onepipeline.dispatch", dispatch);
     }
     if found == Found::UnderLocalDirect {
         rules(&world, "local-direct", "none", None);
@@ -4930,13 +4947,18 @@ fn interrupted_draft(name: &str, found: Found) {
     world.script("gh.merged", "");
 
     let cold = world.on_host("host-b");
-    let taking = take_over_in_background(&cold, &project);
-    until_claimed_on(&world, &project, "host-b");
-    past_the_takeover_wait(&world, 2);
-    let clock = world.clock();
-    clock.advance_to(clock.last_for("takeover-fence").due_ms());
-    clock.settle();
-    let said = launched_over(taking);
+    let said = if settles_failed {
+        // Its driver released the project, so nothing holds the takeover.
+        launched_over(take_over_in_background(&cold, &project))
+    } else {
+        let taking = take_over_in_background(&cold, &project);
+        until_claimed_on(&world, &project, "host-b");
+        past_the_takeover_wait(&world, 2);
+        let clock = world.clock();
+        clock.advance_to(clock.last_for("takeover-fence").due_ms());
+        clock.settle();
+        launched_over(taking)
+    };
     if matches!(found, Found::FromAnotherBranch | Found::UnderLocalDirect) {
         assert!(said.contains("remains undecided"), "{said}");
         assert_eq!(settled(&cold, run, "x")["outcome"], "origin-unanswered");
