@@ -4865,11 +4865,17 @@ fn a_takeover_holds_an_interrupted_publication_whose_policy_now_opens_no_change(
     interrupted_draft("cold-self-merging-direct", Found::UnderLocalDirect);
 }
 
+#[test]
+fn a_takeover_lands_a_task_with_an_open_change_where_its_policy_now_lands_directly() {
+    interrupted_draft("cold-now-direct", Found::ByUrlUnderLocalDirect);
+}
+
 /// What the next host finds the open change request by, or the policy it finds it under.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Found {
     ByBranch,
     ByUrl,
+    ByUrlUnderLocalDirect,
     FromAnotherBranch,
     UnderLocalDirect,
     AwaitingApproval,
@@ -4885,7 +4891,10 @@ fn interrupted_draft(name: &str, found: Found) {
         .on_journey_clock()
         .with_env("ONEPIPELINE_PUBLICATION_ATTEMPTS", "1")
         .with_env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "300");
-    let settles_failed = matches!(found, Found::ByUrl | Found::FromAnotherBranch);
+    let settles_failed = matches!(
+        found,
+        Found::ByUrl | Found::ByUrlUnderLocalDirect | Found::FromAnotherBranch
+    );
     let approvals = if found == Found::AwaitingApproval {
         "required"
     } else {
@@ -4940,7 +4949,10 @@ fn interrupted_draft(name: &str, found: Found) {
             json!("me/another"),
         );
     }
-    if found == Found::UnderLocalDirect {
+    if matches!(
+        found,
+        Found::UnderLocalDirect | Found::ByUrlUnderLocalDirect
+    ) {
         rules(&world, "local-direct", "none", None);
     }
     world.script("gh.checks", GREEN);
@@ -4997,6 +5009,13 @@ fn interrupted_draft(name: &str, found: Found) {
     let held = changes_from(&world, &branch);
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0]["number"], number, "{held:?}");
+    if found == Found::ByUrlUnderLocalDirect {
+        // Landed by a push to the base, which asks the host for no merge.
+        let origin = world.root.join("origin.git");
+        let landed = crate::harness::git(&world, &origin, &["show", "main:x.md"]);
+        assert!(landed.contains("x's work"), "{landed}");
+        return;
+    }
     let state = std::fs::read_to_string(world.fakes.join("gh").join(number.to_string()))
         .expect("the host's record of the change");
     assert_eq!(state.trim(), "merged");
