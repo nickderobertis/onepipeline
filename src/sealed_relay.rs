@@ -459,11 +459,14 @@ fn follow_up_draft(follow_up: &FollowUp, request: &RelayRequest) -> RelayRespons
             let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
             if let (false, Some(domain), Some(before)) = (output.status.success(), &domain, &before)
             {
-                let held_by = hold_reason::follow_up_held_by(domain, before, &request.stdin);
-                if !held_by.is_empty() {
-                    stderr.truncate(stderr.trim_end().len());
-                    stderr.push_str(&hold_reason::lines(&held_by));
-                    stderr.push('\n');
+                if let Some(held_by) =
+                    hold_reason::follow_up_held_by(domain, before, &request.stdin)
+                {
+                    if !held_by.is_empty() {
+                        stderr.truncate(stderr.trim_end().len());
+                        stderr.push_str(&hold_reason::lines(&held_by));
+                        stderr.push('\n');
+                    }
                     follow_up.journal_hold(held_by);
                 }
             }

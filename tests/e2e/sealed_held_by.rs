@@ -541,7 +541,9 @@ const BIRTH: &str = "1961-02-17";
 
 /// `onefollowup`'s half of a relayed draft, as its README states it: export the draft under
 /// kind `follow-up` through the released CLI, and file it on a pass alone, a fail leaving
-/// only its fixed words on standard error. A draft saying `no store` fails unexported.
+/// only its fixed words on standard error. A draft saying `no store` fails unexported, and one
+/// saying `no room` once its export has passed.
+// llmlint: ignore[e2e_not_mocked] the filing command is a program the host names at launch, which this workspace neither links nor installs; the engine's relay runs it as a real process, and it exports through the released oneharness CLI into the real domain, so nothing under test is stood in for.
 const FILING: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
 root = sys.argv[0].rsplit("/", 1)[0]
@@ -552,6 +554,8 @@ content = {"title": title, "text": body, "fields": {"node": os.environ["ONEPIPEL
 exported = subprocess.run([open(os.path.join(root, "oneharness.path")).read(), "domain", "export", "--domain", os.environ["ONEHARNESS_DOMAIN"], "--kind", "follow-up", "--live-history", "--input", "-", "--json", "--config", os.environ["ONEPIPELINE_SEALED_CONFIG"]], input=json.dumps({"content": content}), capture_output=True, text=True)
 if json.loads(exported.stdout)["verdict"] != "pass":
     sys.exit("onefollowup: domain export verdict: fail")
+if "no room" in body:
+    sys.exit("onefollowup: no room")
 with open(os.path.join(root, "filed.json"), "w") as filed:
     json.dump(content, filed)
 "#;
@@ -581,6 +585,7 @@ fn sending(world: &World, run: &str, sends: &[Send]) {
     let filing = file("filing.py", FILING);
     std::fs::set_permissions(&filing, std::fs::Permissions::from_mode(0o755))
         .expect("the filing command is executable");
+    // The released CLI itself, for all the helper is named: see `oneharness-cli.rs`.
     let cli = crate::harness::double("oneharness-cli");
     file("oneharness.path", &cli.display().to_string());
     let drafting = file("drafting.py", super::reply::DRAFTING);
@@ -774,12 +779,17 @@ fn every_other_kind_held_names_the_check_and_what_it_found() {
         .into_iter()
         .map(|(send, line, held_by)| (send, (line, held_by)))
         .unzip();
-    // Its filing command fails before any export, so no check held it.
+    // Neither is held: the filing command fails before any export, or after one that passed.
     sends.push(send("draft-unfiled", "follow-up", "no store".to_owned()));
+    sends.push(send("draft-unstored", "follow-up", "no room".to_owned()));
     sending(&world, run, &sends);
     assert_eq!(
         sent(&world, "draft-unfiled"),
         ["onefollowup: no store", "exit 1"]
+    );
+    assert_eq!(
+        sent(&world, "draft-unstored"),
+        ["onefollowup: no room", "exit 1"]
     );
 
     let items = sealed_items(&world);
@@ -874,6 +884,42 @@ fn every_other_kind_held_names_the_check_and_what_it_found() {
         assert_event_closed(event);
     }
     for planted in PLANTED.iter().chain([&BIRTH]) {
+        assert_eq!(
+            holding_in_any_case(&world.run_file("", "."), planted),
+            Vec::<String>::new()
+        );
+    }
+}
+
+/// A domain declaring no `follow-up` check holds every draft: the hold is journalled as any
+/// other, naming no check, and the relay answers with the filing command's own words alone.
+#[cfg(unix)]
+#[test]
+fn a_draft_no_check_is_declared_for_is_held_and_journalled_naming_none() {
+    let run = "sealed-draft-unchecked";
+    let world = screened_world(run, "public work", &json!([]));
+    let path = world.graphs().join("oneharness-worker.toml");
+    let config = std::fs::read_to_string(&path).expect("the domain's declaration");
+    let mut config: toml::Table = config.parse().expect("the declaration parses");
+    config["domains"][super::DOMAIN]["export"]
+        .as_table_mut()
+        .expect("the domain's exports")
+        .remove("follow-up")
+        .expect("the draft's checks");
+    std::fs::write(&path, config.to_string()).expect("the declaration is written");
+    let draft = format!("{NAME} wrote {FILE} in {CONVERSATION}");
+    sending(&world, run, &[send("draft", "follow-up", draft)]);
+
+    assert_eq!(
+        sent(&world, "draft"),
+        ["onefollowup: domain export verdict: fail", "exit 1"]
+    );
+    assert!(!world.root.join("filed.json").exists());
+    let held = world.events_of(run, "send-held");
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["payload"], json!({"export": "follow-up"}));
+    assert_eq!(held[0]["labels"], json!({"run_id": run, "node": "vaulted"}));
+    for planted in PLANTED {
         assert_eq!(
             holding_in_any_case(&world.run_file("", "."), planted),
             Vec::<String>::new()

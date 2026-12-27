@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oneharness_core::io::confidentiality::{
-    CheckOutcome, CheckVerdict, Domain, ExportRequest, SealedRef,
+    CheckOutcome, CheckVerdict, Domain, ExportOutcome, ExportRequest, SealedRef,
 };
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -271,23 +271,23 @@ pub(super) fn held_by(
 }
 
 /// Which checks held the follow-up draft of body `text`, whose filing command exported it
-/// itself, by the record that export wrote since `before`; none where no check held it. The
-/// command trims the body, so it is matched trimmed.
+/// itself, by the record that export wrote since `before`: `None` where no export of it was
+/// held, and no check named where the domain declares none for a draft. The command trims
+/// the body, so it is matched trimmed.
 pub(super) fn follow_up_held_by(
     domain: &Domain,
     before: &BTreeSet<String>,
     text: &str,
-) -> Vec<HeldBy> {
+) -> Option<Vec<HeldBy>> {
     let record = record_of(domain, before, |record| {
         record["kind"] == FOLLOW_UP
             && record["content"]["text"]
                 .as_str()
                 .is_some_and(|exported| exported.trim() == text.trim())
-    });
-    let checks = record
-        .as_ref()
-        .and_then(|record| record["checks"].as_array());
-    checks
+    })
+    .filter(|record| record["verdict"] != serde_json::json!(ExportOutcome::Pass))?;
+    let held_by = record["checks"]
+        .as_array()
         .into_iter()
         .flatten()
         .filter(|check| check["verdict"] != serde_json::json!(CheckOutcome::Pass))
@@ -297,7 +297,8 @@ pub(super) fn follow_up_held_by(
                 check["stdout"].as_str().unwrap_or_default(),
             )
         })
-        .collect()
+        .collect();
+    Some(held_by)
 }
 
 /// What a hold's own words are followed by, wherever it is told in text: a new line for each
