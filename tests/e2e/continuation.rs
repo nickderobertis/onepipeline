@@ -4825,7 +4825,7 @@ fn ambiguous_open_changes_keep_only_their_task_undecided() {
 
 #[test]
 fn a_takeover_leaves_an_open_change_for_review_where_approval_is_required() {
-    accepted_origin_delivery("cold-approval-required", false, false, false);
+    interrupted_draft("cold-approval-required", Found::AwaitingApproval);
 }
 
 #[test]
@@ -4845,43 +4845,50 @@ fn a_takeover_leaves_an_open_change_for_review_where_its_task_declares_a_draft()
 
 #[test]
 fn a_takeover_lands_the_open_draft_of_a_self_merging_repository() {
-    self_merging_draft("cold-self-merging", Found::ByBranch);
+    interrupted_draft("cold-self-merging", Found::ByBranch);
 }
 
 /// The store names the change request but the new host has no local branch yet: the known
 /// URL must still continue the branch that change is from.
 #[test]
 fn a_takeover_lands_a_known_open_draft_of_a_self_merging_repository() {
-    self_merging_draft("cold-self-merging-known", Found::ByUrl);
+    interrupted_draft("cold-self-merging-known", Found::ByUrl);
 }
 
 #[test]
 fn a_takeover_holds_a_self_merging_task_whose_known_change_is_from_another_branch() {
-    self_merging_draft("cold-self-merging-other", Found::FromAnotherBranch);
+    interrupted_draft("cold-self-merging-other", Found::FromAnotherBranch);
 }
 
 #[test]
 fn a_takeover_holds_an_interrupted_publication_whose_policy_now_opens_no_change() {
-    self_merging_draft("cold-self-merging-direct", Found::UnderLocalDirect);
+    interrupted_draft("cold-self-merging-direct", Found::UnderLocalDirect);
 }
 
-/// What the next host has to find the open change request by.
+/// What the next host finds the open change request by, or the policy it finds it under.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Found {
     ByBranch,
     ByUrl,
     FromAnotherBranch,
     UnderLocalDirect,
+    AwaitingApproval,
 }
 
 /// A `change-auto` driver dies watching its open draft's checks. The next host dispatches
 /// the task on the same branch, lands the same change request, and runs what waits on it.
-/// Where the record cannot be trusted, it dispatches nothing and says what to check.
-fn self_merging_draft(name: &str, found: Found) {
+/// Where the record cannot be trusted, it dispatches nothing and says what to check; where
+/// approval is required, it leaves the draft for a person.
+fn interrupted_draft(name: &str, found: Found) {
     let world = takeover_world(name, 1)
         .on_journey_clock()
         .with_env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "300");
-    rules(&world, "change-auto", "none", None);
+    let approvals = if found == Found::AwaitingApproval {
+        "required"
+    } else {
+        "none"
+    };
+    rules(&world, "change-auto", approvals, None);
     world.script("gh.checks", "lint in_progress - required");
     world.script("x.work-anew", "x's work\n");
     let run = "self-merging";
@@ -4941,6 +4948,15 @@ fn self_merging_draft(name: &str, found: Found) {
     cold.until("the cold run to finish", |world| {
         world.run_file(run, "result.json").exists()
     });
+    if found == Found::AwaitingApproval {
+        let x = settled(&cold, run, "x");
+        assert_eq!(x["status"], "done", "{x}");
+        assert_eq!(x["outcome"], "change-review-draft", "{x}");
+        assert!(!dispatched(&cold, run).contains(&"x".to_owned()), "{said}");
+        assert_eq!(created_from(&world), vec![branch]);
+        assert!(held_as_draft(&world, &number), "{x}");
+        return;
+    }
     assert_eq!(
         dispatched(&cold, run),
         vec!["x".to_owned(), "next".to_owned()],
@@ -4968,16 +4984,11 @@ fn self_merging_draft(name: &str, found: Found) {
 
 fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool) {
     let gate = crate::harness::Rendezvous::failpoint();
-    let mut world = takeover_world(name, 1)
+    let world = takeover_world(name, 1)
         .on_journey_clock()
         .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "x")
         .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_GATE", &gate.address());
-    if name == "cold-approval-required" {
-        // The host queues this merge behind an approval that never comes.
-        world = world.with_env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "3");
-    }
     let policy = match name {
-        "cold-approval-required" => Some(("change-auto", "required")),
         "cold-policy-open" => Some(("change-open", "none")),
         "cold-task-narrowed" | "cold-task-draft" => Some(("change-auto", "none")),
         _ => None,
