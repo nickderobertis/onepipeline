@@ -12,6 +12,9 @@
 //!   with no settlement since — is **pinned** to that branch, as an adoption pins an
 //!   abandoned dispatch, so its next dispatch continues the branch and its publication
 //!   adopts the change request already open from it;
+//! - a node a takeover finds an open change request for follows its publication policy: one
+//!   that lands its change with no approval leaves the node pinned to its branch, and one a
+//!   person must act on settles it as a review draft;
 //! - a node `start --redo` names is not continued although its lineage settled `done`: it
 //!   is pinned to the branch that settlement records, as a node that left one is, so it is
 //!   dispatched again continuing that branch and its new settlement replaces the stored one.
@@ -1497,13 +1500,15 @@ pub(crate) fn reconcile_origin(
                         branch.as_deref().unwrap_or(""),
                         base,
                         change,
+                        crate::vcs::OpenChange::of(node, &resolved.policy),
                     );
                     if fenced
                         && !resolved.policy.publication.opens_change_request()
                         && matches!(
                             answer,
                             Ok(crate::vcs::OriginContinuation::Restart
-                                | crate::vcs::OriginContinuation::Continue)
+                                | crate::vcs::OriginContinuation::Continue
+                                | crate::vcs::OriginContinuation::ContinueOpen { .. })
                         )
                     {
                         Err(publication_guidance())
@@ -1527,6 +1532,10 @@ pub(crate) fn reconcile_origin(
                 continue;
             }
             Ok(crate::vcs::OriginContinuation::Continue) => continue,
+            Ok(crate::vcs::OriginContinuation::ContinueOpen { change }) => {
+                eprintln!("onepipeline: continuing task '{}' from host '{old_host}' on its branch: its open change {change} waits on no person, so its next dispatch lands it", node.id);
+                continue;
+            }
             Ok(crate::vcs::OriginContinuation::Delivered { change, head, landing }) => (
                 crate::payload::Status::Done, if landing == crate::graph::Landing::Landed { "merged" } else { "change-review-draft" },
                 format!("origin delivery of node '{}' was adopted from host '{}'; no worker or second delivery was started", node.id, old_host),
