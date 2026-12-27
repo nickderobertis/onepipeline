@@ -572,8 +572,9 @@ fn send(name: &'static str, kind: &'static str, text: String) -> Send {
     Send { name, kind, text }
 }
 
-/// Run `run`'s one sealed node, whose worker makes each of `sends` through its dispatch's
-/// relay — but `direct`, sent past it — while a person answers each question it asks.
+/// Run `run`'s one sealed node until its driver has exited, its worker making each of `sends`
+/// through its dispatch's relay — but `direct`, sent past it — while a person answers each
+/// question it asks.
 fn sending(world: &World, run: &str, sends: &[Send]) {
     use std::os::unix::fs::PermissionsExt;
     let one = crate::harness::binary().display().to_string();
@@ -665,6 +666,9 @@ fn sending(world: &World, run: &str, sends: &[Send]) {
         }
         world.run_file(run, "result.json").is_file()
     });
+    // The driver writes that before its last records and before it removes the run's scratch,
+    // so a search of the run's directory is of a finished one only once it has exited.
+    world.until_driver_exited(run);
 }
 
 /// What the send `name` printed, line by line: its standard error, its output, its exit.
