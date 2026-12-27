@@ -125,6 +125,7 @@ const ITEM: [&str; 16] = [
 /// everywhere the export carries it: in a branch's added lines, and in every string of any
 /// other content. `export-judge` fails when `<root>/judge.txt` stands, printing it, or when
 /// the content carries a word `<root>/judge.json` names, printing that word's answer.
+// llmlint: ignore[e2e_not_mocked] a domain's check is whatever command its declaration names, and these are two: the engine and the released oneharness run them as real processes, and what the engine makes of their output is what is tested. The judge a real one asks is a hosted model, and the detector is a separate Python tool this workspace neither links nor installs, which could not be made to print the label outside its own vocabulary that these journeys need.
 const CHECKS: &str = r#"import json, os, sys
 name, root = sys.argv[1], sys.argv[2]
 request = json.load(sys.stdin)
