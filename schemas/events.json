@@ -1,5 +1,5 @@
 {
-  "version": "2.18.0",
+  "version": "2.19.0",
   "description": "The agent stack's event envelope, filter, artifact reference and labels, and the payload of every onepipeline pipeline kind, as onepipeline declares them.",
   "schemas": [
     {
@@ -1482,6 +1482,25 @@
               },
               {
                 "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "ending": {
+                    "$ref": "#/$defs/ExportCommandEnding",
+                    "description": "How it ended."
+                  },
+                  "check": {
+                    "type": "string",
+                    "const": "sealed-export-command"
+                  }
+                },
+                "required": [
+                  "check",
+                  "ending"
+                ],
+                "description": "The host's `sealed_export_command`, which runs before the branch is prepared: no\ncheck was asked."
+              },
+              {
+                "type": "object",
                 "properties": {
                   "check": {
                     "type": "string",
@@ -1634,6 +1653,31 @@
               }
             ],
             "description": "The category of value the export judge gave for its decision."
+          },
+          "ExportCommandEnding": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "failed",
+                "description": "It exited non-zero, or a signal ended it."
+              },
+              {
+                "type": "string",
+                "const": "timed-out",
+                "description": "It outlived its timeout and was stopped."
+              },
+              {
+                "type": "string",
+                "const": "not-started",
+                "description": "It could not be started."
+              },
+              {
+                "type": "string",
+                "const": "misconfigured",
+                "description": "The host's configuration could not be read, so which command to run is unknown."
+              }
+            ],
+            "description": "How a `sealed_export_command` that held a branch ended."
           },
           "Sha256Digest": {
             "description": "`sha256:` and 64 lowercase hex digits.",
@@ -7441,6 +7485,25 @@
               },
               {
                 "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "ending": {
+                    "$ref": "#/$defs/ExportCommandEnding",
+                    "description": "How it ended."
+                  },
+                  "check": {
+                    "type": "string",
+                    "const": "sealed-export-command"
+                  }
+                },
+                "required": [
+                  "check",
+                  "ending"
+                ],
+                "description": "The host's `sealed_export_command`, which runs before the branch is prepared: no\ncheck was asked."
+              },
+              {
+                "type": "object",
                 "properties": {
                   "check": {
                     "type": "string",
@@ -7593,6 +7656,31 @@
               }
             ],
             "description": "The category of value the export judge gave for its decision."
+          },
+          "ExportCommandEnding": {
+            "oneOf": [
+              {
+                "type": "string",
+                "const": "failed",
+                "description": "It exited non-zero, or a signal ended it."
+              },
+              {
+                "type": "string",
+                "const": "timed-out",
+                "description": "It outlived its timeout and was stopped."
+              },
+              {
+                "type": "string",
+                "const": "not-started",
+                "description": "It could not be started."
+              },
+              {
+                "type": "string",
+                "const": "misconfigured",
+                "description": "The host's configuration could not be read, so which command to run is unknown."
+              }
+            ],
+            "description": "How a `sealed_export_command` that held a branch ended."
           }
         }
       }

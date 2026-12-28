@@ -1048,7 +1048,7 @@ fn the_committed_events_bundle_is_the_compiled_in_vocabulary() {
         onemessagebus::SchemaBundle::from_json(&committed).expect("the bus reads the document");
     assert_eq!(bundle.version().to_string(), EVENTS_BUNDLE_VERSION);
     assert_eq!(
-        divergence_block("195.")["bundle_versions"]["events"],
+        divergence_block("198.")["bundle_versions"]["events"],
         EVENTS_BUNDLE_VERSION,
         "the events bundle version must be the one the newest entry raising it records"
     );
@@ -14960,6 +14960,23 @@ fn a_record_of_a_hold_carries_only_the_closed_words_the_contract_states() {
         registry
             .check(id, stated)
             .unwrap_or_else(|why| panic!("the stated {id} is refused: {why}"));
+    }
+    let commanded = stated("json sealed-command-held-by");
+    for ending in ["failed", "timed-out", "not-started", "misconfigured"] {
+        let mut held = commanded.clone();
+        held["held_by"][0]["ending"] = json!(ending);
+        registry
+            .check(&settled.0, &held)
+            .unwrap_or_else(|why| panic!("the stated ending {ending} is refused: {why}"));
+        assert!(backticked().contains(ending), "{ending} is not stated");
+    }
+    for (field, value) in [
+        ("ending", json!("Orlaith Quenby")),
+        ("said", json!("Orlaith Quenby")),
+    ] {
+        let mut wrong = commanded.clone();
+        wrong["held_by"][0][field] = value;
+        assert!(registry.check(&settled.0, &wrong).is_err(), "{wrong}");
     }
     let mut elsewhere = sent.1.clone();
     elsewhere["export"] = json!("Orlaith Quenby");

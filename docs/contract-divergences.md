@@ -15493,3 +15493,30 @@ What this build decided beyond it:
   stored key that is not the digest of the body beside it vouches for nothing: the launch leaves it
   out, and the run's first write of that task removes it.
 - **A live edit restating the text the launch read writes no body**, so it adds no key.
+
+## 198. A host command runs before every sealed branch's export — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *The command run
+before a branch's export*, which the task of the change that adds it asks for, leaving its key,
+shape and default to that change.
+
+- **The host configuration names it, not the launch.** A launch records its hooks for the run's
+  life, so a run holding a branch when its host first names the command could never run it.
+  `.onepipeline/config.yaml` and its host-local override are read at each export instead.
+- **An earlier build refuses the file.** Its reader admits `human_items` alone, so naming the
+  command waits until every process reading the file is this build or later. One that is not says
+  so and runs with human items off.
+- **`held_by` gains one entry**, `sealed-export-command` with its `ending`. An earlier build reads
+  it as a check named `other`. The events bundle moves to `2.19.0`: a stream an earlier build wrote
+  still validates.
+- **A configuration that cannot be read holds the branch**, as `misconfigured`. Exporting would
+  skip a command the host may have named. Where it does not read at all it turns human items off
+  too, and that hold, with no item to complete, is exported again once the configuration reads.
+- **What the command prints is discarded.** It runs over protected content, and no record outside
+  the domain could carry its words. A command that wants a log writes it inside the domain.
+
+```json
+{
+  "bundle_versions": {"events": "2.19.0"}
+}
+```

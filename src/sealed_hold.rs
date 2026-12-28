@@ -45,6 +45,12 @@ pub(crate) enum HeldBy {
         /// The one category it gave.
         category: JudgeCategory,
     },
+    /// The host's `sealed_export_command`, which runs before the branch is prepared: no
+    /// check was asked.
+    SealedExportCommand {
+        /// How it ended.
+        ending: ExportCommandEnding,
+    },
     /// A check the domain declares under any other name.
     #[serde(other)]
     Other,
@@ -150,6 +156,20 @@ pub(crate) enum JudgeCategory {
     /// It reported a category outside this enumeration.
     #[serde(other)]
     Other,
+}
+
+/// How a `sealed_export_command` that held a branch ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ExportCommandEnding {
+    /// It exited non-zero, or a signal ended it.
+    Failed,
+    /// It outlived its timeout and was stopped.
+    TimedOut,
+    /// It could not be started.
+    NotStarted,
+    /// The host's configuration could not be read, so which command to run is unknown.
+    Misconfigured,
 }
 
 /// `reported` as a word of `T`: `absent` where the check reported none, and `other` for
@@ -377,6 +397,12 @@ impl std::fmt::Display for HeldBy {
                 "held by: export-judge; decision: {}; category: {}",
                 spelled(decision),
                 spelled(category)
+            ),
+            Self::SealedExportCommand { ending } => write!(
+                out,
+                "held by: {}; ending: {}",
+                super::command::KEY.replace('_', "-"),
+                spelled(ending)
             ),
             Self::Other => out.write_str("held by: other"),
         }

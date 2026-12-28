@@ -1236,7 +1236,15 @@ fn attempt_once(
     // session on that branch; a failed export holds the branch in the domain store.
     if let Some(live) = crate::sealed::current(run, &node.id) {
         let saved = held.as_ref().map(|held| held.history_ids.clone());
-        match sealed_closeout(paths, node, &live, &token, worktree.as_deref(), saved) {
+        match sealed_closeout(
+            paths,
+            node,
+            &live,
+            &token,
+            worktree.as_deref(),
+            saved,
+            cancel,
+        ) {
             SealedCloseout::Released(released) => {
                 end_session(stream.take(), tx, Some(&token), &whose, vcs_filter);
                 drop(live);
@@ -1477,7 +1485,8 @@ pub(crate) enum SealedCloseout {
 
 /// A sealed node's `branch` export at closeout: released on a pass; on a fail its
 /// session closed unreleased, the bundle kept in the domain store and its plaintext
-/// removed, the node settled `export-held` with the text-free item raised. Every
+/// removed, the node settled `export-held` with the text-free item raised; cancelled
+/// before it is prepared, its session closed as a cancelled dispatch's is. Every
 /// settlement here carries outcome words and no prose of the node's.
 fn sealed_closeout(
     paths: &RunPaths,
@@ -1486,27 +1495,35 @@ fn sealed_closeout(
     token: &onevcs::SessionToken,
     worktree: Option<&std::path::Path>,
     saved: Option<Vec<String>>,
+    cancel: &crate::executor::CancellationToken,
 ) -> SealedCloseout {
-    let failed = |outcome: &str| {
+    let closed = |status: NodeStatus, outcome: Option<&str>| {
         let _ = crate::vcs::session_close(token);
-        SealedCloseout::Settled(Box::new(Settlement::plain(
-            &node.id,
-            NodeStatus::Failed,
-            Some(outcome),
-        )))
+        SealedCloseout::Settled(Box::new(Settlement::plain(&node.id, status, outcome)))
     };
+    let failed = |outcome: &str| closed(NodeStatus::Failed, Some(outcome));
     let Some(worktree) = worktree else {
         return failed(engine::INFRASTRUCTURE_FAILURE);
     };
     let title = node.title.clone().unwrap_or_else(|| node.id.clone());
     // A re-export reads the sessions its held content came from.
-    let history_ids = saved.unwrap_or_else(|| live.history_ids());
+    let mut history_ids = saved.unwrap_or_else(|| live.history_ids());
+    let before = crate::sealed::command::BeforeExport {
+        paths,
+        node: &node.id,
+        live,
+        worktree,
+        cancel,
+    };
     let (verdict, held_by) =
-        match crate::sealed::export::branch(&live.domain, token, worktree, &title, &history_ids) {
+        match crate::sealed::export::branch(&before, token, &title, &mut history_ids) {
             Ok(crate::sealed::export::Branch::Released(released)) => {
                 return SealedCloseout::Released(released)
             }
             Ok(crate::sealed::export::Branch::Held(verdict, held_by)) => (verdict, held_by),
+            Ok(crate::sealed::export::Branch::Cancelled) => {
+                return closed(NodeStatus::Cancelled, None)
+            }
             Err(_) => return failed(engine::INFRASTRUCTURE_FAILURE),
         };
     crate::sealed::hold(paths, node, live, token, &verdict, held_by, history_ids)
