@@ -8067,7 +8067,8 @@ store, and onetaskgraph never calls it. The one template it embeds is `plan-task
   byte for byte and shows it accepted, then one interior line changed and refused. The trim is
   onetaskgraph's defect, and an onetaskgraph node is fixing it. It was not loosened here.
 - **C7 stays exact.** The body check digests the stored content through onetaskgraph's own
-  published `body_digest`, so the digest has one definition.
+  published `body_digest`, so the digest has one definition. Entry 197 adds the one
+  other body it accepts: one the engine itself wrote.
 
 **Where C8 is narrower than it reads.** `--template FILE` names the explicit layer for the one
 name a verb acts on. `template list` reports every name, so it takes no `--template`. With
@@ -15475,3 +15476,20 @@ What this build decided beyond it:
   continuing the recorded branch would open a second one.
 
 No stored or serialized shape changes.
+
+## 197. A body the engine wrote passes the rendered-only check — RESOLVED
+
+**Ruling:** the manager's ruling `a0` for onepipeline#2141 fixes the key
+`onepipeline.body_digest`, when the engine writes it, and that the body check of C7 accepts it. The
+amendment under C7 in the contract states the rule, and the write-back paragraph lists the key.
+
+What this build decided beyond it:
+
+- **The digest is of the body the store holds.** A store may keep other Markdown than it was sent,
+  as Linear does. A targeted update's own answer says what was kept, so it costs a second update
+  only there. A copy's report does not, so a task a live `add` created is read back once.
+- **A run keeps the digest an earlier run left.** The launch record gains `engine_bodies`, the
+  digest of each node's body that an earlier run's edit wrote, by node id, omitted when empty. A
+  stored key that is not the digest of the body beside it vouches for nothing: the launch leaves it
+  out, and the run's first write of that task removes it.
+- **A live edit restating the text the launch read writes no body**, so it adds no key.

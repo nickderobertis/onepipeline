@@ -947,6 +947,7 @@ fn writeback_keys_states_the_projection_only_keys_and_the_live_edit_fields() {
         json!({
             "task": [
                 "onepipeline.amendment",
+                "onepipeline.body_digest",
                 "onepipeline.branch",
                 "onepipeline.change_url",
                 "onepipeline.context",

@@ -1255,6 +1255,11 @@ pub struct LaunchRecord {
     // llmlint: ignore[invalid_states_unrepresentable] node ids and run ids, the plain `String`s every field of this record carries them as; the store boundary held each run id to `is_valid_run_id` before the launch recorded it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// The digest of each node's stored body an earlier run's live edit wrote, by node id, as
+    /// this launch read it: what the write-back keeps under `onepipeline.body_digest` while the
+    /// node still says that body. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engine_bodies: BTreeMap<String, onetaskgraph_core::Sha256Digest>,
     /// Every unchanged review draft stacked on a draft this launch reworks in place, in plan
     /// order: continued `done` and restacked onto that draft's new head once it publishes,
     /// rather than redone. Decided once, at the launch. Omitted when empty.
@@ -4171,6 +4176,7 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            engine_bodies: std::collections::BTreeMap::new(),
             restacked: Vec::new(),
             withdrawn: Vec::new(),
             restored: Vec::new(),
@@ -5122,6 +5128,7 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            engine_bodies: std::collections::BTreeMap::new(),
             restacked: Vec::new(),
             withdrawn: Vec::new(),
             restored: Vec::new(),
@@ -5186,6 +5193,7 @@ mod tests {
             task_digests: std::collections::BTreeMap::new(),
             authored: std::collections::BTreeMap::new(),
             inputs: std::collections::BTreeMap::new(),
+            engine_bodies: std::collections::BTreeMap::new(),
             restacked: Vec::new(),
             withdrawn: Vec::new(),
             restored: Vec::new(),

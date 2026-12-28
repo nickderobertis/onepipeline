@@ -369,6 +369,10 @@ struct Snapshot {
     /// settles in this run.
     // llmlint: ignore[invalid_states_unrepresentable] the plan's node ids, as every map of this snapshot keys by, copied from `LaunchRecord::inputs`.
     inputs: BTreeMap<String, crate::payload::Inputs>,
+    /// The digest of each lineage head's body a live edit wrote, in this run or an earlier
+    /// one: what its item carries under `onepipeline.body_digest`.
+    // llmlint: ignore[invalid_states_unrepresentable] the graph's node ids, as every map of this snapshot keys by; the value is the typed half.
+    engine_bodies: BTreeMap<String, onetaskgraph_core::Sha256Digest>,
 }
 
 /// What one projection does with the project's driver claim.
@@ -1563,6 +1567,47 @@ fn continued_metadata(
     Ok(found)
 }
 
+/// The digest of each lineage head's body a live edit wrote.
+///
+/// A head saying what its lineage's root said at launch keeps what the launch read of that
+/// body: its digest where an earlier run's edit wrote it, none where the plan's author did.
+/// Any other text reached this run through an edit of its own.
+fn engine_bodies(
+    launch: &LaunchRecord,
+    state: &RunState,
+    // llmlint: ignore[invalid_states_unrepresentable] the graph's node ids, as every map `snapshot_of` joins this to keys by.
+) -> BTreeMap<String, onetaskgraph_core::Sha256Digest> {
+    let launched: BTreeMap<&String, &Node> = state
+        .plan
+        .iter()
+        .flat_map(|plan| &plan.tasks)
+        .map(|node| (&node.id, node))
+        .collect();
+    let replaced: BTreeMap<&String, &String> = state
+        .superseded
+        .iter()
+        .map(|(replaced, by)| (by, replaced))
+        .collect();
+    state
+        .graph
+        .iter()
+        .filter(|node| !state.superseded.contains_key(&node.id))
+        .filter_map(|node| {
+            let mut root = &node.id;
+            while let Some(earlier) = replaced.get(root) {
+                root = earlier;
+            }
+            let digest = match launched.get(root) {
+                Some(launched) if launched.task == node.task => {
+                    launch.engine_bodies.get(root).cloned()?
+                }
+                _ => onetaskgraph_core::Sha256Digest::of(node.task.as_deref()?.as_bytes()),
+            };
+            Some((node.id.clone(), digest))
+        })
+        .collect()
+}
+
 /// The snapshot one publish hands the worker, or `None` for a launch naming no project.
 fn snapshot_of(
     paths: &RunPaths,
@@ -1630,6 +1675,7 @@ fn snapshot_of(
         continued_metadata: continued_metadata(paths, launch, state),
         authored: launch.authored.clone(),
         inputs: launch.inputs.clone(),
+        engine_bodies: engine_bodies(launch, state),
         project_metadata: state
             .plan
             .as_ref()
@@ -4762,21 +4808,84 @@ fn create(
         .map(|entry| &entry.deliverer)
         .collect();
     let landed = learn(&report, snapshot, created);
+    let mut unconfirmed = Vec::new();
     for (root, destination) in &landed {
         ends.insert(root.clone(), destination.clone());
         if behind.contains(destination) {
             continue;
         }
         if let Some(now) = renderings.get(root) {
-            baseline
-                .landed
-                .items
-                .insert(root.clone(), now.item.landed_at(destination));
+            let mut item = now.item.landed_at(destination);
+            if item
+                .metadata
+                .contains_key(crate::taskgraph::BODY_DIGEST_KEY)
+            {
+                // Unconfirmed until it is read back below: an attempt ending before then
+                // leaves the next one to send the body and its digest again.
+                item.content_sha256 = sha256("");
+                item.metadata.remove(crate::taskgraph::BODY_DIGEST_KEY);
+                unconfirmed.push((root, destination, now));
+            }
+            baseline.landed.items.insert(root.clone(), item);
         }
     }
     baseline.save();
     carrying.spent.extend(report.spent.iter().cloned());
     carrying.delivered.extend(report.delivered.iter().cloned());
+    // A copy's report says nothing of the body a destination stored, so it is read back once.
+    for (root, destination, now) in unconfirmed {
+        let task = attempt
+            .task(destination)
+            .map_err(|failed| carrying.failed(failed))?;
+        mark_stored_body(attempt, per_item, destination, now, &task.item, carrying)?;
+        baseline
+            .landed
+            .items
+            .insert(root.clone(), now.item.landed_at(destination));
+        baseline.save();
+    }
+    Ok(())
+}
+
+/// Make the digest `now` marks its engine-written body with the one of the body `stored`
+/// holds, where the store kept other Markdown than it was sent.
+///
+/// `stored` is what the write that sent the body answered, or the read straight after it: a
+/// later read may hold a person's edit, which this would vouch for.
+fn mark_stored_body(
+    attempt: &Attempt,
+    per_item: NonZeroU64,
+    id: &GlobalId,
+    now: &Rendering,
+    stored: &Task,
+    carrying: &mut Carrying,
+) -> Result<(), Failed> {
+    let key = crate::taskgraph::BODY_DIGEST_KEY;
+    let digest = json!(onetaskgraph_core::Sha256Digest::of(
+        stored.content.as_deref().unwrap_or_default().as_bytes()
+    ));
+    if now
+        .item
+        .metadata
+        .get(key)
+        .is_none_or(|sent| *sent == digest)
+    {
+        return Ok(());
+    }
+    let named = MetadataKey::new(key.to_owned())
+        .map_err(|why| carrying.failed(format!("key '{key}': {why}").into()))?;
+    let mut update = TaskUpdate::default();
+    update.metadata_set.insert(named, digest);
+    let answer = attempt
+        .call(
+            StoreCall::TaskUpdate,
+            Deadline::Write { per_item, items: 1 },
+            attempt.engine.update_task(id, &update),
+        )
+        .map_err(|failed| carrying.failed(failed))?
+        .map_err(|error| carrying.failed(Failed::engine(TASK_UPDATE, &error)))?;
+    attempt.wrote(&answer.written);
+    carrying.spent.extend(answer.spent.iter().cloned());
     Ok(())
 }
 
@@ -4851,6 +4960,11 @@ fn update(
     carrying.spent.extend(answer.spent.iter().cloned());
     let behind = any_failed(&answer.delivered);
     carrying.delivered.extend(answer.delivered);
+    if update.content.is_some() {
+        crate::storeops::about(item, || {
+            mark_stored_body(attempt, per_item, &held.id, now, &answer.task, carrying)
+        })?;
+    }
     if !behind {
         let item = landed();
         baseline.landed.items.insert(root.to_owned(), item);
@@ -6268,6 +6382,9 @@ fn task_document(
         .or_else(|| snapshot.inputs.get(root).map(|inputs| json!(inputs)))
     {
         metadata.insert(crate::taskgraph::INPUTS_KEY.into(), inputs);
+    }
+    if let Some(digest) = snapshot.engine_bodies.get(id) {
+        metadata.insert(crate::taskgraph::BODY_DIGEST_KEY.into(), json!(digest));
     }
     // Written while the head's session is open and gone once it settles, so a host holding
     // none of this run's state pins the node to the branch it was working on.
@@ -9327,6 +9444,7 @@ mod tests {
                     continued_metadata: Ok(BTreeMap::new()),
                     authored: BTreeMap::new(),
                     inputs: BTreeMap::new(),
+                    engine_bodies: BTreeMap::new(),
                     project_metadata: BTreeMap::from([(
                         "onepipeline.concurrency".into(),
                         json!(4),

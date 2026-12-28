@@ -1831,6 +1831,203 @@ fn require_rendered_refuses_each_node_that_is_not_its_rendering_and_off_refuses_
         .settled();
 }
 
+/// The key the engine marks a body it wrote with.
+const BODY_DIGEST_KEY: &str = "onepipeline.body_digest";
+
+/// A run whose `build` a live retry restated, whose `extra` a live add created and whose
+/// `authored` it only ran: the rendered-only check accepts all three as the run left them, and
+/// refuses each once its body is edited by hand, with the message it had before a run wrote
+/// any body. A changed template is refused over an engine-written body too, and re-rendering
+/// that body makes it the author's again, unmarked by the next run.
+#[test]
+fn a_body_the_engine_wrote_is_accepted_and_a_hand_edit_of_any_body_is_refused() {
+    let name = "engine-bodies";
+    let world = World::new("templates-engine-bodies");
+    let root = host(&world);
+    let template = root.join("plan-task.md.j2");
+    write(&template, &task_template("host"));
+    let loader = verb(
+        &world,
+        &world.project,
+        &root,
+        &["resolve", BUILT_IN, "--json"],
+    )
+    .stdout;
+    let (plan, native) = project(&world, name);
+    for node in ["build", "authored"] {
+        let answers = answers(&format!("Do {node}."), &["It is done."]);
+        created(&world, &native, node, &loader, &answers, &[]);
+    }
+    let root_text = text(&root);
+    let checked = |command: &[&str], extra: &[&str]| {
+        let mut args = command.to_vec();
+        args.extend([
+            plan.as_str(),
+            "--require-rendered",
+            "true",
+            "--template-root",
+            root_text.as_str(),
+        ]);
+        args.extend_from_slice(extra);
+        world.run_from(&world.project, &args)
+    };
+    let item = |node: &str| {
+        world
+            .store_tasks(&plan)
+            .into_iter()
+            .find(|task| task["item"]["metadata"]["onepipeline.id"] == node)
+            .unwrap_or_else(|| panic!("the store holds no {node}"))
+    };
+    let marked = |node: &str| item(node)["item"]["metadata"].get(BODY_DIGEST_KEY).cloned();
+    let body = |node: &str| {
+        item(node)["item"]["content"]
+            .as_str()
+            .expect("a task has content")
+            .to_owned()
+    };
+
+    world.script("build.fail", "1");
+    world.script("authored.wait", "hold");
+    checked(&["start"], &["--detach"]).exited(0);
+    let settled = |run: &str, node: &str| {
+        world
+            .events_of(run, "node-settled")
+            .iter()
+            .any(|event| event["labels"]["node"] == node)
+    };
+    world.until("build to fail", |_| settled(name, "build"));
+    let task = "## What\n\nDo it again.\n\n## Acceptance criteria\n\n- It is corrected.";
+    world
+        .run_with_stdin(
+            &["reply", name],
+            &json!({"version": 2, "commands": [
+                {"op": "retry", "id": "build",
+                 "node": {"id": "build-2", "persona": "engineer", "task": task}},
+                {"op": "add", "node": {"id": "extra", "persona": "engineer", "task": task}},
+            ]})
+            .to_string(),
+        )
+        .exited(0);
+    world.until("the edited nodes to settle", |_| {
+        settled(name, "build-2") && settled(name, "extra")
+    });
+    world.release("authored.go");
+    world.until("the run to settle", |world| {
+        world.run_file(name, "result.json").is_file()
+            && !world.events_of(name, "driver-exited").is_empty()
+    });
+
+    checked(&["plan", "check"], &[]).exited(0);
+    for node in ["build", "extra"] {
+        assert_eq!(
+            marked(node),
+            Some(json!(onetaskgraph_plugin_api::body_digest(&body(node)))),
+            "{node}"
+        );
+        let id = item(node)["id"].as_str().expect("an id").to_owned();
+        verb(
+            &world,
+            &world.project,
+            &root,
+            &["check", BUILT_IN, "--item", &id],
+        )
+        .exited(0);
+    }
+    assert_eq!(marked("authored"), None, "the author's own body was marked");
+
+    let set_body = |node: &str, content: &str| {
+        let file = world.root.join("body.md");
+        write(&file, content);
+        let id = item(node)["id"].as_str().expect("an id").to_owned();
+        let file = text(&file);
+        otg(
+            &world,
+            &[
+                "task",
+                "content",
+                "set",
+                &id,
+                "--file",
+                &file,
+                "--no-interactive",
+            ],
+            None,
+        );
+    };
+    for (node, rule) in [
+        ("build", RULE_BODY_CHANGED),
+        ("authored", RULE_BODY_CHANGED),
+        ("extra", RULE_NO_PROVENANCE),
+    ] {
+        let before = body(node);
+        set_body(node, &format!("{before}\n- Added by hand."));
+        checked(&["plan", "check"], &[])
+            .exited(HAS_REFUSALS)
+            .out_has(&format!("node '{node}': {rule}; re-render it: "));
+        set_body(node, &before);
+        checked(&["plan", "check"], &[]).exited(0);
+    }
+
+    let build = item("build")["id"].as_str().expect("an id").to_owned();
+    write(&template, &task_template("host, edited"));
+    verb(
+        &world,
+        &world.project,
+        &root,
+        &["check", BUILT_IN, "--item", &build],
+    )
+    .exited(REFUSED)
+    .err_has(RULE_TEMPLATE_CHANGED);
+    write(&template, &task_template("host"));
+
+    otg(
+        &world,
+        &[
+            "task",
+            "render",
+            &build,
+            "--template-loader",
+            "-",
+            "--no-interactive",
+        ],
+        Some(&loader),
+    );
+    assert!(body("build").contains("Do build."), "{}", body("build"));
+    world.unscript("build.fail");
+    checked(&["start"], &["--attach"]).settled();
+    assert_eq!(
+        marked("build"),
+        None,
+        "the re-rendered body kept the digest of the one the engine wrote"
+    );
+    checked(&["plan", "check"], &[]).exited(0);
+}
+
+/// `plan writeback-keys` names the key the engine marks its bodies with, in both forms.
+#[test]
+fn the_engine_written_body_key_is_one_plan_writeback_keys_prints() {
+    let world = World::new("templates-body-key");
+    let lines = world.run(&["plan", "writeback-keys"]);
+    lines.exited(0);
+    assert!(
+        lines
+            .stdout
+            .lines()
+            .any(|line| line == format!("task {BODY_DIGEST_KEY}")),
+        "{}",
+        lines.stdout
+    );
+    let listed = world.run(&["plan", "writeback-keys", "--json"]);
+    listed.exited(0);
+    assert!(
+        listed.whole()["task"]
+            .as_array()
+            .is_some_and(|keys| keys.contains(&json!(BODY_DIGEST_KEY))),
+        "{}",
+        listed.stdout
+    );
+}
+
 #[test]
 fn a_direct_node_resolves_against_the_launch_directory() {
     let world = World::new("templates-direct");

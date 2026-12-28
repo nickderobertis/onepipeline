@@ -131,6 +131,11 @@ pub(crate) const INPUTS_KEY: &str = "onepipeline.inputs";
 /// settles.
 pub(crate) const WITHDRAWAL_KEY: &str = "onepipeline.withdrawal";
 
+/// Projection-only metadata on a task whose body a live edit wrote: the digest of that body as
+/// the store holds it, which the rendered-only check accepts beside the rendering's own. A
+/// body the plan's author rendered carries none. See contract C7.
+pub(crate) const BODY_DIGEST_KEY: &str = "onepipeline.body_digest";
+
 /// Projection-only **project** metadata naming the driver that claims the project: its run,
 /// host, launching session, pid and when it claimed. Best effort and not atomic — entry 119
 /// of `docs/contract-divergences.md` says what it does and does not prevent. A release
@@ -166,6 +171,7 @@ pub(crate) const PROJECTION_ONLY: &[&str] = &[
     DISPATCH_KEY,
     INPUTS_KEY,
     WITHDRAWAL_KEY,
+    BODY_DIGEST_KEY,
 ];
 
 /// The reserved **project** keys the engine owns and no plan setting answers to.
@@ -2109,6 +2115,21 @@ fn onto_withdrawn_refusal(edges: &[OntoWithdrawn]) -> Option<Refusal> {
 /// A refusal about the **project**, which is no node of the plan it holds.
 fn refused_plan(id: &str, what: String) -> Refusal {
     Refusal::plain(format!("{id}: {what}"))
+}
+
+/// The digest of each node's stored body the engine itself wrote, by node id: each whose
+/// [`BODY_DIGEST_KEY`] is the digest of the body it stands beside. A key left over from a body
+/// since replaced by hand or rendered again vouches for nothing and is left out, so the run's
+/// first write of that task takes it off.
+pub(crate) fn engine_bodies(read: &Read) -> BTreeMap<String, onetaskgraph_core::Sha256Digest> {
+    read.stored
+        .iter()
+        .filter_map(|(node, stored)| {
+            let recorded = read.metadata.get(node)?.get(BODY_DIGEST_KEY);
+            let digest = crate::templates::engine_body_digest(recorded, &stored.content)?;
+            Some((node.clone(), digest))
+        })
+        .collect()
 }
 
 /// The content digest of each node's task as `read` holds it, by node id: what a launch records
