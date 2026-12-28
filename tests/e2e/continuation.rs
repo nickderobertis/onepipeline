@@ -4823,12 +4823,220 @@ fn ambiguous_open_changes_keep_only_their_task_undecided() {
     accepted_origin_delivery("cold-ambiguous-open", false, false, false);
 }
 
+#[test]
+fn a_takeover_leaves_an_open_change_for_review_where_approval_is_required() {
+    interrupted_draft("cold-approval-required", Found::AwaitingApproval);
+}
+
+#[test]
+fn a_takeover_leaves_an_open_change_for_review_where_the_policy_leaves_it_open() {
+    accepted_origin_delivery("cold-policy-open", false, false, true);
+}
+
+#[test]
+fn a_takeover_leaves_an_open_change_for_review_where_its_task_narrows_the_policy() {
+    accepted_origin_delivery("cold-task-narrowed", false, false, false);
+}
+
+#[test]
+fn a_takeover_leaves_an_open_change_for_review_where_its_task_declares_a_draft() {
+    accepted_origin_delivery("cold-task-draft", false, false, false);
+}
+
+#[test]
+fn a_takeover_lands_the_open_draft_of_a_self_merging_repository() {
+    interrupted_draft("cold-self-merging", Found::ByBranch);
+}
+
+/// The store names the change request but the new host has no local branch yet: the known
+/// URL must still continue the branch that change is from.
+#[test]
+fn a_takeover_lands_a_known_open_draft_of_a_self_merging_repository() {
+    interrupted_draft("cold-self-merging-known", Found::ByUrl);
+}
+
+#[test]
+fn a_takeover_holds_a_self_merging_task_whose_known_change_is_from_another_branch() {
+    interrupted_draft("cold-self-merging-other", Found::FromAnotherBranch);
+}
+
+#[test]
+fn a_takeover_holds_an_interrupted_publication_whose_policy_now_opens_no_change() {
+    interrupted_draft("cold-self-merging-direct", Found::UnderLocalDirect);
+}
+
+#[test]
+fn a_takeover_lands_a_task_with_an_open_change_where_its_policy_now_lands_directly() {
+    interrupted_draft("cold-now-direct", Found::ByUrlUnderLocalDirect);
+}
+
+/// What the next host finds the open change request by, or the policy it finds it under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Found {
+    ByBranch,
+    ByUrl,
+    ByUrlUnderLocalDirect,
+    FromAnotherBranch,
+    UnderLocalDirect,
+    AwaitingApproval,
+}
+
+/// A `change-auto` driver leaves an open draft: it dies watching the draft's checks, or, where
+/// the store is to name the change, settles the task failed on red ones. The next host dispatches
+/// the task on the same branch, lands the same change request, and runs what waits on it.
+/// Where the record cannot be trusted, it dispatches nothing and says what to check; where
+/// approval is required, it leaves the draft for a person.
+fn interrupted_draft(name: &str, found: Found) {
+    let world = takeover_world(name, 1)
+        .on_journey_clock()
+        .with_env("ONEPIPELINE_PUBLICATION_ATTEMPTS", "1")
+        .with_env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "300");
+    let settles_failed = matches!(
+        found,
+        Found::ByUrl | Found::ByUrlUnderLocalDirect | Found::FromAnotherBranch
+    );
+    let approvals = if found == Found::AwaitingApproval {
+        "required"
+    } else {
+        "none"
+    };
+    rules(&world, "change-auto", approvals, None);
+    world.script(
+        "gh.checks",
+        if settles_failed {
+            RED
+        } else {
+            "lint in_progress - required"
+        },
+    );
+    world.script("x.work-anew", "x's work\n");
+    let run = "self-merging";
+    let project = author(
+        &world,
+        run,
+        vec![lifecycle("x", &[]), agent("next", &["x"])],
+    );
+    world
+        .run_from(&world.project, &["start", &project, "--detach"])
+        .exited(0);
+    world.until("x's change request to open", |world| {
+        !world.changes_opened().is_empty()
+    });
+    let number = json!(change_of(&world, "x"));
+    let change = world.changes_opened().remove(0);
+    let branch = change["head"].as_str().expect("branch").to_owned();
+    assert!(held_as_draft(&world, &number), "{change}");
+    let url = format!("https://github.com/owner/service/pull/{number}");
+    if settles_failed {
+        world.until("the failed run to settle", |world| {
+            world.run_file(run, "result.json").is_file()
+        });
+        remove_the_runs_root(&world);
+        assert_eq!(
+            stored_settlements(&world, &project)["x"]["change_url"],
+            json!(url)
+        );
+    } else {
+        crate::harness::end_driver(&world, run);
+    }
+    if found == Found::FromAnotherBranch {
+        // A person pins the task to another branch in its plan.
+        restate(
+            &world,
+            &project,
+            "x",
+            "onepipeline.branch",
+            json!("me/another"),
+        );
+    }
+    if matches!(
+        found,
+        Found::UnderLocalDirect | Found::ByUrlUnderLocalDirect
+    ) {
+        rules(&world, "local-direct", "none", None);
+    }
+    world.script("gh.checks", GREEN);
+    world.script("gh.merged", "");
+
+    let cold = world.on_host("host-b");
+    let said = if settles_failed {
+        // Its driver released the project, so nothing holds the takeover.
+        launched_over(take_over_in_background(&cold, &project))
+    } else {
+        let taking = take_over_in_background(&cold, &project);
+        until_claimed_on(&world, &project, "host-b");
+        past_the_takeover_wait(&world, 2);
+        let clock = world.clock();
+        clock.advance_to(clock.last_for("takeover-fence").due_ms());
+        clock.settle();
+        launched_over(taking)
+    };
+    if matches!(found, Found::FromAnotherBranch | Found::UnderLocalDirect) {
+        assert!(said.contains("remains undecided"), "{said}");
+        assert_eq!(settled(&cold, run, "x")["outcome"], "origin-unanswered");
+        assert!(dispatched(&cold, run).is_empty(), "{said}");
+        assert_eq!(created_from(&world), vec![branch]);
+        cold.run(&["stop", run]).exited(0);
+        return;
+    }
+    cold.until("the cold run to finish", |world| {
+        world.run_file(run, "result.json").exists()
+    });
+    if found == Found::AwaitingApproval {
+        let x = settled(&cold, run, "x");
+        assert_eq!(x["status"], "done", "{x}");
+        assert_eq!(x["outcome"], "change-review-draft", "{x}");
+        assert!(!dispatched(&cold, run).contains(&"x".to_owned()), "{said}");
+        assert_eq!(created_from(&world), vec![branch]);
+        assert!(held_as_draft(&world, &number), "{x}");
+        return;
+    }
+    assert_eq!(
+        dispatched(&cold, run),
+        vec!["x".to_owned(), "next".to_owned()],
+        "{said}\n{}",
+        settled(&cold, run, "x")
+    );
+    assert!(
+        said.contains("continuing task 'x'") && said.contains(&url),
+        "{said}"
+    );
+    assert_eq!(sessions_opened(&cold, run), vec![branch.clone()]);
+    let x = settled(&cold, run, "x");
+    assert_eq!(x["status"], "done", "{x}");
+    assert_eq!(x["outcome"], "merged", "{x}");
+    assert_eq!(x["landing"], "landed", "{x}");
+    let held = changes_from(&world, &branch);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["number"], number, "{held:?}");
+    if found == Found::ByUrlUnderLocalDirect {
+        // Landed by a push to the base, which asks the host for no merge.
+        let origin = world.root.join("origin.git");
+        let landed = crate::harness::git(&world, &origin, &["show", "main:x.md"]);
+        assert!(landed.contains("x's work"), "{landed}");
+        return;
+    }
+    let state = std::fs::read_to_string(world.fakes.join("gh").join(number.to_string()))
+        .expect("the host's record of the change");
+    assert_eq!(state.trim(), "merged");
+    assert_eq!(settled(&cold, run, "next")["status"], "done");
+    assert_eq!(created_from(&world), vec![branch]);
+}
+
 fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool) {
     let gate = crate::harness::Rendezvous::failpoint();
     let world = takeover_world(name, 1)
         .on_journey_clock()
         .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_NODE", "x")
         .with_env("ONEPIPELINE_TEST_PROJECTION_SETTLED_GATE", &gate.address());
+    let policy = match name {
+        "cold-policy-open" => Some(("change-open", "none")),
+        "cold-task-narrowed" | "cold-task-draft" => Some(("change-auto", "none")),
+        _ => None,
+    };
+    if let Some((publication, approvals)) = policy {
+        rules(&world, publication, approvals, None);
+    }
     world.script("x.work", "accepted work\n");
     let run = "accepted-origin";
     let undecided = matches!(
@@ -4844,6 +5052,11 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
     );
     let unrelated_gate = undecided.then(|| world.rendezvous("unrelated"));
     let mut nodes = vec![lifecycle("x", &[])];
+    match name {
+        "cold-task-narrowed" => nodes[0]["merge_policy"] = json!("change-open"),
+        "cold-task-draft" => nodes[0]["draft"] = json!(true),
+        _ => {}
+    }
     if undecided {
         nodes.push(agent("unrelated", &[]));
     }
@@ -5096,6 +5309,15 @@ fn accepted_origin_delivery(name: &str, merged: bool, deleted: bool, known: bool
     assert_eq!(
         settled["landing"],
         if merged { "landed" } else { "unlanded" },
+        "{settled}"
+    );
+    assert_eq!(
+        settled["outcome"],
+        if merged {
+            "merged"
+        } else {
+            "change-review-draft"
+        },
         "{settled}"
     );
     assert_eq!(created_from(&world), vec![branch]);

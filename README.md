@@ -283,7 +283,9 @@ reads the claim every tenth of its **claim interval** —
 `ONEPIPELINE_CLAIM_INTERVAL_SECONDS`, 300 by default — at least one and at most thirty
 seconds apart; that is all the setting governs. A claim stating no lease — one an older
 build wrote — is taken over only on an acknowledgement. A run of this host that nothing
-drives is taken over at once.
+drives is taken over at once. A task whose change request the takeover finds open is
+dispatched again on its branch, to land that same change request, where its policy merges by
+itself; where a person must act, it settles `change-review-draft`.
 
 A task's shape is a template its host owns. A host registers names in
 `<root>/templates.yaml` under `--template-root DIR`; `plan-task` is always

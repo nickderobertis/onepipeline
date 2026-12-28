@@ -15300,7 +15300,7 @@ landing evidence and need no host lookup; the latter keeps and reports the extra
 A lookup matching the tip adopts the delivery; a merged head ancestral to the tip adopts
 it while keeping and reporting the extra commits, never delivering them again. An unrelated
 head or multiple matches leaves the task undecided. A completed empty lookup continues a
-surviving branch through the existing open-change check, or permits the reported base restart
+surviving branch through the existing open-change check, which entry 196 decides by policy, or permits the reported base restart
 for an absent branch. Unanswered evidence leaves only that task undecided.
 This exceptional read runs only at explicit takeover, once per interrupted task without a
 change URL, never for finished or never-started tasks; the abrupt-worker-loss journeys count
@@ -15458,3 +15458,20 @@ adds it states.
   "bundle_versions": {"events": "2.18.0"}
 }
 ```
+
+## 196. A takeover treats an open change request as its policy does — RESOLVED
+
+**Ruling:** the manager's ruling `a0` for onepipeline#2142 accepts one more worker turn for a task
+whose change request a takeover finds open in a repository that merges by itself. An open draft
+does not prove its worker finished, because a worker may open its own early, and there is no way to
+publish without a worker. The paragraph *Continuing a project from its store, and `--redo`* in the
+contract states the rule; a merged change and a closed one are answered as entry 190 says.
+
+What this build decided beyond it:
+
+- `local-direct` lands its change too, so it is continued. Where that task's publication was under
+  way the task stays undecided, as entry 190 leaves it with no change request open.
+- A recorded change request open from another branch than the task's leaves the task undecided:
+  continuing the recorded branch would open a second one.
+
+No stored or serialized shape changes.

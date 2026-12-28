@@ -124,11 +124,48 @@ pub(crate) fn repository_identity(repo: &str) -> Result<String> {
 pub(crate) enum OriginContinuation {
     Restart,
     Continue,
+    /// Its change request is open and waits on no person, so only another dispatch lands it.
+    ContinueOpen {
+        change: onevcs::Url,
+    },
     Delivered {
         change: Option<onevcs::Url>,
         head: Option<onevcs::Sha>,
         landing: crate::graph::Landing,
     },
+}
+
+/// Who moves a task's open change request on once a takeover finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenChange {
+    /// The policy lands it unaided, and an open draft does not prove its worker finished.
+    LandsItself,
+    AwaitsPerson,
+}
+
+impl OpenChange {
+    pub(crate) fn of(node: &crate::plan::Node, policy: &onevcs::ResolvedPolicy) -> Self {
+        let publication = node.merge_policy.unwrap_or(policy.publication);
+        let awaits_person = node.draft
+            || policy.approvals == onevcs::rules::Approvals::Required
+            || publication == MergePolicy::ChangeOpen;
+        if awaits_person {
+            Self::AwaitsPerson
+        } else {
+            Self::LandsItself
+        }
+    }
+
+    fn continuation(self, change: onevcs::Url, head: onevcs::Sha) -> OriginContinuation {
+        match self {
+            Self::LandsItself => OriginContinuation::ContinueOpen { change },
+            Self::AwaitsPerson => OriginContinuation::Delivered {
+                change: Some(change),
+                head: Some(head),
+                landing: crate::graph::Landing::Unlanded,
+            },
+        }
+    }
 }
 
 /// The host adapter authorized by manager ruling c15.0. Replace this with
@@ -261,6 +298,7 @@ pub(crate) fn continue_from_origin(
     branch: &str,
     base: Option<&str>,
     change: Option<&str>,
+    open: OpenChange,
 ) -> std::result::Result<OriginContinuation, String> {
     if std::path::Path::new(&repo.identity).is_absolute() {
         return Ok(OriginContinuation::Restart);
@@ -287,9 +325,16 @@ pub(crate) fn continue_from_origin(
             return Err(format!("change {change} did not answer exactly once"));
         };
         return match &standing.state {
-            onevcs::ChangeState::Open => Ok(OriginContinuation::Delivered {
-                change: Some(url), head: Some(standing.head.clone()), landing: crate::graph::Landing::Unlanded,
-            }),
+            onevcs::ChangeState::Open => {
+                if open == OpenChange::LandsItself {
+                    // Any other branch would publish a second change request.
+                    if standing.head_branch != branch {
+                        return Err(format!("check known change {change}: it is open from branch '{}', which is not the branch recorded for its task", standing.head_branch));
+                    }
+                    materialize_continuation(repo, branch, &format!("refs/remotes/origin/{branch}"))?;
+                }
+                Ok(open.continuation(url, standing.head.clone()))
+            }
             onevcs::ChangeState::Merged { commit, landing: true, .. } => Ok(OriginContinuation::Delivered {
                 change: Some(url), head: Some(commit.clone()), landing: crate::graph::Landing::Landed,
             }),
@@ -346,7 +391,7 @@ pub(crate) fn continue_from_origin(
             .map_err(|why| why.to_string())?;
         return match changes.as_slice() {
             [] => Ok(OriginContinuation::Continue),
-            [change] => Ok(OriginContinuation::Delivered { change: Some(change.url.clone()), head: Some(change.head_sha.clone()), landing: crate::graph::Landing::Unlanded }),
+            [change] => Ok(open.continuation(change.url.clone(), change.head_sha.clone())),
             _ => Err(format!("origin '{}' branch '{branch}' has ambiguous open changes; check them before continuing", repo.identity)),
         };
     }

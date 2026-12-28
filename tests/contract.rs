@@ -8594,6 +8594,7 @@ const RULINGS: &[(&str, &str)] = &[
         "193.",
         "and `images-unbound` when the document references a local image",
     ),
+    ("196.", "finds a task's change request **open**"),
 ];
 
 /// A plan spanning sources, as the contract's block states it: the store's own two member
