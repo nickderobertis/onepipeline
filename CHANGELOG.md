@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.141.5](https://github.com/nickderobertis/onepipeline/compare/v0.141.4...v0.141.5) - 2026-12-28
+
+### Fixed
+
+- *(templates)* accept a task body the engine wrote from a live edit ([#2155](https://github.com/nickderobertis/onepipeline/pull/2155))
+- *(deps)* link the onevcs that preserves a released retry of a held sealed branch ([#2153](https://github.com/nickderobertis/onepipeline/pull/2153))
+
 ## [0.141.4](https://github.com/nickderobertis/onepipeline/compare/v0.141.3...v0.141.4) - 2026-12-28
 
 ### Fixed
