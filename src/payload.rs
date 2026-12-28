@@ -2448,6 +2448,8 @@ pub(crate) enum FileLink {
 }
 
 /// `onevcs::UnlinkedReason`, as onevcs spells it.
+// Its `invalid` is left out: only `onevcs::web_link` answers that, and a record's links are
+// `onevcs::file_link`'s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum UnlinkedReason {
@@ -4028,7 +4030,7 @@ mod tests {
     /// spells it, variant by variant — which is what lets a document admit only the
     /// words an emitter can write.
     /// What [`crate::skills::SkillsLinked`] writes — a link, and an unlinked answer under
-    /// every reason onevcs gives, with and without a path — is admitted by the `skills-linked`
+    /// every reason `file_link` gives, with and without a path — is admitted by the `skills-linked`
     /// document and reads back through the mirror to the same record; a record missing its
     /// `attempt`, or naming a reason onevcs does not give, is refused.
     #[test]
