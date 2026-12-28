@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use onetaskgraph_core::template::{body_digest, ItemType, LoaderDocument, TemplateError};
-use onetaskgraph_core::{Template, TemplateProvenance, VariableType};
+use onetaskgraph_core::{Sha256Digest, Template, TemplateProvenance, VariableType};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -1278,10 +1278,18 @@ pub(crate) struct Stored<'a> {
     pub content: &'a str,
 }
 
+/// The digest `recorded` — an item's [`BODY_DIGEST_KEY`](crate::taskgraph::BODY_DIGEST_KEY) —
+/// states, where it is the digest of `content`: `None` for any other body or value.
+pub(crate) fn engine_body_digest(recorded: Option<&Value>, content: &str) -> Option<Sha256Digest> {
+    let digest = Sha256Digest::of(content.as_bytes());
+    (recorded?.as_str()? == digest.as_str()).then_some(digest)
+}
+
 /// C7's three checks over one stored item, in order: its provenance names a template this
 /// crate stated for a registered name of `role` — `expected` where the caller names one —
 /// that name's chain resolved now has the recorded digest, and the content's SHA-256 is the
-/// recorded body digest.
+/// recorded body digest or the one the engine recorded for a body it wrote. An item with no
+/// provenance passes on the engine's digest alone: a live `add` renders nothing.
 ///
 /// It reads no answers and renders nothing, so it answers the same over a copy of the item
 /// on another board. It trusts the recorded provenance. `checkout` — the repository layer's
@@ -1321,8 +1329,14 @@ pub(crate) fn check_rendered(
         )
     };
     let fallback = expected.unwrap_or(BUILT_IN);
+    let engine_wrote = engine_body_digest(
+        item.metadata.get(crate::taskgraph::BODY_DIGEST_KEY),
+        item.content,
+    )
+    .is_some();
     let provenance = match TemplateProvenance::read(item.metadata) {
         Ok(Some(provenance)) => provenance,
+        Ok(None) if engine_wrote => return Ok(()),
         Ok(None) => return Err(format!("{RULE_NO_PROVENANCE}{}", remedy(fallback, true))),
         Err(why) => {
             return Err(format!(
@@ -1367,7 +1381,7 @@ pub(crate) fn check_rendered(
             remedy(name, false)
         ));
     }
-    if body_digest(item.content) != provenance.body_digest.as_str() {
+    if !engine_wrote && body_digest(item.content) != provenance.body_digest.as_str() {
         return Err(format!("{RULE_BODY_CHANGED}{}", remedy(name, false)));
     }
     Ok(())

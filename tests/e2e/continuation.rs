@@ -4471,6 +4471,148 @@ fn a_takeover_dispatches_past_a_finished_node_its_answers_no_longer_render() {
     );
 }
 
+/// How a live edit gave a task the text a second host then reads off the store.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiveEdit {
+    /// A `retry` restating a rendered task that failed.
+    Retry,
+    /// An `add` of a task no template rendered.
+    Add,
+}
+
+/// A run under the rendered-only check has the task `edited` given its text by `edit`, and its
+/// host is shut down while that text is being worked on. A second host takes the project over
+/// under the same check and carries `edited` on with the text the edit wrote, and the task
+/// still passes the check once that host has written its own settlement onto it.
+fn a_takeover_carries_on_the_text_a_live_edit_wrote(name: &str, edit: LiveEdit) {
+    use crate::templates::{answers, created, host, project, task_template, text, verb, write};
+    use onepipeline::templates::BUILT_IN;
+
+    const OPENING: &str = "## What\n\nDo it the corrected way.";
+    let world = World::new(name)
+        .with_env(CLAIM_INTERVAL_ENV, "5")
+        .with_env(crate::harness::CANCEL_GRACE_ENV, "1");
+    let root = host(&world);
+    write(&root.join("plan-task.md.j2"), &task_template("host"));
+    let (project, native) = project(&world, name);
+    let loader = verb(
+        &world,
+        &world.project,
+        &root,
+        &["resolve", BUILT_IN, "--json"],
+    )
+    .exited(0)
+    .stdout
+    .clone();
+    let rendered: &[&str] = match edit {
+        LiveEdit::Retry => &["held", "edited"],
+        LiveEdit::Add => &["held"],
+    };
+    for node in rendered {
+        let answered = answers(&format!("Do {node}."), &["It is done."]);
+        created(&world, &native, node, &loader, &answered, &[]);
+    }
+    let root_text = text(&root);
+    let checked = |host: &World, command: &[&str], extra: &[&str]| {
+        let mut args = command.to_vec();
+        args.extend([
+            project.as_str(),
+            "--require-rendered",
+            "true",
+            "--template-root",
+            root_text.as_str(),
+        ]);
+        args.extend_from_slice(extra);
+        host.run_from(&host.project, &args)
+    };
+
+    world.script("held.wait", "hold");
+    world.script("edited.fail", "1");
+    checked(&world, &["start"], &["--detach"]).exited(0);
+    let run = name;
+    world.until("the first dispatches", |world| {
+        let settled = stored_settlements(world, &project);
+        dispatched(world, run).contains(&"held".to_owned())
+            && (edit == LiveEdit::Add || settled.contains_key("edited"))
+    });
+    let head = match edit {
+        LiveEdit::Retry => "edited-2",
+        LiveEdit::Add => "edited",
+    };
+    world.unscript("edited.fail");
+    world.script(&format!("{head}.wait"), "hold");
+    let node = json!({"id": head, "persona": "engineer",
+        "task": format!("{OPENING}\n\n## Acceptance criteria\n\n- It is corrected.\n")});
+    let command = match edit {
+        LiveEdit::Retry => json!({"op": "retry", "id": "edited", "node": node}),
+        LiveEdit::Add => json!({"op": "add", "node": node}),
+    };
+    world
+        .run_with_stdin(
+            &["reply", run],
+            &json!({"version": 2, "commands": [command]}).to_string(),
+        )
+        .exited(0);
+    let edited = |world: &World| {
+        world
+            .store_tasks(&project)
+            .into_iter()
+            .find(|task| task["item"]["metadata"]["onepipeline.id"] == "edited")
+    };
+    world.until(
+        "the edited text to be worked on and on the board",
+        |world| {
+            dispatched(world, run).contains(&head.to_owned())
+                && edited(world).is_some_and(|task| {
+                    task["item"]["status"]["category"] == "in-progress"
+                        && task["item"]["content"]
+                            .as_str()
+                            .is_some_and(|content| content.contains(OPENING))
+                })
+        },
+    );
+    let shutdown = world.run(&["shutdown", run, "--grace", "1"]);
+    assert!([0, 2].contains(&shutdown.code), "{}", shutdown.stderr);
+    world.unscript("held.wait");
+    world.unscript(&format!("{head}.wait"));
+
+    let successor = world
+        .on_host("host-b")
+        .with_env(CLAIM_INTERVAL_ENV, "5")
+        .with_env(crate::harness::CANCEL_GRACE_ENV, "1");
+    let handed = crate::harness::dispatched_tasks(&successor, OPENING).len();
+    checked(&successor, &["start"], &["--detach", "--take-over"]).exited(0);
+    successor.until("the takeover to settle", |host| {
+        host.run_file(run, "result.json").is_file()
+    });
+    assert_eq!(settled(&successor, run, "edited")["status"], "done");
+    assert!(dispatched(&successor, run).contains(&"edited".to_owned()));
+    assert!(
+        crate::harness::dispatched_tasks(&successor, OPENING).len() > handed,
+        "the second host did not hand its worker the text the edit wrote"
+    );
+
+    // The second host read that text rather than writing it, and leaves it accepted.
+    successor.until("the second host's settlement to reach the board", |host| {
+        stored_settlements(host, &project)
+            .get("edited")
+            .is_some_and(|settlement| settlement["status"] == "done")
+    });
+    checked(&successor, &["plan", "check"], &[]).exited(0);
+}
+
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the edge of these two is the crate under test: a takeover runs `templates`, `taskgraph`, `driver`, `continuation` and `writeback` together, which any change under `src/` can move, and both share the two-host harness of every journey in this file.
+#[test]
+fn a_takeover_carries_on_a_task_whose_text_a_live_retry_changed() {
+    a_takeover_carries_on_the_text_a_live_edit_wrote("edited-by-retry", LiveEdit::Retry);
+}
+
+#[test]
+fn a_takeover_carries_on_a_task_a_live_add_created() {
+    a_takeover_carries_on_the_text_a_live_edit_wrote("edited-by-add", LiveEdit::Add);
+}
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+
 /// Ownership identities are printable text; session strings and RFC 3339
 /// offsets survive the store boundary without being treated as git references.
 #[test]

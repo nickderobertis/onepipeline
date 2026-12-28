@@ -1547,6 +1547,65 @@ fn a_run_directory_holding_an_older_engines_store_record_adopts_and_projects_by_
     });
 }
 
+/// A live add reads its created item back once, to mark it with the digest of the body the
+/// store holds. A read the store refuses fails that attempt after the item was created, and the
+/// next one marks that same item rather than creating a second.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] its edge is the crate under test: it drives the compiled binary against its own write-back worker, exactly as every journey of this module does.
+#[test]
+fn a_created_body_the_store_would_not_read_back_is_marked_by_the_next_attempt() {
+    let run = "projections-body-digest";
+    let (world, project) = a_run_projecting_through_a_recording_store(
+        "writeback-projections-body-digest",
+        run,
+        vec![agent("work", &[])],
+        &["work"],
+    );
+    let of_extra = |world: &World| {
+        records(world, run)
+            .into_iter()
+            .filter(|record| record["items"] == json!(["extra"]))
+            .collect::<Vec<_>>()
+    };
+    world.store_refuses_once(
+        "get_task",
+        &json!({"kind": "unavailable", "message": "the connection was reset"}),
+    );
+    edit(
+        &world,
+        run,
+        json!({"op": "add", "node": agent("extra", &["work"])}),
+    );
+    let digest = |tasks: &[Value]| {
+        tasks
+            .iter()
+            .filter(|task| task["item"]["metadata"]["onepipeline.id"] == "extra")
+            .map(|task| {
+                let body = task["item"]["content"].as_str().unwrap_or_default();
+                task["item"]["metadata"]["onepipeline.body_digest"]
+                    == json!(onetaskgraph_plugin_api::body_digest(body))
+            })
+            .collect::<Vec<_>>()
+    };
+    world.until_store("the added body to be marked", |world| {
+        digest(&world.store_tasks(&project)) == [true]
+    });
+    world.until("the recovering attempt to be recorded", |world| {
+        of_extra(world)
+            .iter()
+            .any(|record| record["outcome"] == "projected")
+    });
+    let recorded = of_extra(&world);
+    let refused = &recorded[0];
+    assert_eq!(refused["outcome"], "failed", "{recorded:?}");
+    assert_eq!(refused["class"], "transient", "{refused}");
+    assert_eq!(refused["calls"]["project-copy"], 1, "{refused}");
+    let marking = recorded
+        .iter()
+        .find(|record| record["outcome"] == "projected")
+        .expect("a projected attempt");
+    assert_eq!(marking["calls"].get("project-copy"), None, "{marking}");
+}
+
 /// A running node that is cancelled settles `cancelled` and reads `parked` on the board — the
 /// park outranks the settlement, and it is an open word — so within one build nothing closes
 /// its item and nothing has to reopen it. What does read closed is an item a person closed:

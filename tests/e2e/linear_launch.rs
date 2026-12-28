@@ -874,6 +874,95 @@ fn a_rendered_plan_copied_into_linear_launches_from_there_under_the_rendered_onl
     );
 }
 
+/// A live retry and a live add under the rendered-only check, in a Linear that stores other
+/// Markdown than it is sent: each task the engine wrote is marked with the digest of the body
+/// Linear stored, so the next host to check the plan accepts both. Linear refusing the update
+/// that corrects the retry's digest fails that attempt, and a later one corrects it.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] this journey drives the binary's write-back into Linear over a real socket and reads what the endpoint stored, which only the e2e binary's loopback offers, as for the Linear journeys beside it.
+#[test]
+fn a_body_a_live_edit_wrote_into_linear_is_marked_as_linear_stores_it() {
+    let homed = homed("linear-launch-edited");
+    let world = &homed.world;
+    // The state the mapping gives a failed node, which the team starts without.
+    homed.linear.add_state("Needs Attention", "started");
+    world.script("design.fail", "1");
+    world.script("build.wait", "hold");
+    homed.start().exited(0);
+    let settled = |node: &str| {
+        world
+            .events_of(NAME, "node-settled")
+            .iter()
+            .any(|event| event["labels"]["node"] == node)
+    };
+    let node = |id: &str| {
+        json!({"id": id, "persona": "engineer",
+            "task": "## What\n\nDo it again.\n\n## Acceptance criteria\n\n- It is corrected."})
+    };
+    let reply = |command: Value| {
+        let reply = json!({"version": 2, "commands": [command]}).to_string();
+        let command = from_the_launch_directory(world, &homed.launch, &["reply", NAME]);
+        world.run_with_stdin_on(command, &reply).exited(0);
+    };
+    world.until("the first dispatches to reach Linear", |_| {
+        homed.linear.state_of(homed.issue_of("build")) == "In Progress"
+            && metadata_of(&homed.linear.description_of(homed.issue_of("design")))
+                .get(SETTLEMENT)
+                .is_some_and(|settlement| settlement["status"] == "failed")
+    });
+
+    // Held and let go, the update carrying the body is taken; the next, its correction, is not.
+    homed.linear.fail_next(Operation::IssueUpdate, Fault::Hold);
+    homed
+        .linear
+        .fail_next(Operation::IssueUpdate, Fault::Refuse);
+    reply(json!({"op": "retry", "id": "design", "node": node("design-2")}));
+    world.until("the refused correction to be recorded", |world| {
+        homed.linear.release();
+        std::fs::read_to_string(world.run_file(NAME, "writeback-projections.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("a record line is JSON"))
+            .any(|record| record["outcome"] == "failed" && record["calls"]["task-update"] == 2)
+    });
+    reply(json!({"op": "add", "node": node("extra")}));
+    world.until("the edited nodes to settle", |_| {
+        settled("design-2") && settled("extra")
+    });
+    world.release("build.go");
+    world.until("the run to settle", |world| {
+        world.run_file(NAME, "result.json").is_file()
+            && !world.events_of(NAME, "driver-exited").is_empty()
+    });
+
+    let issues = homed.linear.issues();
+    for node in ["design", "extra"] {
+        let (_, _, held) = issues
+            .iter()
+            .find(|(_, _, held)| metadata_of(held)["onepipeline.id"] == node)
+            .unwrap_or_else(|| panic!("Linear holds no {node}: {issues:#?}"));
+        assert!(
+            content_of(held).contains("* It is corrected."),
+            "{node} is not held as Linear stores it:\n{held}"
+        );
+        assert_eq!(
+            metadata_of(held).get("onepipeline.body_digest"),
+            Some(&json!(onetaskgraph_plugin_api::body_digest(content_of(
+                held
+            )))),
+            "{node}:\n{held}"
+        );
+    }
+    let home = format!("{SOURCE}:{}", homed.linear.project_id());
+    let command = from_the_launch_directory(
+        world,
+        &homed.launch,
+        &["plan", "check", &home, "--require-rendered", "true"],
+    );
+    world
+        .run_on(command, "plan check --require-rendered true")
+        .exited(0);
+}
+
 /// Linear may apply a create whose answer never arrives. A plan copied into an empty Linear whose
 /// project create Linear applied and whose answer was lost, and then copied again, leaves Linear
 /// holding that one project with each task filed under it once — never a second project, and
