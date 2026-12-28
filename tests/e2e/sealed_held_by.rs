@@ -592,7 +592,6 @@ fn assert_preserved(world: &World, run: &str, node: &str, branch: &str, work: &s
     assert_eq!(git(world, &origin, &["show", &file]).trim(), work);
 }
 
-/// Wait until `run` has journalled `times` settlements in all.
 fn settled_in_all(world: &World, run: &str, times: usize) {
     world.until("the retry to settle", |world| {
         world.events_of(run, "node-settled").len() >= times

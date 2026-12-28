@@ -1120,7 +1120,7 @@ oneagentgraph = "0.22.0"
 # after passing its export checks. `tests/e2e/sealed_held_by.rs` drives both ways back onto
 # a held branch. A requirement because `^0.78` admits no 0.80.x; onevcs-testing 0.23.23
 # pins it exactly.
-onevcs = { git = "https://github.com/nickderobertis/onevcs", rev = "1261c8c0ea4ca5b248ec6e8438f8fc00bf755ea7" }
+onevcs = "0.80.1"
 # The GitHub usage record's labels and manager session: `src/usage.rs` sets what this
 # process's own calls are recorded under, and hands the same to every process it launches.
 # The `onevcs` and `onetaskgraph` above link the same release, so it resolves once; 0.1.2 is
@@ -1518,7 +1518,7 @@ oneharness-core = "0.44.4"
 # pair to the newest each requirement permits and refuses a lock carrying either
 # twice, so the versions stay on the line below and in the lock rather than being
 # restated here.
-onevcs-testing = { git = "https://github.com/nickderobertis/onevcs", rev = "1261c8c0ea4ca5b248ec6e8438f8fc00bf755ea7" }
+onevcs-testing = "=0.23.23"
 # The store, linked: `src/taskgraph.rs` says how the engine calls it. `-plugin-api` is
 # named for the values the store answers with, and `-local-md` for the plugin
 # `crates/testfakes` hosts in process.
