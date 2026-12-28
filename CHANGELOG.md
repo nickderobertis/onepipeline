@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.141.3](https://github.com/nickderobertis/onepipeline/compare/v0.141.2...v0.141.3) - 2026-12-27
+
+### Added
+
+- *(sealed)* name the check that held every kind of sealed export ([#2148](https://github.com/nickderobertis/onepipeline/pull/2148))
+
 ## [0.141.2](https://github.com/nickderobertis/onepipeline/compare/v0.141.1...v0.141.2) - 2026-12-26
 
 ### Added
