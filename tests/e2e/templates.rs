@@ -1834,10 +1834,11 @@ fn require_rendered_refuses_each_node_that_is_not_its_rendering_and_off_refuses_
 /// The key the engine marks a body it wrote with.
 const BODY_DIGEST_KEY: &str = "onepipeline.body_digest";
 
-/// A run whose `build` a live retry restated, whose `extra` a live add created and whose
-/// `authored` it only ran: the rendered-only check accepts all three as the run left them, and
-/// refuses each once its body is edited by hand, with the message it had before a run wrote
-/// any body. A changed template is refused over an engine-written body too, and re-rendering
+/// A run whose `build` a live retry rewrote, whose `amended` a requeue did and whose `extra` a
+/// live add created, beside `authored`, which it only ran, and `restated`, retried with the
+/// very text its author rendered. The rendered-only check accepts all five as the run left
+/// them, only the first three marked, and refuses each of `build`, `authored` and `extra` once
+/// its body is edited by hand, with the message it had before a run wrote any body. A changed template is refused over an engine-written body too, and re-rendering
 /// that body makes it the author's again, unmarked by the next run.
 #[test]
 fn a_body_the_engine_wrote_is_accepted_and_a_hand_edit_of_any_body_is_refused() {
@@ -1854,9 +1855,13 @@ fn a_body_the_engine_wrote_is_accepted_and_a_hand_edit_of_any_body_is_refused() 
     )
     .stdout;
     let (plan, native) = project(&world, name);
-    for node in ["build", "authored"] {
+    for node in ["build", "authored", "restated", "amended"] {
         let answers = answers(&format!("Do {node}."), &["It is done."]);
-        created(&world, &native, node, &loader, &answers, &[]);
+        let parked: &[&str] = match node {
+            "amended" => &["--metadata", "onepipeline.parked=true"],
+            _ => &[],
+        };
+        created(&world, &native, node, &loader, &answers, parked);
     }
     let root_text = text(&root);
     let checked = |command: &[&str], extra: &[&str]| {
@@ -1887,6 +1892,7 @@ fn a_body_the_engine_wrote_is_accepted_and_a_hand_edit_of_any_body_is_refused() 
     };
 
     world.script("build.fail", "1");
+    world.script("restated.fail", "1");
     world.script("authored.wait", "hold");
     checked(&["start"], &["--detach"]).exited(0);
     let settled = |run: &str, node: &str| {
@@ -1895,7 +1901,9 @@ fn a_body_the_engine_wrote_is_accepted_and_a_hand_edit_of_any_body_is_refused() 
             .iter()
             .any(|event| event["labels"]["node"] == node)
     };
-    world.until("build to fail", |_| settled(name, "build"));
+    world.until("build and restated to fail", |_| {
+        settled(name, "build") && settled(name, "restated")
+    });
     let task = "## What\n\nDo it again.\n\n## Acceptance criteria\n\n- It is corrected.";
     world
         .run_with_stdin(
@@ -1903,13 +1911,19 @@ fn a_body_the_engine_wrote_is_accepted_and_a_hand_edit_of_any_body_is_refused() 
             &json!({"version": 2, "commands": [
                 {"op": "retry", "id": "build",
                  "node": {"id": "build-2", "persona": "engineer", "task": task}},
+                {"op": "retry", "id": "restated",
+                 "node": {"id": "restated-2", "persona": "engineer",
+                          "task": body("restated").trim()}},
+                {"op": "requeue", "id": "amended", "amend": {"task": task}},
                 {"op": "add", "node": {"id": "extra", "persona": "engineer", "task": task}},
             ]})
             .to_string(),
         )
         .exited(0);
     world.until("the edited nodes to settle", |_| {
-        settled(name, "build-2") && settled(name, "extra")
+        ["build-2", "restated-2", "amended", "extra"]
+            .iter()
+            .all(|node| settled(name, node))
     });
     world.release("authored.go");
     world.until("the run to settle", |world| {
@@ -1918,7 +1932,8 @@ fn a_body_the_engine_wrote_is_accepted_and_a_hand_edit_of_any_body_is_refused() 
     });
 
     checked(&["plan", "check"], &[]).exited(0);
-    for node in ["build", "extra"] {
+    for node in ["build", "amended", "extra"] {
+        assert!(body(node).contains("- It is corrected."), "{node}");
         assert_eq!(
             marked(node),
             Some(json!(onetaskgraph_plugin_api::body_digest(&body(node)))),
@@ -1933,7 +1948,9 @@ fn a_body_the_engine_wrote_is_accepted_and_a_hand_edit_of_any_body_is_refused() 
         )
         .exited(0);
     }
-    assert_eq!(marked("authored"), None, "the author's own body was marked");
+    for node in ["authored", "restated"] {
+        assert_eq!(marked(node), None, "{node}'s body is its author's own");
+    }
 
     let set_body = |node: &str, content: &str| {
         let file = world.root.join("body.md");
@@ -1994,6 +2011,7 @@ fn a_body_the_engine_wrote_is_accepted_and_a_hand_edit_of_any_body_is_refused() 
     );
     assert!(body("build").contains("Do build."), "{}", body("build"));
     world.unscript("build.fail");
+    world.unscript("restated.fail");
     checked(&["start"], &["--attach"]).settled();
     assert_eq!(
         marked("build"),

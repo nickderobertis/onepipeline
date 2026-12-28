@@ -1550,6 +1550,7 @@ fn a_run_directory_holding_an_older_engines_store_record_adopts_and_projects_by_
 /// A live add reads its created item back once, to mark it with the digest of the body the
 /// store holds. A read the store refuses fails that attempt after the item was created, and the
 /// next one marks that same item rather than creating a second.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] its edge is the crate under test: it drives the compiled binary against its own write-back worker, exactly as every journey of this module does.
 #[test]
 fn a_created_body_the_store_would_not_read_back_is_marked_by_the_next_attempt() {
     let run = "projections-body-digest";

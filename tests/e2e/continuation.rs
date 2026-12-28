@@ -4601,6 +4601,7 @@ fn a_takeover_carries_on_the_text_a_live_edit_wrote(name: &str, edit: LiveEdit) 
     checked(&successor, &["plan", "check"], &[]).exited(0);
 }
 
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the edge of these two is the crate under test: a takeover runs `templates`, `taskgraph`, `driver`, `continuation` and `writeback` together, which any change under `src/` can move, and both share the two-host harness of every journey in this file.
 #[test]
 fn a_takeover_carries_on_a_task_whose_text_a_live_retry_changed() {
     a_takeover_carries_on_the_text_a_live_edit_wrote("edited-by-retry", LiveEdit::Retry);
@@ -4610,6 +4611,7 @@ fn a_takeover_carries_on_a_task_whose_text_a_live_retry_changed() {
 fn a_takeover_carries_on_a_task_a_live_add_created() {
     a_takeover_carries_on_the_text_a_live_edit_wrote("edited-by-add", LiveEdit::Add);
 }
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
 
 /// Ownership identities are printable text; session strings and RFC 3339
 /// offsets survive the store boundary without being treated as git references.
