@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.141.4](https://github.com/nickderobertis/onepipeline/compare/v0.141.3...v0.141.4) - 2026-12-28
+
+### Fixed
+
+- *(continuation)* carry an open draft on under the repository's own merge policy ([#2152](https://github.com/nickderobertis/onepipeline/pull/2152))
+
 ## [0.141.3](https://github.com/nickderobertis/onepipeline/compare/v0.141.2...v0.141.3) - 2026-12-27
 
 ### Added
