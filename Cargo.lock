@@ -2103,9 +2103,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs"
-version = "0.78.1"
+version = "0.80.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45eb708586a098b285c27a5845bab47b7e5ec064d758ae45205d717718343bfa"
+checksum = "08326707fd658f1e491f7be866a445f0806976fd29b7c348464c3f4f6678fcb4"
 dependencies = [
  "clap",
  "dunce",
@@ -2140,9 +2140,9 @@ dependencies = [
 
 [[package]]
 name = "onevcs-testing"
-version = "0.23.19"
+version = "0.23.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3de98e5bb6ae2ef6d4d9cf19f7e19ee29e0689161f878699a943f72e20c60b28"
+checksum = "b04cc6b21009122341b7e6ad99ad5ec55914f2dfd10dc79acf168bb2e1da3c82"
 dependencies = [
  "flate2",
  "onevcs",

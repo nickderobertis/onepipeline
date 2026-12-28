@@ -12,7 +12,8 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::{
-    complete_newest_item, git, outcome, sealed, sealed_items, sealed_world, settled_times,
+    complete_newest_item, git, objects_holding, outcome, sealed, sealed_items, sealed_world,
+    settled_times,
 };
 use crate::harness::{plan_of, World};
 
@@ -535,6 +536,104 @@ fn a_branch_both_checks_pass_keeps_the_records_it_had() {
     );
     assert!(!world.run_file(run, "sealed/vaulted.held.json").exists());
     assert_eq!(sealed_items(&world), Vec::<Value>::new());
+}
+
+/// Hold node `vaulted`, whose work is kept on its branch rather than landed, once; answers
+/// the world and the branch the hold names.
+fn held_once(run: &str) -> (World, String) {
+    let world = screened_world(run, &format!("{NAME} called"), &json!([[NAME, "PATIENT"]]));
+    let path = world.plan(run, &plan_of(run, vec![kept("vaulted")]));
+    world
+        .run_on_agentgraph(&["start", &path, "--attach"])
+        .settled();
+    assert_held(
+        &world,
+        run,
+        &json!([{"check": "deidentify", "kinds": [{"kind": "PATIENT", "count": 1}]}]),
+        &["held by: deidentify; kinds: PATIENT 1"],
+    );
+    let branch = world.events_of(run, "node-settled")[0]["payload"]["branch"]
+        .as_str()
+        .expect("the held node's branch")
+        .to_owned();
+    (world, branch)
+}
+
+/// A sealed node whose branch is kept, never landed.
+fn kept(id: &str) -> Value {
+    let mut node = sealed(id);
+    node["publish"] = json!("preserve");
+    node
+}
+
+/// The settlement after `run`'s one hold is `node`'s, preserved: the origin carries `branch`
+/// at the settled head, as the one released commit on the base, holding `work`.
+fn assert_preserved(world: &World, run: &str, node: &str, branch: &str, work: &str) {
+    settled_in_all(world, run, 2);
+    let settled = &world.events_of(run, "node-settled")[1];
+    assert_eq!(settled["labels"]["node"], node, "{settled}");
+    let settled = &settled["payload"];
+    assert_eq!(settled["outcome"], "preserved", "{settled}");
+    assert_eq!(settled["status"], "done", "{settled}");
+    assert_eq!(settled["remote"], "pushed", "{settled}");
+    assert_eq!(settled["branch"], branch, "{settled}");
+    let origin = world.root.join("origin.git");
+    assert_eq!(
+        git(world, &origin, &["rev-parse", branch]).trim(),
+        settled["head"].as_str().expect("the preserved head"),
+        "{settled}"
+    );
+    let ahead = format!("main..{branch}");
+    assert_eq!(
+        git(world, &origin, &["log", "--format=%s", &ahead]).trim(),
+        format!("feat: ship {node}")
+    );
+    let file = format!("{branch}:{FILE}");
+    assert_eq!(git(world, &origin, &["show", &file]).trim(), work);
+}
+
+fn settled_in_all(world: &World, run: &str, times: usize) {
+    world.until("the retry to settle", |world| {
+        world.events_of(run, "node-settled").len() >= times
+    });
+}
+
+/// A branch held once and exported again when its item is completed, both checks now passing
+/// it, is preserved: the held attempt's session, still recorded unreleased on that branch
+/// name, does not refuse the retry's.
+#[cfg(unix)]
+#[test]
+fn a_held_branch_its_item_releases_is_preserved_past_the_held_attempt() {
+    let run = "sealed-kept-again";
+    let (world, branch) = held_once(run);
+    std::fs::write(world.root.join("detector.json"), "[]").expect("the check now passes");
+    complete_newest_item(&world);
+    assert_preserved(&world, run, "vaulted", &branch, &format!("{NAME} called"));
+}
+
+/// A held node replaced by one pinned to its branch, whose own work both checks pass, is
+/// preserved the same, and nothing of the held attempt's work crosses with it.
+#[cfg(unix)]
+#[test]
+fn a_clean_replacement_on_a_held_branch_is_preserved_without_the_held_work() {
+    let run = "sealed-kept-replaced";
+    let (world, branch) = held_once(run);
+    world.script("harness.work", "public work");
+    let mut replacement = kept("vaulted-2");
+    replacement["branch"] = json!(branch);
+    let edit = json!({"version": 2, "commands": [
+        {"op": "drop", "id": "vaulted", "dependents": "detach"},
+        {"op": "add", "node": replacement},
+    ]});
+    world
+        .run_with_stdin(&["reply", run], &edit.to_string())
+        .exited(0);
+    world.run_on_agentgraph(&["adopt", run]);
+    assert_preserved(&world, run, "vaulted-2", &branch, "public work");
+    for repo in ["origin.git", "service"] {
+        let repo = world.root.join(repo);
+        assert_eq!(objects_holding(&world, &repo, NAME), Vec::<String>::new());
+    }
 }
 
 /// Another invented value the sealed worker's sends carry.
