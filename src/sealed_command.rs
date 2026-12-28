@@ -54,6 +54,25 @@ fn command<'de, D: Deserializer<'de>>(reader: D) -> Result<Argv, D::Error> {
     })
 }
 
+/// The command the configuration governing the run's launch directory names now, and that
+/// directory.
+///
+/// # Errors
+///
+/// The launch record or the configuration that could not be read, in words.
+pub(crate) fn configured(paths: &RunPaths) -> Result<(Option<ExportCommand>, PathBuf), String> {
+    let launch =
+        crate::ledger::read_json::<LaunchRecord>(&paths.launch()).map_err(|why| why.to_string())?;
+    // A record from before launches recorded their directory names none.
+    let dir = if launch.dir.as_os_str().is_empty() {
+        std::env::current_dir().map_err(|why| format!("the working directory: {why}"))?
+    } else {
+        launch.dir
+    };
+    let command = crate::human_items::config::sealed_export_command(&dir)?;
+    Ok((command, dir))
+}
+
 /// Why a branch is not prepared.
 pub(crate) enum Stopped {
     /// The command held it.
@@ -90,7 +109,7 @@ impl BeforeExport<'_> {
             );
             Err(Stopped::Held(HeldBy::SealedExportCommand { ending }))
         };
-        let (configured, dir) = match self.configured() {
+        let (configured, dir) = match configured(self.paths) {
             Ok((Some(configured), dir)) => (configured, dir),
             Ok((None, _)) => return Ok(()),
             // Which command to run is unknown, so exporting could skip one the host names.
@@ -171,21 +190,6 @@ impl BeforeExport<'_> {
             }
         }
         Ok(())
-    }
-
-    /// The command the configuration governing the run's launch directory names, and that
-    /// directory.
-    fn configured(&self) -> Result<(Option<ExportCommand>, PathBuf), String> {
-        let launch = crate::ledger::read_json::<LaunchRecord>(&self.paths.launch())
-            .map_err(|why| why.to_string())?;
-        // A record from before launches recorded their directory names none.
-        let dir = if launch.dir.as_os_str().is_empty() {
-            std::env::current_dir().map_err(|why| format!("the working directory: {why}"))?
-        } else {
-            launch.dir
-        };
-        let configured = crate::human_items::config::sealed_export_command(&dir)?;
-        Ok((configured, dir))
     }
 
     /// Stop the command's process tree, and clear the index lock a `git` ended with it left:

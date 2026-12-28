@@ -15510,7 +15510,8 @@ shape and default to that change.
   it as a check named `other`. The events bundle moves to `2.19.0`: a stream an earlier build wrote
   still validates.
 - **A configuration that cannot be read holds the branch**, as `misconfigured`. Exporting would
-  skip a command the host may have named.
+  skip a command the host may have named. Where it does not read at all it turns human items off
+  too, and that hold, with no item to complete, is exported again once the configuration reads.
 - **What the command prints is discarded.** It runs over protected content, and no record outside
   the domain could carry its words. A command that wants a log writes it inside the domain.
 

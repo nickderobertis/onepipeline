@@ -152,18 +152,11 @@ pub(crate) fn raise_sealed(
         .map_err(|why| why.to_string())
 }
 
-/// Whether the latest text-free item a sealed node `node` of `paths`' run raised
-/// has been completed or answered.
-pub(crate) fn sealed_item_resolved(paths: &RunPaths, node: &str) -> bool {
-    let Ok(launch) = crate::ledger::read_json::<LaunchRecord>(&paths.launch()) else {
-        return false;
-    };
-    let Some(store) = store_for(paths, &launch) else {
-        return false;
-    };
-    let Ok(items) = store.items() else {
-        return false;
-    };
+/// Where the latest text-free item a sealed node `node` of `paths`' run raised stands, or
+/// `None` where it raised none this host can read.
+pub(crate) fn sealed_item_state(paths: &RunPaths, node: &str) -> Option<HumanItemState> {
+    let launch = crate::ledger::read_json::<LaunchRecord>(&paths.launch()).ok()?;
+    let items = store_for(paths, &launch)?.items().ok()?;
     let prefix = format!("sealed:{}#{node}#", paths.run);
     items
         .values()
@@ -172,12 +165,7 @@ pub(crate) fn sealed_item_resolved(paths: &RunPaths, node: &str) -> bool {
             Some((stamp, item))
         })
         .max_by_key(|(stamp, _)| *stamp)
-        .is_some_and(|(_, item)| {
-            matches!(
-                item.state,
-                HumanItemState::Completed | HumanItemState::Answered
-            )
-        })
+        .map(|(_, item)| item.state)
 }
 
 /// Wait for item `id` of `paths`' run to be answered or completed, and answer the

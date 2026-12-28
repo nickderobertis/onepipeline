@@ -635,17 +635,34 @@ pub(crate) fn hold(
 }
 
 /// Whether node `node`, at `status`, is held `export-held` and its latest
-/// text-free item has been completed or answered.
+/// text-free item has been completed or answered. A branch held because the host's
+/// configuration did not read may have raised none, that configuration being what turns
+/// human items on, so it is owed its re-export once the configuration reads.
 fn owed(
     paths: &crate::ledger::RunPaths,
     state: &crate::projection::RunState,
     node: &str,
     status: crate::graph::NodeStatus,
 ) -> bool {
-    status == crate::graph::NodeStatus::Waiting
-        && state.outcomes.get(node).map(String::as_str) == Some(EXPORT_HELD)
-        && held::read(&paths.run, node).is_some()
-        && crate::human_items::runtime::sealed_item_resolved(paths, node)
+    use crate::human_items::HumanItemState;
+    if status != crate::graph::NodeStatus::Waiting
+        || state.outcomes.get(node).map(String::as_str) != Some(EXPORT_HELD)
+    {
+        return false;
+    }
+    let Some(held) = held::read(&paths.run, node) else {
+        return false;
+    };
+    match crate::human_items::runtime::sealed_item_state(paths, node) {
+        Some(state) => matches!(state, HumanItemState::Completed | HumanItemState::Answered),
+        None => {
+            held.held_by
+                .contains(&hold_reason::HeldBy::SealedExportCommand {
+                    ending: hold_reason::ExportCommandEnding::Misconfigured,
+                })
+                && command::configured(paths).is_ok()
+        }
+    }
 }
 
 /// Whether any held sealed branch of the run is owed its re-export.

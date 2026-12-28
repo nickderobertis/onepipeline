@@ -1,6 +1,7 @@
 //! The host's `sealed_export_command`: the engine runs it before every preparation of a
 //! sealed branch's export, and prepares nothing where it does not exit 0.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -9,7 +10,7 @@ use super::{
     check_calls, complete_newest_item, git, nothing_crossed, one_text_free_item, outcome,
     run_sealed, sealed, sealed_items, sealed_world, settled_times, CANARY, COMMIT, DOMAIN,
 };
-use crate::harness::{end_driver, plan_of, World};
+use crate::harness::{double, end_driver, plan_of, World};
 
 /// What the command commits in the canary's place.
 const REFRESHED: &str = "refreshed";
@@ -25,7 +26,8 @@ const SHARED: [&str; 6] = [
 ];
 
 /// The command: it records each run of it under `<root>/commands/`, and, unless told to
-/// `keep`, commits the worktree with every canary replaced. What it prints is what no record
+/// `keep`, commits the worktree with every canary replaced; told to `ask`, it runs a sealed
+/// session of its own through the released oneharness CLI. What it prints is what no record
 /// outside the domain may hold.
 const COMMAND: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -47,6 +49,8 @@ with open(os.path.join(runs, "run-%d.json" % len(os.listdir(runs))), "w") as out
     json.dump(record, out)
 print("CANARY-7f3a9c")
 print("CANARY-7f3a9c", file=sys.stderr)
+if mode == "ask":
+    subprocess.run([sys.argv[3], "run", "--config", os.environ["ONEPIPELINE_SEALED_CONFIG"], "--prompt", "Which values are stale?"], check=True, capture_output=True)
 if mode == "refresh":
     for name in stale:
         text = open(name).read().replace("CANARY-7f3a9c", "refreshed")
@@ -69,7 +73,10 @@ fn host_names(world: &World, setting: &Value) {
 fn command_in(world: &World, mode: &str) {
     let script = world.root.join("refresh.py");
     onepipeline_testfakes::executable(&script, COMMAND);
-    host_names(world, &json!({"command": [script, world.root, mode]}));
+    host_names(
+        world,
+        &json!({"command": [script, world.root, mode, double("oneharness-cli")]}),
+    );
 }
 
 /// Every recorded run of [`COMMAND`], in order.
@@ -189,12 +196,13 @@ fn the_command_refreshes_the_branch_its_checks_read_and_its_export_publishes() {
 
 /// The command runs again before the re-screen a changed candidate makes, before the
 /// re-export a completed item makes, and before one an adopting driver makes, which it
-/// repairs: the held branch is published refreshed.
+/// repairs: the held branch is published refreshed. The sealed sessions the command ran are
+/// among those each later export says its content came from.
 #[test]
 fn the_command_runs_before_a_rescreen_a_re_export_and_one_adopt_resumes() {
     let run = "sealed-command-again";
     let world = sealed_world(run);
-    command_in(&world, "keep");
+    command_in(&world, "ask");
     std::fs::write(world.root.join("check.late"), format!("late {CANARY}\n"))
         .expect("the first check changes the worktree");
     let base = run_sealed(&world, run, "printf 'public\\n' > work.md");
@@ -208,10 +216,20 @@ fn the_command_runs_before_a_rescreen_a_re_export_and_one_adopt_resumes() {
     assert_eq!(held_by(&world, run), json!([{"check": "other"}]));
     assert_eq!(checks(&world), [0, 1], "one run before each screening");
 
+    command_in(&world, "keep");
     complete_newest_item(&world);
     settled_times(&world, run, 2);
     assert_eq!(outcome(&world, run), json!("export-held"));
     assert_eq!(checks(&world), [0, 1, 2]);
+    let sessions: Vec<BTreeSet<String>> = check_calls(&world)
+        .iter()
+        .map(|call| serde_json::from_value(call["history_ids"].clone()).expect("history ids"))
+        .collect();
+    // The worker's and the first run's, the second run's beside them, then the same again.
+    assert_eq!(sessions[0].len(), 2, "{sessions:?}");
+    assert_eq!(sessions[1].len(), 3, "{sessions:?}");
+    assert!(sessions[0].is_subset(&sessions[1]), "{sessions:?}");
+    assert_eq!(sessions[2], sessions[1], "the re-export lost a session");
 
     // The driver dies, as with its host: a `stop` would dismiss the item instead.
     world.waiting_driver(run);
@@ -318,6 +336,42 @@ fn a_command_that_does_not_succeed_holds_the_branch_and_is_named() {
     world.until("the repaired branch to publish", |world| {
         outcome(world, run) == json!("merged")
     });
+    published(&world, &base, &format!("id {REFRESHED}"));
+}
+
+/// A host configuration that cannot be read holds the branch, since it may name a command.
+/// No item can be raised without one, so the branch is exported again once it reads.
+#[test]
+fn an_unreadable_host_configuration_holds_the_branch_until_it_reads() {
+    let run = "sealed-command-unread";
+    let world = sealed_world(run);
+    world.script(
+        "harness.shell",
+        &format!("printf 'id {CANARY}\\n' > work.md"),
+    );
+    let base = main_of(&world);
+    let drafting = world.pr_author_graph();
+    let path = world.plan(run, &plan_of(run, vec![sealed("vaulted")]));
+    world
+        .agentgraph_cmd(&["start", &path, "--attach", "--pr-author-graph", &drafting])
+        .env("ONEPIPELINE_CONFIG", world.root.join("missing.yaml"))
+        .status()
+        .expect("the binary runs");
+    assert_eq!(outcome(&world, run), json!("export-held"));
+    assert_eq!(
+        held_by(&world, run),
+        json!([{"check": "sealed-export-command", "ending": "misconfigured"}])
+    );
+    assert_eq!(check_calls(&world), Vec::<Value>::new());
+    nothing_crossed(&world, &base);
+
+    // The driver left waiting was told to read the missing file; the adopting one is not.
+    world.waiting_driver(run);
+    end_driver(&world, run);
+    command_in(&world, "refresh");
+    world.run_on_agentgraph(&["adopt", run]).exited(0);
+    assert_eq!(outcome(&world, run), json!("merged"), "{}", world.dump());
+    assert_eq!(command_runs(&world).len(), 1);
     published(&world, &base, &format!("id {REFRESHED}"));
 }
 
