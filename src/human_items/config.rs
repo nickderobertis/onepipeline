@@ -10,8 +10,9 @@
 //! 2. **Host-local overrides**: the file `ONEPIPELINE_CONFIG` names, else
 //!    `onepipeline/config.yaml` under `XDG_CONFIG_HOME` (or `~/.config`).
 //!
-//! Both files hold one top-level `human_items` mapping. Absent everywhere,
-//! human items are disabled. Every hook is validated here, once, when the
+//! Both files hold one top-level `human_items` mapping, and may hold the
+//! `sealed_export_command` one the engine runs before a sealed branch's export.
+//! Absent everywhere, human items are disabled. Every hook is validated here, once, when the
 //! configuration is loaded; a malformed file refuses every consumer alike.
 
 use std::collections::BTreeMap;
@@ -21,6 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{HumanItemKind, Priority};
+use crate::sealed::command::{ExportCommand, KEY as SEALED_EXPORT_COMMAND};
 
 /// The repository-tracked file, relative to a checkout.
 pub const REPOSITORY_CONFIG: &str = ".onepipeline/config.yaml";
@@ -173,12 +175,16 @@ pub struct HumanItemsConfig {
 }
 
 /// One file: a `human_items` mapping whose keys are [`HumanItemsConfig`]'s own,
-/// held as a mapping so a layer above replaces exactly the keys it states.
+/// held as a mapping so a layer above replaces exactly the keys it states, and the
+/// host's sealed export command, held unread so that one misspelt holds the branches
+/// it governs and leaves on the human items they wait on.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     #[serde(default)]
     human_items: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    sealed_export_command: Option<serde_json::Value>,
 }
 
 /// The effective configuration and the files it was read from, in layer order.
@@ -229,11 +235,40 @@ fn host_file() -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
-fn read_layer(path: &Path) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
+fn read_layer(path: &Path) -> Result<File, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let file: File =
-        crate::yaml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(file.human_items)
+    crate::yaml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The files governing `dir` that exist, in layer order.
+fn layers(dir: &Path) -> Result<impl Iterator<Item = PathBuf>, String> {
+    let host = host_file();
+    if let Some(missing) = host.as_deref().filter(|host| !host.is_file()) {
+        return Err(format!(
+            "{HOST_CONFIG_ENV} names {}, which is not a file",
+            missing.display()
+        ));
+    }
+    Ok([repository_file(dir), host].into_iter().flatten())
+}
+
+/// The command run before a sealed branch is prepared for export, for a run launched in
+/// `dir`: the host-local file's where it names one, else the repository's.
+///
+/// # Errors
+///
+/// A file that cannot be read, or whose mapping is not a command's, named.
+pub(crate) fn sealed_export_command(dir: &Path) -> Result<Option<ExportCommand>, String> {
+    let mut named = None;
+    for path in layers(dir)? {
+        if let Some(layer) = read_layer(&path)?.sealed_export_command {
+            named = Some(
+                serde_json::from_value(layer)
+                    .map_err(|e| format!("{}: {}: {e}", path.display(), SEALED_EXPORT_COMMAND))?,
+            );
+        }
+    }
+    Ok(named)
 }
 
 /// The effective configuration for a command working in `dir`.
@@ -245,18 +280,8 @@ fn read_layer(path: &Path) -> Result<Option<serde_json::Map<String, serde_json::
 pub fn effective(dir: &Path) -> Result<EffectiveConfig, String> {
     let mut merged = serde_json::Map::new();
     let mut sources = Vec::new();
-    let host = host_file();
-    if host.as_deref().is_some_and(|h| !h.is_file()) {
-        return Err(format!(
-            "{HOST_CONFIG_ENV} names {}, which is not a file",
-            host.as_deref()
-                .map(Path::display)
-                .map(|d| d.to_string())
-                .unwrap_or_default()
-        ));
-    }
-    for path in [repository_file(dir), host].into_iter().flatten() {
-        if let Some(layer) = read_layer(&path)? {
+    for path in layers(dir)? {
+        if let Some(layer) = read_layer(&path)?.human_items {
             // Each layer is read as the whole shape first, so a key it misspells or
             // a value it mistypes is named with the file it is in.
             serde_json::from_value::<HumanItemsConfig>(serde_json::Value::Object(layer.clone()))

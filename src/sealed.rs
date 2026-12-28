@@ -31,6 +31,9 @@ pub mod relay;
 #[path = "sealed_hold.rs"]
 pub(crate) mod hold_reason;
 
+#[path = "sealed_command.rs"]
+pub(crate) mod command;
+
 /// The word an edit moving a node between domains is refused with.
 pub const DOMAIN_CHANGE: &str = "domain-change";
 
@@ -455,6 +458,29 @@ impl Live {
             send::CONFIG_ENV.to_owned(),
             self.config.display().to_string(),
         ));
+        env
+    }
+
+    /// What a process the engine starts for node `node` of run `run`, outside the harness's
+    /// sandbox, is started with: the area's own `child_env()`, which names the domain, the
+    /// configuration the domain is opened from, and the run and node where there are any.
+    pub(crate) fn unsandboxed_env(
+        &self,
+        run: Option<&str>,
+        node: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let mut env = self.area.child_env();
+        env.push((
+            send::CONFIG_ENV.to_owned(),
+            self.config.display().to_string(),
+        ));
+        env.push((send::DOMAIN_ENV.to_owned(), self.name.clone()));
+        if let Some(run) = run {
+            env.push((crate::agentgraph::RUN_ID_ENV.to_owned(), run.to_owned()));
+        }
+        if let Some(node) = node {
+            env.push((crate::dispatchenv::NODE_ID_ENV.to_owned(), node.to_owned()));
+        }
         env
     }
 
@@ -991,6 +1017,7 @@ pub(crate) mod held {
 /// The export path: every outbound item from a sealed node goes through its
 /// domain's `Domain::export`, and only a `pass` leaves.
 pub mod export {
+    use super::command::Stopped;
     use super::hold_reason::{self, HeldBy};
     use super::Result;
     use crate::error::Error;
@@ -1268,6 +1295,8 @@ pub mod export {
         /// Nothing crossed: the verdict, and the checks that held it where the engine
         /// did not refuse it itself.
         Held(Verdict, Vec<HeldBy>),
+        /// Nothing crossed: the node was cancelled before the branch was prepared.
+        Cancelled,
     }
 
     /// How many times a candidate that changed under a passed export is prepared
@@ -1277,25 +1306,34 @@ pub mod export {
     /// Export a sealed session's work as its `branch`: prepare the complete
     /// candidate, screen it, and release exactly the tree that passed — preparing
     /// and screening the replacement whenever onevcs answers `candidate-changed`.
+    /// Each preparation follows a run of the host's `sealed_export_command`, which
+    /// `before` runs.
     ///
     /// # Errors
     ///
     /// onevcs's refusal of the prepare or the release, and a diff that could not be
     /// read.
     pub(crate) fn branch(
-        domain: &Domain,
+        before: &super::command::BeforeExport<'_>,
         token: &onevcs::SessionToken,
-        worktree: &Path,
         title: &str,
-        history_ids: &[String],
+        history_ids: &mut Vec<String>,
     ) -> Result<Branch> {
+        let (domain, worktree) = (&before.live.domain, before.worktree);
         for _ in 0..RESCREENS {
+            match before.run(history_ids) {
+                Ok(()) => {}
+                Err(Stopped::Held(held_by)) => {
+                    return Ok(Branch::Held(Verdict::Fail(None), vec![held_by]))
+                }
+                Err(Stopped::Cancelled) => return Ok(Branch::Cancelled),
+            }
             let candidate = crate::vcs::prepare_release(token)?;
             let content = match branch_content(title, worktree, &candidate)? {
                 Ok(content) => content,
                 Err(refusal) => return Ok(Branch::Held(Verdict::Fail(Some(refusal)), Vec::new())),
             };
-            let (verdict, held_by) = check(domain, Kind::Branch, content, history_ids.to_vec());
+            let (verdict, held_by) = check(domain, Kind::Branch, content, history_ids.clone());
             if verdict != Verdict::Pass {
                 return Ok(Branch::Held(verdict, held_by));
             }

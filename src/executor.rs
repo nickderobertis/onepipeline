@@ -540,18 +540,7 @@ fn follow_up(
     labels: &Labels,
     launched: Option<&crate::ledger::LaunchRecord>,
 ) -> Result<crate::sealed::relay::FollowUp> {
-    let mut env = live.area.child_env();
-    env.push((
-        crate::sealed::send::CONFIG_ENV.to_owned(),
-        live.config.display().to_string(),
-    ));
-    env.push(("ONEHARNESS_DOMAIN".to_owned(), live.name.clone()));
-    if let Some(run) = labels.run_id.as_deref() {
-        env.push((crate::agentgraph::RUN_ID_ENV.to_owned(), run.to_owned()));
-    }
-    if let Some(node) = labels.node.as_deref() {
-        env.push((crate::dispatchenv::NODE_ID_ENV.to_owned(), node.to_owned()));
-    }
+    let env = live.unsandboxed_env(labels.run_id.as_deref(), labels.node.as_deref());
     let dir = match launched {
         Some(record) => record.dir.clone(),
         None => std::env::current_dir().map_err(|source| Error::Ledger {

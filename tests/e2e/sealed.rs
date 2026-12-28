@@ -43,6 +43,12 @@ mod reply;
 // they sit behind the crate's edge as `mod reply` does.
 #[path = "sealed_held_by.rs"]
 mod held_by;
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] these journeys run a host's
+// command between the engine's dispatch and its export, hold and re-export of a sealed branch,
+// so they sit behind the crate's edge as `mod held_by` does.
+#[path = "sealed_command.rs"]
+mod command;
 use serde_json::{json, Value};
 
 /// The synthetic value only a sealed node's work carries.
