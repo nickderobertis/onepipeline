@@ -15300,7 +15300,7 @@ landing evidence and need no host lookup; the latter keeps and reports the extra
 A lookup matching the tip adopts the delivery; a merged head ancestral to the tip adopts
 it while keeping and reporting the extra commits, never delivering them again. An unrelated
 head or multiple matches leaves the task undecided. A completed empty lookup continues a
-surviving branch through the existing open-change check, which entry 195 decides by policy, or permits the reported base restart
+surviving branch through the existing open-change check, which entry 196 decides by policy, or permits the reported base restart
 for an absent branch. Unanswered evidence leaves only that task undecided.
 This exceptional read runs only at explicit takeover, once per interrupted task without a
 change URL, never for finished or never-started tasks; the abrupt-worker-loss journeys count
@@ -15433,7 +15433,33 @@ branch*, which the task of the change that adds it states.
 }
 ```
 
-## 195. A takeover treats an open change request as its policy does — RESOLVED
+## 195. Every held export names the check that held it — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *What held an
+export*, which extends entry 194 from a held branch to every kind, as the task of the change that
+adds it states.
+
+- **One kind is added.** `send-held`, last in `PIPELINE_KINDS`, journalled once per held question,
+  proposal, reply or follow-up draft: `export`, which of the four it was, and the `held_by` entry
+  194 defines. A held branch writes none, its `node-settled` being that record. The published
+  bundle moves to `2.18.0`: a stream an earlier build wrote still validates, and a reader that
+  predates the kind skips it.
+- **The other records take the lines entry 194 gives an item**: the item, the sender's answer, the
+  reply's refusal and the relay's answer. `sealed::send::reply_refusal` keeps its signature and its
+  text, the lines following it; its *nothing was appended* is of what the send carried.
+- **A hold with no run is journalled nowhere.** A human-item write names no run, so one from a
+  cleared manager no run dispatched is told to its sender alone.
+- **A follow-up draft is screened by its filing command, not the engine.** The engine reads the
+  record that export left, known by `onefollowup`'s kind `follow-up` and the draft's body. A command
+  that exports in any other shape is answered as before, naming no check.
+
+```json
+{
+  "bundle_versions": {"events": "2.18.0"}
+}
+```
+
+## 196. A takeover treats an open change request as its policy does — RESOLVED
 
 **Ruling:** the manager's ruling `a0` for onepipeline#2142 accepts one more worker turn for a task
 whose change request a takeover finds open in a repository that merges by itself. An open draft

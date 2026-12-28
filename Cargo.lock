@@ -1917,7 +1917,7 @@ dependencies = [
 
 [[package]]
 name = "onepipeline"
-version = "0.141.2"
+version = "0.141.3"
 dependencies = [
  "async-trait",
  "clap",

@@ -1801,6 +1801,10 @@ fn a_domain_with_no_proposal_check_holds_even_a_clean_proposal() {
         "a proposal no check passed was queued"
     );
     one_text_free_item(&world, "proposal", "task", "fail (no-check)");
+    // No check held it, so the journal's record of the hold names none.
+    let held = world.events_of(run, "send-held");
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["payload"], json!({"export": "proposal"}));
 }
 
 /// `views::transcript::unseal` resolves a sealed node's records whole, with the
