@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.142.0](https://github.com/nickderobertis/onepipeline/compare/v0.141.6...v0.142.0) - 2026-12-30
+
+### Added
+
+- *(launch)* [**breaking**] record which run and node started a run ([#2165](https://github.com/nickderobertis/onepipeline/pull/2165))
+
 ## [0.141.6](https://github.com/nickderobertis/onepipeline/compare/v0.141.5...v0.141.6) - 2026-12-28
 
 ### Added
