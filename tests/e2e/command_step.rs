@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use onepipeline::views::{RunPaths, RunSummary};
 use serde_json::{json, Value};
 
 use crate::harness::{agent, human, plan_of, posix_script, repo_file, shell_path, World};
@@ -1409,4 +1410,96 @@ fn an_item_quoting_an_unpublished_output_is_not_raised_and_the_planner_is_told_o
     // adopting it.
     world.until_continued(run);
     assert!(settled_as(&world, run, "ship", "done"), "{}", world.dump());
+}
+
+/// What a run's launch record and the summary a consumer reads each say started it: the two
+/// agree, and a run nothing started carries the key in neither.
+fn launched_by(world: &World, run: &str) -> Option<Value> {
+    let launch = world.run_json(run, "launch.json");
+    let summary = serde_json::to_value(
+        RunSummary::of(&RunPaths::under(&world.runs, run)).expect("the run summarises"),
+    )
+    .expect("a summary serialises");
+    assert_eq!(
+        launch.get("launched_by"),
+        summary.get("launched_by"),
+        "{run}"
+    );
+    let version = if launch.get("launched_by").is_some() {
+        13
+    } else {
+        11
+    };
+    assert_eq!(summary["schema_version"], version, "{summary}");
+    launch.get("launched_by").cloned()
+}
+
+/// A run a command step starts names that run and that step, with nothing passed for it; the
+/// run that started it, itself started outside any run, names nothing. The started run's
+/// observer, which is no node's, is handed no node: not the one its driver inherited.
+#[test]
+fn a_run_a_command_step_starts_names_that_run_and_step() {
+    let world = World::new("command-step-launches");
+    world.script("dispatch.report-env", "ONEPIPELINE_NODE_ID\n");
+    let inner = world.plan("inner", &plan_of("inner", vec![agent("build", &[])]));
+    let spikes = json!({
+        "id": "spikes",
+        "kind": "command",
+        "command": [
+            crate::harness::binary().display().to_string(),
+            "start", inner, "--attach", "--dag-graph", world.dag_graph(),
+        ],
+        "deps": [],
+    });
+    let outer = world.plan("outer", &plan_of("outer", vec![spikes]));
+    let mut starting = world.cmd(&["start", &outer, "--attach"]);
+    starting.env_remove("ONEPIPELINE_RUN_ID");
+    world.run_with_stdin_on(starting, "").exited(0);
+
+    assert_eq!(
+        launched_by(&world, "inner"),
+        Some(json!({"run_id": "outer", "node_id": "spikes"})),
+        "{}",
+        world.dump()
+    );
+    assert_eq!(launched_by(&world, "outer"), None);
+    let observer: Vec<Value> = world
+        .invocations()
+        .into_iter()
+        .filter(|call| call["tool"] == "dispatch-env" && call["args"][0] == "observer")
+        .map(|call| call["args"][3].clone())
+        .collect();
+    // A driver restarts an observer that ends, so there may be several.
+    assert!(!observer.is_empty(), "no observer was launched");
+    assert!(
+        observer.iter().all(|node| node == ""),
+        "the observer was handed a node: {observer:?}"
+    );
+}
+
+/// A run id of another runs root, one naming no run, one naming no directory of this root,
+/// and the starting run's own id each leave the field out, and the launch succeeds.
+#[test]
+fn a_run_id_that_names_no_other_run_here_is_ignored_and_the_launch_succeeds() {
+    let elsewhere = World::new("command-step-elsewhere");
+    let foreign = elsewhere.plan("foreign", &plan_of("foreign", vec![agent("build", &[])]));
+    elsewhere.run(&["start", &foreign, "--attach"]).exited(0);
+    assert!(elsewhere.run_file("foreign", "launch.json").is_file());
+
+    let world = World::new("command-step-ignored");
+    let path = elsewhere.runs.join("foreign").display().to_string();
+    for (run, named) in [
+        ("fromforeign", "foreign"),
+        ("fromnowhere", "no-such-run"),
+        ("frompath", path.as_str()),
+        ("itself", "itself"),
+    ] {
+        let project = world.plan(run, &plan_of(run, vec![agent("build", &[])]));
+        let mut starting = world.cmd(&["start", &project, "--attach"]);
+        starting
+            .env("ONEPIPELINE_RUN_ID", named)
+            .env("ONEPIPELINE_NODE_ID", "build");
+        world.run_with_stdin_on(starting, "").exited(0);
+        assert_eq!(launched_by(&world, run), None, "{named}");
+    }
 }

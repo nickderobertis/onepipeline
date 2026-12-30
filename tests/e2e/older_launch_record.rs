@@ -20,9 +20,10 @@
 // compiled binary. The hook is the operator's own command, and this suite supplies a real
 // one. `harness.rs` carries the same suppression and the full rationale.
 
+use onepipeline::views::{RunPaths, RunSummary};
 use serde_json::{json, Value};
 
-use crate::harness::{agent, plan_of, REFUSED};
+use crate::harness::{agent, plan_of, World, REFUSED};
 use crate::recorded_support::{recorded, recorded_world, seeded_with, RUN};
 use crate::run_end_hooks::{hook, invocations, records, HOOK_TIMEOUT, RECORD_ENV};
 
@@ -408,4 +409,81 @@ fn run_dirs(world: &crate::harness::World) -> Vec<std::ffi::OsString> {
         .collect();
     runs.sort();
     runs
+}
+
+/// A launch record and a summary written before a run recorded what started it read as they
+/// stand, naming nothing, and neither is rewritten.
+#[test]
+fn a_record_and_a_summary_from_before_launched_by_read_unchanged() {
+    let world = recorded_world("before-launched-by");
+    seeded_with(&world, Some(&recorded(&format!("channel/{RUN}"))));
+    let paths = RunPaths::under(&world.runs, RUN);
+    let launch = std::fs::read_to_string(paths.launch()).expect("the seeded record");
+
+    // The version-11 document a build before the field wrote, stamped as current for this
+    // run's journal, as that build's writer stamps it.
+    let journal = std::fs::metadata(world.run_file(RUN, "events.jsonl")).expect("the journal");
+    let written_at = journal
+        .modified()
+        .expect("a modification time")
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch");
+    let mut summary: Value =
+        serde_json::from_str(include_str!("../golden/run-summary-v11.json")).expect("the golden");
+    summary["run_id"] = json!(RUN);
+    summary["journal_len"] = json!(journal.len());
+    summary["journal_mtime_ms"] =
+        json!(u64::try_from(written_at.as_millis()).expect("milliseconds fit"));
+    let summary_text = serde_json::to_string_pretty(&summary).expect("it serialises");
+    // llmlint: ignore[tests_mirror_real_usage] the state under test is a document an *older* build wrote; it is seeded from that build's checked-in golden, and read through the binary and the public reader.
+    std::fs::write(paths.summary(), &summary_text).expect("the older summary");
+
+    let served = RunSummary::of(&paths).expect("the older summary reads");
+    assert_eq!(served.launched_by, None);
+    assert_eq!(
+        serde_json::to_value(&served).expect("it serialises"),
+        summary
+    );
+    world.run(&["runs", "--flat"]).exited(0).out_has(RUN);
+    world.run(&["status", RUN]).exited(0);
+    assert_eq!(
+        std::fs::read_to_string(paths.launch()).expect("the record reads"),
+        launch
+    );
+    assert_eq!(
+        std::fs::read_to_string(paths.summary()).expect("the summary reads"),
+        summary_text
+    );
+}
+
+/// `adopt` keeps what `start` recorded, whatever run and node the adopting shell is inside.
+#[test]
+fn adopting_a_run_keeps_what_started_it() {
+    let world = World::new("adopt-launched-by");
+    let started_in = |run: &str, parent: &str, args: &[&str]| {
+        let mut command = world.cmd(args);
+        command
+            .env("ONEPIPELINE_RUN_ID", parent)
+            .env("ONEPIPELINE_NODE_ID", format!("{parent}-node"));
+        world.run_with_stdin_on(command, "").exited(0);
+        world.run_json(run, "launch.json")
+    };
+    for parent in ["first", "second"] {
+        let project = world.plan(parent, &plan_of(parent, vec![agent("build", &[])]));
+        world.run(&["start", &project, "--attach"]).exited(0);
+    }
+    let child = world.plan("child", &plan_of("child", vec![agent("build", &[])]));
+    let launched_by = json!({"run_id": "first", "node_id": "first-node"});
+    let record = started_in("child", "first", &["start", &child, "--attach"]);
+    assert_eq!(record["launched_by"], launched_by);
+
+    let record = started_in("child", "second", &["adopt", "child"]);
+    assert_eq!(record["adoptions"], 1);
+    assert_eq!(record["launched_by"], launched_by);
+    let summary =
+        RunSummary::of(&RunPaths::under(&world.runs, "child")).expect("the run summarises");
+    assert_eq!(
+        serde_json::to_value(summary.launched_by).expect("it serialises"),
+        launched_by
+    );
 }

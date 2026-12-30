@@ -798,6 +798,11 @@ pub struct LaunchRecord {
         deserialize_with = "crate::labels::launch_group"
     )]
     pub project_origin: Option<String>,
+    /// The run whose process started this one, and its node where one did, or none for a run
+    /// started outside any run of this runs root. Read from `start`'s environment and kept by
+    /// `adopt`. Omitted when absent, so every record written before it reads unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_by: Option<LaunchedBy>,
     /// The directory every member of this run works in.
     ///
     /// The launch directory, made absolute once — at `start`, by the process
@@ -1283,6 +1288,17 @@ pub struct LaunchRecord {
     /// launch, and replayed by an adoption, which reads no store. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub carried: BTreeMap<String, Carried>,
+}
+
+/// The run, and the node of it where one did, whose process started another run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchedBy {
+    /// The run whose process ran `start`.
+    pub run_id: String,
+    /// The node whose command or dispatch ran `start`; absent when no node did, as under a
+    /// run-end hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
 }
 
 /// One unchanged review draft a launch restacks onto a draft it reworks in place.
@@ -4131,6 +4147,7 @@ mod tests {
             labels: Default::default(),
             group: None,
             project_origin: None,
+            launched_by: None,
             dir: PathBuf::from("/tmp/launch"),
             graph: String::new(),
             graph_run: String::new(),
@@ -5083,6 +5100,7 @@ mod tests {
             labels: Default::default(),
             group: None,
             project_origin: None,
+            launched_by: None,
             dir: PathBuf::from("/tmp/launch"),
             graph: "graphs/dag-scope.yaml".into(),
             graph_run: String::new(),
@@ -5148,6 +5166,7 @@ mod tests {
             labels: Default::default(),
             group: None,
             project_origin: None,
+            launched_by: None,
             dir: PathBuf::from("/tmp/launch"),
             graph: "graphs/dag-scope.yaml".into(),
             graph_run: String::new(),

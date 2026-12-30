@@ -1012,6 +1012,8 @@ fn run(
         .env(HOOK_ENV, hook.as_str())
         .env(RUN_ID_ENV, &paths.run)
         .env(RUN_ROOT_ENV, run_root(paths))
+        // The hook is the run's and no node's, whatever node started this process.
+        .env_remove(crate::dispatchenv::NODE_ID_ENV)
         .stdin(Stdio::piped());
     // The run's owner, whichever process fired it: a follow-up a hook launches
     // belongs to whoever this run belongs to. A record naming nobody leaves both

@@ -101,9 +101,12 @@ pub use crate::ledger::RunPaths;
 /// that fold are the detail reads beside them.
 ///
 /// [`NodeLanding`] comes with it because [`RunSummary::landings`] carries one per
-/// node, and [`NodePreserved`] because [`RunSummary::preserved`] does: a field a
-/// consumer cannot name is a field it cannot read.
+/// node, [`NodePreserved`] because [`RunSummary::preserved`] does, and [`LaunchedBy`]
+/// because [`RunSummary::launched_by`] does: a field a consumer cannot name is a field it
+/// cannot read.
 pub use crate::summary::{Listing, NodeLanding, NodePreserved, RunSummary, SUMMARY_SCHEMA_VERSION};
+
+pub use crate::ledger::LaunchedBy;
 
 /// The reading `onepipeline host` renders and `host --json` prints —
 /// [`crate::verbs::Host::reading`] — with every type a field of it names, so a
@@ -7738,6 +7741,7 @@ mod tests {
             labels: Default::default(),
             group: None,
             project_origin: None,
+            launched_by: None,
             dir: PathBuf::from("/tmp/launch"),
             graph: "graphs/dag-scope.yaml".into(),
             graph_run: String::new(),

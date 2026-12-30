@@ -2321,6 +2321,7 @@ fn start(args: &StartArgs) -> Result<i32> {
         labels,
         group: group.map(|group| group.as_str().to_owned()),
         project_origin,
+        launched_by: launching_run(&root, &run),
         // Absolute, once, here: this is the only process that knows where the
         // operator launched from, and every later driver — including the one a
         // fresh `adopt` starts from some other directory — replays this value
@@ -3526,6 +3527,21 @@ impl<'a> ObserverWatch<'a> {
     }
 }
 
+/// The run and node this process was started inside, where they are of another run under
+/// `root`. Anything else the environment names is stale or foreign, and is no launcher.
+fn launching_run(root: &Path, starting: &str) -> Option<ledger::LaunchedBy> {
+    let run_id = crate::ask::named_run()?.as_str().to_owned();
+    (run_id != starting
+        && ledger::is_valid_run_id(&run_id)
+        && RunPaths::under(root, &run_id).launch().is_file())
+    .then(|| ledger::LaunchedBy {
+        run_id,
+        node_id: std::env::var(crate::dispatchenv::NODE_ID_ENV)
+            .ok()
+            .filter(|node| !node.trim().is_empty()),
+    })
+}
+
 /// The run's pointer file, absolute, as the launch record retains it and the
 /// engine names it to every launch.
 ///
@@ -3565,6 +3581,11 @@ fn launch_graph(
             ledger::runs_root().to_string_lossy().into_owned(),
         ),
     ];
+    // A driver started from another run's node inherits that node's id, which is no node of
+    // this run. Blank, because a launch's pairs can set a variable and not remove one.
+    if std::env::var_os(crate::dispatchenv::NODE_ID_ENV).is_some() {
+        env.push((crate::dispatchenv::NODE_ID_ENV.to_string(), String::new()));
+    }
     // The run's history stamp, under the observer's own scope: the observer
     // graph is a launch this run starts, so what runs under it is visible the
     // way a node's dispatch is. What it inherits is this process's own
@@ -6389,6 +6410,7 @@ mod tests {
             labels: Default::default(),
             group: None,
             project_origin: None,
+            launched_by: None,
             dir: PathBuf::from("/tmp/launch"),
             graph: String::new(),
             graph_run: String::new(),
