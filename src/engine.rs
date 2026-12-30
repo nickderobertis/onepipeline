@@ -18096,6 +18096,7 @@ mod tests {
             labels: Default::default(),
             group: None,
             project_origin: None,
+            launched_by: None,
             dir: root.to_path_buf(),
             graph: String::new(),
             graph_run: String::new(),

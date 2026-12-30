@@ -119,6 +119,7 @@
         "tests/recorded/run-root/run-labels",
         "tests/recorded/run-root/run-labels/**",
         "tests/golden/run-summary-v12.json",
+        "tests/golden/run-summary-v13.json",
         "tests/golden/run-summary-v11.json",
         "tests/golden/launch-v2.json",
         "tests/e2e/pool_support.rs",
@@ -215,6 +216,7 @@
         "tests/recorded/run-root/run-labels",
         "tests/recorded/run-root/run-labels/**",
         "tests/golden/run-summary-v12.json",
+        "tests/golden/run-summary-v13.json",
         "tests/golden/run-summary-v11.json",
         "tests/golden/launch-v2.json",
         "tests/e2e/budget_result.rs",
@@ -400,6 +402,7 @@
         "tests/recorded/run-root/run-labels",
         "tests/recorded/run-root/run-labels/**",
         "tests/golden/run-summary-v12.json",
+        "tests/golden/run-summary-v13.json",
         "tests/golden/run-summary-v11.json",
         "tests/golden/launch-v2.json"
       ],
@@ -495,7 +498,8 @@
         "tests/e2e/journal_scaling.rs",
         "tests/golden/launch-v2.json",
         "tests/golden/run-summary-v11.json",
-        "tests/golden/run-summary-v12.json"
+        "tests/golden/run-summary-v12.json",
+        "tests/golden/run-summary-v13.json"
       ],
       "crates": [
         "onepipeline"
@@ -544,6 +548,7 @@
         "tests/recorded/run-root/run-labels",
         "tests/recorded/run-root/run-labels/**",
         "tests/golden/run-summary-v12.json",
+        "tests/golden/run-summary-v13.json",
         "tests/golden/run-summary-v11.json",
         "tests/golden/launch-v2.json",
         "tests/e2e/ask.rs"

@@ -1038,8 +1038,8 @@ const UNDECIDABLE: [Undecidable; 5] = [
         "a document at the schema a later build wrote",
         |path, written| {
             let mut ahead = written.clone();
-            // 12 is the version this build writes where a label outgrows 11, so it reads it.
-            ahead["schema_version"] = json!(SUMMARY_SCHEMA_VERSION + 2);
+            // This build also reads 12 (a label outgrowing 11) and 13 (a run another run started).
+            ahead["schema_version"] = json!(SUMMARY_SCHEMA_VERSION + 3);
             std::fs::write(path, ahead.to_string()).expect("the document");
         },
     ),

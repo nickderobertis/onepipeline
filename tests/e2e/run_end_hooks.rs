@@ -25,7 +25,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::harness::{
-    agent, human, lifecycle, plan_of, repo_file, Run, World, NOTHING_DRIVING, REFUSED, USAGE_ERROR,
+    agent, human, lifecycle, plan_of, posix_script, repo_file, Run, World, NOTHING_DRIVING,
+    REFUSED, USAGE_ERROR,
 };
 
 /// Where the fixture records what it was handed. Read by the fixture itself.
@@ -2760,4 +2761,48 @@ fn a_hook_whose_log_cannot_be_opened_is_recorded_as_one_that_could_not_start() {
         .run(&["results", run])
         .exited(0)
         .out_has("success hook fired — reason: none; ending: could-not-start; exit: none");
+}
+
+/// A run a run-end hook starts names the ended run and no node, although the process that
+/// fired the hook was itself started inside a node.
+#[test]
+fn a_run_a_hook_starts_names_the_ended_run_and_no_node() {
+    let world = World::new("hooks-launch");
+    let follow = world.plan("follow", &plan_of("follow", vec![agent("build", &[])]));
+    let hook = posix_script(
+        &world.root,
+        "follow-up",
+        &format!("\"$ONEPIPELINE_FAKE_CLI_BIN\" start '{follow}' --attach"),
+    );
+    let ended = world.plan("ended", &plan_of("ended", vec![agent("build", &[])]));
+    let hook = hook.display().to_string();
+    let mut starting = world.cmd(&[
+        "start",
+        &ended,
+        "--attach",
+        "--success-hook",
+        &hook,
+        "--hook-timeout",
+        HOOK_TIMEOUT,
+    ]);
+    starting
+        .env_remove("ONEPIPELINE_RUN_ID")
+        .env("ONEPIPELINE_NODE_ID", "inherited");
+    world.run_with_stdin_on(starting, "").exited(0);
+
+    let finished = world.events_of("ended", "run-hook-finished");
+    assert_eq!(
+        finished[0]["payload"]["ending"],
+        "succeeded",
+        "{}",
+        world.dump()
+    );
+    assert_eq!(
+        world.run_json("follow", "launch.json")["launched_by"],
+        json!({"run_id": "ended"})
+    );
+    assert_eq!(
+        world.run_json("ended", "launch.json").get("launched_by"),
+        None
+    );
 }

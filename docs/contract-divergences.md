@@ -3512,7 +3512,7 @@ cannot go on describing a document the build stopped writing:
 {
   "schema_version": 11,
   "fields": [
-    "labels", "group",
+    "labels", "group", "launched_by",
     "schema_version",
     "run_id",
     "last_write_at",
@@ -13476,7 +13476,7 @@ ruling leaves the approved text verbatim, so it records the passages this entry
 supersedes rather than amending them, and each of them is superseded by this entry
 wherever it still describes the built-in reset:
 
-- `docs/contract.md:536`, the channel contract's closing sentences from *Surface
+- `docs/contract.md:548`, the channel contract's closing sentences from *Surface
   consumption restarts the check-in clock of every member the run's recorded observer
   graph declares `resettable`* through *That is the whole check-in reset contract.*,
   including its `oneagentgraph reset-timer RUN MEMBER` invocation; and
@@ -14411,7 +14411,7 @@ nests a child under its parent by that label, left it unnested.
   `a_labels_overlay_at_schema_version_2_reads_unchanged`,
   `a_run_summary_is_written_at_the_version_its_labels_need_and_read_at_either`,
   `a_launch_record_declares_the_version_its_labels_need_and_an_unsupported_one_is_refused`,
-  `summary_goldens_at_11_and_12_are_read_by_runs_and_an_unsupported_version_is_folded` and
+  `summary_goldens_at_every_read_version_are_read_by_runs_and_an_unsupported_one_is_folded` and
   `run_labels_refuse_invalid_inputs_by_name` in `tests/e2e/dispatch.rs` hold it through the
   binary, reading a `labels.json` the released 0.121.0 binary wrote
   (`tests/recorded/run-root/run-labels/overlay-0.121`) and one this build wrote at version 2
@@ -15520,3 +15520,23 @@ shape and default to that change.
   "bundle_versions": {"events": "2.19.0"}
 }
 ```
+
+## 199. A run records the run and node that started it — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *What started a
+run*, which the task of node `engine-launched-by` states and directs into the contract.
+
+What this build decided beyond it:
+
+- **A run is one whose launch record is under the runs root.** A directory of that root holding
+  none, such as the host's human-item store, is no run and leaves the field out.
+- **`launch.json` declares no new version.** Its readers ignore a key they do not know, so an
+  earlier build reads a record carrying the field as it reads any other. An earlier build that
+  adopts such a run drops the field, as it drops every later one.
+- **A summary carrying the field is at 13 whatever its labels hold.** `summary.json` rejects an
+  unknown key, so a build reading 12 refuses such a summary by its number and folds. The public
+  `views::SUMMARY_SCHEMA_VERSION` stays 11, as entry 170 left it. Golden:
+  `tests/golden/run-summary-v13.json`.
+- **A run's observer is handed a blank `ONEPIPELINE_NODE_ID` where its driver inherited one**, so
+  a run the observer starts names the observed run and no node. Every reader of that variable
+  takes blank as naming none.

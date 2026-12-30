@@ -69,7 +69,7 @@ use onepipeline::telemetry::{
 };
 use onepipeline::verbs;
 use onepipeline::views::{
-    FailureClass, Listing, NodeLanding, NodePreserved, ProjectGroup, ProjectionActions,
+    FailureClass, LaunchedBy, Listing, NodeLanding, NodePreserved, ProjectGroup, ProjectionActions,
     ProjectionCalls, ProjectionEnded, ProjectionFailure, ProjectionRecord, ProjectionScope,
     Projects, RunPaths, RunSummary, RunTelemetry, StoreCall, UpdatedField, WholeBecause,
     GROUP_HEADER, NO_PROJECT, SUMMARY_SCHEMA_VERSION,
@@ -3792,6 +3792,10 @@ fn summary_fields() -> BTreeSet<String> {
     let document = RunSummary {
         labels: Default::default(),
         group: None,
+        launched_by: Some(LaunchedBy {
+            run_id: "parent".into(),
+            node_id: Some("spikes".into()),
+        }),
         schema_version: SUMMARY_SCHEMA_VERSION,
         run_id: "gated".into(),
         last_write_at: Some(1_786_000_000_000),
@@ -8089,8 +8093,8 @@ fn the_removed_reset_names_every_approved_passage_it_supersedes() {
         .is_some_and(|heading| heading.ends_with("— ACCEPTED")));
     let lines: Vec<&str> = CONTRACT.lines().collect();
     for (line, superseded) in [
-        (536, "`oneagentgraph reset-timer RUN MEMBER` for each"),
-        (536, "That is the whole check-in reset contract."),
+        (548, "`oneagentgraph reset-timer RUN MEMBER` for each"),
+        (548, "That is the whole check-in reset contract."),
         (296, "beside a resettable-cron `check-in` member"),
     ] {
         assert!(
@@ -12648,6 +12652,30 @@ fn the_interrupting_note_surface_is_what_entry_133_names() {
             "the run reading's `delivering` does not state `{field}`"
         );
     }
+}
+
+/// The contract's `launched_by` examples are the public type's document, and the version it
+/// states for a summary carrying one is the version of the golden this build reads.
+#[test]
+fn what_started_a_run_is_the_contract_document() {
+    let block: Value =
+        serde_json::from_str(&fenced_block_naming("json", "\"from_a_hook\"")).unwrap();
+    for (example, node_id) in [("from_a_node", Some("spikes")), ("from_a_hook", None)] {
+        let read: LaunchedBy =
+            serde_json::from_value(block["launched_by"][example].clone()).unwrap();
+        assert_eq!(read.node_id.as_deref(), node_id, "{example}");
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            block["launched_by"][example]
+        );
+    }
+    let golden: RunSummary =
+        serde_json::from_str(include_str!("golden/run-summary-v13.json")).unwrap();
+    assert_eq!(block["summary_schema_version"], golden.schema_version);
+    assert_eq!(
+        serde_json::to_value(&golden.launched_by).unwrap(),
+        block["launched_by"]["from_a_node"]
+    );
 }
 
 /// The overlay example is the public SDK's document, including absent versus null grouping.

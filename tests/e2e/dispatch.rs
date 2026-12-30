@@ -9247,6 +9247,7 @@ fn golden(path: std::path::PathBuf) -> String {
 const LAUNCH_V2: &str = "tests/golden/launch-v2.json";
 const SUMMARY_V11: &str = "tests/golden/run-summary-v11.json";
 const SUMMARY_V12: &str = "tests/golden/run-summary-v12.json";
+const SUMMARY_V13: &str = "tests/golden/run-summary-v13.json";
 
 /// `launch.json` declares the version its labels need: none — version 1, the shape every
 /// earlier release wrote — while every value fits 64 characters, and 2 once one is longer.
@@ -9306,10 +9307,10 @@ fn a_launch_record_declares_the_version_its_labels_need_and_an_unsupported_one_i
     refused.err_has("unsupported launch schema_version 3: this build reads 2 and 1");
 }
 
-/// The summary goldens at 11 and at 12, current for a real run's journal, are each served
+/// The summary goldens at 11, 12 and 13, current for a real run's journal, are each served
 /// by `runs` as they stand; one at a version this build does not read is folded again.
 #[test]
-fn summary_goldens_at_11_and_12_are_read_by_runs_and_an_unsupported_version_is_folded() {
+fn summary_goldens_at_every_read_version_are_read_by_runs_and_an_unsupported_one_is_folded() {
     let world = World::new("summary-goldens");
     let (run, dir) = planted_recorded_run(&world);
     let journal = std::fs::metadata(dir.join("events.jsonl")).unwrap();
@@ -9343,7 +9344,8 @@ fn summary_goldens_at_11_and_12_are_read_by_runs_and_an_unsupported_version_is_f
     };
     let v11 = golden(crate::harness::repo_file(SUMMARY_V11));
     let v12 = golden(crate::harness::repo_file(SUMMARY_V12));
-    for (text, version) in [(&v11, 11), (&v12, 12)] {
+    let v13 = golden(crate::harness::repo_file(SUMMARY_V13));
+    for (text, version) in [(&v11, 11), (&v12, 12), (&v13, 13)] {
         let document: Value = serde_json::from_str(text).unwrap();
         assert_eq!(document["schema_version"], version);
         let text = plant(&document);
@@ -9362,14 +9364,14 @@ fn summary_goldens_at_11_and_12_are_read_by_runs_and_an_unsupported_version_is_f
         );
     }
 
-    let mut ahead: Value = serde_json::from_str(&v12).unwrap();
-    ahead["schema_version"] = json!(13);
+    let mut ahead: Value = serde_json::from_str(&v13).unwrap();
+    ahead["schema_version"] = json!(14);
     plant(&ahead);
     world.run(&["runs", "--flat"]).exited(0);
     let folded: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         folded["schema_version"], 11,
-        "a version-13 summary was served rather than refused and folded"
+        "a version-14 summary was served rather than refused and folded"
     );
     assert_eq!(
         folded["labels"],
