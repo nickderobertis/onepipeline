@@ -1292,6 +1292,7 @@ pub struct LaunchRecord {
 
 /// The run, and the node of it where one did, whose process started another run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LaunchedBy {
     /// The run whose process ran `start`.
     pub run_id: String,
