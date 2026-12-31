@@ -612,12 +612,12 @@ def table(title, rows, split, extra=None, least=1, top=60, since=None):
     print("|---|--:|--:|--:|--:|--:|---|---|--:|" + ("--:|" if extra else ""))
     total = lambda k: sum(d for _, d in rows.get(k, [])) + (extra or {}).get(k, 0)
     keys = sorted(set(rows) | set(extra or {}), key=lambda k: -total(k))
-    shown = 0
+    shown = set()
     for k in keys:
         v = rows.get(k, [])
-        if len(v) < least or shown >= top:
+        if len(v) < least or len(shown) >= top:
             continue
-        shown += 1
+        shown.add(k)
         d = [x for _, x in v]
         a, b = [x for t, x in v if t < split], [x for t, x in v if t >= split]
         cell = lambda x: f"{len(x)} / {q(x, .5):.1f} / {q(x, .9):.1f}" if x else "–"
@@ -625,9 +625,9 @@ def table(title, rows, split, extra=None, least=1, top=60, since=None):
               + (f" {(extra or {}).get(k, 0) / 3600:.2f} |" if extra else ""))
     if not title.startswith("Of those"):
         moved(rows, WHEN)
-    rest = keys[shown:] if shown >= top else [k for k in keys if len(rows.get(k, [])) < least]
+    rest = [k for k in keys if k not in shown]
     if rest:
-        print(f"\n{len(rest)} rarer rows hold {sum(map(total, rest)) / 3600:.2f} h together.")
+        print(f"\n{len(rest)} rows not shown, rarer or smaller, hold {sum(map(total, rest)) / 3600:.2f} h together.")
     return {k: dict(n=len(rows.get(k, [])), total_h=total(k) / 3600, since_h=(sum(d for t, d in rows.get(k, []) if t >= split) + (since or {}).get(k, 0)) / 3600) for k in keys}
 
 
