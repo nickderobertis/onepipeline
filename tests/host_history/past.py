@@ -25,7 +25,7 @@ MODEL_OR_CI = {"plan", "finish-plan", "review-plan", "review-plan-records", "spi
                "onevcs publish-branch", "onevcs integrate", "onevcs recover", "oneharness run", "oneharness chat",
                "oneagentgraph run", "onejudge run", "onejudge judge", "onepipeline plan review", "onefollowup run",
                "onevcs pool maintain", "onebudgetspec check", "onepipeline repo-recover", "onejudge", "onefollowup groom",
-               "onepipeline flow", "onebudgetspec"}
+               "onepipeline flow", "onepipeline flow run", "onebudgetspec"}
 # Commands that wait on purpose: for an event, a person or a server's lifetime.
 WAITS = {"watch", "monitor", "human-items watch", "dag-ui", "telemetry-server", "onepipeline ask", "ask-manager",
          "orchestrate (attached)", "onevcs change watch", "onepipeline relay", "onevcs events", "onevcs release wait"}
