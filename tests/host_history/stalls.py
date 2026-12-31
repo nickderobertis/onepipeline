@@ -8,13 +8,24 @@ Others began and ended in under three seconds throughout: only the command did. 
 longest silence of everything this host records: run journals, onevcs streams and transcripts
 together. A silence as long as the reading is the machine stopped, whichever command was open.
 """
-import bisect, datetime, glob, json, multiprocessing, os, re, sys
+import bisect, datetime, glob, json, multiprocessing, os, re, subprocess, sys
 
-NAMED = re.compile(r"\bjust (unfinished|channel-next|unwatched|unpublished|status|results|goals|runs)\b|onepipeline (next|unwatched|unpublished|status|results|runs|goals)\b")
-# What may stand beside it and take no time worth counting: a `cd`, and a pipe into a text filter.
-BESIDE = re.compile(  # noqa: E501
-    r"cd [^&;|\n]+&& |2>&1|2>/dev/null|\|\s*(head|tail|cat|grep|sed|cut|wc|jq|python3 -c)\b[^|]*|^\s*(\. |source |export |[A-Za-z_]+=|echo )[^;&|\n]*[;\n]|[;\n]\s*(echo|tail|cut|head)\b[^;&|\n]*")
-SHARED = re.compile(r"sleep|\bwatch\b|\bwait\b|until|while|timeout|&|;|\||\n")
+NAMED = re.compile(r"(?:timeout \d+ )?just (unfinished|channel-next|unwatched|unpublished|status|results|goals|runs)\b|onepipeline (next|unwatched|unpublished|status|results|runs|goals)\b")
+# What may stand beside it in one call and take no time worth counting.
+QUICK = {"cd", ".", "source", "export", "echo", "printf", "head", "tail", "cut", "grep", "sed", "jq", "cat", "wc", "tr", "sort", "uniq", "true", "date"}
+QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+
+def alone(command):
+    """The one named command a call ran, where all it ran beside it is quick; else nothing."""
+    found = None
+    for part in re.split(r"&&|\|\||[;|\n]", QUOTED.sub("Q", command).replace("2>&1", "").replace("2>/dev/null", "")):
+        words = [word for word in part.split() if not re.match(r"\w+=", word)]
+        named = NAMED.match(" ".join(words))
+        if named and not found:
+            found = named[1] or named[2]
+        elif words and (named or words[0] not in QUICK):
+            return None
+    return found
 TRIVIAL = re.compile(r"\s*(git (status|log|diff|show)|ls|cat|sed|grep|rg|head|tail|wc|echo)\b[^|;&]*$")
 
 def seconds(stamp):
@@ -38,10 +49,7 @@ def calls(file):
                 continue
             if part.get("type") == "tool_use" and part.get("name") in ("Bash", "Read", "Grep", "Edit", "Write"):
                 command = (part.get("input") or {}).get("command", "") if part["name"] == "Bash" else ""
-                named = NAMED.search(command)
-                kind = "trivial" if part["name"] != "Bash" or TRIVIAL.match(command) else "other"
-                if named and not SHARED.search(BESIDE.sub("", command)):
-                    kind = named[1] or named[2]
+                kind = "trivial" if part["name"] != "Bash" or TRIVIAL.match(command) else alone(command) or "other"
                 asked[part["id"]] = (seconds(record["timestamp"]), kind)
             elif part.get("type") == "tool_result" and part.get("tool_use_id") in asked:
                 began, kind = asked.pop(part["tool_use_id"])
@@ -55,6 +63,22 @@ def instants(asked):
         return []
     found = {seconds(stamp.decode() + "Z") for stamp in STAMP.findall(open(file, "rb").read())}
     return [at for at in found if any(began <= at <= ended for began, ended in windows)]
+
+def host(began):
+    """This host's own activity records (sysstat) either side of a moment, where they are kept."""
+    at = datetime.datetime.fromtimestamp(began)
+    for beside in (at, at + datetime.timedelta(minutes=10)):
+        said = {}
+        for flag in ("-q", "-B", "-W"):
+            shown = subprocess.run(["sar", flag, "-f", f"/var/log/sysstat/sa{beside:%d}"], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C", "S_TIME_FORMAT": "ISO"}).stdout.splitlines()
+            if not shown or f"{beside:%Y-%m-%d}" not in shown[0]:
+                continue
+            names = next((line.split()[1:] for line in shown if re.search(r"ldavg-1|pgpgin|pswpin", line)), [])
+            rows = [line.split() for line in shown if re.match(r"\d\d:\d\d:\d\d\s+[\d.]", line)]
+            row = max((row for row in rows if row[0] <= f"{beside:%H:%M:%S}"), default=None, key=lambda row: row[0])
+            if row:
+                said.update({"at": row[0]} | {name: value for name, value in zip(names, row[1:]) if name in ("ldavg-1", "pgpgout/s", "pgscand/s", "pswpout/s")})
+        print(f"    the host in the ten minutes to {said}" if said else "    no record of the host is kept from then")
 
 if __name__ == "__main__":
     over = float(sys.argv[sys.argv.index("--over") + 1]) if "--over" in sys.argv else 45
@@ -79,3 +103,5 @@ if __name__ == "__main__":
         inside = [began, *moments[bisect.bisect_right(moments, began):bisect.bisect_left(moments, ended)], ended]
         silence = max(later - earlier for earlier, later in zip(inside, inside[1:]))
         print(f"{datetime.datetime.fromtimestamp(began):%Y-%m-%d %H:%M} | {kind} | {ended - began:.0f} | {len(trivial)} | {stalled} | {quick} | {len(inside) - 2} | {silence:.0f}")
+        if "--host" in sys.argv:
+            host(began)

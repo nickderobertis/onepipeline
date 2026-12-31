@@ -132,10 +132,10 @@ def main():
         for label, (cwd, env) in both.items():
             for name, asked in words.items():
                 if label == "installed" or name != "an engine that does nothing":
-                    ran(f"recipe | {name} | {label}", ["here", "--binary", "just", "--repeat", "5", *env_words(env), "--", *asked], {"ONEPIPELINE_RUNS_DIR": str(REAL)}, cwd)
+                    ran(f"recipe | {name} | {label}", ["here", "--binary", "just", "--tree", "--repeat", "5", *env_words(env), "--", *asked], {"ONEPIPELINE_RUNS_DIR": str(REAL)}, cwd)
         for name in ("runs", "goals"):
             subprocess.run(["just", name], cwd=shadow(), capture_output=True, env={**os.environ, "ONEPIPELINE_RUNS_DIR": str(REAL), **{k: str(v) for k, v in variants("real")["prototype apart"].items()}})
-            ran(f"recipe | {name} | prototype apart", ["here", "--binary", "just", "--repeat", "5", *env_words(variants("real")["prototype apart"]), "--", name], {"ONEPIPELINE_RUNS_DIR": str(REAL)}, shadow())
+            ran(f"recipe | {name} | prototype apart", ["here", "--binary", "just", "--tree", "--repeat", "5", *env_words(variants("real")["prototype apart"]), "--", name], {"ONEPIPELINE_RUNS_DIR": str(REAL)}, shadow())
         for name, program, asked in (("engine alone, --version", BINARY, ["--version"]), ("npm's launcher, --version", ORCHESTRATOR / "node_modules/.bin/onepipeline", ["--version"]),
                                      ("python alone", ORCHESTRATOR / ".venv/bin/python3", ["-c", "pass"]), ("unfinished's module, --help", ORCHESTRATOR / ".venv/bin/python3", ["-m", "orchestrator.unfinished", "--help"])):
             timed = []
@@ -198,18 +198,48 @@ def main():
             ran("arenas | eight threads, three rounds | " + (" ".join(words) or "as today"), ["arenas", str(HOST), "--threads", "8", "--rounds", "3", *words])
     elif PART == "paths":
         for name, words in ({**SYNTHETIC, **LISTINGS}).items():
-            if name != "next" and (not pick or pick == name):
-                ran(f"paths | {name} | today", ["run", str(HOST), "--binary", str(BINARY), "--attribute", *env_words(variants("synthetic")["today apart"]), "--", *words])
+            if not pick or pick == name:
+                # `next` consumes what it reads, so its queue is put back ahead of each execution.
+                channel = HOST / "runs/synthetic-live-0/channel"
+                each = ["--each", f"rm -rf '{channel}' && cp -a '{SCRATCH / 'channel'}' '{channel}'"] if name == "next" else []
+                ran(f"paths | {name} | today", ["run", str(HOST), "--binary", str(BINARY), "--attribute", *each, *env_words(variants("synthetic")["today apart"]), "--", *words])
     elif PART == "relay":
         # This host's own run that asked for this: what its driver's minutely relay reads, read only.
         for name, words in (("each settled session", []), ("each settled session, attributed", ["--attribute"])):
             ran(f"relay | {name} | today", ["relay", str(Path(os.environ["ONEPIPELINE_RUNS_DIR"]) / os.environ["ONEPIPELINE_RUN_ID"]), *words])
+    elif PART == "agree":
+        # Does the prototype print what today's code prints? On the copy of this host's runs, ages aside.
+        age, large, live = re.compile(r"\b\d+(ms|s|m|h|d)\b"), *(subprocess.run([str(RUN), "here", "--binary", str(BINARY), "--name", word], capture_output=True, text=True, env={**os.environ, "ONEPIPELINE_RUNS_DIR": str(REAL)}).stdout.strip() for word in ("@large", "@live"))
+        printed = {}
+        for name, words in ({**MINE, **LISTINGS}).items():
+            words = [{"@large": large, "@live": live}.get(word, word) for word in words]
+            for label in ("today apart", "prototype apart"):
+                env = {**os.environ, "ONEPIPELINE_RUNS_DIR": str(REAL), **{key: str(value) for key, value in variants("real")[label].items()}}
+                printed[name, label] = age.sub("T", subprocess.run([str(BINARY), *words], env=env, capture_output=True, text=True).stdout).splitlines()
+            one, other = printed[name, "today apart"], printed[name, "prototype apart"]
+            print(f"{name}: {len(one)} lines, {sum(a != b for a, b in zip(one, other)) + abs(len(one) - len(other))} differ")
+        # A run's tally as each listing prints it: `runs` on the run's own line, `goals` two under it.
+        def tallies(lines, below):
+            found = {}
+            for at, line in enumerate(lines):
+                words = line.lstrip("* ").split()
+                tally = re.search(r"\d+/\d+ done(, \d+ [a-z ]+)*", lines[at + below] if at + below < len(lines) else "")
+                if words and tally and (REAL / words[0]).is_dir():
+                    found[words[0]] = tally[0].strip()
+            return found
+        runs, goals = tallies(printed["runs", "today apart"], 0), tallies(printed["goals", "today apart"], 2)
+        apart = [run for run in runs if run in goals and runs[run] != goals[run]]
+        print(f"today's `runs` and `goals` over {len(runs)} runs: {len(apart)} tallies disagree, such as {[(goals[run], runs[run]) for run in apart][:5]} (goals, runs)")
     elif PART == "waits":
         # The long readings' candidate mechanisms: pages dropped, onevcs's own cache gone, a queue's lock held.
         vcs = HOST / "vcs/home"
         for name in ("unwatched", "unpublished", "status settled"):
             ran(f"waits | {name} | pages dropped", ["run", str(HOST), "--binary", str(BINARY), "--repeat", "3", "--cold", str(HOST), "--", *SYNTHETIC[name]])
         ran("waits | unpublished | onevcs cache and decisions gone", ["run", str(HOST), "--binary", str(BINARY), "--repeat", "3", "--each", f"rm -rf '{vcs}/cache' '{vcs}/decisions'", "--", *SYNTHETIC["unpublished"]])
+        # Every onevcs lock held at once, as closing one session's clone holds its repository's.
+        hold = f"find '{vcs}' -name '*.lock' | while read lock; do flock -x \"$lock\" sleep 5 > /dev/null 2>&1 & done; sleep 0.3"
+        for name in ("unpublished", "unwatched", "status live"):
+            ran(f"waits | {name} | onevcs locks held 5 s", ["run", str(HOST), "--binary", str(BINARY), "--each", hold, "--", *SYNTHETIC[name]])
         for queue in ("surfaces", "commands"):
             path = HOST / f"runs/synthetic-live-0/channel/.lock/{queue}.lock"
             path.parent.mkdir(exist_ok=True)

@@ -11,6 +11,7 @@
 //!   relay RUN [--times N] [--attribute]                 a driver's minutely read of one of this host's runs' settled sessions, read only
 //!   arenas ROOT [--threads N] [--rounds N] [--arenas N] [--trim]  what landing reads on short-lived threads leave held
 //!
+//! `--tree` counts what every process under the command did, for a recipe.
 //! `--cold DIR` drops the pages of every file under DIR ahead of each execution.
 //! `--env NAME=VALUE`, as often as wanted, sets a variable of the measured program, and
 //! `--attribute` runs it once more under `attribute.c` and prints which call paths read its
@@ -402,6 +403,7 @@ fn main() {
             let made = host::write(Path::new(args.words.first().expect("a root")), &host::HostShape::full(args.number("--scale", 100), args.number("--unrelated", 1)), &fake);
             println!("{}", made.facts);
         }
+        "here" if args.option("--name").is_some() => println!("{}", own(&args.option("--name").expect("a word"))),
         "run" | "here" => {
             let binary = args.binary();
             let host = (verb == "run").then(|| host::Host::read(&root()));
@@ -446,6 +448,7 @@ fn main() {
                     scratch: scratch.clone(),
                     loopback: loopback.as_ref().map(|loopback| loopback.log.clone()),
                     stdin: args.option("--stdin").map(PathBuf::from),
+                    tree: args.words.iter().any(|word| word == "--tree"),
                 });
                 println!("{}", serde_json::to_string(&record).expect("json"));
                 show(&counts, Some(status));

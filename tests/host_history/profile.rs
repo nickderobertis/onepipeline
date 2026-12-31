@@ -61,6 +61,8 @@ pub struct Asked<'a> {
     pub scratch: PathBuf,
     pub loopback: Option<PathBuf>,
     pub stdin: Option<PathBuf>,
+    /// Count what every process under the command opened and started, as a recipe's cost is its children's.
+    pub tree: bool,
 }
 
 fn wire(command: &mut Command, asked: &Asked<'_>, name: &str) {
@@ -207,14 +209,14 @@ fn traced(asked: &Asked<'_>) -> Counts {
     let child = strace.spawn().expect("strace starts");
     let root = child.id();
     let _ = child.wait_with_output();
-    let counts = counts(&into, None, &asked.roots);
+    let counts = counts(&into, None, &asked.roots, asked.tree);
     let _ = (root, std::fs::remove_dir_all(&into));
     counts
 }
 
 /// Read a `strace -ff` directory: the measured process is `of`, or the one that executed
 /// first, with every thread it made; its other clones are its children.
-fn counts(into: &Path, of: Option<u32>, roots: &[PathBuf]) -> Counts {
+fn counts(into: &Path, of: Option<u32>, roots: &[PathBuf], tree: bool) -> Counts {
     #[derive(Default)]
     struct One {
         threads: Vec<u32>,
@@ -263,6 +265,9 @@ fn counts(into: &Path, of: Option<u32>, roots: &[PathBuf]) -> Counts {
             }
         }
         at += 1;
+    }
+    if tree {
+        group = all.keys().copied().collect();
     }
     let mut out = Counts::default();
     let mut seen = BTreeSet::new();
@@ -381,7 +386,7 @@ impl Driver {
         // SAFETY: the signal goes to the tracer this function started and has not reaped.
         unsafe { libc::kill(tracer.id() as i32, libc::SIGINT) };
         let _ = tracer.wait();
-        let counts = counts(&into, Some(self.pid()), roots);
+        let counts = counts(&into, Some(self.pid()), roots, false);
         let _ = std::fs::remove_dir_all(&into);
         let record = Record {
             schema: SCHEMA,
