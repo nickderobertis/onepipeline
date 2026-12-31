@@ -182,7 +182,6 @@ pub fn run(cli: cli::Cli) -> Result<i32> {
     // The event registry is not built here: `event::registry` builds it the
     // first time a verb emits or checks a record, so a verb that does neither —
     // most short commands — never pays for its documents.
-    hostreads::begin();
     let startup = spans::begin();
     hostphases::mark("run");
     // Reaching here *is* the proof that this process's executable answers this

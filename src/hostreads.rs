@@ -45,9 +45,10 @@ fn put(path: &Path, value: &impl Serialize) {
     }
 }
 
-/// As a driver starts: few allocator arenas, so what a thread frees the next one uses.
+/// As a driver takes its run: few allocator arenas, so what a thread frees the next one uses.
 /// glibc gives each thread an arena of its own, up to eight a core, and keeps what each freed.
-pub(crate) fn begin() {
+/// A driver alone: a short command's threads contend for the two, and `unpublished` took thrice as long.
+fn few_arenas() {
     #[cfg(target_os = "linux")]
     if on() {
         // SAFETY: a setting of the allocator, made before any thread is started.
@@ -60,6 +61,7 @@ static DRIVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// This process holds a run: what it reads costs its memory for as long as the run lives.
 pub(crate) fn drives() {
     DRIVING.store(true, std::sync::atomic::Ordering::SeqCst);
+    few_arenas();
 }
 
 /// How many threads beside its own a landing pass may take: none in a driver, whose passes
@@ -81,7 +83,7 @@ pub(crate) fn trim_while_waiting() {
 /// Hand back what a burst freed: after a landing pass or a maintenance sweep.
 pub(crate) fn trim() {
     #[cfg(target_os = "linux")]
-    if on() {
+    if on() && DRIVING.load(std::sync::atomic::Ordering::SeqCst) {
         // SAFETY: returns free pages to the kernel and touches no live allocation.
         unsafe { libc::malloc_trim(0) };
     }

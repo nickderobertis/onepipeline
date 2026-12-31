@@ -541,6 +541,11 @@ class Handler(BaseHTTPRequestHandler):
             return {"data": {"updateProjectV2ItemFieldValue": write_field(variables.get("input"))}}
         if "clearProjectV2ItemFieldValue(" in query:
             return {"data": {"clearProjectV2ItemFieldValue": write_field(variables.get("input"), True)}}
+        if "reviewThreads(" in query and "pullRequest(number:" in query:
+            # A change request nobody commented on, as onevcs's `review_comments` reads one.
+            empty = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
+            url = f"https://github.com/{variables['owner']}/{variables['name']}/pull/{variables['number']}"
+            return {"data": {"rateLimit": {"cost": 1}, "repository": {"pullRequest": {"url": url, "reviewThreads": empty, "comments": empty, "reviews": empty}}}}
         if "node(id:" in query:
             name = variables.get("id")
             if not isinstance(name, str) or name not in state["issues"]:
