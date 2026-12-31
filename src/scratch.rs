@@ -499,7 +499,12 @@ pub(crate) fn at_ending(paths: &RunPaths) {
 /// A driver or undriven reply calls this while it still owns the run and holds
 /// the final handover. Its own fold decides the ending; liveness is irrelevant.
 pub(crate) fn at_writer_ending(paths: &RunPaths, state: &crate::projection::RunState) {
-    if let Err(error) = handle_ending(paths, state, &journal::read(&paths.journal())) {
+    let events = if crate::hostreads::on() {
+        crate::journal_selected::pipeline_records(&paths.journal())
+    } else {
+        journal::read(&paths.journal())
+    };
+    if let Err(error) = handle_ending(paths, state, &events) {
         eprintln!(
             "onepipeline: scratch of run {} could not be handled: {error}",
             paths.run

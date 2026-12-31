@@ -208,6 +208,14 @@ struct Index {
     checksum: String,
 }
 
+/// The prototype's: the index as this process last read or wrote it, by what the file was then.
+type Kept = Option<(std::path::PathBuf, (u64, Option<std::time::SystemTime>), Index)>;
+static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(None);
+
+fn stamped(path: &std::path::Path) -> (u64, Option<std::time::SystemTime>) {
+    std::fs::metadata(path).map_or((0, None), |about| (about.len(), about.modified().ok()))
+}
+
 impl Index {
     fn sealed(mut self) -> Self {
         self.checksum = String::new();
@@ -1038,12 +1046,19 @@ impl HumanItems {
         runs: Runs,
     ) -> Result<Index, HumanItemRefusal> {
         let started = Instant::now();
-        let stored: Option<Index> = std::fs::read(self.index())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let stamp = stamped(&self.index());
+        let kept = KEPT.lock().ok().and_then(|kept| {
+            kept.as_ref().filter(|(path, was, _)| crate::hostreads::on() && *path == self.index() && *was == stamp).map(|(_, _, index)| index.clone())
+        });
+        let checked = kept.is_some();
+        let stored: Option<Index> = kept.or_else(|| {
+            std::fs::read(self.index())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        });
         telemetry.index_io_ms += ms(started);
         let (mut index, mut moved) = match stored {
-            Some(index) if index.intact() => match self.still_extends(&index.journal) {
+            Some(index) if checked || index.intact() => match self.still_extends(&index.journal) {
                 Ok(()) => (index, false),
                 Err(why) => {
                     telemetry.mode = ReadMode::Cold;
@@ -1105,6 +1120,11 @@ impl HumanItems {
             }
             telemetry.index_io_ms += ms(started);
             index = sealed;
+        }
+        if crate::hostreads::on() && (moved || !checked) {
+            if let Ok(mut kept) = KEPT.lock() {
+                *kept = Some((self.index(), stamped(&self.index()), index.clone()));
+            }
         }
         Ok(index)
     }

@@ -235,6 +235,8 @@ fn journey(args: &Args, scratch: &Path) {
         std::fs::write(attribution.dir.join("reset"), "").expect("a mark");
         std::thread::sleep(Duration::from_millis(1_500));
     }
+    // The stand-in observers hold until released, and a driver leaving waits out its patience with them.
+    std::fs::write(host.root.join("fakes/observer.go"), "").expect("a release");
     let settling = std::time::Instant::now();
     // The last two nodes: the one waiting is cancelled, and the draft it waits on stated done.
     let draft = generate::DRAFTED;
@@ -464,11 +466,14 @@ fn main() {
                 attribution.say();
             }
             // The verb ends the observers too, which are in process groups of their own.
+            std::fs::write(host.root.join("fakes/observer.go"), "").expect("a release");
             let stopped = host.command(&binary).args(["stop", &host.idle, "--force"]).stdin(Stdio::null()).output().expect("stop runs");
             if !stopped.status.success() {
                 eprintln!("  stop answered {:?}: {}", stopped.status.code(), String::from_utf8_lossy(&stopped.stderr));
             }
             driver.stop();
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = std::fs::remove_file(host.root.join("fakes/observer.go"));
             std::fs::write(&settings, "{}\n").expect("a store configuration");
         }
         "journey" => journey(&args, &scratch),

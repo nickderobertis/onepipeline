@@ -150,12 +150,22 @@ def main():
         for label, on in (("today", "0"), ("prototype", "1")):
             env = {"ONEPIPELINE_LOAD1": "0", "HOST_READS_PROTOTYPE": on}
             sweep = {**env, "ONEPIPELINE_MAINTENANCE_PACE_SECONDS": "26"}
+            # A host of its own, for a driver leaves records behind that the next one reads.
+            HOST = SCRATCH / "driver-host"
+            def fresh():
+                shutil.rmtree(HOST, ignore_errors=True)
+                HOST.mkdir()
+                subprocess.run([str(RUN), "generate", str(HOST)], check=True, capture_output=True)
+            fresh()
             if pick in ("", "idle"):
                 ran(f"driver | idle, one sweep in it | {label}", ["driver", str(HOST), "--binary", str(BINARY), "--settle", "24", "--seconds", "24", *env_words(sweep)])
+                fresh()
             if pick in ("", "attribute"):
                 ran(f"driver | idle, attributed | {label}", ["driver", str(HOST), "--binary", str(BINARY), "--settle", "24", "--seconds", "12", "--attribute", *env_words(sweep)])
+                fresh()
             if pick in ("", "refused"):
                 ran(f"driver | board refusing writes | {label}", ["driver", str(HOST), "--binary", str(BINARY), "--attached", "--store-refuses", "--settle", "30", "--seconds", "12", *env_words(env)])
+            shutil.rmtree(HOST, ignore_errors=True)
     elif PART == "journey":
         stub = {"HOST_READS_LANDINGS": SCRATCH / "journey-landings.json"}
         for label, env in {"today included": {}, "prototype included": {"HOST_READS_PROTOTYPE": "1"}, "today apart": stub, "prototype apart": {"HOST_READS_PROTOTYPE": "1", **stub}}.items():
