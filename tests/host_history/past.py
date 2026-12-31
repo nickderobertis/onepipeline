@@ -2,13 +2,14 @@
 """Where this host's past time went in the one stack, read from its own records.
 
     python3 tests/host_history/past.py [--orchestrator DIR] [--split ISO] [--jobs N] [--json FILE]
+    python3 tests/host_history/past.py --examples
 
 Reads, and never writes, four sources: Claude transcripts, onepipeline run directories,
 onevcs session streams and oneharness history. Prints aggregates alone: a command is
 printed by a recipe or verb name this file knows, and anything it does not know is counted
 under a neutral name, so no path, run, branch, repository or person can reach the output.
 """
-import argparse, bisect, collections, datetime, glob, hashlib, json, math, multiprocessing, os, re, subprocess, sys, time
+import argparse, bisect, collections, contextlib, datetime, glob, hashlib, io, json, math, multiprocessing, os, re, subprocess, sys, tempfile, time
 
 HOME = os.path.expanduser("~")
 ts = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
@@ -140,8 +141,30 @@ def stack(key):
     return "stack", key
 
 
+def slept(text):
+    """The seconds a call spent in its own `sleep`s where its text proves it: each a literal
+    that ran whatever came before it, one after another, once. None where it does not."""
+    if re.search(r"\b(while|until|for|if|case|function|exit|return|trap|wait)\b|\(\s*\)|\|\||(?<![&>])&(?![&>\d])|\bset\s+-\w*e|\bkill\b", text):
+        return None
+    total, before = 0.0, ""
+    pieces = re.split(r"(\n|;;?|&&|\|)", text)
+    for at in range(0, len(pieces), 2):
+        words = pieces[at].split()
+        if not words:
+            continue
+        # A blank segment between two separators, as `;` and a newline make, changes nothing.
+        after = pieces[at + 1] if at + 1 < len(pieces) else ""
+        if "sleep" in (w.split("/")[-1] for w in words):
+            m = re.fullmatch(r"(\d+(?:\.\d+)?|\.\d+)([smh]?)", words[1]) if len(words) == 2 and words[0].split("/")[-1] == "sleep" else None
+            if not m or before in ("&&", "|") or after == "|":
+                return None
+            total += float(m[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[m[2]]
+        before = after
+    return total
+
+
 def classify(command, cwd, recipes):
-    """(class, [stack keys], looped) of one Bash call."""
+    """(class, [stack keys], [what else decided the class], looped, provable sleep) of one Bash call."""
     text = strip(command)
     there = "ai-orchestrator" in cwd and "/worktree" not in cwd or re.search(r"cd\s+\S*ai-orchestrator(\s|/?;|$)", text) is not None \
         or re.search(r"just\s+(-f|--justfile|-d)\s+\S*ai-orchestrator", text) is not None
@@ -155,18 +178,21 @@ def classify(command, cwd, recipes):
             found.append(key_of(words, recipes, there))
     kinds = {c for c, _ in found}
     keys = [k for c, k in found if c == "stack"]
-    if "wait" in kinds:
-        return "wait", keys, [k for c, k in found if c == "wait"], loop
-    if "ci" in kinds:
-        return "ci", keys, [], loop
-    if "model-or-ci" in kinds:
-        return "model-or-ci", keys, [k for c, k in found if c == "model-or-ci"], loop
+    beside = kinds & {"target", "gh", "git", "other"}
+    # Only literal sleeps can be taken off a call's duration: a watch, a model or a workflow
+    # waits for as long as it waits, and no timestamp inside the call says how long that was.
+    held = slept(text) if keys and not loop and {k for c, k in found if c in ("wait", "ci", "model-or-ci")} == {"sleep"} else None
+    for c in ("wait", "ci", "model-or-ci"):
+        if c in kinds:
+            if held is not None:
+                return ("mixed" if beside else "stack"), keys, ["sleep"], loop, held
+            return c, keys, [k for cc, k in found if cc == c], loop, None
     if keys:
-        return ("mixed" if kinds & {"target", "gh", "git", "other"} else "stack"), keys, [], loop
+        return ("mixed" if beside else "stack"), keys, [], loop, 0.0
     for c in ("target", "gh", "git", "other"):
         if c in kinds:
-            return c, [], [k for cc, k in found if cc == c], loop
-    return "trivial", [], [], loop
+            return c, [], [k for cc, k in found if cc == c], loop, None
+    return "trivial", [], [], loop, None
 
 
 # ---------------------------------------------------------------- transcripts
@@ -579,8 +605,8 @@ def moved(rows, when, least=10, factor=2.0):
 WHEN = []
 
 
-def table(title, rows, split, extra=None, least=1, top=60):
-    """`rows`: key → [(when, seconds)]; ranked by total time."""
+def table(title, rows, split, extra=None, least=1, top=60, since=None):
+    """`rows`: key → [(when, seconds)]; ranked by total time. `since`: `extra`'s part after the split."""
     print(f"\n### {title}\n")
     print("| cost | n | total h | p50 s | p90 s | max s | before: n / p50 / p90 | after: n / p50 / p90 | after h |" + (" compound h |" if extra else ""))
     print("|---|--:|--:|--:|--:|--:|---|---|--:|" + ("--:|" if extra else ""))
@@ -595,14 +621,14 @@ def table(title, rows, split, extra=None, least=1, top=60):
         d = [x for _, x in v]
         a, b = [x for t, x in v if t < split], [x for t, x in v if t >= split]
         cell = lambda x: f"{len(x)} / {q(x, .5):.1f} / {q(x, .9):.1f}" if x else "–"
-        print(f"| {k} | {len(v)} | {total(k) / 3600:.2f} | {q(d, .5):.2f} | {q(d, .9):.2f} | {max(d):.1f} | {cell(a)} | {cell(b)} | {sum(b) / 3600:.2f} |"
+        print(f"| {k} | {len(v)} | {total(k) / 3600:.2f} | {q(d, .5):.2f} | {q(d, .9):.2f} | {max(d):.1f} | {cell(a)} | {cell(b)} | {(sum(b) + (since or {}).get(k, 0)) / 3600:.2f} |"
               + (f" {(extra or {}).get(k, 0) / 3600:.2f} |" if extra else ""))
     if not title.startswith("Of those"):
         moved(rows, WHEN)
     rest = keys[shown:] if shown >= top else [k for k in keys if len(rows.get(k, [])) < least]
     if rest:
         print(f"\n{len(rest)} rarer rows hold {sum(map(total, rest)) / 3600:.2f} h together.")
-    return {k: dict(n=len(rows.get(k, [])), total_h=total(k) / 3600) for k in keys}
+    return {k: dict(n=len(rows.get(k, [])), total_h=total(k) / 3600, since_h=(sum(d for t, d in rows.get(k, []) if t >= split) + (since or {}).get(k, 0)) / 3600) for k in keys}
 
 
 def main():
@@ -613,7 +639,10 @@ def main():
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--json", default=None)
     ap.add_argument("--only", default="transcripts,runs,streams,harness")
+    ap.add_argument("--examples", action="store_true", help="hold the accounting of compound commands to synthetic calls, and read nothing of this host")
     o = ap.parse_args()
+    if o.examples:
+        sys.exit(1 if examples() else 0)
     began, split = time.time(), ts(o.split)
     until = ts(o.until) if o.until else time.time()
     parts = o.only.split(",")
@@ -726,10 +755,91 @@ def main():
     print(f"\nread in {time.time() - began:.0f} s", file=sys.stderr)
 
 
+def unsettled(calls, typical, split):
+    """Report the calls whose stack commands ran beside a wait no timestamp parts them from."""
+    kinds = {"wait": "watching, asking or a sleep the text does not bound", "ci": "watching a workflow", "model-or-ci": "a model or a merge path"}
+    usual = lambda keys, d: min(d, sum(typical.get(k, 1) for k in keys))
+    print("\n### Unresolved: stack commands in one call with a wait, neither ranked above nor excluded below\n")
+    print("The stack's part of these hours is unknown, from none to all. `usual h` is what the commands named take when run alone, "
+          "never more than the call: an indication, and too low for a loop, whose rounds are not counted.\n")
+    print("| waited on | calls | loops | stack commands named | h | since h | usual h |\n|---|--:|--:|--:|--:|--:|--:|")
+    row = lambda name, v: print(f"| {name} | {len(v)} | {sum(x[4] for x in v)} | {sum(len(x[1]) for x in v)} | {sum(x[3] for x in v) / 3600:.2f} | "
+                                f"{sum(x[3] for x in v if x[2] >= split) / 3600:.2f} | {sum(usual(x[1], x[3]) for x in v) / 3600:.2f} |")
+    for c, name in kinds.items():
+        row(name, [x for x in calls if x[0] == c])
+    row("all", calls)
+    by = collections.defaultdict(lambda: [0, 0, 0.0, 0.0])
+    for _, keys, _, d, _ in calls:
+        want = sum(typical.get(k, 1) for k in keys)
+        for k in set(keys):
+            n = keys.count(k)
+            b = by[k]
+            b[0] += 1; b[1] += n; b[2] += d; b[3] += usual(keys, d) * n * typical.get(k, 1) / want if want else 0
+    print("\nBy command. A call naming two counts its hours under both, so this column does not add up.\n")
+    print("| command | calls | times named | h of those calls | usual h |\n|---|--:|--:|--:|--:|")
+    ranked = sorted(by.items(), key=lambda i: -i[1][3])
+    for k, (n, times, d, u) in ranked[:25]:
+        print(f"| {k} | {n} | {times} | {d / 3600:.2f} | {u / 3600:.2f} |")
+    if ranked[25:]:
+        print(f"\n{len(ranked) - 25} rarer commands, named {sum(b[1] for _, b in ranked[25:])} times.")
+    return dict(calls=len(calls), hours=sum(x[3] for x in calls) / 3600, usual_h=sum(usual(x[1], x[3]) for x in calls) / 3600,
+                commands={k: dict(calls=n, named=times, call_h=d / 3600, usual_h=u / 3600) for k, (n, times, d, u) in ranked})
+
+
+EXAMPLES = [
+    # command, seconds, what the accounting must hold: (hours' column, seconds of each)
+    ("just runs", 10, dict(sole={"runs": 10})),
+    ("onepipeline runs; sleep 5", 15, dict(compound={"runs": 10}, wait=5)),
+    ("just runs; sleep 5", 15, dict(compound={"runs": 10}, wait=5)),
+    ("sleep 1m && just runs", 70, dict(compound={"runs": 10}, wait=60)),
+    ("just runs; git fetch; sleep 5", 45, dict(compound={"runs": 10}, wait=5)),
+    ("just runs && sleep 5", 15, dict(unresolved={"runs": 15})),
+    ("just runs & sleep 5", 15, dict(unresolved={"runs": 15})),
+    ("just runs; sleep 20", 12, dict(unresolved={"runs": 12})),
+    ("while true; do just runs; sleep 5; done", 60, dict(unresolved={"runs": 60})),
+    ("just runs; just watch RUN", 100, dict(unresolved={"runs": 100})),
+    ("just runs; onevcs publish X", 200, dict(unresolved={"runs": 200})),
+    ("just runs; gh run watch 1", 300, dict(unresolved={"runs": 300})),
+    ("just watch RUN", 50, dict(wait=50)),
+    ("sleep 5", 5, dict(wait=5)),
+    ("onevcs publish X", 80, dict(model=80)),
+]
+
+
+def examples():
+    """Write each example as a transcript, read it as the analysis does, and hold what it counted."""
+    VERBS.update(onepipeline={"runs": set(), "watch": set()}, onevcs={"publish": set()}, **{t: {} for t in TOOLS if t not in ("onepipeline", "onevcs")})
+    stamp = lambda s: datetime.datetime.fromtimestamp(1.79e9 + s, datetime.timezone.utc).isoformat()
+    wrong = 0
+    for command, seconds, want in EXAMPLES:
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "t.jsonl")
+            lines = []
+            # Beside each, one plain `just runs` of 10 s, so the command has a usual time.
+            for n, (text, took) in enumerate((("just runs", 10), (command, seconds))):
+                for role, at, block in (("assistant", 0, dict(type="tool_use", id=f"c{n}", name="Bash", input=dict(command=text))),
+                                        ("user", took, dict(type="tool_result", tool_use_id=f"c{n}", content=""))):
+                    lines.append(json.dumps(dict(type=role, uuid=f"{n}{role}", timestamp=stamp(n * 1000 + at), cwd="/home/x/ai-orchestrator", message=dict(content=[block]))))
+            with open(path, "w") as handle:
+                handle.write("\n".join(lines) + "\n")
+            calls = {c[0]: c for c in transcript((path, {"runs", "watch"}, dict(VERBS)))["calls"]}
+        result = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            transcripts(calls, {}, {}, [], {}, 0, result)
+        got = dict(total=result["commands"]["runs"]["total_h"] * 3600 - 10, unresolved=result["unresolved"]["commands"].get("runs", {}).get("call_h", 0) * 3600,
+                   wait=result["excluded"].get("wait: watching, sleeping or asking", 0), model=result["excluded"].get("model or checks: a stack command that waits on a model or a merge path", 0))
+        due = dict(total=want.get("sole", want.get("compound", {})).get("runs", 0), unresolved=want.get("unresolved", {}).get("runs", 0), wait=want.get("wait", 0), model=want.get("model", 0))
+        right = all(abs(got[k] - due[k]) < 0.01 for k in due)
+        wrong += not right
+        print(f"{'ok   ' if right else 'WRONG'} {command!r}, {seconds} s: stack {got['total']:.0f}, unresolved {got['unresolved']:.0f}, waiting {got['wait']:.0f}, model or checks {got['model']:.0f}"
+              + ("" if right else f"; due {due}"))
+    return wrong
+
+
 def transcripts(seen, spans, hooked, reviews, never, split, result):
     sole, others = collections.defaultdict(list), collections.defaultdict(lambda: [0, 0.0])
     fore, back = collections.defaultdict(list), collections.defaultdict(list)
-    compound, loops = [], []
+    compound, loops, unresolved, parted = [], [], [], [0, 0.0, 0.0]
     reviewed = collections.Counter()
 
     def less_review(key, t, d):
@@ -749,38 +859,53 @@ def transcripts(seen, spans, hooked, reviews, never, split, result):
             group = "wait: Monitor" if name == "Monitor" else "agents: a subagent's own run" if name in ("Agent", "Task") else "person: a question to the user" if name == "AskUserQuestion" else "other tools (read, edit, search)"
             others[group][0] += 1; others[group][1] += d
             continue
-        c, keys, rest, loop = info
-        if c == "stack" and len(keys) == 1 and not loop:
+        c, keys, rest, loop, held = info
+        if held and held > d:
+            # It ended before its own sleeps would have: stopped early, so nothing says where.
+            c, held = "wait", None
+        if held:
+            others["wait: watching, sleeping or asking"][1] += held
+            parted[0] += 1; parted[1] += held; parted[2] += d - held
+            compound.append((keys, d - held, c, t))
+        elif c in ("wait", "ci", "model-or-ci") and keys:
+            unresolved.append((c, keys, t, d, loop))
+        elif c == "stack" and len(keys) == 1 and not loop:
             d = less_review(keys[0], t, d)
             sole[keys[0]].append((t, d)); (back if bg else fore)[keys[0]].append((t, d))
         elif c in ("stack", "mixed"):
-            (loops if loop else compound).append((keys, d, c))
+            (loops if loop else compound).append((keys, d, c, t))
         else:
             label = {"wait": "wait: watching, sleeping or asking", "ci": "ci: watching a workflow", "model-or-ci": "model or checks: a stack command that waits on a model or a merge path",
                      "target": "target: a repository's own commands", "gh": "gh", "git": "git", "other": "target: a repository's own commands", "trivial": "shell: filters and file commands"}[c]
             others[label][0] += 1; others[label][1] += d
     typical = {k: q([d for _, d in v], .5) for k, v in sole.items()}
-    extra = collections.Counter()
+    extra, since = collections.Counter(), collections.Counter()
     unsplit = 0.0
-    for keys, d, c in compound + loops:
+    for keys, d, c, t in compound + loops:
         want = sum(typical.get(k, 1) for k in keys)
         share = d if c == "stack" else min(d, want)
         unsplit += d - share
         for k in keys:
-            extra[k] += share * typical.get(k, 1) / want if want else 0
-    result["commands"] = table("Commands run from a transcript", sole, split, extra=extra, least=3)
+            part = share * typical.get(k, 1) / want if want else 0
+            extra[k] += part
+            since[k] += part if t >= split else 0
+    result["commands"] = table("Commands run from a transcript", sole, split, extra=extra, least=3, since=since)
+    print(f"\nAll commands: {sum(v['total_h'] for v in result['commands'].values()):.2f} h, {sum(v['since_h'] for v in result['commands'].values()):.2f} h of it after the split.")
     print(f"\n`compound h` is the share of {len(compound)} calls naming several commands and {len(loops)} loops, each split by the commands' own medians; "
           f"n and the percentiles are of calls running that command alone. {unsplit / 3600:.1f} h of those calls was the other programs beside them.")
+    print(f"\n{parted[0]} of those calls also slept: {parted[1] / 3600:.2f} h of literal `sleep`s was taken off them as waiting, and {parted[2] / 3600:.2f} h kept.")
+    result["unresolved"] = unsettled(unresolved, typical, split)
     result["background"] = table("Of those, run in the background", back, split, least=3, top=15)
     print("\nHow many calls each kind of wait or program took, and its time, taken out of the table above:\n")
     for k, (n, d) in sorted(others.items(), key=lambda i: -i[1][1]):
         print(f"- {k}: {n} calls, {d / 3600:.1f} h")
+    result["excluded"] = {k: d for k, (_, d) in others.items()}
     for kind, what in (("model", "model thinking or answering"), ("idle", "waiting for a person or the next prompt")):
         print(f"- {what}: {sum(g for g, k in spans.values() if k == kind) / 3600:.1f} h")
     for k, v in reviewed.items():
         print(f"- model or checks: a plan-edit review inside `{k}`: {v / 3600:.1f} h")
-    lost = collections.Counter(i[0] for i in never.values() if i)
-    print(f"- background commands whose end no transcript records, so not timed: {sum(lost.values())} ({lost['stack'] + lost['mixed']} of them naming a stack command)")
+    lost = collections.Counter("stack" if i[1] else i[0] for i in never.values() if i)
+    print(f"- background commands whose end no transcript records, so not timed: {sum(lost.values())} ({lost['stack']} of them naming a stack command)")
     rows = collections.defaultdict(list)
     for t, d, k in hooked.values():
         rows[k].append((t, d))
