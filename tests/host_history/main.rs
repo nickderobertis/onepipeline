@@ -7,6 +7,7 @@
 //!   driver ROOT [--binary PATH] [--seconds N] [--settle N] [--repeat N] [--attached] [--store-refuses] [--host-delay MS]
 //!   drivers [--seconds N]                              this host's running drivers, from /proc
 //!
+//!   journey ROOT [--scale PERCENT] [--binary PATH]     one driver's life at one size, ROOT empty: generated, adopted, swept, settled
 //!   arenas ROOT [--threads N] [--rounds N] [--arenas N] [--trim]  what landing reads on short-lived threads leave held
 //!
 //! `--cold DIR` drops the pages of every file under DIR ahead of each execution.
@@ -186,6 +187,61 @@ fn drivers(seconds: usize) {
             steps.iter().map(|s| s.0).sum::<u64>() as f64 / 1e6 / steps.len().max(1) as f64, steps.iter().map(|s| s.1).sum::<u64>() as f64 / steps.len().max(1) as f64,
             busy.len(), busy.iter().map(|s| s.0).sum::<u64>() as f64 / 1e6 / busy.len().max(1) as f64, peak.unwrap_or_default());
     }
+}
+
+/// One driver's life over a host of one size, each part timed: what a budget's journey costs.
+fn journey(args: &Args, scratch: &Path) {
+    let began = std::time::Instant::now();
+    let fake = std::env::current_exe().expect("this program").ancestors().nth(2).expect("a target directory").join("fake-claude");
+    let host = host::write(Path::new(args.words.first().expect("a root")), &host::HostShape::full(args.number("--scale", 100), 1), &fake);
+    let generated = began.elapsed().as_secs_f64();
+    std::fs::create_dir_all(scratch).expect("a scratch directory");
+    let (binary, loopback) = (args.binary(), Loopback::start(scratch, 0));
+    let command = |words: &[&str]| {
+        let mut command = host.command(&binary);
+        command.args(words).envs(loopback.env.clone()).env("ONEPIPELINE_LOAD1", "0").envs(args.env());
+        command
+    };
+    let run = host.root.join("runs").join(&host.idle);
+    let reply = |commands: serde_json::Value| {
+        let asked = std::time::Instant::now();
+        let mut child = command(&["reply", &host.idle]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().expect("a reply starts");
+        std::io::Write::write_all(&mut child.stdin.take().expect("a pipe"), serde_json::json!({"version": 3, "commands": commands}).to_string().as_bytes()).expect("a reply");
+        assert!(child.wait().expect("a reply").success(), "the reply was refused");
+        asked.elapsed().as_secs_f64()
+    };
+    let started = std::time::Instant::now();
+    let mut driver = profile::Driver::start(command(&["adopt", &host.idle]), scratch);
+    let until = |what: &str, driver: &mut profile::Driver, met: &dyn Fn() -> bool| {
+        let from = std::time::Instant::now();
+        while !met() {
+            assert!(driver.running() && from.elapsed() < Duration::from_secs(300), "{what} never came: {}", std::fs::read_to_string(scratch.join("driver.log")).unwrap_or_default());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let marker = run.join("maintenance.json");
+    until("the first sweep", &mut driver, &|| marker.exists());
+    let adopted = started.elapsed().as_secs_f64();
+    until("the sweep's end", &mut driver, &|| !marker.exists());
+    let swept = started.elapsed().as_secs_f64() - adopted;
+    let waiting = serde_json::from_slice::<serde_json::Value>(&std::fs::read(run.join("plan.json")).expect("a plan")).expect("json")["tasks"].as_array().expect("tasks").last().expect("a task")["id"].clone();
+    let amended = reply(serde_json::json!([{"op": "amend", "id": waiting, "text": "## What\nDo it.\n\n## Acceptance criteria\n- It is done."}]));
+    let (cpu, read, peak) = driver.so_far();
+    let settling = std::time::Instant::now();
+    // The last two nodes: the one waiting is cancelled, and the draft it waits on stated done.
+    let draft = generate::DRAFTED;
+    let cancelled = reply(serde_json::json!([{"op": "cancel", "id": waiting}, {"op": "settle", "id": draft, "outcome": "done", "evidence": "the journey is over"}]));
+    let mut ended = (cpu, read, peak);
+    while driver.running() && settling.elapsed() < Duration::from_secs(120) {
+        ended = driver.try_so_far().unwrap_or(ended);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let closing = settling.elapsed().as_secs_f64();
+    assert!(!driver.running(), "the driver did not end: {}", std::fs::read_to_string(scratch.join("driver.log")).unwrap_or_default());
+    println!("{}", serde_json::json!({"command": "journey", "load": load(), "generate_seconds": generated, "adopt_to_first_sweep_seconds": adopted, "sweep_seconds": swept,
+        "amend_answered_seconds": amended, "settle_answered_seconds": cancelled, "settle_to_driver_exit_seconds": closing, "driver_cpu_seconds": ended.0, "driver_read_bytes": ended.1,
+        "driver_peak_rss_bytes": ended.2, "whole_seconds": began.elapsed().as_secs_f64()}));
+    let _ = command(&["stop", &host.idle, "--force"]).stdin(Stdio::null()).output();
 }
 
 /// What a driver's memory comes to after rounds of landing reads, each on `threads` threads
@@ -397,10 +453,14 @@ fn main() {
                 attribution.say();
             }
             // The verb ends the observers too, which are in process groups of their own.
-            let _ = host.command(&binary).args(["stop", &host.idle, "--force"]).stdin(Stdio::null()).output();
+            let stopped = host.command(&binary).args(["stop", &host.idle, "--force"]).stdin(Stdio::null()).output().expect("stop runs");
+            if !stopped.status.success() {
+                eprintln!("  stop answered {:?}: {}", stopped.status.code(), String::from_utf8_lossy(&stopped.stderr));
+            }
             driver.stop();
             std::fs::write(&settings, "{}\n").expect("a store configuration");
         }
+        "journey" => journey(&args, &scratch),
         "arenas" => arenas(&host::Host::read(&root()), &args),
         "drivers" => drivers(args.number("--seconds", 170)),
         _ => eprintln!("generate | run | here | driver: see tests/host_history/main.rs"),

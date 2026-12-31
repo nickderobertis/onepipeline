@@ -234,6 +234,8 @@ fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[
     let weight = serde_json::to_string(&plan).expect("json").len() as u64;
     let made = generate::generate(&paths, run, &plan, (size + RUN_STARTED_BYTES).saturating_sub(weight), seed);
     if kind != Kind::Settled {
+        // `stop` refuses a run whose dispatch registry it cannot list, and would leave its observers.
+        std::fs::create_dir_all(made.dir.join("dispatches")).expect("a registry");
         // The maintenance schedule this host's launches name: an idle driver sweeps on it.
         let path = made.dir.join("launch.json");
         let mut launch: Value = serde_json::from_slice(&std::fs::read(&path).expect("a launch record")).expect("json");

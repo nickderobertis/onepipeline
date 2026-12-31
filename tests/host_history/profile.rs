@@ -337,6 +337,16 @@ impl Driver {
         status.lines().find_map(|line| line.strip_prefix("VmHWM:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).expect("VmHWM") * 1024
     }
 
+    /// Its processor seconds, bytes read and peak memory since it started.
+    pub fn so_far(&self) -> (f64, u64, u64) {
+        self.try_so_far().expect("a running driver")
+    }
+
+    pub fn try_so_far(&self) -> Option<(f64, u64, u64)> {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.pid())).ok()?;
+        status.contains("VmHWM:").then(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.cpu(), rchar(self.pid()), self.peak()))).ok())?
+    }
+
     /// One window untraced and then one as long traced, as one record. `spans` stays `{}`:
     /// the engine writes its span record as it ends, over its whole life and not a window.
     pub fn window(&mut self, label: &str, length: Duration, roots: &[PathBuf], loopback: Option<&Path>) -> (Record, Counts) {
@@ -380,7 +390,11 @@ impl Driver {
     }
 
     /// End the process group this started, and nothing else.
-    pub fn stop(mut self) {
+    pub fn stop(self) {}
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
         // SAFETY: the group is the one `start` made for its own child.
         unsafe { libc::kill(-(self.pid() as i32), libc::SIGTERM) };
         let began = Instant::now();
