@@ -144,6 +144,10 @@ static PROBED: std::sync::Mutex<BTreeMap<String, (std::time::Instant, onevcs::Vi
 /// this process. Only a host's answer is kept: an unknown one, and a refusal, are asked
 /// again at the next read.
 fn probed(repo: &str) -> std::result::Result<onevcs::Visibility, String> {
+    crate::spike::ask([repo], false);
+    if let Some(answer) = crate::spike::answered(repo) {
+        return Ok(if answer.public { onevcs::Visibility::Public } else { onevcs::Visibility::Private });
+    }
     probed_with(&PROBED, repo, std::time::Instant::now(), |repo| {
         crate::spans::within("onevcs:inspect_repository", || {
             onevcs::inspect_repository(&onevcs::boundary::InspectRequest {
@@ -169,7 +173,7 @@ fn probed_with(
     // and this module's `a_visibility_is_probed_once_a_window_and_only_an_answer_is_kept`
     // holds the expiry itself on an injected clock.
     if let Some((at, visibility)) = cache.lock().ok().and_then(|held| held.get(repo).copied()) {
-        if now.saturating_duration_since(at) < PROBED_FOR {
+        if now.saturating_duration_since(at) < crate::spike::window(PROBED_FOR) {
             return Ok(visibility);
         }
     }
@@ -245,6 +249,10 @@ pub(crate) fn resolve(plan: &Plan, oracle: &mut dyn Oracle) -> Resolved {
         .iter()
         .map(|edge| (edge.from.as_str(), edge.to.as_str()))
         .collect();
+    crate::spike::ask(
+        plan.tasks.iter().flat_map(repositories_of),
+        crate::merge_path::GATES.load(std::sync::atomic::Ordering::Relaxed),
+    );
     let mut resolved = Resolved::default();
     let mut scope = BTreeSet::new();
     // What each node's own task and repositories say, before anything is inherited.

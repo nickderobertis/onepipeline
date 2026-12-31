@@ -139,6 +139,7 @@ mod review;
 mod ruling;
 mod shutdown;
 mod spans;
+mod spike;
 mod stack;
 mod stopguard;
 mod storeops;

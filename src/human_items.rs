@@ -2735,10 +2735,27 @@ fn live_dispatch(command: HumanItemsCommand) -> crate::error::Result<i32> {
             | HumanItemsCommand::Answer { .. }
             | HumanItemsCommand::AnswerBatch { .. }
     );
+    if let Ok(what) = std::env::var(crate::spike::FINISH) {
+        let dir = std::env::current_dir().map_err(|e| crate::error::Error::Invalid(e.to_string()))?;
+        let store = HumanItems::open(crate::ledger::runs_root(), &dir).map_err(|e| refused(&e))?;
+        match what.as_str() {
+            "sweep" => drop(store.expire_due()),
+            "recover" => store.recover(),
+            ids => store.project_written(&ids.split(',').map(str::to_owned).collect()),
+        }
+        return Ok(0);
+    }
     let mut opened = None;
     let answered = live_command(command, &mut rendered, &mut opened);
     if let Some(store) = opened.filter(|_| recovers && !live::wrote_a_question()) {
-        store.recover();
+        if crate::spike::on("later") {
+            // As cheap as the claim's own first look: nothing is started where no pass is due.
+            if projection::pass_due(&store.journal()) {
+                crate::spike::finish_later("recover");
+            }
+        } else {
+            store.recover();
+        }
     }
     live::record_telemetry(&serde_json::json!({
         "pid": std::process::id(),

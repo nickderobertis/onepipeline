@@ -44,7 +44,7 @@ def repositories(query, variables):
     """The batched question: `rN: repository(owner:.., name:..)`, each answered whole."""
     data = {}
     for alias, owner, name in re.findall(r'(r\d+)\s*:\s*repository\(owner:\s*"([^"]+)",\s*name:\s*"([^"]+)"\)', query):
-        data[alias] = {"nameWithOwner": owner + "/" + name, "visibility": "PUBLIC", "ref": {
+        data[alias] = {"nameWithOwner": owner + "/" + name, "visibility": "PUBLIC", "defaultBranchRef": {
             "rules": {"nodes": [{"type": "REQUIRED_STATUS_CHECKS", "parameters": {"requiredStatusChecks": [{"context": "test"}]}}]},
             "branchProtectionRule": None}}
     return {"data": data}
@@ -58,7 +58,8 @@ class Front(BaseHTTPRequestHandler):
 
     def answer(self, body):
         began = time.time()
-        time.sleep(delay)
+        # A pass that only counts asks for no delay.
+        time.sleep(0 if (root / "counting").exists() else delay)
         path = self.path
         if named := re.fullmatch(r"/repos/([\w.-]+)/([\w.-]+)", path):
             out = 200, {"full_name": named[1] + "/" + named[2], "name": named[2], "private": False, "visibility": "public", "default_branch": "main"}
@@ -79,7 +80,9 @@ class Front(BaseHTTPRequestHandler):
             out = got.status, got.read()
         raw = out[1] if isinstance(out[1], bytes) else json.dumps(out[1]).encode()
         with lock, open(root / "requests", "a") as log:
-            what = "mutation" if body and b"mutation" in body[:200] else "read"
+            query = json.loads(body).get("query", "") if body else ""
+            top = re.sub(r"\$\w+:[^,)]*[,)]?|\([^()]*\)", " ", query[query.find("{"):][:400])
+            what = ("mutation:" if "mutation" in query[:40] else "read:") + ",".join(re.findall(r"(?:\w+\s*:\s*)?(\w+)", top)[:2])
             log.write("%s %s %.4f %.4f %s\n" % (self.command, path, began, time.time(), what))
         self.send_response(out[0])
         self.send_header("Content-Type", "application/json")

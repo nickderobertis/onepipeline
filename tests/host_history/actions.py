@@ -3,6 +3,8 @@
     actions.py prepare ROOT            add the plan, the board, the items and the waits to a generated host
     actions.py measure ROOT --harness BIN --binary BIN --delay MS [--repeat N] [--only NAME] [--json FILE]
 
+    actions.py recipes CHECKOUT        what the orchestrator's own recipes add to a command
+
 Every scenario puts back what it changed ahead of each pass. `--delay` is the host's median answer
 as `github.py` measured it. The prototype is the same binary under `ONEPIPELINE_SPIKE`.
 """
@@ -11,6 +13,8 @@ import argparse, collections, json, os, pathlib, shutil, statistics, subprocess,
 here = pathlib.Path(__file__).resolve().parent
 TOKEN = "HOST_HISTORY_BOARD_TOKEN"
 REPOSITORIES = 8
+RULES = "version: 1\nrules: []\ndefault: {publication: change-auto, approvals: none}\n"
+CHOICES = [{"id": i, "title": i, "description": i} for i in ("yes", "no")]
 
 
 def write(path, text):
@@ -40,12 +44,11 @@ def prepare(root, binary):
     host = json.loads((root / "host.json").read_text())
     live, env = host["live"][1], host["env"]
     env[TOKEN] = "loopback-token"
-    # A pass is due where a scenario says so, and nowhere else.
-    env["ONEPIPELINE_HUMAN_ITEM_RECOVERY_SECONDS"] = "999999999"
+    env["HOST_HISTORY_BINARY"] = binary
     (root / "host.json").write_text(json.dumps(host, indent=1))
     plan(root, "gated", "### Merge-path-verified\n\n" + GATED, False)
     plan(root, "parked", "- Step {at} is done.\n", True)
-    write(root / "vcs/home/rules.yml", "version: 1\nrules: []\ndefault: {publication: change-auto, approvals: none}\n")
+    write(root / "vcs/home/rules.yml", RULES)
     write(root / "xdg/onepipeline/config.yaml", "human_items:\n  enabled: true\n  task_source: people\n")
     write(root / "onetaskgraph.board.yaml", f"""write_policy:
   visibility_command: [{env["ONEPIPELINE_ONEVCS_BIN"]}, boundary, inspect, --input, "-"]
@@ -73,13 +76,16 @@ sources:
 """)
     plans = json.loads((root / "runs" / live / "launch.json").read_text())["project"]
     write(root / "runs" / live / "plan-reach.json", json.dumps({"plan": plans, "repositories": [f"github.com/synthetic/r{n}" for n in range(3)]}))
+    write(root / "lengths.json", json.dumps({run: (root / "runs" / run / "events.jsonl").stat().st_size for run in host["live"]}))
     # The items: raised by the engine over an empty runs root, then moved beside the runs.
     apart, seeds = root / "items-made", root / "tmp/items"
     shutil.rmtree(apart, ignore_errors=True)
     calm = {**env, "ONEPIPELINE_RUNS_DIR": str(apart), "ONEPIPELINE_CONFIG": str(root / "calm.yaml")}
     write(root / "calm.yaml", "human_items:\n  enabled: true\n")
+    # Looked for upwards from the working directory: this one is the nearest, so none above it is read.
+    write(root / ".onepipeline/config.yaml", "human_items:\n  enabled: true\n")
     check = lambda seconds: {"when": "check", "command": ["sh", "-c", f"sleep {seconds}; echo '{{\"expired\": false}}'"], "cwd": str(root), "interval_seconds": 3600, "timeout_seconds": 60}
-    made = [item(f"task-{n}", "task") for n in range(75)] + [item(f"question-{n}", "question", choices=[{"id": i, "title": i, "description": i} for i in ("yes", "no")]) for n in range(30)]
+    made = [item(f"task-{n}", "task") for n in range(75)] + [item(f"question-{n}", "question", choices=CHOICES) for n in range(30)]
     made[0]["expiry"] = [check(1.0)]
     for n, one in enumerate(made):
         write(seeds / f"{n}.json", json.dumps(one))
@@ -94,12 +100,174 @@ sources:
     subprocess.run([binary, "human-items", "report"], env={**env, "ONEPIPELINE_CONFIG": str(root / "calm.yaml")}, cwd=root, stdout=subprocess.DEVNULL, check=True)
     shutil.rmtree(root / "items-seed", ignore_errors=True)
     shutil.copytree(root / "runs/human-items", root / "items-seed")
+    # A run of the eight-repository plan with nothing to dispatch, for a reply to it.
+    plan(root, "waiting", "- Step {at} is done.\n", True)
+    write(root / "store/tasks/waiting/008-approve.md", "---\ntitle: Approve it\nproject: waiting\nmetadata:\n  onepipeline.id: approve\n  onepipeline.kind: human\n---\n\nApprove it, which only a person can do.\n")
+    forget(root, host, "waiting")
+    write(root / "vcs/home/rules.yml", "version: 4\nrules:\n  - match: {owner: synthetic}\n    visibility: public\ndefault: {publication: change-auto, approvals: none}\n")
+    write(root / "onetaskgraph.yaml", "{}\n")
+    started = subprocess.run([binary, "start", "plans:waiting", "--detach"], env={**env, "ONEPIPELINE_CONFIG": str(root / "calm.yaml")}, cwd=root, capture_output=True, text=True)
+    if started.returncode:
+        sys.exit("the waiting run did not start: " + started.stderr[-800:])
+    time.sleep(2)
+    subprocess.run([binary, "stop", "waiting", "--force"], env=env, cwd=root, capture_output=True, check=True)
+    write(root / "vcs/home/rules.yml", RULES)
     print("prepared:", len(made), "open items")
+
+
+NOTE = [{"op": "note", "id": "step-7", "addressee": "worker", "text": "Mind the edge at @n.", "deliver": "next"}]
+ADD = [{"op": "add", "node": {"id": "added-@n", "title": "feat: added", "persona": "engineer", "parked": True, "repo": "github.com/synthetic/r1", "task":
+        "## What\nDo it.\n\n## Why\nSo the plan has it.\n\n## Acceptance criteria\n\n### Merge-path-verified\n\n- It is done.\n  Check: `tests/step.rs`, run on the merge path by `test`.\n"}}]
+
+# Name: the command, what is prototyped, and what each scenario sets up. `today` is always measured.
+SCENARIOS = {
+    "plan-check": ("plan check plans:gated", ["together", "once"], {}),
+    "plan-check-declared": ("plan check plans:gated", ["once"], {"declared": True}),
+    "launch": ("start plans:parked --detach", ["streams", "together,streams", "once,streams"], {"launches": True}),
+    "report": ("human-items report", [], {}),
+    "report-run-moved": ("human-items report", [], {"moved": True}),
+    "report-check-due": ("human-items report", ["checks"], {"check": True}),
+    "report-pass-due": ("human-items report", ["later", "once,later"], {"pass": True, "linger": 8}),
+    "raise-task": ("human-items raise --input raise.json", ["together", "once", "once,later"], {"linger": 5}),
+    "raise-question": ("human-items raise --input ask.json", [], {}),
+    "answer-question": ("human-items answer @question --choice yes", [], {}),
+    "reply-note": ("reply waiting", ["once"], {"envelope": NOTE}),
+    "reply-note-driven": ("reply waiting", ["together", "once", "once,shared"], {"envelope": NOTE, "driven": "waiting"}),
+    "reply-edit-driven": ("reply waiting", ["together", "once", "once,shared"], {"envelope": ADD, "driven": "waiting"}),
+    "copy-plan": ("project copy plans:parked --to board --documents --no-interactive", ["once"], {"tool": "onetaskgraph"}),
+}
+
+
+def reset(root, name):
+    """Put back what one pass of `name` changed, and give the next one a key of its own."""
+    _, _, setup = SCENARIOS[name]
+    host, now = json.loads((root / "host.json").read_text()), str(time.time_ns())
+    if name.startswith(("report", "raise", "answer")):
+        # What an earlier pass left running ends before the store it writes to is replaced.
+        for _ in range(200):
+            if not finishing(root):
+                break
+            time.sleep(0.05)
+        shutil.rmtree(root / "runs/human-items")
+        shutil.copytree(root / "items-seed", root / "runs/human-items")
+        shutil.rmtree(root / "intents", ignore_errors=True)
+        for run, length in json.loads((root / "lengths.json").read_text()).items():
+            os.truncate(root / "runs" / run / "events.jsonl", length)
+        # Ten minutes separate one recovery pass from the next, so most commands find none due.
+        write(root / "runs/human-items/projection-retries.json", json.dumps({"passed_ms": 1 if setup.get("pass") else int(time.time() * 1000)}))
+        checks = root / "runs/human-items/checks.json"
+        record = json.loads(checks.read_text())
+        for entry in record["checks"].values():
+            entry["ran_at_ms"] = 0 if setup.get("check") else int(time.time() * 1000)
+        checks.write_text(json.dumps(record))
+        owner = {"session": "synthetic", "run": host["live"][1], "plan": json.loads((root / "runs" / host["live"][1] / "launch.json").read_text())["project"]}
+        write(root / "raise.json", json.dumps(item("raise-" + now, "task", owner=owner)))
+        write(root / "ask.json", json.dumps(item("ask-" + now, "question", choices=CHOICES)))
+        if setup.get("moved"):
+            for run in host["live"]:
+                with open(root / "runs" / run / "events.jsonl", "a") as journal:
+                    journal.write(json.dumps({"v": 2, "ts": "2026-12-31T00:00:00.000Z", "stream": "synthetic-moved", "seq": int(now), "source": "pipeline", "kind": "pool-maintenance", "labels": {"run_id": run}, "payload": {}, "artifacts": []}) + "\n")
+    if setup.get("tool"):
+        (root / "tmp/asked.json").unlink(missing_ok=True)
+        # A copy marks its source with where it went.
+        plan(root, "parked", "- Step {at} is done.\n", True)
+    if setup.get("driven"):
+        # A driver up for more than a minute holds no answer it still trusts.
+        write(root / "lapsed", now)
+    if setup.get("envelope"):
+        write(root / "envelope.json", json.dumps({"version": 4, "author": "planner", "commands": setup["envelope"]}).replace("@n", now))
+        (root / "runs/.spike-asked.json").unlink(missing_ok=True)
+    if setup.get("launches"):
+        forget(root, host, "parked")
+
+
+def finishing(root):
+    """Whether a process this harness left finishing a write of `root` is still running."""
+    for entry in pathlib.Path("/proc").glob("[0-9]*/environ"):
+        try:
+            held = entry.read_bytes()
+        except OSError:
+            continue
+        if b"ONEPIPELINE_SPIKE_FINISH=" in held and str(root).encode() in held:
+            return True
+    return False
+
+
+def forget(root, host, plan):
+    """End and remove every run a launch of `plan` left."""
+    for run in (root / "runs").glob(plan + "*"):
+        subprocess.run([host["env"]["HOST_HISTORY_BINARY"], "stop", run.name, "--force"], env=host["env"], cwd=root, capture_output=True)
+        shutil.rmtree(run, ignore_errors=True)
+
+
+def measure(args):
+    root, host = args.root, json.loads((args.root / "host.json").read_text())
+    names = args.only.split(",") if args.only else list(SCENARIOS)
+    rows = []
+    print(f"GitHub's answer {args.delay} ms, {args.repeat} repeats, medians; load {os.getloadavg()[0]:.1f}")
+    print(f"{'scenario':21}{'prototype':17}{'wall s':>8}{'slowest':>8}{'GitHub s':>9}{'CPU s':>7}{'peak MB':>8}{'read MB':>8}{'opens':>7}{'again':>7}{'procs':>6}{'asked':>6}{'at once':>8}{'after':>6}")
+    for name in names:
+        command, prototypes, setup = SCENARIOS[name]
+        write(root / "vcs/home/rules.yml", "version: 4\nrules:\n  - match: {owner: synthetic}\n    visibility: public\n    publication: change-auto\ndefault: {publication: change-auto, approvals: none}\n" if setup.get("declared") else RULES)
+        for prototype in ["today"] + prototypes:
+            words = [args.harness, "run", str(root), "--binary", shutil.which("onetaskgraph") if setup.get("tool") else args.binary, "--host-delay", str(args.delay), "--repeat", str(args.repeat),
+                     "--each", f"{sys.executable} {here}/actions.py reset {root} --only {name}", "--linger", str(setup.get("linger", 0) if "later" in prototype else 0)]
+            for pair in [f"ONEPIPELINE_SPIKE={prototype}"] + ([f"ONEPIPELINE_SPIKE_LAPSED={root}/lapsed"] if setup.get("driven") else []):
+                words += ["--env", pair]
+            if setup.get("tool"):
+                asks = f'[{host["env"]["ONEPIPELINE_ONEVCS_BIN"]}, boundary, inspect, --input, "-"]'
+                board = (root / "onetaskgraph.board.yaml").read_text()
+                if prototype == "once":
+                    words += ["--env", f"KEEP={root}/tmp/asked.json", "--env", "REPOSITORIES=" + " ".join(f"synthetic/r{n}" for n in range(REPOSITORIES))]
+                    (root / "onetaskgraph.board.yaml").write_text(board.replace(asks, f"[{here}/inspect-once.sh]"))
+            if setup.get("driven"):
+                words += ["--driven", setup["driven"]]
+            if setup.get("envelope"):
+                words += ["--stdin", str(root / "envelope.json")]
+            done = subprocess.run(words + ["--"] + command.replace("@question", (root / "question").read_text()).split(), capture_output=True, text=True)
+            if setup.get("tool"):
+                (root / "onetaskgraph.board.yaml").write_text(board)
+            records = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+            if len(records) != args.repeat or any(r["exit_status"] for r in records):
+                print(f"{name} {prototype}: FAILED\n{done.stderr[-1500:]}")
+                continue
+            mid = lambda key: statistics.median(r[key] for r in records)
+            print(f"{name:21}{prototype:17}{mid('wall_seconds'):8.2f}{max(r['wall_seconds'] for r in records):8.2f}{mid('host_seconds'):9.2f}{mid('cpu_seconds'):7.2f}{mid('peak_rss_bytes') / 1e6:8.0f}{mid('read_bytes') / 1e6:8.1f}{mid('opens'):7.0f}{mid('repeat_opens'):7.0f}{mid('processes'):6.0f}{mid('host_requests'):6.0f}{mid('host_requests_together'):8.0f}{mid('host_requests_after'):6.0f}", flush=True)
+            spans = collections.defaultdict(list)
+            for r in records:
+                for s in r["spans"].get("spans", []):
+                    spans[s["name"]].append(s["self_wall_ms"])
+            top = sorted(((statistics.median(v), k) for k, v in spans.items()), reverse=True)[:5]
+            print("    " + ", ".join(f"{k} {v:.0f} ms" for v, k in top if v >= 5), flush=True)
+            rows.append({"scenario": name, "prototype": prototype, "load": os.getloadavg()[0], "delay_ms": args.delay, "records": records})
+    write(root / "vcs/home/rules.yml", RULES)
+    if args.json:
+        kept = json.loads(pathlib.Path(args.json).read_text()) if os.path.exists(args.json) else []
+        fresh = {(r["scenario"], r["prototype"]) for r in rows}
+        pathlib.Path(args.json).write_text(json.dumps([r for r in kept if (r["scenario"], r["prototype"]) not in fresh] + rows))
+
+
+def recipes(checkout):
+    """What a recipe of the orchestrator's `checkout` spends before and beside the engine: each
+    asked for the verb's help, which the engine answers at once and nothing else."""
+    engine = str(checkout / "node_modules/.bin/onepipeline")
+    asked = {"the engine alone": [engine, "reply", "--help"], "just human-items": ["just", "human-items", "--help"], "just channel-reply": ["just", "channel-reply", "--help"],
+             "orchestrate's `start`": ["scripts/onepipeline.sh", "start", "--help"], "check-plan's `plan check`": ["scripts/plan-store.sh", "scripts/onepipeline.sh", "plan", "check", "--help"]}
+    print(f"load {os.getloadavg()[0]:.1f}, 5 of each")
+    for name, words in asked.items():
+        took = []
+        for _ in range(5):
+            began = time.monotonic()
+            done = subprocess.run(words, cwd=checkout, stdin=subprocess.DEVNULL, capture_output=True)
+            took.append(time.monotonic() - began)
+            if done.returncode:
+                sys.exit(f"{name} failed: {done.stderr[-300:]}")
+        print(f"  {name:28} median {statistics.median(took):.3f} s, slowest {max(took):.3f}")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("verb", choices=["prepare", "measure"])
+    ap.add_argument("verb", choices=["prepare", "measure", "reset", "recipes"])
     ap.add_argument("root", type=lambda p: pathlib.Path(p).resolve())
     ap.add_argument("--harness")
     ap.add_argument("--binary", default="onepipeline")
@@ -111,3 +279,9 @@ if __name__ == "__main__":
     args.binary = os.path.realpath(shutil.which(args.binary) or args.binary)
     if args.verb == "prepare":
         prepare(args.root, args.binary)
+    elif args.verb == "recipes":
+        recipes(args.root)
+    elif args.verb == "reset":
+        reset(args.root, args.only)
+    else:
+        measure(args)

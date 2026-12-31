@@ -806,8 +806,15 @@ impl HumanItems {
     /// into the configured `task_source`, outside the journal's lock: the tasks a write
     /// wrote, and none other. A refusal is said; the local item and its hold stand, and it
     /// is tried again by its own next write or by a recovery pass ([`Self::recover`]).
-    fn project_written(&self, written: &BTreeSet<String>) {
+    pub(super) fn project_written(&self, written: &BTreeSet<String>) {
         if written.is_empty() {
+            return;
+        }
+        if crate::spike::on("later") && std::env::var_os(crate::spike::FINISH).is_none() {
+            if self.config.human_items.task_source.is_some() {
+                let ids: Vec<&str> = written.iter().map(String::as_str).collect();
+                crate::spike::finish_later(&ids.join(","));
+            }
             return;
         }
         self.projecting(|store, projector| {

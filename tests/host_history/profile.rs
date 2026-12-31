@@ -105,8 +105,16 @@ pub fn measure(asked: &Asked<'_>) -> (Record, Counts, i32) {
         std::thread::sleep(Duration::from_secs_f64(asked.linger));
     }
     let (host_requests, host_requests_after, host_requests_together, host_seconds) = answered(asked.loopback.as_deref(), requests, ended_at);
+    // The counts do not depend on how long the host takes, so the traced pass is not made to wait.
+    let counting = asked.loopback.as_deref().and_then(Path::parent).map(|dir| dir.join("counting"));
+    if let Some(path) = &counting {
+        std::fs::write(path, "").expect("the loopback's directory");
+    }
     (asked.before)();
     let counts = traced(asked);
+    if let Some(path) = &counting {
+        let _ = std::fs::remove_file(path);
+    }
     let record = Record {
         schema: SCHEMA,
         command: asked.label.clone(),

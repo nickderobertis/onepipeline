@@ -20,6 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::criteria_groups::{CriterionOrigin, GroupedCriterion, Verifier, PRE_PUSH};
 use crate::plan::{Node, NodeKind};
 
+/// Whether what a merge requires is wanted of every repository a plan names: `plan check`'s.
+pub(crate) static GATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The node field that states a criterion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Field {
@@ -166,6 +169,7 @@ pub(crate) fn check(stated: &[Stated]) -> Vec<Finding> {
         .iter()
         .filter_map(|criterion| criterion.repo.as_deref())
         .collect();
+    crate::spike::ask(repos.iter().copied(), true);
     let answers = if repos.is_empty() {
         BTreeMap::new()
     } else {
@@ -262,6 +266,12 @@ struct Scoped {
 
 impl onevcs::Hosting for Scoped {
     fn for_repo(&self, slug: &str) -> onevcs::Result<Box<dyn onevcs::RemoteHost>> {
+        if let Some(required) = crate::spike::answered(&format!("github.com/{slug}"))
+            .filter(|_| self.slugs.contains(slug))
+            .and_then(|answer| answer.required)
+        {
+            return Ok(Box::new(crate::spike::Held(required)));
+        }
         if self.slugs.contains(slug) {
             onevcs::Providers::real().hosting.for_repo(slug)
         } else {

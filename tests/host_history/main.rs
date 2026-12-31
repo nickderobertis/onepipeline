@@ -3,7 +3,7 @@
 //!
 //!   generate ROOT [--scale PERCENT] [--unrelated TIMES]
 //!   run ROOT [--binary PATH] [--repeat N] [--host-delay MS] [--stdin FILE] [--each SCRIPT] -- ARGS...
-//!       [--env NAME=VALUE]... [--linger SECONDS]     and what it left running asks of GitHub
+//!       [--driven RUN] [--env NAME=VALUE]... [--linger SECONDS] [--requests]     and what it left running asks of GitHub
 //!   here [--binary PATH] [--repeat N] -- ARGS...       the same, over this host's own state, read only
 //!   driver ROOT [--binary PATH] [--seconds N] [--settle N] [--repeat N] [--attached] [--store-refuses] [--host-delay MS]
 //!   drivers [--seconds N]                              this host's running drivers, from /proc
@@ -221,7 +221,7 @@ fn main() {
                 }
             }
             let words: Vec<String> = args.after.iter().map(|word| match &host {
-                Some(host) => word.replace("@large", &host.large).replace("@queued", &host.queued).replace("@live", &host.live[1]).replace("@idle", &host.idle).replace("@branch", &host.branch),
+                Some(host) => word.replace("@large", &host.large).replace("@queued", &host.queued).replace("@live", &host.live[1]).replace("@idle", &host.idle).replace("@root", &host.root.to_string_lossy()).replace("@branch", &host.branch),
                 None if word.starts_with('@') => own(word),
                 None => word.clone(),
             }).collect();
@@ -239,6 +239,18 @@ fn main() {
                 command.envs(args.every("--env").into_iter().map(|pair| { let (name, value) = pair.split_once('=').expect("--env takes NAME=VALUE"); (name.to_owned(), value.to_owned()) }));
                 command
             };
+            // A driver holding a run while the command is measured, asking the same GitHub.
+            let driven = |host: &host::Host| args.option("--driven").expect("a run").replace("@idle", &host.idle);
+            let mut driver = host.as_ref().filter(|_| args.option("--driven").is_some()).map(|host| {
+                let mut drive = host.command(&binary);
+                drive.envs(args.every("--env").into_iter().map(|pair| { let (name, value) = pair.split_once('=').expect("--env takes NAME=VALUE"); (name.to_owned(), value.to_owned()) }));
+                drive.args(["drive-run", &driven(host)]).envs(loopback.iter().flat_map(|loopback| loopback.env.clone()));
+                std::fs::create_dir_all(scratch.join("driver")).expect("a scratch directory");
+                let mut driver = profile::Driver::start(drive, &scratch.join("driver"));
+                std::thread::sleep(Duration::from_secs(args.number("--settle", 8) as u64));
+                assert!(driver.running(), "the driver ended: {}", std::fs::read_to_string(scratch.join("driver/driver.log")).unwrap_or_default());
+                driver
+            });
             let each = args.option("--each");
             let before = || if let Some(script) = &each {
                 assert!(Command::new("sh").args(["-c", script]).status().expect("sh").success(), "--each failed");
@@ -260,6 +272,13 @@ fn main() {
                 if status != 0 {
                     eprintln!("  said: {}", String::from_utf8_lossy(&std::fs::read(scratch.join("output")).unwrap_or_default()).chars().take(600).collect::<String>());
                 }
+            }
+            if let (true, Some(loopback)) = (args.words.iter().any(|word| word == "--requests"), &loopback) {
+                eprint!("{}", std::fs::read_to_string(&loopback.log).unwrap_or_default());
+            }
+            if let (Some(driver), Some(host)) = (driver.take(), &host) {
+                let _ = host.command(&binary).args(["stop", &driven(host), "--force"]).stdin(Stdio::null()).output();
+                driver.stop();
             }
         }
         "driver" => {

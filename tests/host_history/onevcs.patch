@@ -1,0 +1,38 @@
+--- a/src/workspace.rs
++++ b/src/workspace.rs
+@@ -943,7 +943,17 @@
+     keep: impl Fn(&Record, bool) -> Option<T>,
+ ) -> Result<Vec<T>> {
+     let open = OpenRoots::of(listed);
+-    let work = RecordWork::read(listed)?;
++    let work = if std::env::var("ONEPIPELINE_SPIKE").is_ok_and(|on| on.split(',').any(|one| one == "streams")) {
++        // Spike: only the streams that can be about a record this pass asks about.
++        let wanted: std::collections::BTreeSet<(String, String)> = listed
++            .iter()
++            .filter(|record| asked(record))
++            .map(|record| (record.identity.clone(), record.branch.to_string()))
++            .collect();
++        RecordWork::read_about(listed, &wanted)?
++    } else {
++        RecordWork::read(listed)?
++    };
+     let proofs = RecordProofs::of(&work);
+     let mut kept = Vec::new();
+     crate::recovery_cache::scope_for(reader, || {
+@@ -1011,6 +1021,16 @@
+ }
+ 
+ impl<'a> RecordWork<'a> {
++    fn read_about(records: &'a [Record], wanted: &std::collections::BTreeSet<(String, String)>) -> Result<Self> {
++        let registry = store::load()?;
++        let (rules, _) = crate::policy::load(&registry)?;
++        Ok(Self {
++            registry,
++            records,
++            streams: crate::status::recorded_streams_about(Some(wanted), records)?,
++            trailers: crate::provenance::from_rules(&rules),
++        })
++    }
+     fn read(records: &'a [Record]) -> Result<Self> {
+         let registry = store::load()?;
+         let (rules, _) = crate::policy::load(&registry)?;

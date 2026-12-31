@@ -494,6 +494,10 @@ pub(super) fn sweep(
         let record = read_record(store);
         candidates.retain(|candidate| claimable(&record, candidate, now));
     }
+    if crate::spike::on("checks") && !candidates.is_empty() && std::env::var_os(crate::spike::FINISH).is_none() {
+        crate::spike::finish_later("sweep");
+        candidates.clear();
+    }
     if !candidates.is_empty() {
         let claimed = claim(store, items, &candidates, now);
         let ran = run_all(&claimed);

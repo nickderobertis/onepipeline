@@ -274,6 +274,12 @@ pub(crate) fn claim_pass(journal: &Path, items: &[HumanItem]) -> Option<Vec<Huma
     .flatten()
 }
 
+/// Whether [`claim_pass`] would claim a pass now, asked without its lock.
+pub(crate) fn pass_due(journal: &Path) -> bool {
+    let every = millis(named_or(RECOVERY_ENV, RECOVERY_EVERY));
+    retries(journal).passed_ms.is_none_or(|at| crate::sys::now_millis().saturating_sub(at) >= every)
+}
+
 /// Stamp a try of `id` as begun: due for the backoff its next failure earns, so a pass
 /// elsewhere leaves it alone while it is in flight, and keeping `content` where nothing was
 /// kept of it yet.
@@ -657,6 +663,8 @@ impl<'a> Projector<'a> {
             },
             reason: dismissal_reason(item).map(str::to_owned),
         };
+        // Asked ahead of the store, which asks one repository at a time.
+        crate::spike::ask(content.repositories.iter().map(|repository| repository.as_str()), false);
         let (engine, runtime) = self.engine().map_err(Failure::from)?;
         let bound = runtime
             .block_on(engine.project_human(&request, &crate::sys::hostname()))

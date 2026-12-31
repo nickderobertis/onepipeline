@@ -313,6 +313,7 @@ fn check_node_sets(plan: &crate::plan::Plan) -> std::result::Result<(), Refusal>
 /// read at all. `Err` is the project not being readable, which is a different answer
 /// from a plan the schema refuses: see [`Load`].
 fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
+    crate::merge_path::GATES.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = Store::discovered()?;
     let project: QualifiedId = args.project.parse()?;
     // The host root and the rendered-only check, by the two rungs this verb has — the
