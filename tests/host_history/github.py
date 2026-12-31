@@ -6,16 +6,25 @@ Reads only the public one-stack repositories, prints aggregates, and says how ma
 made. `inner` is what `gh` itself reports the request took; `whole` is the process, which is
 what a command that starts `gh` waits.
 """
-import re, statistics, subprocess, sys, time
+import json, re, statistics, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
 EACH = int(sys.argv[sys.argv.index("--each") + 1]) if "--each" in sys.argv else 10
 REPOS = ["onepipeline", "onevcs", "onetaskgraph", "oneagentgraph"]
 VISIBILITY = "query($o:String!,$n:String!){repository(owner:$o,name:$n){visibility}}"
+FACTS = "visibility defaultBranchRef{rules(first:100){nodes{type parameters{...on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}} branchProtectionRule{requiredStatusCheckContexts}}"
+
+
+def batched(count):
+    """The one question a plan over `count` repositories needs, the four repositories in turn."""
+    return "query{" + " ".join(f'r{n}: repository(owner: "nickderobertis", name: "{REPOS[n % len(REPOS)]}"){{{FACTS}}}' for n in range(count)) + "}"
+
+
 KINDS = {
     "repository (REST)": lambda r: [f"repos/nickderobertis/{r}", "--include"],
     "branch rules (REST)": lambda r: [f"repos/nickderobertis/{r}/rules/branches/main"],
     "visibility (GraphQL)": lambda r: ["graphql", "-f", "query=" + VISIBILITY, "-f", "o=nickderobertis", "-f", "n=" + r],
+    "8 repositories in one question": lambda r: ["graphql", "-f", "query=" + batched(8)],
 }
 
 
@@ -50,4 +59,16 @@ with ThreadPoolExecutor(8) as pool:
 made += sum(g[2] for g in got)
 show("8 side by side, whole", [g[0] for g in got])
 print(f"8 side by side ended after {time.monotonic() - began:.3f} s in all")
+one = json.loads(subprocess.run(["gh", "api", "graphql", "-f", "query=" + batched(4)], capture_output=True, text=True, check=True).stdout)["data"]
+rest = lambda path: json.loads(subprocess.run(["gh", "api", path], capture_output=True, text=True).stdout or "null")
+same = 0
+for n, name in enumerate(REPOS):
+    branch = one[f"r{n}"]["defaultBranchRef"]
+    names = lambda lists: sorted(check["context"] for checks in lists if checks for check in checks)
+    asked = (one[f"r{n}"]["visibility"].lower(), names(rule["parameters"].get("requiredStatusChecks") for rule in branch["rules"]["nodes"] if rule["parameters"]), sorted((branch["branchProtectionRule"] or {}).get("requiredStatusCheckContexts", [])))
+    path = "repos/nickderobertis/" + name
+    apart = (rest(path)["visibility"], names((rule.get("parameters") or {}).get("required_status_checks") for rule in rest(path + "/rules/branches/main")), sorted((rest(path + "/branches/main/protection/required_status_checks") or {}).get("contexts", [])))
+    same += asked == apart
+made += 1 + 3 * len(REPOS)
+print(f"the one question said what the three reads said of {same} of {len(REPOS)} repositories")
 print(f"requests made: {made}")

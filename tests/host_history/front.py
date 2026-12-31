@@ -59,8 +59,14 @@ class Front(BaseHTTPRequestHandler):
     def answer(self, body):
         began = time.time()
         # A pass that only counts asks for no delay.
-        time.sleep(0 if (root / "counting").exists() else delay)
+        time.sleep(0 if (root / "counting").exists() or (root / "setting-up").exists() else delay)
         path = self.path
+        if path in ("/setting-up", "/set-up"):
+            (root / "setting-up").touch() if path == "/setting-up" else (root / "setting-up").unlink(missing_ok=True)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if named := re.fullmatch(r"/repos/([\w.-]+)/([\w.-]+)", path):
             out = 200, {"full_name": named[1] + "/" + named[2], "name": named[2], "private": False, "visibility": "public", "default_branch": "main"}
         elif re.fullmatch(r"/repos/[\w.-]+/[\w.-]+/rules/branches/main", path):
@@ -70,6 +76,13 @@ class Front(BaseHTTPRequestHandler):
         elif path == "/graphql" and body and b"branchProtectionRule" in body:
             asked = json.loads(body)
             out = 200, repositories(asked["query"], asked.get("variables"))
+        elif path.startswith("/board/") and b"viewer{login}" in body:
+            out = 200, {"data": {"viewer": {"login": "synthetic"}, "actualCost": {"cost": 1}, "rateLimit": {"cost": 1, "remaining": 4999, "resetAt": "2026-12-31T23:59:59Z", "limit": 5000}}}
+        elif path.startswith("/board/") and b"addComment(input:$input)" in body:
+            given = json.loads(body)["variables"]["input"]
+            out = 200, {"data": {"addComment": {"subject": {"id": given["subjectId"]}, "commentEdge": {"node": {
+                "id": "IC_1", "author": {"__typename": "User", "login": "synthetic"}, "createdAt": "2026-12-31T00:00:00Z", "updatedAt": "2026-12-31T00:00:00Z",
+                "body": given["body"], "url": "https://github.com/synthetic/plans/issues/3#issuecomment-1"}}}}}
         elif refused and path.startswith("/board/"):
             out = 502, {"errors": [{"message": "the board is not answering for now"}]}
         else:
@@ -78,6 +91,9 @@ class Front(BaseHTTPRequestHandler):
             relay.request(self.command, path, body, {"Content-Type": "application/json"})
             got = relay.getresponse()
             out = got.status, got.read()
+            if got.status == 400:
+                with open(root / "unserved", "ab") as unserved:
+                    unserved.write(out[1][:300] + b" " + body[:1500] + b"\n")
         raw = out[1] if isinstance(out[1], bytes) else json.dumps(out[1]).encode()
         with lock, open(root / "requests", "a") as log:
             query = json.loads(body).get("query", "") if body else ""

@@ -3,7 +3,7 @@
 //!
 //!   generate ROOT [--scale PERCENT] [--unrelated TIMES]
 //!   run ROOT [--binary PATH] [--repeat N] [--host-delay MS] [--stdin FILE] [--each SCRIPT] -- ARGS...
-//!       [--driven RUN] [--env NAME=VALUE]... [--linger SECONDS] [--requests]     and what it left running asks of GitHub
+//!       [--driven RUN] [--env NAME=VALUE]... [--linger SECONDS] [--requests] [--print]     and what it left running asks of GitHub
 //!   here [--binary PATH] [--repeat N] -- ARGS...       the same, over this host's own state, read only
 //!   driver ROOT [--binary PATH] [--seconds N] [--settle N] [--repeat N] [--attached] [--store-refuses] [--host-delay MS]
 //!   drivers [--seconds N]                              this host's running drivers, from /proc
@@ -269,8 +269,8 @@ fn main() {
                 });
                 println!("{}", serde_json::to_string(&record).expect("json"));
                 show(&counts, Some(status));
-                if status != 0 {
-                    eprintln!("  said: {}", String::from_utf8_lossy(&std::fs::read(scratch.join("output")).unwrap_or_default()).chars().take(600).collect::<String>());
+                if status != 0 || args.words.iter().any(|word| word == "--print") {
+                    eprintln!("  said: {}", String::from_utf8_lossy(&std::fs::read(scratch.join("output")).unwrap_or_default()).chars().take(2600).collect::<String>());
                 }
             }
             if let (true, Some(loopback)) = (args.words.iter().any(|word| word == "--requests"), &loopback) {

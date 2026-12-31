@@ -46,6 +46,9 @@ pub struct Record {
     /// Requests that reached the host after the command had ended, from what it left running.
     #[serde(default)]
     pub host_requests_after: u64,
+    /// Seconds the process itself waited for locks, in the counting pass.
+    #[serde(default)]
+    pub lock_seconds: f64,
     /// The status the untraced pass ended with.
     #[serde(default)]
     pub exit_status: i32,
@@ -60,6 +63,7 @@ pub struct Counts {
     pub opens: u64,
     pub repeats: u64,
     pub processes: u64,
+    pub lock_seconds: f64,
     pub by_kind: BTreeMap<String, u64>,
     pub programs: BTreeMap<String, u64>,
 }
@@ -129,6 +133,7 @@ pub fn measure(asked: &Asked<'_>) -> (Record, Counts, i32) {
         host_requests_together,
         host_seconds,
         host_requests_after,
+        lock_seconds: counts.lock_seconds,
         exit_status: ended.status,
         spans: spans_in(&spans, ended.pid),
     };
@@ -226,7 +231,7 @@ fn answered(log: Option<&Path>, skip: u64, ended: f64) -> (u64, u64, u64, f64) {
     (during.len() as u64, after.len() as u64, most as u64, seconds)
 }
 
-const CALLS: &str = "trace=execve,clone,clone3,fork,vfork,open,openat,openat2";
+const CALLS: &str = "trace=flock,execve,clone,clone3,fork,vfork,open,openat,openat2";
 
 fn traced(asked: &Asked<'_>) -> Counts {
     let into = asked.scratch.join("trace");
@@ -234,7 +239,7 @@ fn traced(asked: &Asked<'_>) -> Counts {
     std::fs::create_dir_all(&into).expect("a trace directory");
     let inner = (asked.command)();
     let mut strace = Command::new("strace");
-    strace.args(["-ff", "--seccomp-bpf", "-qq", "-s", "4096", "-e", CALLS, "-e", "signal=none", "-o"]).arg(into.join("t")).arg(inner.get_program()).args(inner.get_args()).env_clear();
+    strace.args(["-ff", "-T", "--seccomp-bpf", "-qq", "-s", "4096", "-e", CALLS, "-e", "signal=none", "-o"]).arg(into.join("t")).arg(inner.get_program()).args(inner.get_args()).env_clear();
     if let Some(dir) = inner.get_current_dir() {
         strace.current_dir(dir);
     }
@@ -261,6 +266,7 @@ fn counts(into: &Path, of: Option<u32>, roots: &[PathBuf]) -> Counts {
         children: Vec<u32>,
         opened: Vec<String>,
         ran: Option<String>,
+        waited: f64,
     }
     let mut all: BTreeMap<u32, One> = BTreeMap::new();
     for entry in std::fs::read_dir(into).expect("the traces") {
@@ -268,9 +274,12 @@ fn counts(into: &Path, of: Option<u32>, roots: &[PathBuf]) -> Counts {
         let Some(pid) = path.extension().and_then(|e| e.to_str()).and_then(|e| e.parse::<u32>().ok()) else { continue };
         let mut one = One::default();
         for line in String::from_utf8_lossy(&std::fs::read(&path).expect("a trace")).lines() {
+            // `-T` ends each line with the seconds the call took: `flock` waits as long as its lock is held.
+            let (line, seconds) = line.rsplit_once(" <").map_or((line, 0.0), |(line, took)| (line, took.trim_end_matches('>').parse().unwrap_or(0.0)));
             let Some((call, _)) = line.split_once('(') else { continue };
             let result = line.rsplit_once("= ").and_then(|(_, n)| n.split_whitespace().next()?.parse::<u32>().ok());
             match call {
+                "flock" => one.waited += seconds,
                 "open" | "openat" | "openat2" if result.is_some() && line.contains("O_RDONLY") && !line.contains("O_DIRECTORY") => {
                     if let Some(path) = line.split('"').nth(1).filter(|path| roots.iter().any(|root| Path::new(path).starts_with(root))) {
                         one.opened.push(path.to_owned());
@@ -307,6 +316,7 @@ fn counts(into: &Path, of: Option<u32>, roots: &[PathBuf]) -> Counts {
     let mut out = Counts::default();
     let mut seen = BTreeSet::new();
     for one in group.iter().filter_map(|pid| all.get(pid)) {
+        out.lock_seconds += one.waited;
         for path in &one.opened {
             out.opens += 1;
             out.repeats += u64::from(!seen.insert(path.clone()));
@@ -399,7 +409,7 @@ impl Driver {
         let _ = std::fs::remove_dir_all(&into);
         std::fs::create_dir_all(&into).expect("a trace directory");
         let mut tracer = Command::new("strace")
-            .args(["-ff", "-qq", "-s", "4096", "-e", CALLS, "-e", "signal=none", "-o"])
+            .args(["-ff", "-T", "-qq", "-s", "4096", "-e", CALLS, "-e", "signal=none", "-o"])
             .arg(into.join("t"))
             .args(["-p", &self.pid().to_string()])
             .stdin(Stdio::null())
@@ -427,6 +437,7 @@ impl Driver {
             host_requests_together: 0,
             host_seconds: 0.0,
             host_requests_after: 0,
+            lock_seconds: counts.lock_seconds,
             exit_status: 0,
             spans: serde_json::json!({}),
         };

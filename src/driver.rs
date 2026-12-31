@@ -5800,7 +5800,7 @@ pub(crate) fn submit_offered(
                     answered = Some(outcome);
                     break;
                 }
-                std::thread::sleep(ATTACH_POLL);
+                std::thread::sleep(if crate::spike::on("wake") { ATTACH_POLL / 5 } else { ATTACH_POLL });
             }
             // The wait ran out with nothing answering, so the question this fork
             // was taken on is asked again: is anything still driving this run?

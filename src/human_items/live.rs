@@ -584,8 +584,29 @@ impl HumanItems {
             action,
             HumanItemAction::Reopen { .. } | HumanItemAction::Note { .. }
         );
-        let receipt = self.apply_with(action, &mut |item, actor| {
-            super::approval::complete(&config, item, actor)
+        // Spike `apart`: the authority is asked before the journal's lock is taken, and what it
+        // said is used under it; the item is judged again there as every action is.
+        let mut asked = match &action {
+            HumanItemAction::Complete { id, actor, on_behalf_of, provenance }
+                if crate::spike::on("apart") =>
+            {
+                self.items()?
+                    .get(id)
+                    .filter(|item| item.state == HumanItemState::Open && item.approves(None))
+                    .map(|item| {
+                        let actor = Actor {
+                            actor: actor.clone(),
+                            on_behalf_of: on_behalf_of.clone(),
+                            provenance: *provenance,
+                        };
+                        super::approval::complete(&config, item, &actor)
+                    })
+            }
+            _ => None,
+        };
+        let receipt = self.apply_with(action, &mut |item, actor| match asked.take() {
+            Some(answered) => answered,
+            None => super::approval::complete(&config, item, actor),
         })?;
         if !resolves {
             return Ok(receipt);

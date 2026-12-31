@@ -72,9 +72,19 @@ pub fn holders(plan: &Plan) -> Result<Holdings> {
         .collect();
     let mut by_identity_and_token = BTreeMap::new();
     let mut identities = BTreeMap::new();
+    let mut together: BTreeMap<&str, onevcs::Result<Vec<Holder>>> = BTreeMap::new();
+    if crate::spike::on("streams") {
+        together = crate::spans::within("onevcs:session_holders", || {
+            std::thread::scope(|scope| {
+                let asked: Vec<_> = repos.iter().map(|repo| (*repo, scope.spawn(move || onevcs::session_holders(repo)))).collect();
+                asked.into_iter().filter_map(|(repo, one)| Some((repo, one.join().ok()?))).collect()
+            })
+        });
+    }
     for repo in repos {
-        let found =
-            crate::spans::within("onevcs:session_holders", || onevcs::session_holders(repo))
+        let found = together
+            .remove(repo)
+            .unwrap_or_else(|| crate::spans::within("onevcs:session_holders", || onevcs::session_holders(repo)))
                 .map_err(|error| {
                     sibling(format!(
                         "cannot read the session holders of {repo}: {error}"

@@ -211,6 +211,11 @@ const TEARDOWN_TICK: Duration = Duration::from_millis(25);
 /// pass it triggers the rest of the budget.
 const CHANNEL_POLL: Duration = Duration::from_millis(200);
 
+/// [`CHANNEL_POLL`], or the prototype's tenth of it.
+fn channel_poll() -> Duration {
+    if crate::spike::on("wake") { Duration::from_millis(20) } else { CHANNEL_POLL }
+}
+
 /// How often another run's ledger is re-read to answer a cross-DAG edge.
 ///
 /// That ledger is written by a process this one does not control, which fixes how
@@ -3538,7 +3543,7 @@ impl InPass {
         let mut seen = channel.fingerprint();
         let mut held: Option<(Journal, Projected)> = None;
         loop {
-            std::thread::sleep(CHANNEL_POLL);
+            std::thread::sleep(channel_poll());
             {
                 let state = self.state();
                 match state.mode {
@@ -3749,7 +3754,7 @@ fn await_decision(
     while channel.fingerprint() == seen
         && !items.is_some_and(crate::human_items::runtime::Gate::moved)
     {
-        std::thread::sleep(CHANNEL_POLL);
+        std::thread::sleep(channel_poll());
     }
 }
 
@@ -3785,7 +3790,7 @@ fn wait_for_work(
         // answer rather than a file that never appears.
         crate::loopstats::flush(paths)?;
         let left = deadline.saturating_sub(crate::timescale::since(waiting_since));
-        match recv_polled(rx, CHANNEL_POLL.min(left), || {
+        match recv_polled(rx, channel_poll().min(left), || {
             crate::timescale::since(waiting_since) >= deadline
         }) {
             Ok(message) => {

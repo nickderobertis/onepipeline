@@ -6,6 +6,9 @@
 //! - `shared`: with either, an answer is kept in the runs root for the sixty seconds one
 //!   process already keeps its own, so the driver an envelope is queued for does not ask again.
 //! - `later`: a board write and a recovery pass are finished by a process left running.
+//! - `streams`: a launch reads only the session streams about its repositories, side by side.
+//! - `wake`: a driver and the reply waiting on it look for each other ten and five times as often.
+//! - `apart`: an approval's authority is asked before the item journal's lock is taken.
 //! - `checks`: a due expiry check is run by a process left running, and the read answers from
 //!   the check's last recorded outcome.
 
