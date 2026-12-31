@@ -194,6 +194,8 @@ def reset(root, name, prototype):
         # A copy marks its source with where it went.
         plan(root, "parked", "- Step {at} is done.\n", True)
     if setup.get("driven"):
+        # What the driver still writes of the pass before is not this one's to wait for.
+        urllib.request.urlopen(address(root) + "/quiet").read()
         # A driver up for more than a minute holds no answer it still trusts.
         write(root / "lapsed", now)
     if setup.get("asked"):

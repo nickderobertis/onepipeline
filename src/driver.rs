@@ -5244,6 +5244,11 @@ pub(crate) fn submit_offered(
     let view = RunView::open_current(paths)?;
     let channel = ChannelState::of_run(paths, &view.launch);
     channel.declares(&envelope.author)?;
+    // Spike: an envelope stating a merge-path-verified criterion has what a merge requires asked
+    // in the one question its boundary asks, rather than in a second one after it.
+    if serde_json::to_string(envelope).is_ok_and(|text| text.contains("### Merge-path-verified")) {
+        crate::merge_path::GATES.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     // The publication boundary, before anything is queued, applied or journalled: an
     // envelope arriving here never met a bus validator, so it meets the same rule.
     crate::boundary::guard(

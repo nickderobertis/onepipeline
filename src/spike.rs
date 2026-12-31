@@ -58,12 +58,15 @@ fn fresh(at: u64) -> bool {
 
 pub(crate) fn answered(repo: &str) -> Option<Answer> {
     let slug = slug(repo)?;
-    if let Some(answer) = ANSWERS.lock().ok()?.get(slug).filter(|a| fresh(a.at)) {
-        return Some(answer.clone());
+    let own = ANSWERS.lock().ok()?.get(slug).filter(|a| fresh(a.at)).cloned();
+    if !on("shared") || own.as_ref().is_some_and(|a| a.required.is_some()) {
+        return own;
     }
-    if !on("shared") {
-        return None;
-    }
+    // One this process holds without what a merge requires gives way to a fuller one kept here.
+    kept(slug).or(own)
+}
+
+fn kept(slug: &str) -> Option<Answer> {
     let kept: Value = serde_json::from_slice(&std::fs::read(kept_at()).ok()?).ok()?;
     let one = kept.get(slug)?;
     let answer = Answer {

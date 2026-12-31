@@ -19,6 +19,7 @@ question = float(os.environ.get("HOST_HISTORY_QUESTION_MS", delay * 1000)) / 100
 visibility = float(os.environ.get("HOST_HISTORY_VISIBILITY_MS", delay * 1000)) / 1000
 refused = os.environ.get("HOST_HISTORY_BOARD_REFUSES") == "1"
 lock = threading.Lock()
+last = 0.0
 RULES = [{"type": "required_status_checks", "parameters": {
     "strict_required_status_checks_policy": False, "required_status_checks": [{"context": "test"}]}}]
 
@@ -67,6 +68,14 @@ class Front(BaseHTTPRequestHandler):
         pass
 
     def answer(self, body):
+        global last
+        if self.path == "/quiet":
+            # Answers once nothing has been asked for a second.
+            while time.time() - last < 1:
+                time.sleep(0.05)
+            self.path = "/set-up"
+        else:
+            last = time.time() + delay
         began = time.time()
         # A pass that only counts asks for no delay.
         time.sleep(0 if (root / "counting").exists() or (root / "setting-up").exists() else question if body and b"branchProtectionRule" in body else visibility if body and b"r0: repository(" in body else delay)
