@@ -325,6 +325,9 @@ fn queue(dir: &Path, rng: &mut Rng, bytes: usize, notes: usize) {
         put(&mut commands, json!({"op": "amend", "id": LAST, "text": text}), "applied");
     }
     std::fs::write(&path, commands).expect("a queue");
+    // What `next` reads: as many surfaces as the longest live run here raised, none read yet.
+    let surfaces: String = (0..200).map(|id| format!("{}\n", json!({"event": "queued", "id": id, "kind": "finding", "message": generate::prose(rng, 900), "source": "proposal", "blocking": false, "queued_at": HISTORY_ENDS_MS - 40_000 + id}))).collect();
+    std::fs::write(dir.join("channel/surfaces.jsonl"), surfaces).expect("surfaces");
     std::fs::write(dir.join("channel/command-outcomes.jsonl"), outcomes).expect("outcomes");
     std::fs::write(dir.join("channel/commands-cursor.json"), id.to_string()).expect("a cursor");
 }

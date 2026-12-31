@@ -21,7 +21,7 @@ FIGURES.mkdir(parents=True, exist_ok=True)
 
 def harness():
     said = subprocess.run(["cargo", "test", "--release", "--locked", "--no-run", "--test", "host_history"], cwd=HERE, capture_output=True, text=True,
-                          env={**os.environ, "CARGO_PROFILE_RELEASE_LTO": "off", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_STRIP": "false"}).stderr
+                          env={**os.environ, "CARGO_TERM_QUIET": "false", "CARGO_PROFILE_RELEASE_LTO": "off", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_STRIP": "false"}).stderr
     return HERE / re.search(r"\((target/\S+)\)", said)[1]
 RUN = harness() if PART != "tables" else None
 
