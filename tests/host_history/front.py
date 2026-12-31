@@ -8,7 +8,7 @@ classic protection, and one GraphQL document asking all of that of many reposito
 the rest to the two loopbacks the journeys use, which answer at once: `/board/N/graphql` to
 `tests/e2e/github_world.py`, anything else to `tests/e2e/github_loopback.py`.
 """
-import http.client, json, os, pathlib, re, shutil, subprocess, sys, threading, time, urllib.parse
+import concurrent.futures, http.client, json, os, pathlib, re, shutil, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 root, schema = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -25,6 +25,8 @@ RULES = [{"type": "required_status_checks", "parameters": {
 
 
 CHILDREN = {}
+# A child ends with the thread that started it, so one thread that never ends starts them all.
+STARTER = concurrent.futures.ThreadPoolExecutor(1)
 
 
 def child(name, *args):
@@ -47,8 +49,8 @@ seed = {"owner": "synthetic", "repositories": {**{"synthetic/r%d" % n: "public" 
         "issues": [{"id": "home", "repository": "synthetic/plans", "title": "Human work", "board": 1, "status": "Todo", "parent": None,
                     "body": "## Plan\n- Work for people.\n\n<!-- onetaskgraph.metadata\n{}\n-->"}]}
 (root / "seed.json").write_text(json.dumps(seed))
-world = child("github_world.py", str(root / "seed.json"), schema)
-other = child("github_loopback.py")
+world = STARTER.submit(child, "github_world.py", str(root / "seed.json"), schema).result()
+other = STARTER.submit(child, "github_loopback.py").result()
 
 
 def repositories(query, variables):
@@ -83,7 +85,7 @@ class Front(BaseHTTPRequestHandler):
         if path in ("/setting-up", "/set-up", "/fresh-board"):
             global world
             if path == "/fresh-board":
-                world = child("github_world.py", str(root / "seed.json"), schema)
+                world = STARTER.submit(child, "github_world.py", str(root / "seed.json"), schema).result()
             else:
                 (root / "setting-up").touch() if path == "/setting-up" else (root / "setting-up").unlink(missing_ok=True)
             self.send_response(200)
