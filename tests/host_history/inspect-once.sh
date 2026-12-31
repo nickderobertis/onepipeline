@@ -8,7 +8,7 @@ if [ ! -s "$KEEP" ]; then
     query='query{'
     n=0
     for slug in $REPOSITORIES; do
-        query+="r$n: repository(owner: \"${slug%/*}\", name: \"${slug#*/}\"){nameWithOwner visibility defaultBranchRef{branchProtectionRule{requiredStatusCheckContexts}}} "
+        query+="r$n: repository(owner: \"${slug%/*}\", name: \"${slug#*/}\"){nameWithOwner visibility} "
         n=$((n + 1))
     done
     "$ONEVCS_GH" api graphql -f query="$query}" >"$KEEP"

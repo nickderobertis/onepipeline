@@ -131,6 +131,8 @@ ADD = [{"op": "add", "node": {"id": "added-@n", "title": "feat: added", "persona
 SCENARIOS = {
     "plan-check": ("plan check plans:gated", ["together", "once"], {}),
     "plan-check-declared": ("plan check plans:gated", ["once"], {"declared": True}),
+    "plan-check-again": ("plan check plans:gated", ["once,shared"], {"asked": True}),
+    "launch-after-check": ("start plans:parked --detach", ["once,shared,streams"], {"launches": True, "asked": True}),
     "launch": ("start plans:parked --detach", ["streams", "together,streams", "once,streams"], {"launches": True}),
     "report": ("human-items report", [], {}),
     "report-run-moved": ("human-items report", [], {"moved": True}),
@@ -187,11 +189,17 @@ def reset(root, name, prototype):
         (root / "tmp/asked.json").unlink(missing_ok=True)
         if setup.get("approves"):
             design(root, host)
+        elif loopback := address(root):
+            urllib.request.urlopen(loopback + "/fresh-board").read()
         # A copy marks its source with where it went.
         plan(root, "parked", "- Step {at} is done.\n", True)
     if setup.get("driven"):
         # A driver up for more than a minute holds no answer it still trusts.
         write(root / "lapsed", now)
+    if setup.get("asked"):
+        # Another command of this host asked about the same repositories ten seconds ago.
+        kept = {f"synthetic/r{n}": {"at": int(time.time() * 1000) - 10_000, "public": True, "required": ["test"]} for n in range(REPOSITORIES)}
+        write(root / "runs/.spike-asked.json", json.dumps(kept))
     if setup.get("envelope"):
         write(root / "envelope.json", json.dumps({"version": 4, "author": "planner", "commands": setup["envelope"]}).replace("@n", now))
         (root / "runs/.spike-asked.json").unlink(missing_ok=True)
@@ -199,10 +207,16 @@ def reset(root, name, prototype):
         forget(root, host, "parked")
 
 
+def address(root):
+    """Where this measurement's loopback answers, as the store's configuration names it."""
+    named = re.search(r'"(http://[^/"]+)', (root / "onetaskgraph.yaml").read_text())
+    return named and named[1]
+
+
 def design(root, host):
     """A plan and its design document on the board, and the request that approves it: what the
     engine hands the adapter an approving answer runs. Asked of the loopback without its delay."""
-    endpoint = re.search(r'"(http://[^/"]+)', (root / "onetaskgraph.yaml").read_text())[1]
+    endpoint = address(root)
     copied = root / "tmp/copied-to"
     if copied.exists() and copied.read_text() == endpoint:
         return
@@ -254,9 +268,10 @@ def forget(root, host, plan):
 def measure(args):
     root, host = args.root, json.loads((args.root / "host.json").read_text())
     os.environ["HOST_HISTORY_QUESTION_MS"] = str(args.question)
+    os.environ["HOST_HISTORY_VISIBILITY_MS"] = str(args.visibility)
     names = args.only.split(",") if args.only else list(SCENARIOS)
     rows = []
-    print(f"GitHub's answer {args.delay} ms, {args.question} ms to the one question, {args.repeat} repeats, medians; load {os.getloadavg()[0]:.1f}")
+    print(f"GitHub's answer {args.delay} ms, {args.question} ms to one question about eight repositories, {args.visibility} ms to one of their visibility alone, {args.repeat} repeats, medians; load {os.getloadavg()[0]:.1f}")
     print(f"{'scenario':21}{'prototype':17}{'wall s':>8}{'slowest':>8}{'GitHub s':>9}{'locks s':>8}{'CPU s':>7}{'peak MB':>8}{'read MB':>8}{'opens':>7}{'again':>7}{'procs':>6}{'asked':>6}{'at once':>8}{'after':>6}")
     for name in names:
         command, prototypes, setup = SCENARIOS[name]
@@ -291,7 +306,7 @@ def measure(args):
                     spans[s["name"]].append(s["self_wall_ms"])
             top = sorted(((statistics.median(v), k) for k, v in spans.items()), reverse=True)[:5]
             print("    " + ", ".join(f"{k} {v:.0f} ms" for v, k in top if v >= 5), flush=True)
-            rows.append({"scenario": name, "prototype": prototype, "load": os.getloadavg()[0], "delay_ms": args.delay, "question_ms": args.question, "records": records})
+            rows.append({"scenario": name, "prototype": prototype, "load": os.getloadavg()[0], "delay_ms": args.delay, "question_ms": args.question, "visibility_ms": args.visibility, "records": records})
     write(root / "vcs/home/rules.yml", RULES)
     if args.json:
         kept = json.loads(pathlib.Path(args.json).read_text()) if os.path.exists(args.json) else []
@@ -347,6 +362,7 @@ if __name__ == "__main__":
     ap.add_argument("--binary", default="onepipeline")
     ap.add_argument("--delay", type=int, default=600, help="milliseconds of one read, as github.py measured it")
     ap.add_argument("--question", type=int, default=740, help="and of one question about eight repositories")
+    ap.add_argument("--visibility", type=int, default=600, help="and of one asking their visibility alone")
     ap.add_argument("--repeat", type=int, default=5)
     ap.add_argument("--only")
     ap.add_argument("--prototype", default="today")

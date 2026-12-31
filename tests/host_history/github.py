@@ -25,6 +25,7 @@ KINDS = {
     "branch rules (REST)": lambda r: [f"repos/nickderobertis/{r}/rules/branches/main"],
     "visibility (GraphQL)": lambda r: ["graphql", "-f", "query=" + VISIBILITY, "-f", "o=nickderobertis", "-f", "n=" + r],
     "8 repositories in one question": lambda r: ["graphql", "-f", "query=" + batched(8)],
+    "their visibility alone in one": lambda r: ["graphql", "-f", "query=" + batched(8).replace(FACTS, "visibility")],
 }
 
 

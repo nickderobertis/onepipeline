@@ -8,7 +8,7 @@ classic protection, and one GraphQL document asking all of that of many reposito
 the rest to the two loopbacks the journeys use, which answer at once: `/board/N/graphql` to
 `tests/e2e/github_world.py`, anything else to `tests/e2e/github_loopback.py`.
 """
-import http.client, json, os, pathlib, re, subprocess, sys, threading, time, urllib.parse
+import http.client, json, os, pathlib, re, shutil, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 root, schema = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -16,16 +16,24 @@ tests = pathlib.Path(__file__).resolve().parent.parent
 delay = float(os.environ.get("GITHUB_LOOPBACK_DELAY_SECONDS", "0"))
 # One question about many repositories takes the host longer than a question about one.
 question = float(os.environ.get("HOST_HISTORY_QUESTION_MS", delay * 1000)) / 1000
+visibility = float(os.environ.get("HOST_HISTORY_VISIBILITY_MS", delay * 1000)) / 1000
 refused = os.environ.get("HOST_HISTORY_BOARD_REFUSES") == "1"
 lock = threading.Lock()
 RULES = [{"type": "required_status_checks", "parameters": {
     "strict_required_status_checks_policy": False, "required_status_checks": [{"context": "test"}]}}]
 
 
+CHILDREN = {}
+
+
 def child(name, *args):
     at = root / name
+    if name in CHILDREN:
+        CHILDREN[name].kill()
+        CHILDREN[name].wait()
+        shutil.rmtree(at)
     at.mkdir()
-    subprocess.Popen([sys.executable, str(tests / "e2e" / name), str(at), *args], stderr=subprocess.DEVNULL,
+    CHILDREN[name] = subprocess.Popen([sys.executable, str(tests / "e2e" / name), str(at), *args], stderr=subprocess.DEVNULL,
                      env={k: v for k, v in os.environ.items() if not k.startswith("GITHUB_LOOPBACK")},
                      preexec_fn=lambda: __import__("ctypes").CDLL(None).prctl(1, 15))
     while not (at / "endpoint").exists():
@@ -61,10 +69,14 @@ class Front(BaseHTTPRequestHandler):
     def answer(self, body):
         began = time.time()
         # A pass that only counts asks for no delay.
-        time.sleep(0 if (root / "counting").exists() or (root / "setting-up").exists() else question if body and b"branchProtectionRule" in body else delay)
+        time.sleep(0 if (root / "counting").exists() or (root / "setting-up").exists() else question if body and b"branchProtectionRule" in body else visibility if body and b"r0: repository(" in body else delay)
         path = self.path
-        if path in ("/setting-up", "/set-up"):
-            (root / "setting-up").touch() if path == "/setting-up" else (root / "setting-up").unlink(missing_ok=True)
+        if path in ("/setting-up", "/set-up", "/fresh-board"):
+            global world
+            if path == "/fresh-board":
+                world = child("github_world.py", str(root / "seed.json"), schema)
+            else:
+                (root / "setting-up").touch() if path == "/setting-up" else (root / "setting-up").unlink(missing_ok=True)
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -75,7 +87,7 @@ class Front(BaseHTTPRequestHandler):
             out = 200, RULES
         elif "/protection/" in path:
             out = 404, {"message": "Branch not protected", "status": "404"}
-        elif path == "/graphql" and body and b"branchProtectionRule" in body:
+        elif path == "/graphql" and body and b"r0: repository(" in body:
             asked = json.loads(body)
             out = 200, repositories(asked["query"], asked.get("variables"))
         elif path.startswith("/board/") and b"viewer{login}" in body:

@@ -31,6 +31,8 @@ pub(crate) struct Answer {
     pub(crate) required: Option<BTreeSet<String>>,
 }
 
+/// Every repository this process was asked about; its lock is held while GitHub is asked.
+static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static ANSWERS: Mutex<BTreeMap<String, Answer>> = Mutex::new(BTreeMap::new());
 
 /// How long an answer is trusted: today's sixty seconds, and never one from before the file a
@@ -92,17 +94,20 @@ pub(crate) fn ask<'a>(repos: impl IntoIterator<Item = &'a str>, gates: bool) {
     if !on("together") && !on("once") {
         return;
     }
-    let wanted: BTreeSet<&str> = repos
-        .into_iter()
-        .filter(|repo| answered(repo).is_none_or(|a| gates && a.required.is_none()))
-        .filter_map(slug)
-        .collect();
-    if wanted.is_empty() {
+    let lacking = |repo: &str| answered(repo).is_none_or(|a| gates && a.required.is_none());
+    let repos: Vec<&str> = repos.into_iter().filter(|repo| slug(repo).is_some()).collect();
+    let Ok(mut seen) = SEEN.lock() else { return };
+    seen.extend(repos.iter().map(|repo| (*repo).to_owned()));
+    // Looked at again under the lock: another thread's question may have answered it meanwhile.
+    if !repos.iter().any(|repo| lacking(repo)) {
         return;
     }
+    // A store asks about one repository at a time, so one that has to be asked about brings
+    // along every other this process has met and no longer holds an answer for.
+    let wanted: BTreeSet<&str> = seen.iter().filter(|repo| lacking(repo)).filter_map(|repo| slug(repo)).collect();
     let found = crate::spans::within("spike:ask", || {
         if on("once") {
-            one_question(&wanted)
+            one_question(&wanted, gates)
         } else {
             at_once(&wanted, gates)
         }
@@ -180,16 +185,19 @@ fn strings(list: &Value) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The same facts of every repository, as one GraphQL question.
-fn one_question(wanted: &BTreeSet<&str>) -> Vec<(String, Answer)> {
+fn one_question(wanted: &BTreeSet<&str>, gates: bool) -> Vec<(String, Answer)> {
     let at = crate::sys::now_millis();
     let mut query = String::from("query{");
     for (n, slug) in wanted.iter().enumerate() {
         let (owner, name) = slug.split_once('/').expect("two words");
-        query.push_str(&format!(
-            "r{n}: repository(owner: \"{owner}\", name: \"{name}\"){{visibility defaultBranchRef{{\
-             rules(first:100){{nodes{{type parameters{{...on RequiredStatusChecksParameters{{\
-             requiredStatusChecks{{context}}}}}}}}}} branchProtectionRule{{requiredStatusCheckContexts}}}}}} "
-        ));
+        // What a merge requires makes the question slower to answer, so it is asked where it is read.
+        let requires = if gates {
+            " defaultBranchRef{rules(first:100){nodes{type parameters{...on RequiredStatusChecksParameters{\
+             requiredStatusChecks{context}}}}} branchProtectionRule{requiredStatusCheckContexts}}"
+        } else {
+            ""
+        };
+        query.push_str(&format!("r{n}: repository(owner: \"{owner}\", name: \"{name}\"){{visibility{requires}}} "));
     }
     query.push('}');
     let (_, said, _) = gh(&["api".into(), "graphql".into(), "-f".into(), format!("query={query}")]);
@@ -199,6 +207,9 @@ fn one_question(wanted: &BTreeSet<&str>) -> Vec<(String, Answer)> {
         .enumerate()
         .filter_map(|(n, slug)| {
             let one = &said["data"][format!("r{n}")];
+            if !gates {
+                return Some(((*slug).to_owned(), Answer { at, public: one["visibility"].as_str()? == "PUBLIC", required: None }));
+            }
             let branch = &one["defaultBranchRef"];
             let mut names = contexts(
                 branch["rules"]["nodes"].as_array()?.iter().filter_map(|rule| rule["parameters"]["requiredStatusChecks"].as_array()),
