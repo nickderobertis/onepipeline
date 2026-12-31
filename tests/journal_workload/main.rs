@@ -17,6 +17,9 @@
 #![cfg(target_os = "linux")]
 
 mod generate;
+#[path = "../host_history/history.rs"]
+#[allow(dead_code)]
+mod history;
 #[path = "../e2e/harness.rs"]
 mod harness;
 mod measure;
@@ -77,11 +80,16 @@ fn observer_graph(world: &World) -> PathBuf {
 /// A world at `root` with the graphs, the observer and the plan's project in its store,
 /// and the paths a generated run's launch record names.
 pub fn world_at(root: &Path, seed: u64) -> (World, generate::Paths, Value) {
-    let world = World::at(root, "journal-workload")
+    let mut world = World::at(root, "journal-workload")
         // A held turn outlasts every phase of a measurement: the double holds at most an hour.
         .with_env(harness::RENDEZVOUS_SECONDS_ENV, "3600")
         .with_env("ONEPIPELINE_LOOP_STATS", "1")
         .with_env("ONEPIPELINE_REPLY_TIMEOUT_SECONDS", "3600");
+    // `JOURNAL_WORKLOAD_HISTORY=6000` puts a host's sessions in the driver's `onevcs` home.
+    if let Some(sessions) = std::env::var("JOURNAL_WORKLOAD_HISTORY").ok().map(|n| n.parse().expect("a number of sessions")) {
+        let made = history::write(&root.join("history"), &history::HistoryShape { repositories: 20, sessions, bytes_per_session: 17_000, undecided_branches: 45, seed: 20_261_231 }).expect("a history");
+        world = world.with_env("ONEVCS_HOME", &made.home.to_string_lossy());
+    }
     world.write_graphs();
     let dag_graph = observer_graph(&world);
     let mut rng = generate::Rng::new(seed);

@@ -863,6 +863,21 @@ pub(crate) fn pipeline_records(journal: &Path) -> Vec<Envelope> {
         .collect()
 }
 
+/// [`pipeline_records`] and every `member-settled`, whose verdicts `results` prints.
+pub(crate) fn decisive_records(journal: &Path) -> Vec<Envelope> {
+    let _span = crate::spans::reading(journal);
+    let Ok(bytes) = std::fs::read(journal) else {
+        return Vec::new();
+    };
+    finished_lines(&bytes)
+        .filter(|line| {
+            opening_of(line).is_none_or(|opening| opening.source == Source::Pipeline || opening.kind == "member-settled")
+                || memchr::memmem::find(&line[1..], b"{\"v\":").is_some()
+        })
+        .filter_map(|line| parsed_line(line)?.parsed.map(|event| *event))
+        .collect()
+}
+
 /// How far from its start a journal's first `len` bytes are accounted for by a view
 /// holding `reached`, the greatest `seq` it holds per stream: the end of the last
 /// finished line whose record that covers.

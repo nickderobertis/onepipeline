@@ -131,8 +131,10 @@ pub fn write(root: &Path, shape: &HostShape, fake_claude: &Path) -> Host {
     for (at, run) in live.iter().enumerate() {
         plan.push((run.clone(), Kind::Live, live_bytes as u64, vec![made.undecided[at].clone()]));
     }
+    // Its branches are each of another repository, as a large run's of this host are: one of
+    // a thousand has landings in twelve, and the live one that peaked above 1 GB in six.
     let idle = "synthetic-idle".to_owned();
-    plan.push((idle.clone(), Kind::Idle, live_bytes as u64, made.undecided.iter().filter(|owed| owed.repository == made.undecided[0].repository).cloned().collect()));
+    plan.push((idle.clone(), Kind::Idle, live_bytes as u64, made.undecided.iter().take(LIVE_NODES.len() + 1).cloned().collect()));
 
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").expect("a hostname").trim().to_owned();
     let bytes: Vec<u64> = side_by_side::<_, onevcs::Error>(plan.len(), |at| {
@@ -231,6 +233,13 @@ fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[
     // The generator takes the calibrated plan's bytes off the size it is asked for.
     let weight = serde_json::to_string(&plan).expect("json").len() as u64;
     let made = generate::generate(&paths, run, &plan, (size + RUN_STARTED_BYTES).saturating_sub(weight), seed);
+    if kind != Kind::Settled {
+        // The maintenance schedule this host's launches name: an idle driver sweeps on it.
+        let path = made.dir.join("launch.json");
+        let mut launch: Value = serde_json::from_slice(&std::fs::read(&path).expect("a launch record")).expect("json");
+        launch["maintenance_config"] = json!({"version": 1, "default": {"every": "1d"}});
+        std::fs::write(&path, serde_json::to_vec_pretty(&launch).expect("json")).expect("a launch record");
+    }
     let mut journal = std::fs::OpenOptions::new().append(true).open(made.dir.join("events.jsonl")).expect("a journal");
     let mut seq = 0u64;
     // The session each owed branch was opened by, relayed as the library wrote it: a driver

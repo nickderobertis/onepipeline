@@ -842,8 +842,9 @@ impl Listing {
         let index = ledger::all_runs(root);
         let mut summaries = Vec::new();
         let mut skipped = index.skipped;
+        let mut ahead = if crate::hostreads::on() { crate::hostreads::summaries(&index.runs) } else { Vec::new() }.into_iter();
         for paths in index.runs {
-            match RunSummary::of(&paths) {
+            match ahead.next().unwrap_or_else(|| RunSummary::of(&paths)) {
                 Ok(summary) => summaries.push(summary),
                 // The refusal as the folding reader already words it. Nothing is
                 // added to it here — a second wording of one refusal is a second

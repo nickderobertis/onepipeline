@@ -1,0 +1,14 @@
+--- a/src/remembered.rs
++++ b/src/remembered.rs
+@@ -132,6 +132,11 @@
+     /// Drop what is kept for every file of `directory` a listing no longer names.
+     pub(crate) fn forget_unlisted(&self, directory: &Path, listed: &[PathBuf]) {
+         if let Ok(mut kept) = self.kept.lock() {
++            if std::env::var_os("HOST_READS_PROTOTYPE").is_some_and(|set| set == "1") {
++                let listed: std::collections::BTreeSet<&PathBuf> = listed.iter().collect();
++                kept.retain(|path, _| path.parent() != Some(directory) || listed.contains(path));
++                return;
++            }
+             kept.retain(|path, _| path.parent() != Some(directory) || listed.contains(path));
+         }
+     }

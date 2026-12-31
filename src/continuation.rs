@@ -2454,7 +2454,13 @@ impl ClaimWatch {
     /// settled publication, is due again.
     pub(crate) fn until_fence_retry(&self) -> Duration {
         [
+            // A write owing the ownership read cannot be made before that read is, so it is
+            // not due before it either: naming the earlier of the two is a wait of nothing.
             self.fence_refused
+                .map(|at| match self.read_unanswered {
+                    Some(read) if crate::hostreads::on() && self.fence_retry_needs_ownership() => at.max(read),
+                    _ => at,
+                })
                 .map(|at| at + crate::timescale::scaled(FENCE_RETRY)),
             self.read_unanswered
                 .map(|at| at + crate::timescale::scaled(FENCE_RETRY)),

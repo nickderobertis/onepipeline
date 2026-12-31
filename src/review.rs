@@ -181,6 +181,14 @@ fn drafts(state: &RunState) -> impl Iterator<Item = (&str, String)> {
     })
 }
 
+/// Ask every draft's comments now, for [`read`] to take up.
+pub(crate) fn ask_ahead(state: &RunState) {
+    if crate::hostreads::on() {
+        let urls: Vec<String> = drafts(state).into_iter().map(|(_, url)| url).collect();
+        crate::hostreads::ask_reviews_ahead(urls.iter().map(String::as_str));
+    }
+}
+
 pub(crate) fn read(state: &RunState) -> Result<BTreeMap<String, Vec<Comment>>> {
     let mut found = BTreeMap::new();
     for (node, url) in drafts(state) {

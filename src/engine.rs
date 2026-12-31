@@ -1112,6 +1112,7 @@ pub fn drive_holding(
     letting_go: &dyn Fn(),
     on_decision: OnDecision,
 ) -> Result<Driven> {
+    crate::hostreads::drives();
     exiting_from(paths, lock, letting_go, |paths, held, answered_from| {
         driving(paths, held, answered_from, None, letting_go, on_decision)
     })
@@ -3777,6 +3778,7 @@ fn wait_for_work(
     // journey that moves it past `deadline` ends this wait within a tick.
     let waiting_since = crate::timescale::now();
     loop {
+        crate::hostreads::trim_while_waiting();
         // The one place a measured driver reports what its loop has done: every
         // wait rather than every pass, because the counts a wait is long enough
         // to change are the ones another thread keeps — a release probe answers

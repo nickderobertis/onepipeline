@@ -7,6 +7,13 @@
 //!   driver ROOT [--binary PATH] [--seconds N] [--settle N] [--repeat N] [--attached] [--store-refuses] [--host-delay MS]
 //!   drivers [--seconds N]                              this host's running drivers, from /proc
 //!
+//!   arenas ROOT [--threads N] [--rounds N] [--arenas N] [--trim]  what landing reads on short-lived threads leave held
+//!
+//! `--cold DIR` drops the pages of every file under DIR ahead of each execution.
+//! `--env NAME=VALUE`, as often as wanted, sets a variable of the measured program, and
+//! `--attribute` runs it once more under `attribute.c` and prints which call paths read its
+//! bytes and hold its memory, which needs a `--binary` that kept its symbols.
+//!
 //! `run`, `here` and `driver` print one JSON record a line on stdout and, on stderr, the
 //! kinds of file opened, the programs started and the load.
 
@@ -31,6 +38,9 @@ struct Args {
 impl Args {
     fn option(&self, name: &str) -> Option<String> {
         self.words.iter().position(|word| word == name).map(|at| self.words.get(at + 1).unwrap_or_else(|| panic!("{name} takes a value")).clone())
+    }
+    fn env(&self) -> Vec<(String, String)> {
+        self.words.windows(2).filter(|pair| pair[0] == "--env").map(|pair| pair[1].split_once('=').expect("--env takes NAME=VALUE")).map(|(name, value)| (name.to_owned(), value.to_owned())).collect()
     }
     fn number(&self, name: &str, otherwise: usize) -> usize {
         self.option(name).map_or(otherwise, |value| value.parse().unwrap_or_else(|_| panic!("{name} takes a whole number")))
@@ -59,6 +69,32 @@ fn native(path: &Path) -> PathBuf {
         .map(|dir| dir.join("bin").join(&name))
         .find(|path| path.is_file())
         .unwrap_or_else(|| panic!("no platform package of {name} beside {}", path.display()))
+}
+
+/// `attribute.c` built beside this program, and what a command needs to run under it.
+struct Attribution {
+    dir: PathBuf,
+    binary: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl Attribution {
+    fn over(binary: &Path, scratch: &Path) -> Self {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host_history/attribute.c");
+        let library = scratch.join("attribute.so");
+        let dir = scratch.join("attributed");
+        std::fs::create_dir_all(&dir).expect("a directory");
+        assert!(Command::new("cc").args(["-O2", "-shared", "-fPIC", "-o"]).arg(&library).arg(&source).args(["-ldl", "-lpthread"]).status().expect("cc").success(), "attribute.c did not build");
+        let binary = std::fs::canonicalize(binary).expect("the program");
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let env = vec![("LD_PRELOAD".into(), text(&library)), ("HOST_HISTORY_ATTRIBUTE".into(), text(&dir)), ("HOST_HISTORY_PROGRAM".into(), text(&binary))];
+        Self { dir, binary, env }
+    }
+    fn say(&self) {
+        let named = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host_history/attribute.py");
+        let said = Command::new("python3").arg(named).arg(&self.binary).arg(&self.dir).output().expect("python3");
+        eprint!("{}{}", String::from_utf8_lossy(&said.stdout), String::from_utf8_lossy(&said.stderr));
+    }
 }
 
 fn load() -> String {
@@ -152,6 +188,77 @@ fn drivers(seconds: usize) {
     }
 }
 
+/// What a driver's memory comes to after rounds of landing reads, each on `threads` threads
+/// that end: onevcs's own read over this host, under the allocator the driver has. A driver
+/// starts such threads for each pass over several repositories and for each dispatch.
+fn arenas(host: &host::Host, args: &Args) {
+    for (name, value) in &host.env {
+        std::env::set_var(name, value);
+    }
+    let arenas = args.number("--arenas", 0);
+    // SAFETY: settings and statistics of the allocator, with no thread of this process yet started.
+    unsafe {
+        if arenas > 0 {
+            libc::mallopt(libc::M_ARENA_MAX, arenas as i32);
+        }
+    }
+    let kb = |key: &str| std::fs::read_to_string("/proc/self/status").expect("status").lines().find_map(|line| line.strip_prefix(key)).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).expect("a figure");
+    let (threads, trim) = (args.number("--threads", 4), args.words.iter().any(|word| word == "--trim"));
+    for round in 0..=args.number("--rounds", 3) {
+        if round > 0 {
+            std::thread::scope(|scope| {
+                for at in 0..threads {
+                    scope.spawn(move || onevcs::landing_statuses(&[&format!("work/undecided-{:05}", at % 20)], &format!("github.com/synthetic/r{}", at % 20)).expect("an answer"));
+                }
+            });
+        }
+        // SAFETY: as above, with every other thread joined.
+        if trim {
+            unsafe { libc::malloc_trim(0) };
+        }
+        // SAFETY: as above.
+        let used = unsafe { libc::mallinfo2() }.uordblks;
+        println!("{}", serde_json::json!({"arena_limit": arenas, "trimmed": trim, "threads": threads, "round": round, "live_heap_bytes": used, "rss_bytes": kb("VmRSS:") * 1024, "peak_rss_bytes": kb("VmHWM:") * 1024}));
+    }
+}
+
+/// Ask the kernel to drop the cached pages of every file under `dir`, its directory entries kept.
+fn forget_pages(dir: &Path) {
+    use std::os::fd::AsRawFd;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => forget_pages(&entry.path()),
+            Ok(kind) if kind.is_file() => if let Ok(file) = std::fs::File::open(entry.path()) {
+                let _ = file.sync_data();
+                // SAFETY: advice about an open descriptor.
+                unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+            },
+            _ => {}
+        }
+    }
+}
+
+/// How a process's resident memory divides, from its maps: its program's own pages, the
+/// allocator's arenas and first heap, and the rest.
+fn maps(pid: u32) -> serde_json::Value {
+    let (mut kinds, mut kind, mut arenas) = (std::collections::BTreeMap::<&str, u64>::new(), "other", 0);
+    for line in std::fs::read_to_string(format!("/proc/{pid}/smaps")).unwrap_or_default().lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let Some((from, _)) = words.first().filter(|word| !word.ends_with(':')).and_then(|word| word.split_once('-')) {
+            let aligned = u64::from_str_radix(from, 16).is_ok_and(|at| at % (64 << 20) == 0);
+            kind = match words.get(5) {
+                Some(&"[heap]") => "heap_bytes",
+                Some(_) => "files_and_stacks_bytes",
+                None if aligned => { arenas += 1; "arena_bytes" }
+                None => "other_bytes",
+            };
+        } else if words.first() == Some(&"Rss:") {
+            *kinds.entry(kind).or_default() += words[1].parse::<u64>().unwrap_or(0) * 1024;
+        }
+    }
+    serde_json::json!({"arenas": arenas, "resident": kinds})
+}
+
 /// A stand-in for each live run's driver: a sleeping process its launch record names, gone
 /// when this is dropped.
 struct Standing(Vec<std::process::Child>);
@@ -215,12 +322,18 @@ fn main() {
                     // `strace` is handed only what is set here, so set what this shell has.
                     command.envs(std::env::vars_os()).current_dir(std::env::current_dir().expect("a directory"));
                 }
-                command.envs(loopback.iter().flat_map(|loopback| loopback.env.clone()));
+                command.envs(loopback.iter().flat_map(|loopback| loopback.env.clone())).envs(args.env());
                 command
             };
             let each = args.option("--each");
-            let before = || if let Some(script) = &each {
-                assert!(Command::new("sh").args(["-c", script]).status().expect("sh").success(), "--each failed");
+            let cold = args.option("--cold").map(PathBuf::from);
+            let before = || {
+                if let Some(script) = &each {
+                    assert!(Command::new("sh").args(["-c", script]).status().expect("sh").success(), "--each failed");
+                }
+                if let Some(dir) = &cold {
+                    forget_pages(dir);
+                }
             };
             let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
             for _ in 0..args.number("--repeat", 1) {
@@ -239,8 +352,15 @@ fn main() {
                     eprintln!("  said: {}", String::from_utf8_lossy(&std::fs::read(scratch.join("output")).unwrap_or_default()).chars().take(600).collect::<String>());
                 }
             }
+            if args.words.iter().any(|word| word == "--attribute") {
+                let attribution = Attribution::over(&binary, &scratch);
+                before();
+                command().envs(attribution.env.clone()).stdin(args.option("--stdin").map_or_else(Stdio::null, |path| std::fs::File::open(path).expect("the stdin file").into())).stdout(Stdio::null()).stderr(Stdio::null()).status().expect("the command starts");
+                attribution.say();
+            }
         }
         "driver" => {
+            std::fs::create_dir_all(&scratch).expect("a scratch directory");
             let host = host::Host::read(&root());
             let binary = args.binary();
             let mut command = host.command(&binary);
@@ -250,7 +370,9 @@ fn main() {
             command.args([if attached { "adopt" } else { "drive-run" }, &host.idle]);
             std::fs::create_dir_all(&scratch).expect("a scratch directory");
             let loopback = Loopback::start(&scratch, args.number("--host-delay", 0));
-            command.envs(loopback.env.clone());
+            command.envs(loopback.env.clone()).envs(args.env());
+            let attribution = args.words.iter().any(|word| word == "--attribute").then(|| Attribution::over(&binary, &scratch));
+            command.envs(attribution.iter().flat_map(|attribution| attribution.env.clone()));
             // A store setting its plugin refuses, so every write of the run to its board fails.
             let settings = host.root.join("onetaskgraph.yaml");
             let refusing = args.words.iter().any(|word| word == "--store-refuses");
@@ -260,16 +382,26 @@ fn main() {
             if !driver.running() {
                 panic!("the driver ended: {}", std::fs::read_to_string(scratch.join("driver.log")).unwrap_or_default());
             }
+            if let Some(attribution) = &attribution {
+                std::fs::write(attribution.dir.join("reset"), "").expect("a mark");
+                std::thread::sleep(Duration::from_millis(1_500));
+            }
             for _ in 0..args.number("--repeat", 1) {
                 let (record, counts) = driver.window(if attached { "adopt @idle, idle window" } else { "drive-run @idle, idle window" }, Duration::from_secs(args.number("--seconds", 60) as u64), std::slice::from_ref(&host.root), Some(&loopback.log));
                 println!("{}", serde_json::to_string(&record).expect("json"));
                 show(&counts, None);
+                eprintln!("  memory {}", maps(driver.pid()));
+            }
+            if let Some(attribution) = &attribution {
+                std::thread::sleep(Duration::from_millis(1_500));
+                attribution.say();
             }
             // The verb ends the observers too, which are in process groups of their own.
             let _ = host.command(&binary).args(["stop", &host.idle, "--force"]).stdin(Stdio::null()).output();
             driver.stop();
             std::fs::write(&settings, "{}\n").expect("a store configuration");
         }
+        "arenas" => arenas(&host::Host::read(&root()), &args),
         "drivers" => drivers(args.number("--seconds", 170)),
         _ => eprintln!("generate | run | here | driver: see tests/host_history/main.rs"),
     }

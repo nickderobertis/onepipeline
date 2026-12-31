@@ -1026,6 +1026,10 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
             eprint!("{}", crate::supersession::render_refusals(&answered));
             Ok(answered.exit_code())
         }
+        Verb::Goals(args) if args.run.is_none() && crate::hostreads::on() => {
+            print!("{}", views::goals_bounded(&ledger::runs_root()));
+            Ok(EXIT_SUCCESS)
+        }
         Verb::Goals(args) => {
             print!(
                 "{}",

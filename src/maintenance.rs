@@ -1323,6 +1323,7 @@ impl Maintenance {
         if let Some(mut sweep) = self.sweep.take() {
             sweep.join();
         }
+        crate::hostreads::trim();
         if retirements.is_recorded() {
             journal.emit(
                 crate::journal::PipelineKind::BranchesRetired,

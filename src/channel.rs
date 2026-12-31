@@ -2855,6 +2855,13 @@ impl ChannelState {
     /// The commands envelope `id` was sent with, as the command queue holds it,
     /// or `None` for an id it holds no envelope under.
     pub(crate) fn commands_of(&self, id: u64) -> Option<QueuedCommands> {
+        if crate::hostreads::on() {
+            let log = self.log_once(COMMANDS)?;
+            return log
+                .iter()
+                .filter(|(record, _)| record.get("id").and_then(Value::as_u64) == Some(id))
+                .find_map(|(record, _)| serde_json::from_value(record.clone()).ok());
+        }
         self.plain(COMMANDS)
             .ok()?
             .log(None)
@@ -2928,6 +2935,22 @@ impl ChannelState {
             return Vec::new();
         };
         let mut claimed = Vec::new();
+        if crate::hostreads::on() {
+            let (Some(sent), Some(said)) = (self.log_once(COMMANDS), self.log_once(COMMAND_OUTCOMES)) else {
+                return Vec::new();
+            };
+            let id = |record: &Value| record.get("id").and_then(Value::as_u64);
+            let answered: BTreeSet<u64> = said.iter().filter_map(|(record, _)| id(record)).collect();
+            for (record, after) in sent.iter() {
+                if id(record).is_some_and(|id| !answered.contains(&id)) {
+                    claimed.push(record.clone());
+                }
+                if *after == cursor {
+                    break;
+                }
+            }
+            return claimed;
+        }
         for (record, after) in commands.log(None).unwrap_or_default() {
             if record.get("id").and_then(Value::as_u64).is_some() {
                 claimed.push(record);
@@ -2950,6 +2973,11 @@ impl ChannelState {
                 .is_some_and(|id| !answered.contains(&id))
         });
         claimed
+    }
+
+    fn log_once(&self, name: &str) -> Option<std::sync::Arc<Vec<(Value, onemessagebus::Position)>>> {
+        let queue = self.plain(name).ok()?;
+        Some(crate::hostreads::log_once(&self.paths.channel_dir().join(format!("{name}.jsonl")), || queue.log(None).unwrap_or_default()))
     }
 
     /// Every outcome line, raw — none for a run with no channel yet — or `None`

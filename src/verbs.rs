@@ -332,6 +332,11 @@ pub struct Results {
 ///
 /// A run whose store cannot be read.
 pub fn results(paths: &RunPaths) -> Result<Results> {
+    if crate::hostreads::on() {
+        let mut view = RunView::open_current(paths)?;
+        view.events = crate::hostreads::decisive(paths);
+        return Ok(Results { view });
+    }
     Ok(Results {
         view: RunView::open(paths)?,
     })

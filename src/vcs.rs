@@ -459,6 +459,10 @@ pub(crate) fn reply_to_comment(request: &onevcs::ReplyRequest) -> Result<onevcs:
 
 /// A full host snapshot, by URL, including on a host with no local session.
 pub(crate) fn review_comments(change_url: &str) -> Result<onevcs::ReviewRead> {
+    if crate::hostreads::on() || std::env::var_os("HOST_READS_REVIEWS").is_some() {
+        return crate::spans::within("onevcs:review_comments", || crate::hostreads::review_comments(change_url))
+            .map_err(Error::Invalid);
+    }
     crate::spans::within("onevcs:review_comments", || {
         onevcs::review_comments(
             &providers(),
@@ -1563,10 +1567,11 @@ impl LandingPass {
             }
         }
         let within = crate::rendercost::within();
-        let answered = side_by_side(&groups, helpers_for(groups.len()), |(repo, questions)| {
+        let answered = side_by_side(&groups, crate::hostreads::helpers(helpers_for(groups.len())), |(repo, questions)| {
             let _adopted = within.adopted();
             read_repository(*repo, questions, moved)
         });
+        crate::hostreads::trim_while_waiting();
         if held_by_journey {
             crate::ordering::landing_read_step();
         }
@@ -1637,7 +1642,7 @@ fn read_repository(repo: Option<&str>, questions: &[Question<'_>], moved: u64) -
         Some(repo) => {
             let references: Vec<&str> = questions.iter().map(|question| question.branch).collect();
             let answered = crate::spans::within("onevcs:landing_statuses", || {
-                onevcs::landing_statuses(&references, repo)
+                crate::hostreads::landing_statuses(&references, repo)
             });
             match answered {
                 Ok(each) if each.len() == references.len() => {

@@ -3546,6 +3546,11 @@ pub fn runs(root: &Path, mine_only: bool, session: &str) -> String {
 /// byte for byte the lines the flat listing renders for it.
 pub(crate) fn runs_of(projects: &Projects, grouping: Grouping, session: &str) -> String {
     let mut out = String::new();
+    if crate::hostreads::on() && grouping == Grouping::Grouped && !projects.is_empty() {
+        out = listed_side_by_side(projects, |summary| runs_row(&projects.root, summary, session));
+        out.push_str(&skipped_lines(&projects.skipped));
+        return out;
+    }
     match grouping {
         Grouping::Flat => {
             for summary in by_id(projects.flat()) {
@@ -3570,6 +3575,37 @@ pub(crate) fn runs_of(projects: &Projects, grouping: Grouping, session: &str) ->
     if projects.is_empty() {
         return nothing_grouped(projects);
     }
+    out.push_str(&skipped_lines(&projects.skipped));
+    out
+}
+
+/// The grouped listing with its rows drawn over a few threads.
+fn listed_side_by_side(projects: &Projects, draw: impl Fn(&RunSummary) -> String + Sync) -> String {
+    let all: Vec<&RunSummary> = projects.groups.iter().flat_map(|group| &group.runs).collect();
+    let mut rows = crate::hostreads::rows(&all, draw).into_iter();
+    let mut out = String::new();
+    for group in projects.groups.iter().filter(|group| !group.runs.is_empty()) {
+        out.push_str(&group.header());
+        out.extend(rows.by_ref().take(group.runs.len()));
+    }
+    out
+}
+
+/// `onepipeline goals` given no run, off each run's bounded documents and no journal.
+pub(crate) fn goals_bounded(root: &Path) -> String {
+    let projects = Projects::of(&crate::summary::Listing::of(root));
+    if projects.is_empty() {
+        return nothing_grouped(&projects);
+    }
+    let mut out = listed_side_by_side(&projects, |summary| {
+        let row = Row::of(root, summary);
+        let aim = crate::hostreads::aim(&row.paths, summary);
+        let mut out = format!("{}  {}\n  {}\n  {}\n", summary.run_id, summary_standing_word(root, summary), aim.goal, row.tally());
+        if !aim.identities.is_empty() {
+            out.push_str(&format!("  identities: {}\n", aim.identities.join(", ")));
+        }
+        out
+    });
     out.push_str(&skipped_lines(&projects.skipped));
     out
 }
@@ -3846,6 +3882,7 @@ fn migrated_hook_lines(view: &RunView) -> String {
 
 /// [`status_of`], with the provider report said or left out.
 pub(crate) fn status_reporting(view: &RunView, providers: Providers) -> String {
+    crate::review::ask_ahead(&view.state);
     let mut out = String::new();
     for event in &view.state.recalled {
         if event.source == crate::event::Source::Pipeline
@@ -6198,6 +6235,7 @@ fn provisioning_failures<'state>(
 /// `onepipeline results` — per-node outcomes, with each node's own evidence.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the second source is `docs/contract-divergences.md` entry 33, and the gate reconciling it is `tests/contract.rs`: it refuses an entry that is neither marked resolved with the contract naming what its ruling adopted, nor marked open with the proposal it waits on. Entry 33 is open and states this exact proposal, because the contract is approved verbatim and amending it is the planner's, never this repository's.
 pub fn results(view: &RunView) -> String {
+    crate::review::ask_ahead(&view.state);
     let render = rendering(Rendered::Results, &view.paths.run);
     // Every node has a line here, so every node is asked about at once, and each
     // repository is read once for all of them.
@@ -6427,7 +6465,11 @@ pub fn results(view: &RunView) -> String {
     // Under the graph, because a hook is the run's rather than any node's.
     // In the order they were appended, and only this crate's own: no relayed record
     // decides a graph's ending or a home status, and those are nearly all of a long run.
-    let own_records = crate::journal_selected::pipeline_records(&view.paths.journal());
+    let own_records = if crate::hostreads::on() {
+        view.events.iter().filter(|event| event.source == Source::Pipeline).cloned().collect()
+    } else {
+        crate::journal_selected::pipeline_records(&view.paths.journal())
+    };
     out.push_str(&crate::hooks::results_lines(&view.paths, &own_records));
     // And what the store answered when the run's home was marked `done`, the run's too.
     out.push_str(&crate::home::results_line(&own_records));

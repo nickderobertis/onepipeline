@@ -824,6 +824,26 @@ host-history *args:
     @CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --release --locked --quiet --package onepipeline-testfakes --bin fake-claude
     @CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --locked --quiet --test host_history -- "$@"
 
+# The `spike-host-reads` prototype beside today's behaviour, as one symbolised binary at
+# `target/host-reads/onepipeline`: `HOST_READS_PROTOTYPE=1` turns it on. It links the pinned
+# onevcs with `tests/host_history/onevcs-0.80.1.patch`, which the same switch turns on.
+host-reads-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    spike=target/onevcs-spike/onevcs
+    source=$(cargo metadata --locked --format-version 1 | python3 -c 'import json, os, sys; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"] == "onevcs"))')
+    rm -rf target/onevcs-spike && mkdir -p target/onevcs-spike target/host-reads
+    cp -r "$source" "$spike" && patch -d "$spike" -p1 --quiet < tests/host_history/onevcs-0.80.1.patch
+    cp Cargo.lock target/host-reads/Cargo.lock
+    trap 'cp target/host-reads/Cargo.lock Cargo.lock' EXIT
+    export CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    cargo build --release --quiet --offline --bin onepipeline --config "patch.crates-io.onevcs.path=\"$PWD/$spike\""
+    cp target/release/onepipeline target/host-reads/onepipeline
+
+# The longest past readings of the quick commands, and whether the host itself had stopped.
+host-past-stalls *args:
+    @python3 tests/host_history/stalls.py "$@"
+
 # Where this host's past time went in the stack: `just host-past [--until ISO]`. Aggregates alone.
 host-past *args:
     @python3 tests/host_history/past.py "$@"
