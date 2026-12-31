@@ -4,7 +4,7 @@
 //!   generate ROOT [--scale PERCENT] [--unrelated TIMES]
 //!   run ROOT [--binary PATH] [--repeat N] [--host-delay MS] [--stdin FILE] [--each SCRIPT] -- ARGS...
 //!   here [--binary PATH] [--repeat N] -- ARGS...       the same, over this host's own state, read only
-//!   driver ROOT [--binary PATH] [--seconds N] [--settle N] [--repeat N] [--attached] [--host-delay MS]
+//!   driver ROOT [--binary PATH] [--seconds N] [--settle N] [--repeat N] [--attached] [--store-refuses] [--host-delay MS]
 //!   drivers [--seconds N]                              this host's running drivers, from /proc
 //!
 //! `run`, `here` and `driver` print one JSON record a line on stdout and, on stderr, the
@@ -251,6 +251,10 @@ fn main() {
             std::fs::create_dir_all(&scratch).expect("a scratch directory");
             let loopback = Loopback::start(&scratch, args.number("--host-delay", 0));
             command.envs(loopback.env.clone());
+            // A store setting its plugin refuses, so every write of the run to its board fails.
+            let settings = host.root.join("onetaskgraph.yaml");
+            let refusing = args.words.iter().any(|word| word == "--store-refuses");
+            std::fs::write(&settings, if refusing { "sources:\n  plans:\n    config:\n      status_mapping:\n        cancelled: Cancelled\n" } else { "{}\n" }).expect("a store configuration");
             let mut driver = profile::Driver::start(command, &scratch);
             std::thread::sleep(Duration::from_secs(args.number("--settle", 30) as u64));
             if !driver.running() {
@@ -264,6 +268,7 @@ fn main() {
             // The verb ends the observers too, which are in process groups of their own.
             let _ = host.command(&binary).args(["stop", &host.idle, "--force"]).stdin(Stdio::null()).output();
             driver.stop();
+            std::fs::write(&settings, "{}\n").expect("a store configuration");
         }
         "drivers" => drivers(args.number("--seconds", 170)),
         _ => eprintln!("generate | run | here | driver: see tests/host_history/main.rs"),
