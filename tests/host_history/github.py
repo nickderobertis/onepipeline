@@ -6,7 +6,7 @@ Reads only the public one-stack repositories, prints aggregates, and says how ma
 made. `inner` is what `gh` itself reports the request took; `whole` is the process, which is
 what a command that starts `gh` waits.
 """
-import json, re, statistics, subprocess, sys, time
+import json, os, re, statistics, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
 EACH = int(sys.argv[sys.argv.index("--each") + 1]) if "--each" in sys.argv else 10
@@ -30,7 +30,7 @@ KINDS = {
 
 def ask(args):
     began = time.monotonic()
-    done = subprocess.run(["gh", "api", *args], capture_output=True, text=True, env={**__import__("os").environ, "GH_DEBUG": "api"})
+    done = subprocess.run(["gh", "api", *args], capture_output=True, text=True, env={**os.environ, "GH_DEBUG": "api"})
     whole = time.monotonic() - began
     took = re.findall(r"Request took ([\d.]+)(ms|s|µs)", done.stderr)
     if done.returncode or not took:
@@ -41,7 +41,7 @@ def ask(args):
 def show(name, values):
     values = sorted(values)
     at = lambda q: values[min(len(values) - 1, int(q * len(values)))]
-    print(f"{name:42} n {len(values):3}  median {statistics.median(values):.3f}  p90 {at(.9):.3f}  slowest {values[-1]:.3f}")
+    print(f"{name:42} load {os.getloadavg()[0]:4.1f}  n {len(values):3}  median {statistics.median(values):.3f}  p90 {at(.9):.3f}  slowest {values[-1]:.3f}")
 
 
 made, inner, whole = 0, [], []

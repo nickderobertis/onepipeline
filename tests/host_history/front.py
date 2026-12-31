@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 root, schema = pathlib.Path(sys.argv[1]), sys.argv[2]
 tests = pathlib.Path(__file__).resolve().parent.parent
 delay = float(os.environ.get("GITHUB_LOOPBACK_DELAY_SECONDS", "0"))
+# One question about many repositories takes the host longer than a question about one.
+question = float(os.environ.get("HOST_HISTORY_QUESTION_MS", delay * 1000)) / 1000
 refused = os.environ.get("HOST_HISTORY_BOARD_REFUSES") == "1"
 lock = threading.Lock()
 RULES = [{"type": "required_status_checks", "parameters": {
@@ -59,7 +61,7 @@ class Front(BaseHTTPRequestHandler):
     def answer(self, body):
         began = time.time()
         # A pass that only counts asks for no delay.
-        time.sleep(0 if (root / "counting").exists() or (root / "setting-up").exists() else delay)
+        time.sleep(0 if (root / "counting").exists() or (root / "setting-up").exists() else question if body and b"branchProtectionRule" in body else delay)
         path = self.path
         if path in ("/setting-up", "/set-up"):
             (root / "setting-up").touch() if path == "/setting-up" else (root / "setting-up").unlink(missing_ok=True)

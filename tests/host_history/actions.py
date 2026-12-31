@@ -6,8 +6,8 @@
     actions.py refused ROOT --harness BIN --binary BIN     what a person sees of a board write that fails later
     actions.py recipes CHECKOUT        what the orchestrator's own recipes add to a command
 
-Every scenario puts back what it changed ahead of each pass. `--delay` is the host's median answer
-as `github.py` measured it. The prototype is the same binary under `ONEPIPELINE_SPIKE`.
+Every scenario puts back what it changed ahead of each pass. `--delay` and `--question` are the host's
+median answers as `github.py` measured them. The prototype is the same binary under `ONEPIPELINE_SPIKE`.
 """
 import argparse, collections, json, os, pathlib, re, shutil, statistics, subprocess, sys, time, urllib.request
 
@@ -253,9 +253,10 @@ def forget(root, host, plan):
 
 def measure(args):
     root, host = args.root, json.loads((args.root / "host.json").read_text())
+    os.environ["HOST_HISTORY_QUESTION_MS"] = str(args.question)
     names = args.only.split(",") if args.only else list(SCENARIOS)
     rows = []
-    print(f"GitHub's answer {args.delay} ms, {args.repeat} repeats, medians; load {os.getloadavg()[0]:.1f}")
+    print(f"GitHub's answer {args.delay} ms, {args.question} ms to the one question, {args.repeat} repeats, medians; load {os.getloadavg()[0]:.1f}")
     print(f"{'scenario':21}{'prototype':17}{'wall s':>8}{'slowest':>8}{'GitHub s':>9}{'locks s':>8}{'CPU s':>7}{'peak MB':>8}{'read MB':>8}{'opens':>7}{'again':>7}{'procs':>6}{'asked':>6}{'at once':>8}{'after':>6}")
     for name in names:
         command, prototypes, setup = SCENARIOS[name]
@@ -290,7 +291,7 @@ def measure(args):
                     spans[s["name"]].append(s["self_wall_ms"])
             top = sorted(((statistics.median(v), k) for k, v in spans.items()), reverse=True)[:5]
             print("    " + ", ".join(f"{k} {v:.0f} ms" for v, k in top if v >= 5), flush=True)
-            rows.append({"scenario": name, "prototype": prototype, "load": os.getloadavg()[0], "delay_ms": args.delay, "records": records})
+            rows.append({"scenario": name, "prototype": prototype, "load": os.getloadavg()[0], "delay_ms": args.delay, "question_ms": args.question, "records": records})
     write(root / "vcs/home/rules.yml", RULES)
     if args.json:
         kept = json.loads(pathlib.Path(args.json).read_text()) if os.path.exists(args.json) else []
@@ -344,7 +345,8 @@ if __name__ == "__main__":
     ap.add_argument("root", type=lambda p: pathlib.Path(p).resolve())
     ap.add_argument("--harness")
     ap.add_argument("--binary", default="onepipeline")
-    ap.add_argument("--delay", type=int, default=560)
+    ap.add_argument("--delay", type=int, default=600, help="milliseconds of one read, as github.py measured it")
+    ap.add_argument("--question", type=int, default=740, help="and of one question about eight repositories")
     ap.add_argument("--repeat", type=int, default=5)
     ap.add_argument("--only")
     ap.add_argument("--prototype", default="today")
