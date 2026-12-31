@@ -120,7 +120,10 @@ struct Ended {
 fn reap(child: Child, began: Instant) -> Ended {
     let pid = child.id();
     let id = pid as i32;
-    let mut read = 0;
+    let (mut read, mut own) = (0, 0);
+    // A child starts on its parent's memory and Linux carries that peak across the start, so
+    // `ru_maxrss` is never under this process's own size: it says nothing at or below that.
+    let floor = high_water("self") + (4 << 20);
     // SAFETY: `pid` is a child of this process nothing else waits for, and `wait4` is given
     // live values of the types it fills.
     unsafe {
@@ -139,6 +142,7 @@ fn reap(child: Child, began: Instant) -> Ended {
             let event = status >> 16;
             if event == libc::PTRACE_EVENT_EXIT {
                 read = rchar(pid);
+                own = high_water(&pid.to_string());
             }
             let signal = if event == 0 { libc::WSTOPSIG(status) } else { 0 };
             libc::ptrace(libc::PTRACE_CONT, id, nothing, signal as usize as *mut libc::c_void);
@@ -149,11 +153,17 @@ fn reap(child: Child, began: Instant) -> Ended {
             pid,
             wall,
             cpu: seconds(usage.ru_utime) + seconds(usage.ru_stime),
-            rss: usage.ru_maxrss as u64 * 1024,
+            rss: Some(usage.ru_maxrss as u64 * 1024).filter(|most| *most > floor).unwrap_or(own),
             read,
             status: if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { -1 },
         }
     }
+}
+
+/// A process's peak resident memory since it started its program.
+fn high_water(pid: &str) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    status.lines().find_map(|line| line.strip_prefix("VmHWM:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).map_or(0, |kb| kb * 1024)
 }
 
 fn rchar(pid: u32) -> u64 {
