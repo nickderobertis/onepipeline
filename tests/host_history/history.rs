@@ -103,6 +103,17 @@ pub fn write(root: &Path, shape: &HistoryShape) -> Result<History> {
     side_by_side(shape.sessions, |index| {
         session(&root, &home, shape, &repositories, index, (sizes[index] * scale) as usize, seeds[index])
     })?;
+    // Each repository releases, and has: a driver asks after the landing of every settled session
+    // of one that has recorded a release, and of none other.
+    let mut releases = Vec::from("version: 1\nrepositories:\n");
+    for repository in &repositories {
+        writeln!(releases, "  - match: {{host: github.com, owner: synthetic, name: {}}}\n    default_target: crate\n    targets:\n    - name: crate\n      style: automated\n      probe: {{shell: echo 0.1.0, timeout_seconds: 30}}", repository.alias).expect("memory");
+        let mut events: Vec<(EventKind, Map<String, Value>)> = (0..400).map(|at| (EventKind::ReleaseProbed, object(json!({"identity": repository.key, "target": "crate", "form": "script", "outcome": "released", "elapsed_ms": 40 + at % 90, "version": "0.1.0"})))).collect();
+        events.push((EventKind::ReleaseObserved, object(json!({"identity": repository.key, "target": "crate", "style": "automated", "landing_commit": repository.landed[0], "version": "0.1.0"}))));
+        testing::write_events(&home, &format!("releases-{}", digest(&repository.key)), &repository.key, &events)?;
+    }
+    releases.extend_from_slice(b"default:\n  adoption: fast\n");
+    std::fs::write(home.join("releases.yml"), releases).map_err(io)?;
     let undecided = (0..shape.undecided_branches)
         .map(|index| HistoryBranch {
             repository: repositories[index % shape.repositories].key.clone(),
@@ -113,6 +124,11 @@ pub fn write(root: &Path, shape: &HistoryShape) -> Result<History> {
         })
         .collect();
     Ok(History { home, undecided })
+}
+
+fn digest(identity: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(identity.as_bytes()).iter().take(6).map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The owner every synthetic identity has. No request reaches it: `gh` is the loopback's.

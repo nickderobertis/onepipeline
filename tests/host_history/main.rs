@@ -8,6 +8,7 @@
 //!   drivers [--seconds N]                              this host's running drivers, from /proc
 //!
 //!   journey ROOT [--scale PERCENT] [--binary PATH]     one driver's life at one size, ROOT empty: generated, adopted, swept, settled
+//!   relay RUN [--times N] [--attribute]                 a driver's minutely read of one of this host's runs' settled sessions, read only
 //!   arenas ROOT [--threads N] [--rounds N] [--arenas N] [--trim]  what landing reads on short-lived threads leave held
 //!
 //! `--cold DIR` drops the pages of every file under DIR ahead of each execution.
@@ -257,6 +258,37 @@ fn journey(args: &Args, scratch: &Path) {
     let _ = command(&["stop", &host.idle, "--force"]).stdin(Stdio::null()).output();
 }
 
+/// What a driver reads each minute of a run: every record of each settled node's session, as
+/// `relay_releases` opens it. The run is a path or an id, and neither it nor a session is printed.
+fn relay(args: &Args, scratch: &Path) {
+    let run = Path::new(args.words.first().expect("a run"));
+    if args.words.iter().any(|word| word == "--attribute") {
+        std::fs::create_dir_all(scratch).expect("a scratch directory");
+        let attribution = Attribution::over(&std::env::current_exe().expect("this program"), scratch);
+        assert!(Command::new(&attribution.binary).arg("relay").arg(run).envs(attribution.env.clone()).status().expect("this program starts").success());
+        attribution.say();
+        return;
+    }
+    let (mut sessions, mut settled) = (std::collections::BTreeMap::new(), std::collections::BTreeSet::new());
+    for line in std::fs::read_to_string(run.join("events.jsonl")).expect("a journal").lines() {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Some(node) = record["labels"]["node"].as_str().map(str::to_owned) else { continue };
+        match record["kind"].as_str() {
+            Some("session-opened") => { sessions.insert(node, record["payload"]["token"].as_str().expect("a token").to_owned()); }
+            Some("node-settled") => { settled.insert(node); }
+            _ => {}
+        }
+    }
+    for nth in 0..args.number("--times", 2) {
+        for (at, (_, token)) in sessions.iter().filter(|(node, _)| settled.contains(*node)).enumerate() {
+            let (began, before) = (std::time::Instant::now(), profile::rchar(std::process::id()));
+            let token = onevcs::SessionToken(token.clone());
+            let records = onevcs::EventStream::open_filtered(&token, onevcs::EventFilter::default()).and_then(|mut stream| stream.read()).map(|records| records.len());
+            println!("{}", serde_json::json!({"pass": nth, "session": at, "records": records.ok(), "seconds": began.elapsed().as_secs_f64(), "read_bytes": profile::rchar(std::process::id()) - before}));
+        }
+    }
+}
+
 /// What a driver's memory comes to after rounds of landing reads, each on `threads` threads
 /// that end: onevcs's own read over this host, under the allocator the driver has. A driver
 /// starts such threads for each pass over several repositories and for each dispatch.
@@ -477,6 +509,7 @@ fn main() {
             std::fs::write(&settings, "{}\n").expect("a store configuration");
         }
         "journey" => journey(&args, &scratch),
+        "relay" => relay(&args, &scratch),
         "arenas" => arenas(&host::Host::read(&root()), &args),
         "drivers" => drivers(args.number("--seconds", 170)),
         _ => eprintln!("generate | run | here | driver: see tests/host_history/main.rs"),

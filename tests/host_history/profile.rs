@@ -166,7 +166,7 @@ fn high_water(pid: &str) -> u64 {
     status.lines().find_map(|line| line.strip_prefix("VmHWM:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).map_or(0, |kb| kb * 1024)
 }
 
-fn rchar(pid: u32) -> u64 {
+pub fn rchar(pid: u32) -> u64 {
     let text = std::fs::read_to_string(format!("/proc/{pid}/io")).expect("the kernel's I/O counters");
     text.lines().find_map(|line| line.strip_prefix("rchar: ")).and_then(|n| n.parse().ok()).expect("rchar")
 }

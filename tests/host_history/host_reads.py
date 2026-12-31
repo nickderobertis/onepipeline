@@ -119,7 +119,7 @@ def main():
     elif PART == "real":
         over_real(MINE, pick, 3)
     elif PART == "real-listings":
-        over_real(LISTINGS, pick, 3)
+        over_real(LISTINGS, pick, 2 if "today included" == pick else 3)
     elif PART == "github":
         for label, env in {"today": {}, "prototype": {"HOST_READS_PROTOTYPE": "1", "HOST_READS_CACHE": SCRATCH / "github-cache"},
                            "prototype, waits 0.3 s": {"HOST_READS_PROTOTYPE": "1", "HOST_READS_CACHE": SCRATCH / "github-cache", "HOST_READS_REVIEW_WAIT_MS": "300"}}.items():
@@ -147,26 +147,26 @@ def main():
                 out.write(json.dumps({"name": f"part | {name} | installed", "wall_seconds": statistics.median(timed), "command": name}) + "\n")
             print(name, f"{statistics.median(timed):.4f}")
     elif PART == "driver":
-        # One sweep and nothing else falls in the window: the first is over, the next starts in it.
-        for label, on in (("today", "0"), ("prototype", "1")):
-            env = {"ONEPIPELINE_LOAD1": "0", "HOST_READS_PROTOTYPE": on}
-            sweep = {**env, "ONEPIPELINE_MAINTENANCE_PACE_SECONDS": "26"}
-            # A host of its own, for a driver leaves records behind that the next one reads.
-            HOST = SCRATCH / "driver-host"
-            def fresh():
-                shutil.rmtree(HOST, ignore_errors=True)
-                HOST.mkdir()
-                subprocess.run([str(RUN), "generate", str(HOST)], check=True, capture_output=True)
-            fresh()
-            if pick in ("", "idle"):
-                ran(f"driver | idle, one sweep in it | {label}", ["driver", str(HOST), "--binary", str(BINARY), "--settle", "24", "--seconds", "24", *env_words(sweep)])
-                fresh()
-            if pick in ("", "attribute"):
-                ran(f"driver | idle, attributed | {label}", ["driver", str(HOST), "--binary", str(BINARY), "--settle", "24", "--seconds", "12", "--attribute", *env_words(sweep)])
-                fresh()
-            if pick in ("", "refused"):
-                ran(f"driver | board refusing writes | {label}", ["driver", str(HOST), "--binary", str(BINARY), "--attached", "--store-refuses", "--settle", "30", "--seconds", "12", *env_words(env)])
-            shutil.rmtree(HOST, ignore_errors=True)
+        # A host of its own for each, for a driver leaves records behind that the next one reads.
+        at = SCRATCH / "driver-host"
+        # Settling, then a window, each in seconds: a minute holds one relay of the run's settled
+        # sessions, and `sweep` holds one maintenance sweep and no relay.
+        shapes = {
+            "idle": (["--settle", "45", "--seconds", "61"], {"ONEPIPELINE_MAINTENANCE_PACE_SECONDS": "600"}, "idle, one minute"),
+            "sweep": (["--settle", "24", "--seconds", "24"], {"ONEPIPELINE_MAINTENANCE_PACE_SECONDS": "26"}, "idle, one sweep"),
+            "idle-paths": (["--settle", "45", "--seconds", "31", "--attribute"], {"ONEPIPELINE_MAINTENANCE_PACE_SECONDS": "600"}, "idle, one minute, attributed"),
+            "sweep-paths": (["--settle", "24", "--seconds", "12", "--attribute"], {"ONEPIPELINE_MAINTENANCE_PACE_SECONDS": "26"}, "idle, one sweep, attributed"),
+            "refused": (["--attached", "--store-refuses", "--settle", "25", "--seconds", "12"], {}, "board refusing writes"),
+        }
+        for shape, (words, env, title) in shapes.items():
+            for label, on in (("today", "0"), ("prototype", "1")):
+                if pick and pick != shape:
+                    continue
+                shutil.rmtree(at, ignore_errors=True)
+                at.mkdir()
+                subprocess.run([str(RUN), "generate", str(at)], check=True, capture_output=True)
+                ran(f"driver | {title} | {label}", ["driver", str(at), "--binary", str(BINARY), *words, *env_words({**env, "ONEPIPELINE_LOAD1": "0", "HOST_READS_PROTOTYPE": on})])
+        shutil.rmtree(at, ignore_errors=True)
     elif PART == "journey":
         stub = {"HOST_READS_LANDINGS": SCRATCH / "journey-landings.json"}
         for label, env in {"today included": {}, "prototype included": {"HOST_READS_PROTOTYPE": "1"}, "today apart": stub, "prototype apart": {"HOST_READS_PROTOTYPE": "1", **stub}}.items():
@@ -199,6 +199,10 @@ def main():
         for name, words in ({**SYNTHETIC, **LISTINGS}).items():
             if name != "next" and (not pick or pick == name):
                 ran(f"paths | {name} | today", ["run", str(HOST), "--binary", str(BINARY), "--attribute", *env_words(variants("synthetic")["today apart"]), "--", *words])
+    elif PART == "relay":
+        # This host's own run that asked for this: what its driver's minutely relay reads, read only.
+        for name, words in (("each settled session", []), ("each settled session, attributed", ["--attribute"])):
+            ran(f"relay | {name} | today", ["relay", str(Path(os.environ["ONEPIPELINE_RUNS_DIR"]) / os.environ["ONEPIPELINE_RUN_ID"]), *words])
     elif PART == "waits":
         # The long readings' candidate mechanisms: pages dropped, onevcs's own cache gone, a queue's lock held.
         vcs = HOST / "vcs/home"
@@ -228,6 +232,8 @@ def tables():
         print(f"{name} | {len(records)} | {min(loads):.1f}-{max(loads):.1f} | {statistics.median(walls):.3f} ({min(walls):.3f}-{max(walls):.3f}) | {middle(records, 'cpu_seconds'):.3f} | {middle(records, 'peak_rss_bytes') / 1e6:.0f} | "
               f"{middle(records, 'read_bytes') / 1e6:.1f} | {middle(records, 'opens'):.0f} | {middle(records, 'repeat_opens'):.0f} | {middle(records, 'processes'):.0f} | {middle(records, 'host_requests'):.0f}")
     for name, records in rows.items():
+        if "session" in records[0] and "seconds" in records[0]:
+            print(f"{name} | n {len(records)} | " + ", ".join(f"{middle(records, key):.2f} {key}" for key in ("seconds", "read_bytes")) + f", {len({r['session'] for r in records})} sessions")
         if "whole_seconds" in records[0] or "arena_limit" in records[0]:
             keys = [k for k, v in records[0].items() if isinstance(v, (int, float)) and not isinstance(v, bool)]
             last = records if "whole_seconds" in records[0] else records[-1:]

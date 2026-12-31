@@ -1417,6 +1417,9 @@ impl Watch {
             if releases_nothing && !awaits_landing {
                 continue;
             }
+            if !crate::hostreads::worth_relaying(&session.token().0) {
+                continue;
+            }
             let known = crate::engine::dispatch_labels(
                 &paths.run,
                 node,

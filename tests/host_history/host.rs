@@ -250,14 +250,18 @@ fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[
         let owed = &owed[at];
         json!({"v": 1, "ts": stamp(HISTORY_ENDS_MS - 55_000 + at as i64), "stream": owed.session, "seq": 1, "source": "vcs", "kind": "session-opened", "phase": "development",
             "labels": {"run_id": run, "node": node, "persona": "engineer", "session": owed.session, "identity": owed.repository},
-            "payload": {"token": owed.session, "identity": owed.repository, "branch": owed.branch, "base": "main"}, "artifacts": []})
+            "payload": {"token": owed.session, "identity": owed.repository, "branch": owed.branch, "base": "main",
+                "worktree": root.join("vcs/sessions").join(&owed.session).join("worktree"), "clone": root.join("vcs/sessions").join(&owed.session).join("clone")}, "artifacts": []})
     };
-    for node in LIVE_NODES.into_iter().chain([DRAFTED]) {
-        if let Some(at) = owing(node, kind == Kind::Idle).filter(|at| *at < owed.len()) {
-            writeln!(journal, "{}", opened(node, at)).expect("a record");
-        }
-    }
     let mut say = |kind: &str, node: Option<&str>, payload: Value| {
+        if kind == "session-opened" {
+            // The library's own record whole, at its place among these: a dispatch forgets the session before it.
+            let mut record = payload;
+            record["ts"] = json!(stamp(HISTORY_ENDS_MS - 50_000 + seq as i64 * 100));
+            writeln!(journal, "{record}").expect("a record");
+            seq += 1;
+            return;
+        }
         let mut labels = json!({"run_id": run});
         if let Some(node) = node {
             labels["node"] = json!(node);
@@ -274,6 +278,9 @@ fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[
     for node in LIVE_NODES {
         say("node-ready", Some(node), json!({}));
         say("node-dispatched", Some(node), json!({"persona": "engineer", "attempt": 1}));
+        if let Some(at) = owing(node, kind == Kind::Idle).filter(|at| *at < owed.len()) {
+            say("session-opened", None, opened(node, at));
+        }
         if kind != Kind::Live || owing(node, false) == Some(0) {
             say("node-settled", Some(node), settled(owing(node, kind == Kind::Idle), false));
         }
@@ -285,7 +292,12 @@ fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[
             }
             say("driver-exited", None, json!({"pid": 4_194_000, "settlement": "complete", "reason": null, "last_answered_command": 0}));
         }
-        Kind::Idle => say("node-settled", Some(DRAFTED), settled(Some(0), true)),
+        Kind::Idle => {
+            say("node-ready", Some(DRAFTED), json!({}));
+            say("node-dispatched", Some(DRAFTED), json!({"persona": "engineer", "attempt": 1}));
+            say("session-opened", None, opened(DRAFTED, 0));
+            say("node-settled", Some(DRAFTED), settled(Some(0), true));
+        }
         Kind::Live => {}
     }
     drop(journal);

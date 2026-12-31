@@ -182,6 +182,32 @@ pub(crate) fn shared<T: Sync, R: Send>(items: &[T], threads: usize, work: impl F
     done.into_iter().map(|(_, answer)| answer).collect()
 }
 
+/// Whether a settled session's records are worth reading again: only once its own stream or a
+/// release record has been written since this process last read them, for nothing else adds to
+/// what a relay hands on. A session not yet landed costs a landing read each time it is read.
+/// A landed version asks onevcs, which owns these files; the prototype looks at them itself.
+pub(crate) fn worth_relaying(token: &str) -> bool {
+    type Stamp = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+    static SEEN: Mutex<BTreeMap<String, Stamp>> = Mutex::new(BTreeMap::new());
+    if !on() {
+        return true;
+    }
+    let home = named("ONEVCS_HOME").or_else(|| named("HOME").map(|home| home.join(".onevcs")));
+    let Some(streams) = home.map(|home| home.join("streams")) else { return true };
+    let releases = std::fs::read_dir(&streams).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("releases-")));
+    let mut now: Stamp = releases.chain([streams.join(format!("{token}.ndjson"))]).map(|path| {
+        let about = std::fs::metadata(&path).ok();
+        (path, about.as_ref().map_or(0, std::fs::Metadata::len), about.and_then(|about| about.modified().ok()))
+    }).collect();
+    now.sort();
+    let mut seen = held(&SEEN);
+    if seen.get(token) == Some(&now) {
+        return false;
+    }
+    seen.insert(token.to_owned(), now);
+    true
+}
+
 // ---- listings ----------------------------------------------------------------------------
 
 /// Draw each summary's lines over a few threads, its landings asked ahead, in order.

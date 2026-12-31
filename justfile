@@ -840,6 +840,10 @@ host-reads-build:
     cargo build --release --quiet --offline --bin onepipeline --config "patch.crates-io.onevcs.path=\"$PWD/$spike\""
     cp target/release/onepipeline target/host-reads/onepipeline
 
+# What this host's running drivers read, by thread, and hold: `just host-drivers [SECONDS]`.
+host-drivers *args:
+    @python3 tests/host_history/drivers.py "$@"
+
 # One part of the `spike-host-reads` figures, or `tables` of what the parts kept: tests/host_history/host_reads.py.
 host-reads part scratch *args:
     @python3 tests/host_history/host_reads.py "$@"
