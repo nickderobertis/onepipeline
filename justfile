@@ -819,6 +819,15 @@ human-items-journey: _stop-verdict-build
 _human-items-budgets:
     @cd tests/human_items && ../../node_modules/.bin/onebudgetspec check budgets.yaml --save-results ../../target/budget-results/human-items-e2e.json
 
+# Profile a command or a driver, or generate the synthetic host it reads: tests/host_history/main.rs.
+host-history *args:
+    @CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --release --locked --quiet --package onepipeline-testfakes --bin fake-claude
+    @CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --locked --quiet --test host_history -- "$@"
+
+# Where this host's past time went in the stack: `just host-past [--until ISO]`. Aggregates alone.
+host-past *args:
+    @python3 tests/host_history/past.py "$@"
+
 # The `onepipeline-status-read` project's `test` target: the release-built binary's
 # `status`, `results` and `transcript` over a generated long run, written to
 # `target/budget-records/status-read.json` and then checked against

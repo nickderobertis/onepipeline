@@ -1,0 +1,324 @@
+//! A synthetic host: run directories from the journal workload's generator beside a
+//! [`crate::history`] home, and the environment a command reads them in.
+//!
+//! Nothing in it was read from a host but aggregates: how large its journals are at each
+//! quantile, and how many runs name a branch no record settles.
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::generate::{self, stamp, Rng, DRAFTED, HISTORY_ENDS_MS, LAST, LIVE_NODES, NODES, RUN_STARTED_BYTES};
+use crate::history::{self, side_by_side, HistoryBranch, HistoryShape};
+
+/// Seven more of the same runs live beside the settled ones, as this host's do.
+const LIVE: usize = 3;
+/// Settled runs holding a node whose branch no record settles.
+const OWING: usize = 22;
+const QUEUE_BYTES: usize = 2_600_000;
+
+#[derive(Debug, Clone)]
+pub struct HostShape {
+    pub runs: usize,
+    pub journal_bytes: u64,
+    pub history: HistoryShape,
+    /// Multiplies the settled runs and the sessions that no answer names, and nothing else.
+    pub unrelated: usize,
+}
+
+impl HostShape {
+    /// This host's size, over `scale` parts in a hundred of it.
+    pub fn full(scale: usize, unrelated: usize) -> Self {
+        let part = |whole: usize| (whole * scale / 100).max(1);
+        Self {
+            runs: part(1_000).max(40),
+            journal_bytes: part(500_000_000) as u64,
+            history: HistoryShape { repositories: 20, sessions: part(6_000).max(60), bytes_per_session: 17_000, undecided_branches: 45, seed: 20_261_231 },
+            unrelated,
+        }
+    }
+}
+
+/// What a later command needs of the host: `host.json`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Host {
+    pub root: PathBuf,
+    pub env: BTreeMap<String, String>,
+    /// Runs a live process stands behind while a command is measured.
+    pub live: Vec<String>,
+    /// The live run with the large command queue.
+    pub queued: String,
+    /// The largest settled run.
+    pub large: String,
+    /// A run a driver adopts and then has nothing to do in.
+    pub idle: String,
+    /// One undecided branch, for a read of one piece of work.
+    pub branch: String,
+    pub facts: Value,
+}
+
+impl Host {
+    pub fn read(root: &Path) -> Self {
+        let path = root.join("host.json");
+        serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}; generate the host first", path.display()))).expect("host.json")
+    }
+    pub fn command(&self, binary: &Path) -> Command {
+        let mut command = Command::new(binary);
+        command.env_clear().envs(&self.env).current_dir(&self.root);
+        command
+    }
+}
+
+/// A journal's bytes at quantile `u`, as this host's 923 were.
+fn journal(u: f64) -> f64 {
+    const AT: [(f64, f64); 9] = [(0.0, 30_000.0), (0.1, 39_000.0), (0.25, 48_600.0), (0.5, 82_000.0), (0.75, 199_000.0), (0.9, 356_000.0), (0.95, 1_018_000.0), (0.99, 11_570_000.0), (1.0, 43_430_000.0)];
+    let next = AT.iter().position(|(q, _)| u <= *q).unwrap_or(AT.len() - 1).max(1);
+    let ((q0, a), (q1, b)) = (AT[next - 1], AT[next]);
+    a + (b - a) * (u - q0) / (q1 - q0)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Settled,
+    Live,
+    Idle,
+}
+
+pub fn write(root: &Path, shape: &HostShape, fake_claude: &Path) -> Host {
+    std::fs::create_dir_all(root).expect("a root");
+    let root = std::fs::canonicalize(root).expect("a root");
+    assert!(std::fs::read_dir(&root).expect("a root").next().is_none(), "{} must be empty", root.display());
+    let began = std::time::Instant::now();
+    let sessions = HistoryShape { sessions: shape.history.sessions * shape.unrelated, ..shape.history.clone() };
+    let made = history::write(&root.join("vcs"), &sessions).expect("a history");
+    let history_seconds = began.elapsed().as_secs_f64();
+
+    for dir in ["runs", "store/projects", "graphs", "project", "fakes", "state", "xdg", "tmp"] {
+        std::fs::create_dir_all(root.join(dir)).expect("a directory");
+    }
+    graphs(&root);
+    // Sizes, largest last, the tail scaled until the whole is the bytes asked for: the
+    // generator writes no journal under about 130 KB, where half this host's are.
+    let settled = shape.runs - LIVE - 1;
+    let mut sizes: Vec<f64> = (0..settled).map(|at| journal((at as f64 + 0.5) / settled as f64).max(130_000.0)).collect();
+    let (body, tail): (Vec<f64>, Vec<f64>) = sizes.iter().partition(|size| **size <= 400_000.0);
+    let live_bytes = 20_000_000.0 * (shape.journal_bytes as f64 / 5e8);
+    let left = shape.journal_bytes as f64 - body.iter().sum::<f64>() - live_bytes * (LIVE + 1) as f64;
+    let scale = (left / tail.iter().sum::<f64>()).max(0.05);
+    for size in sizes.iter_mut().filter(|size| **size > 400_000.0) {
+        *size *= scale;
+    }
+    let mut plan: Vec<(String, Kind, u64, Vec<HistoryBranch>)> = Vec::new();
+    for copy in 0..shape.unrelated {
+        for (at, size) in sizes.iter().enumerate() {
+            // The owing runs are spread over the small ones; only the first copy has any.
+            let owes = copy == 0 && at < settled * 9 / 10 && at % (settled * 9 / 10 / OWING).max(1) == 0 && at / (settled * 9 / 10 / OWING).max(1) < OWING;
+            let nth = at / (settled * 9 / 10 / OWING).max(1);
+            let mine = if owes { made.undecided.iter().skip(nth).step_by(OWING).take(LIVE_NODES.len()).cloned().collect() } else { Vec::new() };
+            plan.push((format!("synthetic-run-{copy}-{at:04}"), Kind::Settled, *size as u64, mine));
+        }
+    }
+    let large = plan.iter().max_by_key(|(_, _, size, _)| *size).expect("a run").0.clone();
+    let live: Vec<String> = (0..LIVE).map(|at| format!("synthetic-live-{at}")).collect();
+    for (at, run) in live.iter().enumerate() {
+        plan.push((run.clone(), Kind::Live, live_bytes as u64, vec![made.undecided[at].clone()]));
+    }
+    let idle = "synthetic-idle".to_owned();
+    plan.push((idle.clone(), Kind::Idle, live_bytes as u64, made.undecided.iter().take(3).cloned().collect()));
+
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").expect("a hostname").trim().to_owned();
+    let bytes: Vec<u64> = side_by_side::<_, onevcs::Error>(plan.len(), |at| {
+        let (run, kind, size, owed) = &plan[at];
+        Ok(write_run(&root, &host, run, *kind, *size, owed, at as u64, *run == live[0]))
+    })
+    .expect("the runs");
+
+    let text = |path: PathBuf| path.to_string_lossy().into_owned();
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
+        ("HOME".into(), text(root.clone())),
+        ("TMPDIR".into(), text(root.join("tmp"))),
+        ("ONEPIPELINE_RUNS_DIR".into(), text(root.join("runs"))),
+        ("ONEVCS_HOME".into(), text(made.home.clone())),
+        ("XDG_CONFIG_HOME".into(), text(root.join("xdg"))),
+        ("XDG_STATE_HOME".into(), text(root.join("state"))),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("ONETASKGRAPH_DEFAULT_SOURCES".into(), "plans".into()),
+        ("ONETASKGRAPH_SOURCES__PLANS__PLUGIN".into(), "local-md".into()),
+        ("ONETASKGRAPH_SOURCES__PLANS__CONFIG__ROOT".into(), text(root.join("store"))),
+        ("ONEPIPELINE_LAUNCHER".into(), "e2e".into()),
+        ("ONEPIPELINE_LAUNCHER_SESSION".into(), "synthetic".into()),
+        ("ONEPIPELINE_PROJECT_DIR".into(), text(root.join("project"))),
+        ("ONEPIPELINE_NODE_GRAPH".into(), text(root.join("graphs/node-scope.yaml"))),
+        ("ONEAGENTGRAPH_STATE_DIR".into(), text(root.join("state/graphs"))),
+        ("ONEHARNESS_BIN_CLAUDE_CODE".into(), text(fake_claude.to_path_buf())),
+        ("ONEPIPELINE_FAKE_DIR".into(), text(root.join("fakes"))),
+        ("ONEPIPELINE_FAKE_RENDEZVOUS_SECONDS".into(), "3600".into()),
+    ]);
+    std::fs::write(root.join("fakes/observer.wait"), "hold").expect("a script");
+    let made = Host {
+        env,
+        live,
+        queued: "synthetic-live-0".into(),
+        large,
+        idle,
+        branch: made.undecided[0].branch.clone(),
+        facts: json!({
+            "runs": plan.len(), "journal_bytes": bytes.iter().sum::<u64>(), "largest_journal": bytes.iter().max(),
+            "sessions": sessions.sessions, "undecided": sessions.undecided_branches, "unrelated": shape.unrelated,
+            "history_seconds": history_seconds, "generation_seconds": began.elapsed().as_secs_f64(),
+        }),
+        root: root.clone(),
+    };
+    std::fs::write(root.join("host.json"), serde_json::to_string_pretty(&made).expect("json")).expect("host.json");
+    made
+}
+
+/// The generator's plan at the weight this host's median plan has, its nodes naming the
+/// repositories of the branches the run owes.
+fn small_plan(rng: &mut Rng, run: &str, owed: &[HistoryBranch], idle: bool) -> Value {
+    let mut plan = generate::plan(rng, run);
+    for task in plan["tasks"].as_array_mut().expect("tasks") {
+        let id = task["id"].as_str().expect("an id").to_owned();
+        task["task"] = json!(format!("## What\nDo {id}.\n{}\n\n## Why\nSo the run can settle.\n\n## Acceptance criteria\n- {id} is done.", generate::prose(rng, 1_400)));
+        if let Some(at) = owing(&id, idle).filter(|at| *at < owed.len()) {
+            task["repo"] = json!(owed[at].repository);
+        }
+    }
+    plan
+}
+
+/// Which owed branch a node carries: the idle run's draft is the first.
+fn owing(node: &str, idle: bool) -> Option<usize> {
+    let nodes: Vec<&str> = if idle { [DRAFTED].into_iter().chain(LIVE_NODES).collect() } else { LIVE_NODES.to_vec() };
+    nodes.iter().position(|id| *id == node)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[HistoryBranch], seed: u64, queued: bool) -> u64 {
+    let mut rng = Rng::new(seed + 7);
+    let plan = small_plan(&mut rng, run, owed, kind == Kind::Idle);
+    let store_project = if kind == Kind::Settled { format!("plans:board-{:04}", seed / 3) } else { store(root, run, &plan) };
+    let paths = generate::Paths {
+        runs: root.join("runs"),
+        project: root.join("project"),
+        dag_graph: root.join("graphs/dag-scope.yaml"),
+        node_graph: root.join("graphs/node-scope.yaml"),
+        store_project,
+        session: "synthetic".into(),
+        host: host.into(),
+    };
+    // The generator takes the calibrated plan's bytes off the size it is asked for.
+    let weight = serde_json::to_string(&plan).expect("json").len() as u64;
+    let made = generate::generate(&paths, run, &plan, (size + RUN_STARTED_BYTES).saturating_sub(weight), seed);
+    let mut journal = std::fs::OpenOptions::new().append(true).open(made.dir.join("events.jsonl")).expect("a journal");
+    let mut seq = 0u64;
+    let mut say = |kind: &str, node: Option<&str>, payload: Value| {
+        let mut labels = json!({"run_id": run});
+        if let Some(node) = node {
+            labels["node"] = json!(node);
+        }
+        writeln!(journal, "{}", json!({"v": 2, "ts": stamp(HISTORY_ENDS_MS - 50_000 + seq as i64 * 100), "stream": format!("{host}-close"), "seq": seq, "source": "pipeline", "kind": kind, "labels": labels, "payload": payload, "artifacts": []})).expect("a record");
+        seq += 1;
+    };
+    let settled = |at: Option<usize>, draft: bool| match at.filter(|at| *at < owed.len()) {
+        Some(at) => json!({"status": if draft {"complete-but-draft"} else {"done"}, "outcome": if draft {"change-draft"} else {"change-open"}, "landing": "unlanded",
+            "branch": owed[at].branch, "base": "main", "change_url": format!("https://host.invalid/pull/{at}")}),
+        None if draft => json!({"status": "complete-but-draft", "outcome": "change-draft"}),
+        None => json!({"status": "done"}),
+    };
+    for node in LIVE_NODES {
+        say("node-ready", Some(node), json!({}));
+        say("node-dispatched", Some(node), json!({"persona": "engineer", "attempt": 1}));
+        if kind != Kind::Live || owing(node, false) == Some(0) {
+            say("node-settled", Some(node), settled(owing(node, kind == Kind::Idle), false));
+        }
+    }
+    match kind {
+        Kind::Settled => {
+            for node in [DRAFTED, LAST] {
+                say("node-settled", Some(node), json!({"status": "done"}));
+            }
+            say("driver-exited", None, json!({"pid": 4_194_000, "settlement": "complete", "reason": null, "last_answered_command": 0}));
+        }
+        Kind::Idle => say("node-settled", Some(DRAFTED), settled(Some(0), true)),
+        Kind::Live => {}
+    }
+    drop(journal);
+    if queued {
+        queue(&made.dir, &mut rng);
+    }
+    std::fs::metadata(made.dir.join("events.jsonl")).expect("a journal").len()
+}
+
+/// Fill a run's command queue to [`QUEUE_BYTES`] with answered envelopes.
+fn queue(dir: &Path, rng: &mut Rng) {
+    let path = dir.join("channel/commands.jsonl");
+    let mut commands = std::fs::read_to_string(&path).expect("a queue");
+    let mut outcomes = std::fs::read_to_string(dir.join("channel/command-outcomes.jsonl")).expect("outcomes");
+    let mut id = commands.lines().count();
+    while commands.len() < QUEUE_BYTES {
+        let text = format!("## What\nDo {LAST}.\n{}\n\n## Acceptance criteria\n- {LAST} is done.", generate::prose(rng, 12_000));
+        commands.push_str(&format!("{}\n", json!({"id": id, "author": "planner", "commands": [{"op": "amend", "id": LAST, "text": text}]})));
+        outcomes.push_str(&format!("{}\n", json!({"id": id, "applied": true, "results": [{"index": 0, "op": "amend", "outcome": "applied"}]})));
+        id += 1;
+    }
+    std::fs::write(&path, commands).expect("a queue");
+    std::fs::write(dir.join("channel/command-outcomes.jsonl"), outcomes).expect("outcomes");
+    std::fs::write(dir.join("channel/commands-cursor.json"), id.to_string()).expect("a cursor");
+}
+
+/// The run's plan as a project of the `local-md` store, which an adopting driver reads.
+fn store(root: &Path, run: &str, plan: &Value) -> String {
+    let project = format!("{run}-board");
+    let item = |path: PathBuf, front: Value, body: &str| {
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a store");
+        let mut text = String::from("---\n");
+        for (key, value) in front.as_object().expect("front matter") {
+            match value.as_object() {
+                Some(fields) => {
+                    text.push_str(&format!("{key}:\n"));
+                    for (name, value) in fields {
+                        text.push_str(&format!("  {name}: {value}\n"));
+                    }
+                }
+                None => text.push_str(&format!("{key}: {value}\n")),
+            }
+        }
+        std::fs::write(path, format!("{text}---\n\n{body}\n")).expect("a store item");
+    };
+    item(root.join("store/projects").join(format!("{project}.md")), json!({"title": run, "metadata": {
+        "onepipeline.schema_version": plan["schema_version"], "onepipeline.goal": plan["goal"], "onepipeline.concurrency": plan["concurrency"]}}), "");
+    let tasks = plan["tasks"].as_array().expect("tasks");
+    assert_eq!(tasks.len(), NODES);
+    let file = |id: &str| format!("{:03}-{id}", tasks.iter().position(|task| task["id"] == id).expect("a task"));
+    for task in tasks {
+        let id = task["id"].as_str().expect("an id");
+        let mut front = json!({"title": "", "project": project});
+        if let Some(deps) = task["deps"].as_array() {
+            front["depends_on"] = deps.iter().map(|dep| json!(format!("{project}/{}", file(dep.as_str().expect("a dep"))))).collect();
+        }
+        front["metadata"] = json!({"onepipeline.id": id, "onepipeline.persona": "engineer"});
+        if let Some(repo) = task["repo"].as_str() {
+            front["metadata"]["onepipeline.repo"] = json!(repo);
+        }
+        item(root.join("store/tasks").join(&project).join(format!("{}.md", file(id))), front, task["task"].as_str().expect("a task"));
+    }
+    format!("plans:{project}")
+}
+
+/// The observer graph this host's runs have, a monitor and a check-in, over the double.
+fn graphs(root: &Path) {
+    let graphs = root.join("graphs");
+    let mut members = String::new();
+    for member in ["monitor", "check-in"] {
+        std::fs::write(graphs.join(format!("oneharness-{member}.toml")), format!("run_mode = \"fallback\"\nharnesses = [\"claude-code\"]\n\n[env]\nONEPIPELINE_FAKE_MEMBER = \"{member}\"\n")).expect("a config");
+        members.push_str(&format!("  {member}:\n    kind: oneharness\n    oneharness_config: ./oneharness-{member}.toml\n    task: \"{{task}} Observe this run.\"\n"));
+    }
+    std::fs::write(graphs.join("dag-scope.yaml"), format!("version: {}\nname: dag-scope\nmembers:\n{members}env:\n  ONEPIPELINE_RUN_ID: ${{ONEPIPELINE_RUN_ID}}\n  ONEPIPELINE_RUNS_DIR: ${{ONEPIPELINE_RUNS_DIR}}\n", oneagentgraph::config::FIRST_TASK_TOKEN_VERSION)).expect("a graph");
+    std::fs::write(graphs.join("node-scope.yaml"), "version: 1\nname: node-scope\nmembers:\n  worker:\n    kind: oneharness\n    oneharness_config: ./oneharness-monitor.toml\n").expect("a graph");
+}

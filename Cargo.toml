@@ -2179,6 +2179,11 @@ path = "tests/human_items/main.rs"
 # The status, results and transcript read budgets: a generated long run read through the
 # release-built binary only by the `onepipeline-status-read` project's `test`.
 [[test]]
+name = "host_history"
+path = "tests/host_history/main.rs"
+harness = false
+
+[[test]]
 name = "status_read_workload"
 path = "tests/status_read/main.rs"
 
