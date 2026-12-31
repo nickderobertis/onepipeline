@@ -7,7 +7,7 @@ live run; onevcs's home is read where it is. Each part appends JSON lines to SCR
 prints aggregates alone. "Apart" replays each landing answer, and GitHub's comments, from a file
 the same command wrote, which takes the cost of asking away and changes nothing else.
 """
-import collections, json, os, re, shutil, statistics, subprocess, sys
+import collections, json, os, re, shutil, statistics, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[2]
@@ -134,17 +134,18 @@ def main():
                 if label == "installed" or name != "an engine that does nothing":
                     ran(f"recipe | {name} | {label}", ["here", "--binary", "just", "--repeat", "5", *env_words(env), "--", *asked], {"ONEPIPELINE_RUNS_DIR": str(REAL)}, cwd)
         for name in ("runs", "goals"):
+            subprocess.run(["just", name], cwd=shadow(), capture_output=True, env={**os.environ, "ONEPIPELINE_RUNS_DIR": str(REAL), **{k: str(v) for k, v in variants("real")["prototype apart"].items()}})
             ran(f"recipe | {name} | prototype apart", ["here", "--binary", "just", "--repeat", "5", *env_words(variants("real")["prototype apart"]), "--", name], {"ONEPIPELINE_RUNS_DIR": str(REAL)}, shadow())
         for name, program, asked in (("engine alone, --version", BINARY, ["--version"]), ("npm's launcher, --version", ORCHESTRATOR / "node_modules/.bin/onepipeline", ["--version"]),
                                      ("python alone", ORCHESTRATOR / ".venv/bin/python3", ["-c", "pass"]), ("unfinished's module, --help", ORCHESTRATOR / ".venv/bin/python3", ["-m", "orchestrator.unfinished", "--help"])):
             timed = []
             for _ in range(7):
-                began = os.times().elapsed
+                began = time.perf_counter()
                 subprocess.run([str(program), *asked], cwd=ORCHESTRATOR, capture_output=True, env={**os.environ, "PYTHONPATH": str(ORCHESTRATOR)})
-                timed.append(os.times().elapsed - began)
+                timed.append(time.perf_counter() - began)
             with open(FIGURES / "records.jsonl", "a") as out:
                 out.write(json.dumps({"name": f"part | {name} | installed", "wall_seconds": statistics.median(timed), "command": name}) + "\n")
-            print(name, f"{statistics.median(timed):.3f}")
+            print(name, f"{statistics.median(timed):.4f}")
     elif PART == "driver":
         # One sweep and nothing else falls in the window: the first is over, the next starts in it.
         for label, on in (("today", "0"), ("prototype", "1")):
