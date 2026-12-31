@@ -554,12 +554,16 @@ def moved(rows, when, least=10, factor=2.0):
         v = sorted((t, math.log(max(d, 0.02))) for t, d in v)
         if len(v) < least:
             continue
-        spread = lambda x: sum((d - sum(y for _, y in x) / len(x)) ** 2 for _, d in x)
-        whole, best = spread(v), None
+        ones, twos = [0.0], [0.0]
+        for _, d in v:
+            ones.append(ones[-1] + d)
+            twos.append(twos[-1] + d * d)
+        spread = lambda a, b: twos[b] - twos[a] - (ones[b] - ones[a]) ** 2 / (b - a)
+        whole, best = spread(0, len(v)) or 1.0, None
         for t, name in when:
             at = bisect.bisect_left(v, (t, -99))
             if at >= 5 and len(v) - at >= 5:
-                left = spread(v[:at]) + spread(v[at:])
+                left = spread(0, at) + spread(at, len(v))
                 if best is None or left < best[0]:
                     best = (left, at, t, name)
         if best:
