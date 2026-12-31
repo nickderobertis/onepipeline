@@ -211,7 +211,10 @@ fn journey(args: &Args, scratch: &Path) {
         asked.elapsed().as_secs_f64()
     };
     let started = std::time::Instant::now();
-    let mut driver = profile::Driver::start(command(&["adopt", &host.idle]), scratch);
+    let attribution = args.words.iter().any(|word| word == "--attribute").then(|| Attribution::over(&binary, scratch));
+    let mut adopting = command(&["adopt", &host.idle]);
+    adopting.envs(attribution.iter().flat_map(|attribution| attribution.env.clone()));
+    let mut driver = profile::Driver::start(adopting, scratch);
     let until = |what: &str, driver: &mut profile::Driver, met: &dyn Fn() -> bool| {
         let from = std::time::Instant::now();
         while !met() {
@@ -227,6 +230,11 @@ fn journey(args: &Args, scratch: &Path) {
     let waiting = serde_json::from_slice::<serde_json::Value>(&std::fs::read(run.join("plan.json")).expect("a plan")).expect("json")["tasks"].as_array().expect("tasks").last().expect("a task")["id"].clone();
     let amended = reply(serde_json::json!([{"op": "amend", "id": waiting, "text": "## What\nDo it.\n\n## Acceptance criteria\n- It is done."}]));
     let (cpu, read, peak) = driver.so_far();
+    if let Some(attribution) = &attribution {
+        // From here on, so what is read closing out stands apart.
+        std::fs::write(attribution.dir.join("reset"), "").expect("a mark");
+        std::thread::sleep(Duration::from_millis(1_500));
+    }
     let settling = std::time::Instant::now();
     // The last two nodes: the one waiting is cancelled, and the draft it waits on stated done.
     let draft = generate::DRAFTED;
@@ -238,9 +246,12 @@ fn journey(args: &Args, scratch: &Path) {
     }
     let closing = settling.elapsed().as_secs_f64();
     assert!(!driver.running(), "the driver did not end: {}", std::fs::read_to_string(scratch.join("driver.log")).unwrap_or_default());
-    println!("{}", serde_json::json!({"command": "journey", "load": load(), "generate_seconds": generated, "adopt_to_first_sweep_seconds": adopted, "sweep_seconds": swept,
+    println!("{}", serde_json::json!({"command": "journey", "load": load(), "driver_read_bytes_closing": ended.1.saturating_sub(read), "generate_seconds": generated, "adopt_to_first_sweep_seconds": adopted, "sweep_seconds": swept,
         "amend_answered_seconds": amended, "settle_answered_seconds": cancelled, "settle_to_driver_exit_seconds": closing, "driver_cpu_seconds": ended.0, "driver_read_bytes": ended.1,
         "driver_peak_rss_bytes": ended.2, "whole_seconds": began.elapsed().as_secs_f64()}));
+    if let Some(attribution) = &attribution {
+        attribution.say();
+    }
     let _ = command(&["stop", &host.idle, "--force"]).stdin(Stdio::null()).output();
 }
 

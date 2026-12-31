@@ -59,6 +59,9 @@ MINE = {name: words for name, words in SYNTHETIC.items() if name not in ("next",
 
 def over_synthetic(names, only, repeat):
     channel = HOST / "runs/synthetic-live-0/channel"
+    if not (SCRATCH / "channel").exists():
+        # One surface claimed first, so every variant reads the journal in the same state.
+        subprocess.run([str(RUN), "run", str(HOST), "--binary", str(BINARY), "--", *SYNTHETIC["next"]], capture_output=True)
     kept = SCRATCH / "channel"
     if not kept.exists():
         # What a manager reads: the run's queue holding surfaces nobody has read.
@@ -171,6 +174,13 @@ def main():
                     continue
                 ran(f"journey | one size, full host | {label}", words)
             shutil.rmtree(SCRATCH / "journey", ignore_errors=True)
+    elif PART == "journey-paths":
+        for label, on in (("today", "0"), ("prototype", "1")):
+            root = SCRATCH / "journey"
+            shutil.rmtree(root, ignore_errors=True)
+            root.mkdir()
+            ran(f"journey, attributed | closing out | {label}", ["journey", str(root), "--binary", str(BINARY), "--attribute", "--env", f"HOST_READS_PROTOTYPE={on}"])
+            shutil.rmtree(root, ignore_errors=True)
     elif PART == "arenas":
         for words in ([], ["--trim"], ["--arenas", "2"], ["--arenas", "2", "--trim"]):
             ran("arenas | eight threads, three rounds | " + (" ".join(words) or "as today"), ["arenas", str(HOST), "--threads", "8", "--rounds", "3", *words])
