@@ -155,7 +155,7 @@ struct Ended {
 fn reap(child: Child, began: Instant) -> Ended {
     let pid = child.id();
     let id = pid as i32;
-    let mut read = 0;
+    let (mut read, mut peak) = (0, 0);
     // SAFETY: `pid` is a child of this process nothing else waits for, and `wait4` is given
     // live values of the types it fills.
     unsafe {
@@ -174,6 +174,7 @@ fn reap(child: Child, began: Instant) -> Ended {
             let event = status >> 16;
             if event == libc::PTRACE_EVENT_EXIT {
                 read = rchar(pid);
+                peak = high_water(pid);
             }
             let signal = if event == 0 { libc::WSTOPSIG(status) } else { 0 };
             libc::ptrace(libc::PTRACE_CONT, id, nothing, signal as usize as *mut libc::c_void);
@@ -184,11 +185,18 @@ fn reap(child: Child, began: Instant) -> Ended {
             pid,
             wall,
             cpu: seconds(usage.ru_utime) + seconds(usage.ru_stime),
-            rss: usage.ru_maxrss as u64 * 1024,
+            rss: peak,
             read,
             status: if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { -1 },
         }
     }
+}
+
+/// The most memory the program itself held. `ru_maxrss` is no measure of it: a program started
+/// from a larger one is charged with the larger one's peak.
+fn high_water(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("the command's status");
+    status.lines().find_map(|line| line.strip_prefix("VmHWM:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).expect("VmHWM") * 1024
 }
 
 fn rchar(pid: u32) -> u64 {
