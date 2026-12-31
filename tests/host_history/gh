@@ -27,5 +27,11 @@ body = answer.read().decode()
 if include:
     print(f"HTTP/2.0 {answer.status} {answer.reason}\r")
     print("".join(f"{k}: {v}\r\n" for k, v in answer.getheaders()) + "\r")
+if answer.status >= 400:
+    try:
+        said = json.loads(body).get("message", "the request failed")
+    except (ValueError, AttributeError):
+        said = "the request failed"
+    print(body)
+    sys.exit(f"gh: {said} (HTTP {answer.status})")
 print(body)
-sys.exit(0 if answer.status < 400 else 1)

@@ -37,6 +37,18 @@ pub struct Record {
     pub processes: u64,
     /// GitHub requests that reached the loopback host.
     pub host_requests: u64,
+    /// The most of them that were waiting for their answer at one moment: 1 is one after another.
+    #[serde(default)]
+    pub host_requests_together: u64,
+    /// Seconds in which at least one of them was waiting for its answer.
+    #[serde(default)]
+    pub host_seconds: f64,
+    /// Requests that reached the host after the command had ended, from what it left running.
+    #[serde(default)]
+    pub host_requests_after: u64,
+    /// The status the untraced pass ended with.
+    #[serde(default)]
+    pub exit_status: i32,
     /// onepipeline's own span record, `{}` for another binary.
     pub spans: Value,
 }
@@ -61,6 +73,8 @@ pub struct Asked<'a> {
     pub scratch: PathBuf,
     pub loopback: Option<PathBuf>,
     pub stdin: Option<PathBuf>,
+    /// Seconds to go on watching the host after the command ends, for what it left running.
+    pub linger: f64,
 }
 
 fn wire(command: &mut Command, asked: &Asked<'_>, name: &str) {
@@ -86,7 +100,11 @@ pub fn measure(asked: &Asked<'_>) -> (Record, Counts, i32) {
     let began = Instant::now();
     let child = command.spawn().expect("the command starts");
     let ended = reap(child, began);
-    let host_requests = requested(asked.loopback.as_deref()) - requests;
+    let ended_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock").as_secs_f64();
+    if asked.linger > 0.0 {
+        std::thread::sleep(Duration::from_secs_f64(asked.linger));
+    }
+    let (host_requests, host_requests_after, host_requests_together, host_seconds) = answered(asked.loopback.as_deref(), requests, ended_at);
     (asked.before)();
     let counts = traced(asked);
     let record = Record {
@@ -100,6 +118,10 @@ pub fn measure(asked: &Asked<'_>) -> (Record, Counts, i32) {
         repeat_opens: counts.repeats,
         processes: counts.processes,
         host_requests,
+        host_requests_together,
+        host_seconds,
+        host_requests_after,
+        exit_status: ended.status,
         spans: spans_in(&spans, ended.pid),
     };
     (record, counts, ended.status)
@@ -174,6 +196,26 @@ fn spans_in(dir: &Path, pid: u32) -> Value {
 /// How many requests the loopback has logged, one line each.
 fn requested(log: Option<&Path>) -> u64 {
     log.and_then(|path| std::fs::read_to_string(path).ok()).map_or(0, |text| text.lines().count() as u64)
+}
+
+/// Of the requests logged past `skip`: how many arrived by `ended`, how many after, the most
+/// waiting at once and the seconds any was waiting, both of those that arrived by `ended`.
+fn answered(log: Option<&Path>, skip: u64, ended: f64) -> (u64, u64, u64, f64) {
+    let text = log.and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
+    let spans: Vec<(f64, f64)> = text.lines().skip(skip as usize).filter_map(|line| {
+        let mut words = line.split(' ').skip(2);
+        Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+    }).collect();
+    let (during, after): (Vec<_>, Vec<_>) = spans.into_iter().partition(|(began, _)| *began <= ended);
+    let mut edges: Vec<(f64, i64)> = during.iter().flat_map(|(a, b)| [(*a, 1), (b.min(ended), -1)]).collect();
+    edges.sort_by(|a, b| a.partial_cmp(b).expect("times"));
+    let (mut waiting, mut most, mut seconds, mut since) = (0i64, 0i64, 0.0, 0.0);
+    for (at, step) in edges {
+        if waiting > 0 { seconds += at - since; }
+        (since, waiting) = (at, waiting + step);
+        most = most.max(waiting);
+    }
+    (during.len() as u64, after.len() as u64, most as u64, seconds)
 }
 
 const CALLS: &str = "trace=execve,clone,clone3,fork,vfork,open,openat,openat2";
@@ -374,6 +416,10 @@ impl Driver {
             repeat_opens: counts.repeats,
             processes: counts.processes,
             host_requests: requests,
+            host_requests_together: 0,
+            host_seconds: 0.0,
+            host_requests_after: 0,
+            exit_status: 0,
             spans: serde_json::json!({}),
         };
         (record, counts)

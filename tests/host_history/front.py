@@ -1,0 +1,101 @@
+"""One GitHub for a measured command: every answer the same delay late, every request logged
+with when it arrived and when it was answered, so requests side by side are told from serial.
+
+    front.py DIR SCHEMA          publishes DIR/endpoint; logs to DIR/requests, one line a request
+
+It answers what a plan check asks of a repository itself — `GET /repos/O/N`, its branch rules and
+classic protection, and one GraphQL document asking all of that of many repositories — and hands
+the rest to the two loopbacks the journeys use, which answer at once: `/board/N/graphql` to
+`tests/e2e/github_world.py`, anything else to `tests/e2e/github_loopback.py`.
+"""
+import http.client, json, os, pathlib, re, subprocess, sys, threading, time, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+root, schema = pathlib.Path(sys.argv[1]), sys.argv[2]
+tests = pathlib.Path(__file__).resolve().parent.parent
+delay = float(os.environ.get("GITHUB_LOOPBACK_DELAY_SECONDS", "0"))
+refused = os.environ.get("HOST_HISTORY_BOARD_REFUSES") == "1"
+lock = threading.Lock()
+RULES = [{"type": "required_status_checks", "parameters": {
+    "strict_required_status_checks_policy": False, "required_status_checks": [{"context": "test"}]}}]
+
+
+def child(name, *args):
+    at = root / name
+    at.mkdir()
+    subprocess.Popen([sys.executable, str(tests / "e2e" / name), str(at), *args], stderr=subprocess.DEVNULL,
+                     env={k: v for k, v in os.environ.items() if not k.startswith("GITHUB_LOOPBACK")},
+                     preexec_fn=lambda: __import__("ctypes").CDLL(None).prctl(1, 15))
+    while not (at / "endpoint").exists():
+        time.sleep(0.01)
+    return urllib.parse.urlparse((at / "endpoint").read_text())
+
+
+seed = {"owner": "synthetic", "repositories": {**{"synthetic/r%d" % n: "public" for n in range(20)}, "synthetic/plans": "public"},
+        "boards": {"1": {"public": True, "priority": True}},
+        "issues": [{"id": "home", "repository": "synthetic/plans", "title": "Human work", "board": 1, "status": "Todo", "parent": None,
+                    "body": "## Plan\n- Work for people.\n\n<!-- onetaskgraph.metadata\n{}\n-->"}]}
+(root / "seed.json").write_text(json.dumps(seed))
+world = child("github_world.py", str(root / "seed.json"), schema)
+other = child("github_loopback.py")
+
+
+def repositories(query, variables):
+    """The batched question: `rN: repository(owner:.., name:..)`, each answered whole."""
+    data = {}
+    for alias, owner, name in re.findall(r'(r\d+)\s*:\s*repository\(owner:\s*"([^"]+)",\s*name:\s*"([^"]+)"\)', query):
+        data[alias] = {"nameWithOwner": owner + "/" + name, "visibility": "PUBLIC", "ref": {
+            "rules": {"nodes": [{"type": "REQUIRED_STATUS_CHECKS", "parameters": {"requiredStatusChecks": [{"context": "test"}]}}]},
+            "branchProtectionRule": None}}
+    return {"data": data}
+
+
+class Front(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def answer(self, body):
+        began = time.time()
+        time.sleep(delay)
+        path = self.path
+        if named := re.fullmatch(r"/repos/([\w.-]+)/([\w.-]+)", path):
+            out = 200, {"full_name": named[1] + "/" + named[2], "name": named[2], "private": False, "visibility": "public", "default_branch": "main"}
+        elif re.fullmatch(r"/repos/[\w.-]+/[\w.-]+/rules/branches/main", path):
+            out = 200, RULES
+        elif "/protection/" in path:
+            out = 404, {"message": "Branch not protected", "status": "404"}
+        elif path == "/graphql" and body and b"branchProtectionRule" in body:
+            asked = json.loads(body)
+            out = 200, repositories(asked["query"], asked.get("variables"))
+        elif refused and path.startswith("/board/"):
+            out = 502, {"errors": [{"message": "the board is not answering for now"}]}
+        else:
+            at = world if path.startswith("/board/") else other
+            relay = http.client.HTTPConnection(at.hostname, at.port, timeout=60)
+            relay.request(self.command, path, body, {"Content-Type": "application/json"})
+            got = relay.getresponse()
+            out = got.status, got.read()
+        raw = out[1] if isinstance(out[1], bytes) else json.dumps(out[1]).encode()
+        with lock, open(root / "requests", "a") as log:
+            what = "mutation" if body and b"mutation" in body[:200] else "read"
+            log.write("%s %s %.4f %.4f %s\n" % (self.command, path, began, time.time(), what))
+        self.send_response(out[0])
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        self.answer(None)
+
+    def do_POST(self):
+        self.answer(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Front)
+server.daemon_threads = True
+(root / "endpoint.partial").write_text("http://127.0.0.1:%d" % server.server_port)
+os.replace(root / "endpoint.partial", root / "endpoint")
+server.serve_forever()

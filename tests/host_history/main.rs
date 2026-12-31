@@ -3,6 +3,7 @@
 //!
 //!   generate ROOT [--scale PERCENT] [--unrelated TIMES]
 //!   run ROOT [--binary PATH] [--repeat N] [--host-delay MS] [--stdin FILE] [--each SCRIPT] -- ARGS...
+//!       [--env NAME=VALUE]... [--linger SECONDS]     and what it left running asks of GitHub
 //!   here [--binary PATH] [--repeat N] -- ARGS...       the same, over this host's own state, read only
 //!   driver ROOT [--binary PATH] [--seconds N] [--settle N] [--repeat N] [--attached] [--store-refuses] [--host-delay MS]
 //!   drivers [--seconds N]                              this host's running drivers, from /proc
@@ -31,6 +32,9 @@ struct Args {
 impl Args {
     fn option(&self, name: &str) -> Option<String> {
         self.words.iter().position(|word| word == name).map(|at| self.words.get(at + 1).unwrap_or_else(|| panic!("{name} takes a value")).clone())
+    }
+    fn every(&self, name: &str) -> Vec<String> {
+        self.words.windows(2).filter(|pair| pair[0] == name).map(|pair| pair[1].clone()).collect()
     }
     fn number(&self, name: &str, otherwise: usize) -> usize {
         self.option(name).map_or(otherwise, |value| value.parse().unwrap_or_else(|_| panic!("{name} takes a whole number")))
@@ -95,6 +99,16 @@ struct Loopback {
     log: PathBuf,
 }
 
+/// The GitHub schema the linked plugin pins, where cargo unpacked it.
+fn board_schema() -> PathBuf {
+    let registry = PathBuf::from(std::env::var_os("CARGO_HOME").map_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".cargo"), PathBuf::from)).join("registry/src");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&registry).expect("the registry").filter_map(|index| std::fs::read_dir(index.ok()?.path()).ok()).flatten()
+        .filter_map(|entry| Some(entry.ok()?.path())).filter(|path| path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("onetaskgraph-github-projects-")))
+        .map(|path| path.join("tests/fixtures/schema.graphql")).filter(|path| path.is_file()).collect();
+    found.sort();
+    found.pop().expect("the linked plugin's schema")
+}
+
 impl Loopback {
     /// `delay` is in milliseconds, and holds each answer that long.
     fn start(scratch: &Path, delay: usize) -> Self {
@@ -103,8 +117,8 @@ impl Loopback {
         std::fs::create_dir_all(&dir).expect("a directory");
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
         let log = dir.join("requests");
-        let child = Command::new("python3").arg(source.join("e2e/github_loopback.py")).arg(&dir)
-            .env("GITHUB_LOOPBACK_DELAY_SECONDS", format!("{}", delay as f64 / 1000.0)).env("GITHUB_LOOPBACK_REQUEST_LOG", &log)
+        let child = Command::new("python3").arg(source.join("host_history/front.py")).arg(&dir).arg(board_schema())
+            .env("GITHUB_LOOPBACK_DELAY_SECONDS", format!("{}", delay as f64 / 1000.0))
             .stdin(Stdio::null()).stderr(Stdio::null()).spawn().expect("the loopback starts");
         let endpoint = (0..200).find_map(|_| { std::thread::sleep(Duration::from_millis(25)); std::fs::read_to_string(dir.join("endpoint")).ok() }).expect("the loopback publishes its address");
         let env = vec![("ONEVCS_GH".into(), source.join("host_history/gh").to_string_lossy().into_owned()), ("HOST_HISTORY_ENDPOINT".into(), endpoint)];
@@ -200,6 +214,12 @@ fn main() {
             let _standing = host.as_ref().map(Standing::behind);
             std::fs::create_dir_all(&scratch).expect("a scratch directory");
             let loopback = host.as_ref().map(|_| Loopback::start(&scratch, args.number("--host-delay", 0)));
+            // `onetaskgraph.board.yaml` is the store with a board, whose address is this measurement's.
+            if let (Some(host), Some(loopback)) = (&host, &loopback) {
+                if let Ok(text) = std::fs::read_to_string(host.root.join("onetaskgraph.board.yaml")) {
+                    std::fs::write(host.root.join("onetaskgraph.yaml"), text.replace("@endpoint", &loopback.env[1].1)).expect("a store configuration");
+                }
+            }
             let words: Vec<String> = args.after.iter().map(|word| match &host {
                 Some(host) => word.replace("@large", &host.large).replace("@queued", &host.queued).replace("@live", &host.live[1]).replace("@idle", &host.idle).replace("@branch", &host.branch),
                 None if word.starts_with('@') => own(word),
@@ -216,6 +236,7 @@ fn main() {
                     command.envs(std::env::vars_os()).current_dir(std::env::current_dir().expect("a directory"));
                 }
                 command.envs(loopback.iter().flat_map(|loopback| loopback.env.clone()));
+                command.envs(args.every("--env").into_iter().map(|pair| { let (name, value) = pair.split_once('=').expect("--env takes NAME=VALUE"); (name.to_owned(), value.to_owned()) }));
                 command
             };
             let each = args.option("--each");
@@ -232,6 +253,7 @@ fn main() {
                     scratch: scratch.clone(),
                     loopback: loopback.as_ref().map(|loopback| loopback.log.clone()),
                     stdin: args.option("--stdin").map(PathBuf::from),
+                    linger: args.number("--linger", 0) as f64,
                 });
                 println!("{}", serde_json::to_string(&record).expect("json"));
                 show(&counts, Some(status));
