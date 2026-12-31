@@ -39,6 +39,11 @@ pub struct HistoryShape {
 pub struct HistoryBranch {
     pub repository: String,
     pub branch: String,
+    /// Beside the contract: the change request's place in the history, and the branch's commit.
+    pub index: usize,
+    pub head: String,
+    /// And the session that opened it.
+    pub session: String,
 }
 
 pub struct History {
@@ -57,6 +62,8 @@ struct Repository {
     checkout: PathBuf,
     /// `main`'s commits, one per landed session of this repository.
     landed: Vec<String>,
+    /// The undecided branches' commits, in order.
+    undecided: Vec<String>,
 }
 
 pub fn write(root: &Path, shape: &HistoryShape) -> Result<History> {
@@ -97,9 +104,26 @@ pub fn write(root: &Path, shape: &HistoryShape) -> Result<History> {
         session(&root, &home, shape, &repositories, index, (sizes[index] * scale) as usize, seeds[index])
     })?;
     let undecided = (0..shape.undecided_branches)
-        .map(|index| HistoryBranch { repository: repositories[index % shape.repositories].key.clone(), branch: undecided(index) })
+        .map(|index| HistoryBranch {
+            repository: repositories[index % shape.repositories].key.clone(),
+            branch: undecided(index),
+            index,
+            session: token_of(index),
+            head: repositories[index % shape.repositories].undecided[index / shape.repositories].clone(),
+        })
         .collect();
     Ok(History { home, undecided })
+}
+
+/// The owner every synthetic identity has. No request reaches it: `gh` is the loopback's.
+const HOSTED: &str = "github.com/synthetic";
+
+pub fn change_url(repository: &str, index: usize) -> String {
+    format!("https://{repository}/pull/{}", index + 1)
+}
+
+fn token_of(index: usize) -> String {
+    format!("s-{:012x}", (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A) & 0xFFFF_FFFF_FFFF)
 }
 
 fn undecided(index: usize) -> String {
@@ -124,7 +148,10 @@ fn repository(root: &Path, shape: &HistoryShape, index: usize) -> Result<Reposit
     std::fs::create_dir_all(origin.parent().expect("a parent")).map_err(io)?;
     git(&checkout, &["init", "-q", "-b", "main"], b"")?;
     git(&checkout, &["init", "-q", "--bare", "-b", "main", &origin.to_string_lossy()], b"")?;
-    git(&checkout, &["remote", "add", "origin", &origin.to_string_lossy()], b"")?;
+    // A hosted identity whose origin git rewrites to the bare repository beside it, so every
+    // read that asks which repository this is gets the answer a host's checkout gives.
+    git(&checkout, &["remote", "add", "origin", &format!("https://{HOSTED}/{alias}.git")], b"")?;
+    git(&checkout, &["config", &format!("url.{}/.insteadOf", root.join("origins").display()), &format!("https://{HOSTED}/")], b"")?;
     let mine = |at: &usize| at % shape.repositories == index;
     let landings = (shape.undecided_branches..shape.sessions).filter(mine).count();
     let mut import = Vec::new();
@@ -156,10 +183,11 @@ fn repository(root: &Path, shape: &HistoryShape, index: usize) -> Result<Reposit
     git(&checkout, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], b"")?;
     git(&checkout, &["reset", "-q", "--hard", "main"], b"")?;
     Ok(Repository {
-        key: origin.to_string_lossy().into_owned(),
+        key: format!("{HOSTED}/{alias}"),
         alias,
         checkout,
         landed: (0..landings).map(|at| by_mark[&(at + 2)].clone()).collect(),
+        undecided: (0..(0..shape.undecided_branches).filter(mine).count()).map(|nth| by_mark[&(landings + 2 + nth)].clone()).collect(),
     })
 }
 
@@ -167,11 +195,11 @@ fn repository(root: &Path, shape: &HistoryShape, index: usize) -> Result<Reposit
 fn session(root: &Path, home: &Path, shape: &HistoryShape, repositories: &[Repository], index: usize, bytes: usize, seed: u64) -> Result<()> {
     let mut rng = Rng::new(seed);
     let repository = &repositories[index % shape.repositories];
-    let token = format!("s-{:012x}", (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A) & 0xFFFF_FFFF_FFFF);
+    let token = token_of(index);
     let open = index < shape.undecided_branches;
     let branch = if open { undecided(index) } else { format!("work/landed-{index:05}") };
     let run = root.join("sessions").join(&token);
-    let url = format!("https://host.invalid/r{}/pull/{index}", index % shape.repositories);
+    let url = change_url(&repository.key, index);
     let mut events: Vec<(EventKind, Map<String, Value>)> = vec![
         (EventKind::Fetch, object(json!({"remote": "origin", "checkout": repository.checkout}))),
         (EventKind::SessionOpened, object(json!({
@@ -184,7 +212,7 @@ fn session(root: &Path, home: &Path, shape: &HistoryShape, repositories: &[Repos
     let mut closing: Vec<(EventKind, Map<String, Value>)> = Vec::new();
     if bytes > 2_500 || open {
         events.push((EventKind::Push, object(json!({"branch": branch, "remote": "origin", "accepted": true, "output": "", "truncated": false}))));
-        events.push((EventKind::ChangeOpened, object(json!({"url": url, "host": "github", "id": index.to_string(), "base": "main", "author": "fixture"}))));
+        events.push((EventKind::ChangeOpened, object(json!({"url": url, "host": "github", "id": (index + 1).to_string(), "base": "main", "author": "fixture"}))));
     }
     if !open {
         let sha = &repository.landed[(index - shape.undecided_branches) / shape.repositories % repository.landed.len()];

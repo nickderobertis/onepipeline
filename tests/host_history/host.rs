@@ -15,11 +15,14 @@ use serde_json::{json, Value};
 use crate::generate::{self, stamp, Rng, DRAFTED, HISTORY_ENDS_MS, LAST, LIVE_NODES, NODES, RUN_STARTED_BYTES};
 use crate::history::{self, side_by_side, HistoryBranch, HistoryShape};
 
-/// Seven more of the same runs live beside the settled ones, as this host's do.
+/// Runs a live process stands behind, as on this host.
 const LIVE: usize = 3;
 /// Settled runs holding a node whose branch no record settles.
 const OWING: usize = 22;
-const QUEUE_BYTES: usize = 2_600_000;
+/// The bytes and `queued` notes of the live run's command queue, and of the largest run's:
+/// `status` parses the queue twice for each such note, 36 and 154 times on this host.
+const LIVE_QUEUE: (usize, usize) = (2_600_000, 18);
+const LARGE_QUEUE: (usize, usize) = (3_680_000, 77);
 
 #[derive(Debug, Clone)]
 pub struct HostShape {
@@ -118,7 +121,8 @@ pub fn write(root: &Path, shape: &HostShape, fake_claude: &Path) -> Host {
             // The owing runs are spread over the small ones; only the first copy has any.
             let owes = copy == 0 && at < settled * 9 / 10 && at % (settled * 9 / 10 / OWING).max(1) == 0 && at / (settled * 9 / 10 / OWING).max(1) < OWING;
             let nth = at / (settled * 9 / 10 / OWING).max(1);
-            let mine = if owes { made.undecided.iter().skip(nth).step_by(OWING).take(LIVE_NODES.len()).cloned().collect() } else { Vec::new() };
+            // A run's branches are of one repository, as this host's owing runs' are.
+            let mine = if owes { made.undecided.iter().filter(|owed| owed.repository == made.undecided[nth % sessions.repositories].repository).take(LIVE_NODES.len()).cloned().collect() } else { Vec::new() };
             plan.push((format!("synthetic-run-{copy}-{at:04}"), Kind::Settled, *size as u64, mine));
         }
     }
@@ -128,15 +132,20 @@ pub fn write(root: &Path, shape: &HostShape, fake_claude: &Path) -> Host {
         plan.push((run.clone(), Kind::Live, live_bytes as u64, vec![made.undecided[at].clone()]));
     }
     let idle = "synthetic-idle".to_owned();
-    plan.push((idle.clone(), Kind::Idle, live_bytes as u64, made.undecided.iter().take(3).cloned().collect()));
+    plan.push((idle.clone(), Kind::Idle, live_bytes as u64, made.undecided.iter().filter(|owed| owed.repository == made.undecided[0].repository).cloned().collect()));
 
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").expect("a hostname").trim().to_owned();
     let bytes: Vec<u64> = side_by_side::<_, onevcs::Error>(plan.len(), |at| {
         let (run, kind, size, owed) = &plan[at];
-        Ok(write_run(&root, &host, run, *kind, *size, owed, at as u64, *run == live[0]))
+        Ok(write_run(&root, &host, run, *kind, *size, owed, at as u64, if *run == live[0] { Some(LIVE_QUEUE) } else if *run == large { Some(LARGE_QUEUE) } else { None }))
     })
     .expect("the runs");
 
+    hosted_plan(&root);
+    // The store's settings are looked for upwards from the working directory, so the host
+    // holds its own rather than whichever a parent of its root has.
+    std::fs::write(root.join("onetaskgraph.yaml"), "{}\n").expect("a store configuration");
+    std::fs::write(root.join("gitconfig"), format!("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[url \"{}/\"]\n\tinsteadOf = https://github.com/synthetic/\n", root.join("vcs/origins").display())).expect("a gitconfig");
     let text = |path: PathBuf| path.to_string_lossy().into_owned();
     let env = BTreeMap::from([
         ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
@@ -144,9 +153,11 @@ pub fn write(root: &Path, shape: &HostShape, fake_claude: &Path) -> Host {
         ("TMPDIR".into(), text(root.join("tmp"))),
         ("ONEPIPELINE_RUNS_DIR".into(), text(root.join("runs"))),
         ("ONEVCS_HOME".into(), text(made.home.clone())),
+        ("ONEPIPELINE_ONEVCS_BIN".into(), on_path("onevcs")),
         ("XDG_CONFIG_HOME".into(), text(root.join("xdg"))),
         ("XDG_STATE_HOME".into(), text(root.join("state"))),
-        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("GIT_CONFIG_GLOBAL".into(), text(root.join("gitconfig"))),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ("ONETASKGRAPH_DEFAULT_SOURCES".into(), "plans".into()),
         ("ONETASKGRAPH_SOURCES__PLANS__PLUGIN".into(), "local-md".into()),
         ("ONETASKGRAPH_SOURCES__PLANS__CONFIG__ROOT".into(), text(root.join("store"))),
@@ -178,6 +189,11 @@ pub fn write(root: &Path, shape: &HostShape, fake_claude: &Path) -> Host {
     made
 }
 
+/// Where this process's own `PATH` finds `name`: the engine starts the installed `onevcs`.
+fn on_path(name: &str) -> String {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|dir| dir.join(name)).find(|path| path.is_file()).unwrap_or_else(|| panic!("no {name} on PATH")).to_string_lossy().into_owned()
+}
+
 /// The generator's plan at the weight this host's median plan has, its nodes naming the
 /// repositories of the branches the run owes.
 fn small_plan(rng: &mut Rng, run: &str, owed: &[HistoryBranch], idle: bool) -> Value {
@@ -199,7 +215,7 @@ fn owing(node: &str, idle: bool) -> Option<usize> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[HistoryBranch], seed: u64, queued: bool) -> u64 {
+fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[HistoryBranch], seed: u64, queued: Option<(usize, usize)>) -> u64 {
     let mut rng = Rng::new(seed + 7);
     let plan = small_plan(&mut rng, run, owed, kind == Kind::Idle);
     let store_project = if kind == Kind::Settled { format!("plans:board-{:04}", seed / 3) } else { store(root, run, &plan) };
@@ -217,6 +233,19 @@ fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[
     let made = generate::generate(&paths, run, &plan, (size + RUN_STARTED_BYTES).saturating_sub(weight), seed);
     let mut journal = std::fs::OpenOptions::new().append(true).open(made.dir.join("events.jsonl")).expect("a journal");
     let mut seq = 0u64;
+    // The session each owed branch was opened by, relayed as the library wrote it: a driver
+    // keeps reading the streams for a landing of a settled node it has a session of.
+    let opened = |node: &str, at: usize| {
+        let owed = &owed[at];
+        json!({"v": 1, "ts": stamp(HISTORY_ENDS_MS - 55_000 + at as i64), "stream": owed.session, "seq": 1, "source": "vcs", "kind": "session-opened", "phase": "development",
+            "labels": {"run_id": run, "node": node, "persona": "engineer", "session": owed.session, "identity": owed.repository},
+            "payload": {"token": owed.session, "identity": owed.repository, "branch": owed.branch, "base": "main"}, "artifacts": []})
+    };
+    for node in LIVE_NODES.into_iter().chain([DRAFTED]) {
+        if let Some(at) = owing(node, kind == Kind::Idle).filter(|at| *at < owed.len()) {
+            writeln!(journal, "{}", opened(node, at)).expect("a record");
+        }
+    }
     let mut say = |kind: &str, node: Option<&str>, payload: Value| {
         let mut labels = json!({"run_id": run});
         if let Some(node) = node {
@@ -227,7 +256,7 @@ fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[
     };
     let settled = |at: Option<usize>, draft: bool| match at.filter(|at| *at < owed.len()) {
         Some(at) => json!({"status": if draft {"complete-but-draft"} else {"done"}, "outcome": if draft {"change-draft"} else {"change-open"}, "landing": "unlanded",
-            "branch": owed[at].branch, "base": "main", "change_url": format!("https://host.invalid/pull/{at}")}),
+            "branch": owed[at].branch, "base": "main", "change_url": history::change_url(&owed[at].repository, owed[at].index), "head": owed[at].head}),
         None if draft => json!({"status": "complete-but-draft", "outcome": "change-draft"}),
         None => json!({"status": "done"}),
     };
@@ -249,23 +278,40 @@ fn write_run(root: &Path, host: &str, run: &str, kind: Kind, size: u64, owed: &[
         Kind::Live => {}
     }
     drop(journal);
-    if queued {
-        queue(&made.dir, &mut rng);
+    if let Some((bytes, notes)) = queued {
+        queue(&made.dir, &mut rng, bytes, notes);
     }
     std::fs::metadata(made.dir.join("events.jsonl")).expect("a journal").len()
 }
 
-/// Fill a run's command queue to [`QUEUE_BYTES`] with answered envelopes.
-fn queue(dir: &Path, rng: &mut Rng) {
+/// Fill a run's command queue to `bytes` with answered envelopes, `notes` of them each a
+/// note answered `queued`: a view reads the queue again for every one of those.
+fn queue(dir: &Path, rng: &mut Rng, bytes: usize, notes: usize) {
     let path = dir.join("channel/commands.jsonl");
     let mut commands = std::fs::read_to_string(&path).expect("a queue");
     let mut outcomes = std::fs::read_to_string(dir.join("channel/command-outcomes.jsonl")).expect("outcomes");
     let mut id = commands.lines().count();
-    while commands.len() < QUEUE_BYTES {
-        let text = format!("## What\nDo {LAST}.\n{}\n\n## Acceptance criteria\n- {LAST} is done.", generate::prose(rng, 12_000));
-        commands.push_str(&format!("{}\n", json!({"id": id, "author": "planner", "commands": [{"op": "amend", "id": LAST, "text": text}]})));
-        outcomes.push_str(&format!("{}\n", json!({"id": id, "applied": true, "results": [{"index": 0, "op": "amend", "outcome": "applied"}]})));
+    let first = id;
+    let mut put = |commands: &mut String, command: Value, outcome: &str| {
+        let op = command["op"].clone();
+        commands.push_str(&format!("{}\n", json!({"id": id, "author": "planner", "commands": [command]})));
+        outcomes.push_str(&format!("{}\n", json!({"id": id, "applied": true, "results": [{"index": 0, "op": op, "outcome": outcome}]})));
         id += 1;
+    };
+    let run = dir.file_name().expect("a run").to_string_lossy().into_owned();
+    let mut journal = std::fs::OpenOptions::new().append(true).open(dir.join("events.jsonl")).expect("a journal");
+    for nth in 0..notes {
+        let text = generate::prose(rng, 500);
+        let command = json!({"op": "note", "id": LAST, "addressee": "worker", "text": text, "deliver": "next"});
+        // The driver's record of where the note got to, which a view reads it back by.
+        writeln!(journal, "{}", json!({"v": 2, "ts": stamp(HISTORY_ENDS_MS - 40_000 + nth as i64), "stream": "synthetic-notes", "seq": nth, "source": "pipeline", "kind": "edit-committed", "labels": {"run_id": run},
+            "payload": {"author": "planner", "command": command, "operations": [{"kind": "note-delivered", "node": LAST, "addressee": "worker", "text": text, "reached": "carried", "envelope": first + nth, "index": 0}],
+                "operation_kinds": ["note-delivered"], "envelope": first + nth}, "artifacts": []})).expect("a record");
+        put(&mut commands, command, "queued");
+    }
+    while commands.len() < bytes {
+        let text = format!("## What\nDo {LAST}.\n{}\n\n## Acceptance criteria\n- {LAST} is done.", generate::prose(rng, 12_000));
+        put(&mut commands, json!({"op": "amend", "id": LAST, "text": text}), "applied");
     }
     std::fs::write(&path, commands).expect("a queue");
     std::fs::write(dir.join("channel/command-outcomes.jsonl"), outcomes).expect("outcomes");
@@ -309,6 +355,20 @@ fn store(root: &Path, run: &str, plan: &Value) -> String {
         item(root.join("store/tasks").join(&project).join(format!("{}.md", file(id))), front, task["task"].as_str().expect("a task"));
     }
     format!("plans:{project}")
+}
+
+/// `plans:hosted`: eight tasks in a row, each of its own hosted repository, for a check that
+/// asks the host about each. The loopback answers for them.
+fn hosted_plan(root: &Path) {
+    let write = |path: PathBuf, text: String| {
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a store");
+        std::fs::write(path, text).expect("a store item");
+    };
+    write(root.join("store/projects/hosted.md"), format!("---\ntitle: hosted\nmetadata:\n  onepipeline.schema_version: {}\n  onepipeline.goal: {{\"text\": \"Check a plan over eight repositories\"}}\n  onepipeline.concurrency: 4\n---\n\n\n", onepipeline::plan::PLAN_SCHEMA_VERSION));
+    for at in 0..8 {
+        let after = if at == 0 { String::new() } else { format!("depends_on: [\"hosted/{:03}-step\"]\n", at - 1) };
+        write(root.join(format!("store/tasks/hosted/{at:03}-step.md")), format!("---\ntitle: \"feat: step {at}\"\nproject: hosted\n{after}repositories: [\"github.com/synthetic/r{at}\"]\nmetadata:\n  onepipeline.id: step-{at}\n  onepipeline.persona: engineer\n---\n\n## What\nDo step {at}.\n\n## Why\nSo the plan has it.\n\n## Acceptance criteria\n- Step {at} is done.\n"));
+    }
 }
 
 /// The observer graph this host's runs have, a monitor and a check-in, over the double.

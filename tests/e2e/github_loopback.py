@@ -36,6 +36,12 @@ taken.
 The URL is published to `<root>/endpoint` whole or not at all. For the regression journey that
 proves it, `GITHUB_LOOPBACK_PUBLISH_HOLD` names a directory: publication stops half-written,
 creates `held` there, and finishes only once `go` appears.
+
+`GITHUB_LOOPBACK_DELAY_SECONDS` holds every answer that long after its request arrived, side
+by side for requests side by side, as a host's latency is. `GITHUB_LOOPBACK_REQUEST_LOG` names a
+file given one line, the method and path, for each request that reached this endpoint; a journey's
+own control posts are not logged. `GET /repos/<owner>/<name>` answers a repository, public where
+its name starts with `public`, as `tests/host_history/gh` asks it for `gh api`.
 """
 import json
 import os
@@ -567,7 +573,41 @@ def publish(path, text):
     os.replace(staged, path)
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+CONTROLS = {"/state", "/reads", "/fault", "/task-fault", "/home-fault", "/release", "/human"}
+delay = float(os.environ.get("GITHUB_LOOPBACK_DELAY_SECONDS", "0"))
+if not 0 <= delay < 60:
+    raise SystemExit("GITHUB_LOOPBACK_DELAY_SECONDS must be from 0 up to 60")
+request_log = os.environ.get("GITHUB_LOOPBACK_REQUEST_LOG")
+log_lock = threading.Lock()
+
+
+class HostHandler(Handler):
+    """The endpoint as a host stands: each request logged, and its answer the delay later."""
+
+    def arrived(self):
+        if self.path in CONTROLS:
+            return
+        if request_log:
+            with log_lock, open(request_log, "a") as out:
+                out.write(self.command + " " + self.path + "\n")
+        time.sleep(delay)
+
+    def do_POST(self):
+        self.arrived()
+        super().do_POST()
+
+    def do_GET(self):
+        self.arrived()
+        named = re.fullmatch(r"/repos/([\w.-]+)/([\w.-]+)", self.path)
+        if not named:
+            super().do_GET()
+            return
+        public = named[2].startswith("public")
+        self.reply({"full_name": named[1] + "/" + named[2], "name": named[2], "private": not public,
+                    "visibility": "public" if public else "private", "default_branch": "main"})
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), HostHandler)
 # Published by a rename, so a reader that sees `endpoint` sees the whole address: a
 # file written in place exists, empty, before its contents land, and a journey that
 # read it then sent its first request to a bare path.

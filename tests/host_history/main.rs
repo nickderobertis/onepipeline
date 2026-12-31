@@ -2,9 +2,10 @@
 //! test: `just host-history <verb>` builds and runs it.
 //!
 //!   generate ROOT [--scale PERCENT] [--unrelated TIMES]
-//!   run ROOT [--binary PATH] [--repeat N] [--loopback LOG] [--stdin FILE] [--each SCRIPT] -- ARGS...
+//!   run ROOT [--binary PATH] [--repeat N] [--host-delay MS] [--stdin FILE] [--each SCRIPT] -- ARGS...
 //!   here [--binary PATH] [--repeat N] -- ARGS...       the same, over this host's own state, read only
-//!   driver ROOT [--binary PATH] [--seconds N] [--settle N]
+//!   driver ROOT [--binary PATH] [--seconds N] [--settle N] [--repeat N] [--attached] [--host-delay MS]
+//!   drivers [--seconds N]                              this host's running drivers, from /proc
 //!
 //! `run`, `here` and `driver` print one JSON record a line on stdout and, on stderr, the
 //! kinds of file opened, the programs started and the load.
@@ -70,6 +71,87 @@ fn show(counts: &profile::Counts, status: Option<i32>) {
     eprintln!("  exit {status:?}, load {}, opened {:?}, started {:?}", load(), &kinds[..kinds.len().min(8)], counts.programs);
 }
 
+/// One of this host's own runs by what it is, so no record or command line names it:
+/// `@large` its largest whose driver is gone, `@live` its largest a driver holds.
+fn own(word: &str) -> String {
+    let root = PathBuf::from(std::env::var_os("ONEPIPELINE_RUNS_DIR").expect("ONEPIPELINE_RUNS_DIR"));
+    let mut runs: Vec<(u64, bool, String)> = std::fs::read_dir(&root).expect("the runs root").filter_map(|entry| {
+        let dir = entry.ok()?.path();
+        let launch: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("launch.json")).ok()?).ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", launch["pid"])).unwrap_or_default();
+        let started = stat.rsplit_once(") ").and_then(|(_, rest)| rest.split_whitespace().nth(19)).map(|at| format!("linux-proc-stat:{at}"));
+        let live = started.is_some() && started.as_deref() == launch["started"].as_str();
+        Some((std::fs::metadata(dir.join("events.jsonl")).ok()?.len(), live, dir.file_name()?.to_string_lossy().into_owned()))
+    }).collect();
+    runs.sort();
+    let live = match word { "@large" => false, "@live" => true, _ => panic!("{word} names no run of this host") };
+    runs.into_iter().rev().find(|(_, is, _)| *is == live).expect("such a run").2
+}
+
+/// The loopback GitHub, started for one measurement and gone when this is dropped.
+struct Loopback {
+    child: std::process::Child,
+    env: Vec<(String, String)>,
+    log: PathBuf,
+}
+
+impl Loopback {
+    /// `delay` is in milliseconds, and holds each answer that long.
+    fn start(scratch: &Path, delay: usize) -> Self {
+        let dir = scratch.join("loopback");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let log = dir.join("requests");
+        let child = Command::new("python3").arg(source.join("e2e/github_loopback.py")).arg(&dir)
+            .env("GITHUB_LOOPBACK_DELAY_SECONDS", format!("{}", delay as f64 / 1000.0)).env("GITHUB_LOOPBACK_REQUEST_LOG", &log)
+            .stdin(Stdio::null()).stderr(Stdio::null()).spawn().expect("the loopback starts");
+        let endpoint = (0..200).find_map(|_| { std::thread::sleep(Duration::from_millis(25)); std::fs::read_to_string(dir.join("endpoint")).ok() }).expect("the loopback publishes its address");
+        let env = vec![("ONEVCS_GH".into(), source.join("host_history/gh").to_string_lossy().into_owned()), ("HOST_HISTORY_ENDPOINT".into(), endpoint)];
+        Self { child, env, log }
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Sample every driver running on this host from `/proc` alone, once a second, and say how
+/// its reads and processor time were spread: a mean hides a driver that works in bursts.
+fn drivers(seconds: usize) {
+    let running: Vec<u32> = std::fs::read_dir("/proc").expect("/proc").filter_map(|entry| {
+        let pid: u32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
+        let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let words: Vec<&[u8]> = line.split(|b| *b == 0).collect();
+        (words.first()?.ends_with(b"/onepipeline") || words.first()? == b"onepipeline").then_some(())?;
+        (words.get(1)? == b"drive-run").then_some(pid)
+    }).collect();
+    let look = |pid: u32| -> Option<(u64, u64)> {
+        let io = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let read = io.lines().find_map(|line| line.strip_prefix("rchar: "))?.parse().ok()?;
+        Some((read, stat.rsplit_once(") ")?.1.split_whitespace().skip(11).take(2).filter_map(|n| n.parse::<u64>().ok()).sum()))
+    };
+    let mut seen: Vec<Vec<(u64, u64)>> = vec![Vec::new(); running.len()];
+    for _ in 0..=seconds {
+        for (at, pid) in running.iter().enumerate() {
+            seen[at].extend(look(*pid));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    for (at, pid) in running.iter().enumerate() {
+        let steps: Vec<(u64, u64)> = seen[at].windows(2).map(|pair| (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1)).collect();
+        let busy: Vec<&(u64, u64)> = steps.iter().filter(|step| step.0 > 1_000_000).collect();
+        let peak = std::fs::read_to_string(format!("/proc/{pid}/status")).ok().and_then(|text| text.lines().find_map(|line| line.strip_prefix("VmHWM:")).map(|v| v.trim().to_owned()));
+        println!("driver {at}: {} s sampled, {:.1} MB/s read, {:.1}% of a core, {} s in which it read over 1 MB, {:.1} MB/s in those, peak {}", steps.len(),
+            steps.iter().map(|s| s.0).sum::<u64>() as f64 / 1e6 / steps.len().max(1) as f64, steps.iter().map(|s| s.1).sum::<u64>() as f64 / steps.len().max(1) as f64,
+            busy.len(), busy.iter().map(|s| s.0).sum::<u64>() as f64 / 1e6 / busy.len().max(1) as f64, peak.unwrap_or_default());
+    }
+}
+
 /// A stand-in for each live run's driver: a sleeping process its launch record names, gone
 /// when this is dropped.
 struct Standing(Vec<std::process::Child>);
@@ -116,8 +198,11 @@ fn main() {
             let binary = args.binary();
             let host = (verb == "run").then(|| host::Host::read(&root()));
             let _standing = host.as_ref().map(Standing::behind);
+            std::fs::create_dir_all(&scratch).expect("a scratch directory");
+            let loopback = host.as_ref().map(|_| Loopback::start(&scratch, args.number("--host-delay", 0)));
             let words: Vec<String> = args.after.iter().map(|word| match &host {
                 Some(host) => word.replace("@large", &host.large).replace("@queued", &host.queued).replace("@live", &host.live[1]).replace("@idle", &host.idle).replace("@branch", &host.branch),
+                None if word.starts_with('@') => own(word),
                 None => word.clone(),
             }).collect();
             let command = || {
@@ -130,10 +215,7 @@ fn main() {
                     // `strace` is handed only what is set here, so set what this shell has.
                     command.envs(std::env::vars_os()).current_dir(std::env::current_dir().expect("a directory"));
                 }
-                if let Some(endpoint) = args.option("--set") {
-                    let (key, value) = endpoint.split_once('=').expect("--set takes KEY=VALUE");
-                    command.env(key, value);
-                }
+                command.envs(loopback.iter().flat_map(|loopback| loopback.env.clone()));
                 command
             };
             let each = args.option("--each");
@@ -148,7 +230,7 @@ fn main() {
                     before: &before,
                     roots: vec![host.as_ref().map_or(home.clone(), |host| host.root.clone())],
                     scratch: scratch.clone(),
-                    loopback: args.option("--loopback").map(PathBuf::from),
+                    loopback: loopback.as_ref().map(|loopback| loopback.log.clone()),
                     stdin: args.option("--stdin").map(PathBuf::from),
                 });
                 println!("{}", serde_json::to_string(&record).expect("json"));
@@ -162,18 +244,28 @@ fn main() {
             let host = host::Host::read(&root());
             let binary = args.binary();
             let mut command = host.command(&binary);
-            command.args(["adopt", &host.idle]);
+            // What a detached launch leaves running, as every driver of this host is; `--attached` adopts
+            // and follows instead, as a launch without `--detach` does.
+            let attached = args.words.iter().any(|word| word == "--attached");
+            command.args([if attached { "adopt" } else { "drive-run" }, &host.idle]);
+            std::fs::create_dir_all(&scratch).expect("a scratch directory");
+            let loopback = Loopback::start(&scratch, args.number("--host-delay", 0));
+            command.envs(loopback.env.clone());
             let mut driver = profile::Driver::start(command, &scratch);
             std::thread::sleep(Duration::from_secs(args.number("--settle", 30) as u64));
             if !driver.running() {
                 panic!("the driver ended: {}", std::fs::read_to_string(scratch.join("driver.log")).unwrap_or_default());
             }
-            let loopback = args.option("--loopback").map(PathBuf::from);
-            let (record, counts) = driver.window("adopt @idle, idle window", Duration::from_secs(args.number("--seconds", 60) as u64), std::slice::from_ref(&host.root), loopback.as_deref());
-            println!("{}", serde_json::to_string(&record).expect("json"));
-            show(&counts, None);
+            for _ in 0..args.number("--repeat", 1) {
+                let (record, counts) = driver.window(if attached { "adopt @idle, idle window" } else { "drive-run @idle, idle window" }, Duration::from_secs(args.number("--seconds", 60) as u64), std::slice::from_ref(&host.root), Some(&loopback.log));
+                println!("{}", serde_json::to_string(&record).expect("json"));
+                show(&counts, None);
+            }
+            // The verb ends the observers too, which are in process groups of their own.
+            let _ = host.command(&binary).args(["stop", &host.idle, "--force"]).stdin(Stdio::null()).output();
             driver.stop();
         }
+        "drivers" => drivers(args.number("--seconds", 170)),
         _ => eprintln!("generate | run | here | driver: see tests/host_history/main.rs"),
     }
     let _ = std::fs::remove_dir_all(&scratch);

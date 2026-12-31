@@ -8,7 +8,7 @@ onevcs session streams and oneharness history. Prints aggregates alone: a comman
 printed by a recipe or verb name this file knows, and anything it does not know is counted
 under a neutral name, so no path, run, branch, repository or person can reach the output.
 """
-import argparse, bisect, collections, datetime, glob, hashlib, json, multiprocessing, os, re, subprocess, sys, time
+import argparse, bisect, collections, datetime, glob, hashlib, json, math, multiprocessing, os, re, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
 ts = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
@@ -500,6 +500,7 @@ def harness(path):
     return out
 
 
+SIZES = ((1e6, "under 1 MB"), (1e7, "1 to 10 MB"), (1e8, "10 to 100 MB"), (9e99, "over 100 MB"))
 STAMP = re.compile(r'"timestamp":"([0-9T:.-]+Z)"')
 
 
@@ -508,14 +509,20 @@ def startup(job):
     path, turns = job
     try:
         with open(path, errors="replace") as handle:
-            stamps = sorted(ts(m[1]) for m in (STAMP.search(line[:200]) for line in handle) if m)
+            size, marks = 0, []
+            for line in handle:
+                if m := STAMP.search(line[:200]):
+                    marks.append((ts(m[1]), size))
+                size += len(line)
+            marks.sort()
+            stamps, sizes = [t for t, _ in marks], [n for _, n in marks]
     except OSError:
         return None
     out = []
     for began, took, role in turns:
         at = bisect.bisect_left(stamps, began)
         if at < len(stamps) and stamps[at] <= began + took + 1:
-            out.append((began, stamps[at] - began, took, role, at > 0))
+            out.append((began, stamps[at] - began, took, role, at > 0, sizes[at]))
     return out
 
 
@@ -523,6 +530,49 @@ def startup(job):
 def q(values, p):
     v = sorted(values)
     return v[min(len(v) - 1, int(len(v) * p))]
+
+
+def adoptions(orchestrator):
+    """When this host adopted each release of the stack: [(instant, "tool version, …")]."""
+    log = subprocess.run(["git", "-C", orchestrator, "log", "--format=@%cI", "-p", "--", "package.json", "pyproject.toml"], capture_output=True, text=True).stdout
+    out, at = collections.defaultdict(set), None
+    for line in log.split("\n"):
+        if re.match(r"@\d{4}-", line):
+            at = ts(line[1:])
+        elif m := re.match(r'\+\s*"(one\w+)-(?:cli|sdk)(?:": "|==)([\d.]+)"', line):
+            out[at].add(f"{m[1]} {m[2]}")
+    return sorted((t, ", ".join(sorted(v))) for t, v in out.items())
+
+
+def moved(rows, when, least=10, factor=2.0):
+    """For each cost, the adoption its readings part at best, where their median moved by `factor`.
+
+    Best is the split leaving the least spread of log-seconds on its two sides: which release a
+    change arrived with is then read off its notes, not claimed from this."""
+    found = []
+    for key, v in rows.items():
+        v = sorted((t, math.log(max(d, 0.02))) for t, d in v)
+        if len(v) < least:
+            continue
+        spread = lambda x: sum((d - sum(y for _, y in x) / len(x)) ** 2 for _, d in x)
+        whole, best = spread(v), None
+        for t, name in when:
+            at = bisect.bisect_left(v, (t, -99))
+            if at >= 5 and len(v) - at >= 5:
+                left = spread(v[:at]) + spread(v[at:])
+                if best is None or left < best[0]:
+                    best = (left, at, t, name)
+        if best:
+            a, b = (math.exp(q([d for _, d in side], .5)) for side in (v[:best[1]], v[best[1]:]))
+            if max(a, b) / min(a, b) >= factor and max(a, b) >= 0.5:
+                found.append((sum(math.exp(d) for _, d in v), key, best[1], a, len(v) - best[1], b, best[2], best[3], 1 - best[0] / whole))
+    print("\n#### Costs whose median at least doubled or halved, and the adoption on this host their readings part at\n")
+    print("| cost | n, p50 before | n, p50 after | adopted | spread explained |\n|---|---|---|---|--:|")
+    for _, key, n, a, m, b, t, name, share in sorted(found, reverse=True):
+        print(f"| {key} | {n}, {a:.1f} s | {m}, {b:.1f} s | {datetime.datetime.fromtimestamp(t, datetime.timezone.utc):%Y-%m-%d}: {name} | {share:.0%} |")
+
+
+WHEN = []
 
 
 def table(title, rows, split, extra=None, least=1, top=60):
@@ -543,6 +593,8 @@ def table(title, rows, split, extra=None, least=1, top=60):
         cell = lambda x: f"{len(x)} / {q(x, .5):.1f} / {q(x, .9):.1f}" if x else "–"
         print(f"| {k} | {len(v)} | {total(k) / 3600:.2f} | {q(d, .5):.2f} | {q(d, .9):.2f} | {max(d):.1f} | {cell(a)} | {cell(b)} | {sum(b) / 3600:.2f} |"
               + (f" {(extra or {}).get(k, 0) / 3600:.2f} |" if extra else ""))
+    if not title.startswith("Of those"):
+        moved(rows, WHEN)
     rest = keys[shown:] if shown >= top else [k for k in keys if len(rows.get(k, [])) < least]
     if rest:
         print(f"\n{len(rest)} rarer rows hold {sum(map(total, rest)) / 3600:.2f} h together.")
@@ -564,6 +616,7 @@ def main():
     log = subprocess.run(["git", "-C", o.orchestrator, "log", "--format=", "-p", "--", "justfile"], capture_output=True, text=True).stdout
     recipes = set(re.findall(r"^[+-]([a-z][a-z0-9-]*)(?: [^:=\n]*)?:(?: |$)", log, re.M)) | {"lint-llm-diff", "refresh-plan", "review-plan-records", "lint-llm-validate"}
     VERBS.update(learn(o.orchestrator))
+    WHEN.extend(adoptions(o.orchestrator))
     day = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d")
     result = {}
     print(f"split at {o.split}; load {os.getloadavg()[0]:.1f}")
@@ -597,9 +650,9 @@ def main():
                     by[rollouts[x[10]]].append((x[1], x[2], x[8]))
             begun, matched = collections.defaultdict(list), 0
             for r in pool.imap_unordered(startup, by.items(), chunksize=8):
-                for t, wait, _, role, resumed in r or []:
+                for t, wait, _, role, resumed, held in r or []:
                     matched += 1
-                    begun[f"codex start→its first record ({role}, {'a resumed' if resumed else 'a new'} thread)"].append((t, wait))
+                    begun[f"codex start→its first record ({role}, {('a thread of ' + next(n for top, n in SIZES if held < top)) if resumed else 'a new thread'})"].append((t, wait))
             result["startup"] = table("oneharness: how long codex takes to begin a turn", begun, split, least=10)
             print(f"\n{matched} codex turns matched to codex's own record of them, of {sum(x[6] == 'codex' for x in seen.values())}.")
             print(f"\nTaken out: model {sum(x[3] for x in seen.values()) / 3600:.0f} h, tools {sum(x[4] for x in seen.values()) / 3600:.0f} h, "
