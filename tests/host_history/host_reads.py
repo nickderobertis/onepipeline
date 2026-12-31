@@ -159,13 +159,14 @@ def main():
             "refused": (["--attached", "--store-refuses", "--settle", "25", "--seconds", "12"], {}, "board refusing writes"),
         }
         for shape, (words, env, title) in shapes.items():
-            for label, on in (("today", "0"), ("prototype", "1")):
-                if pick and pick != shape:
+            apart = {"HOST_READS_LANDINGS": str(SCRATCH / "driver-landings.json")}
+            for label, on, stub in (("today", "0", {}), ("prototype", "1", {}), ("today apart", "0", apart)):
+                if pick and pick != shape or stub and shape != "idle":
                     continue
                 shutil.rmtree(at, ignore_errors=True)
                 at.mkdir()
                 subprocess.run([str(RUN), "generate", str(at)], check=True, capture_output=True)
-                ran(f"driver | {title} | {label}", ["driver", str(at), "--binary", str(BINARY), *words, *env_words({**env, "ONEPIPELINE_LOAD1": "0", "HOST_READS_PROTOTYPE": on})])
+                ran(f"driver | {title} | {label}", ["driver", str(at), "--binary", str(BINARY), *words, *env_words({**env, "ONEPIPELINE_LOAD1": "0", "HOST_READS_PROTOTYPE": on, **stub})])
         shutil.rmtree(at, ignore_errors=True)
     elif PART == "journey":
         stub = {"HOST_READS_LANDINGS": SCRATCH / "journey-landings.json"}

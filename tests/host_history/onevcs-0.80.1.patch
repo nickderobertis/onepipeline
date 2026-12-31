@@ -12,3 +12,16 @@
              kept.retain(|path, _| path.parent() != Some(directory) || listed.contains(path));
          }
      }
+--- a/src/stream.rs
++++ b/src/stream.rs
+@@ -1079,6 +1079,10 @@
+ /// `Sha`, which the contract fixes as an unvalidated string, and a value that is not
+ /// a commit id is no landing to correlate against rather than one to compare.
+ fn landed_at(session: &SessionToken) -> Option<ObjectId> {
++    // The spike's stub: the answer for work that has not landed, without the cost of finding it.
++    if std::env::var_os("HOST_READS_LANDINGS").is_some() {
++        return None;
++    }
+     let registry = store::load().ok()?;
+     match status::landing_of(&registry, &session.0, None).ok()?.landed {
+         // A branch that has gone on since its landing reached the base at that
