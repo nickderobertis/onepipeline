@@ -103,7 +103,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -114,7 +114,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -618,7 +618,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1982,9 +1982,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-core"
-version = "0.22.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c997d4012f7c68920d3e1ee9a9c13f682fba0961e803b35bc6768daaf1216b7"
+checksum = "6f68a959a1f88ca2d0b4698bbd88596c263779d3a170ebe8ffbb3e7615887c1b"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2012,9 +2012,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-github-projects"
-version = "0.22.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "440901dd23c27b1e457b904f0db4a6801b9e337772a131c22b1e5ba947ea8574"
+checksum = "c2b93539bcb994c8d5e5a7c3470e14fb6a4531f473371f363a9e6cbe02bbe5f0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2033,9 +2033,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-in-memory"
-version = "0.22.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41abf4ed2364d3a95a4c976d5ac56445065144859ea5d94fe24aed2b55b2eb5d"
+checksum = "40bff1bab28b80c6a121550b855b3c021706793cf27d4a629ef78c8759655bef"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2047,9 +2047,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-linear"
-version = "0.22.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0dba83d8325b302771eabfef61fddffcac0cdf4d2a11acd1c0415d35b79c8c03"
+checksum = "d7af67a2dd3a8c193f12d680216e561d99c6d636e2cdbc8ddf653246d3cc999e"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2068,9 +2068,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-local-md"
-version = "0.22.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc32b9da24b0d10368a502a51fced7c601b228f2f93796201185303afa08c64e"
+checksum = "1c006a56110a3872d23d2f42d148b74766d17cb55211daf510e85854d4a6510a"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2085,9 +2085,9 @@ dependencies = [
 
 [[package]]
 name = "onetaskgraph-plugin-api"
-version = "0.22.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61abbeddc6f5b0d4af2d88e8fe3fe8f90ec186e6eaa6a5afec4336cc49597c1e"
+checksum = "69458c1b7a10b2956096e524878cd714c433b48097dc1c19cbd2490acd479c72"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2587,7 +2587,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2644,7 +2644,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2794,7 +2794,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets",
- "base64 0.22.1",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -2955,7 +2955,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3049,7 +3049,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3625,7 +3625,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

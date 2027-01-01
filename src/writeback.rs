@@ -875,6 +875,15 @@ fn cause_of(error: &EngineError) -> (String, Option<&SourceError>) {
         EngineError::DependencyCycle { .. } => decided("dependency-cycle"),
         // llmlint: ignore[changed_behavior_has_e2e] unreachable from a write-back: only `Engine::screen` raises it, which a write-back never calls — it copies and updates; `writeback::tests` holds the word.
         EngineError::ScreenReadsRemote { .. } => decided("screen-reads-remote"),
+        // llmlint: ignore-block[changed_behavior_has_e2e] unreachable from a write-back: its copies
+        // carry no review and no document, which the first two refuse, and the other two refuse
+        // recording documents by title, which only `onetaskgraph sources migrate` does.
+        // `writeback::tests` holds each word.
+        EngineError::LinkTitlesDropped { .. } => decided("link-titles-dropped"),
+        EngineError::DocumentUnrecorded { .. } => decided("document-unrecorded"),
+        EngineError::TitleTemplateAddsNothing { .. } => decided("title-template-adds-nothing"),
+        EngineError::ExceptElsewhere { .. } => decided("except-elsewhere"),
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         // llmlint: ignore[changed_behavior_has_e2e] unreachable from a write-back: only a hosted document's approval verbs raise it, and a write-back approves no document; `writeback::tests` holds the word.
         EngineError::ApprovalAmbiguous { .. } => decided("approval-ambiguous"),
         // A destination that did not hold its own stored content stable: the follow-up write
@@ -8544,6 +8553,21 @@ mod tests {
                 target: "board:1".into(),
                 item: "plans:a".into(),
                 origin: "plans:b".into(),
+            },
+            EngineError::LinkTitlesDropped { items: Vec::new() },
+            EngineError::DocumentUnrecorded {
+                item: id(),
+                held: id(),
+                destination: onetaskgraph_plugin_api::SourceName::new("board")
+                    .expect("a source name"),
+            },
+            EngineError::TitleTemplateAddsNothing {
+                title: onetaskgraph_plugin_api::TitleTemplate::plain(),
+            },
+            EngineError::ExceptElsewhere {
+                item: id(),
+                source_name: onetaskgraph_plugin_api::SourceName::new("board")
+                    .expect("a source name"),
             },
             EngineError::UnnarrowedQuery { key: words() },
             EngineError::ProjectedSeveral {

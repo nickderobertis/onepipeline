@@ -1828,17 +1828,24 @@ onevcs-testing = "=0.23.23"
 # `VoidReason::ImagesUnbound`, which `plan outputs` reports as `images-unbound`. No run is
 # refused for one: `tests/e2e/launched_reviews.rs` drives, adopts and edits such runs. It is
 # breaking for that variant.
+# **0.23.0 tells a document by what its issue records, never by its title** (`spike-report-titles`,
+# onetaskgraph #4273): in GitHub Projects, and in Linear with `plans: issue`, an issue is a document
+# exactly when its metadata slot holds `onetaskgraph.title_template`, the one line it is titled
+# from. An engine on an earlier release takes a report titled anything but `DESIGN: ` for a task and
+# dispatches it. `tests/e2e/linear_issue_plan.rs` drives it. It is breaking for
+# `Document::DESIGN_TITLE_PREFIX`, which is gone, and for the four `EngineError` variants it adds,
+# which `src/writeback.rs` names in the store's own words.
 # `privateterms`, which builds the publication-boundary matcher each `onepipeline start` runs, is
 # no requirement here: it arrives through this crate's and `onevcs`'s own caret requirements, so a
 # release of it is taken by moving `Cargo.lock` alone.
-onetaskgraph-core = "=0.22.0"
-onetaskgraph-plugin-api = "=0.22.0"
-onetaskgraph-local-md = "=0.22.0"
+onetaskgraph-core = "=0.23.0"
+onetaskgraph-plugin-api = "=0.23.0"
+onetaskgraph-local-md = "=0.23.0"
 # Test-support only: the Linear plugin the store links through its `linear` feature, named
 # directly so `tests/e2e/linear_loopback.rs` drives its public `TaskSource` and reads the
 # GraphQL documents it sends (`onetaskgraph_linear::graphql`) — the one statement of what
 # the loopback Linear answers. Exact and at the family's one release, like the three above.
-onetaskgraph-linear = "=0.22.0"
+onetaskgraph-linear = "=0.23.0"
 # Test-support only: the budget checker's own library, at exactly the release `justfile`'s
 # `onebudgetspec-version` installs. Pinned here so `just engines-current` reads its pin.
 onebudgetspec-core = "=0.2.0"
