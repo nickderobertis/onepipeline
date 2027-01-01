@@ -22,6 +22,8 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use crate::strace;
+
 /// One call's counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Counts {
@@ -128,16 +130,6 @@ pub(super) fn assert_expected(observed: &[Observed]) {
     );
 }
 
-/// What one traced process did: the threads and processes it created, the programs it
-/// executed, and the opens [`Counts::files`] counts.
-#[derive(Default)]
-struct Traced {
-    threads: Vec<u32>,
-    children: Vec<u32>,
-    executed: Vec<String>,
-    reads: u64,
-}
-
 /// Run `command` under `strace -ff` into `into`, with `stdin` written to it, and answer its
 /// output and what its traces show, its reads counted under `workload` alone.
 pub(super) fn traced(
@@ -146,21 +138,8 @@ pub(super) fn traced(
     into: &Path,
     workload: &Path,
 ) -> (Output, Trace) {
-    let _ = std::fs::remove_dir_all(into);
-    std::fs::create_dir_all(into).expect("a trace directory");
-    let mut strace = Command::new("strace");
+    let mut strace = strace::under(command, &[], into);
     strace
-        .args([
-            "-ff",
-            "-qq",
-            "-e",
-            "trace=execve,clone,clone3,fork,vfork,open,openat,openat2",
-            "-o",
-        ])
-        .arg(into.join("trace"))
-        .arg(command.get_program())
-        .args(command.get_args())
-        .env_clear()
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -168,14 +147,6 @@ pub(super) fn traced(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(directory) = command.get_current_dir() {
-        strace.current_dir(directory);
-    }
-    for (key, value) in command.get_envs() {
-        if let Some(value) = value {
-            strace.env(key, value);
-        }
-    }
     let mut child = strace.spawn().unwrap_or_else(|error| {
         panic!(
             "the counted calls run under strace, which would not start: {error}. Install strace \
@@ -196,92 +167,25 @@ pub(super) fn traced(
         .expect("a program name")
         .to_string_lossy()
         .into_owned();
-    (output, read(into, &program, workload))
+    let calls = strace::read(into, &program);
+    let trace = Trace {
+        files: calls
+            .opened
+            .iter()
+            .filter(|open| counted_read(&open.path, workload))
+            .count() as u64,
+        programs: calls
+            .started
+            .into_iter()
+            .map(|child| child.program)
+            .collect(),
+    };
+    (output, trace)
 }
 
-/// Whether one traced open is a read [`Counts::files`] counts.
-fn counted_read(line: &str, workload: &str) -> bool {
-    let Some(path) = line.split('"').nth(1) else {
-        return false;
-    };
-    path.starts_with(workload)
-        && line.contains("O_RDONLY")
+/// Whether one read-only open is a read [`Counts::files`] counts.
+fn counted_read(path: &str, workload: &Path) -> bool {
+    path.starts_with(&format!("{}/", workload.display()))
         && !path.ends_with("/.git/branches")
         && !path.contains("/.git/branches/")
-}
-
-/// `program`'s direct children and reads, from the per-thread traces in `into`.
-fn read(into: &Path, program: &str, workload: &Path) -> Trace {
-    let workload = format!("{}/", workload.display());
-    let mut processes: BTreeMap<u32, Traced> = BTreeMap::new();
-    for entry in std::fs::read_dir(into).expect("the traces") {
-        let path = entry.expect("a trace").path();
-        let Some(pid) = path
-            .extension()
-            .and_then(|pid| pid.to_str())
-            .and_then(|pid| pid.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let mut traced = Traced::default();
-        for line in std::fs::read_to_string(&path).expect("a trace").lines() {
-            let created = line
-                .rsplit_once("= ")
-                .and_then(|(_, n)| n.trim().parse::<u32>().ok());
-            if ["open(", "openat(", "openat2("]
-                .iter()
-                .any(|call| line.starts_with(call))
-            {
-                if created.is_some() && counted_read(line, &workload) {
-                    traced.reads += 1;
-                }
-            } else if line.starts_with("execve(\"") && line.trim_end().ends_with("= 0") {
-                let executed = line.split('"').nth(1).expect("a path");
-                traced.executed.push(
-                    Path::new(executed)
-                        .file_name()
-                        .expect("a file name")
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            } else if ["clone(", "clone3(", "fork(", "vfork("]
-                .iter()
-                .any(|call| line.starts_with(call))
-            {
-                if let Some(created) = created {
-                    if line.contains("CLONE_THREAD") {
-                        traced.threads.push(created);
-                    } else {
-                        traced.children.push(created);
-                    }
-                }
-            }
-        }
-        processes.insert(pid, traced);
-    }
-    let root = processes
-        .iter()
-        .find(|(_, traced)| traced.executed.first().map(String::as_str) == Some(program))
-        .map(|(pid, _)| *pid)
-        .unwrap_or_else(|| panic!("no traced process executed {program}"));
-    let mut group = vec![root];
-    let mut at = 0;
-    while at < group.len() {
-        group.extend(processes[&group[at]].threads.iter().copied());
-        at += 1;
-    }
-    let mut programs = Vec::new();
-    let mut files = 0;
-    for member in &group {
-        files += processes[member].reads;
-        for child in &processes[member].children {
-            let ran = processes
-                .get(child)
-                .and_then(|child| child.executed.first())
-                .cloned()
-                .unwrap_or_else(|| "(no program)".to_owned());
-            programs.push(ran);
-        }
-    }
-    Trace { programs, files }
 }

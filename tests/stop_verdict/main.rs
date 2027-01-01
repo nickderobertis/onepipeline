@@ -32,6 +32,9 @@
 
 mod counts;
 mod host;
+#[allow(dead_code)]
+// when a call was made, and whether it opened a directory, are read by tests/host_history
+mod strace;
 mod telemetry;
 
 use std::collections::BTreeMap;
