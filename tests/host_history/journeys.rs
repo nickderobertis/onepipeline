@@ -920,6 +920,10 @@ fn past_time_is_what_the_timestamps_say() {
         std::fs::write(transcripts.join(name), text).expect("a transcript");
     }
 
+    // One that is gone by the time it is read.
+    let gone = scene.text("private-and-gone");
+    std::os::unix::fs::symlink(gone, transcripts.join("gone.jsonl")).expect("a link");
+
     let mut ran = Journal::new();
     let held = json!({"reasons": [{"kind": "private"}]});
     let settled = || json!({"status": "done"});
@@ -978,6 +982,11 @@ fn past_time_is_what_the_timestamps_say() {
     ] {
         ran.put(source, clock, "private-other", kind, payload);
     }
+    // A node whose command the names call nothing worth ranking.
+    let command = json!({"command": ["sleep", "9"], "log": "/private"});
+    ran.put("pipeline", 425, "private-third", "command-started", command);
+    let ended = json!({"ending": "exited", "duration_ms": 9_000});
+    ran.put("pipeline", 434, "private-third", "command-exited", ended);
     ran.records.push("not a record".into());
     let run = scene.dir.join("runs/private-run");
     std::fs::create_dir_all(&run).expect("a run");
@@ -1019,6 +1028,7 @@ fn past_time_is_what_the_timestamps_say() {
     holds(&told["unresolved"], 4, 915.0);
     holds(&told["unresolved"]["named"]["listing"], 4, 915.0);
     holds(&told["unresolved"]["named"]["checking"], 1, 200.0);
+    assert_eq!(told["read"]["unreadable files"], 1);
     // In each of the two transcripts.
     assert_eq!(told["read"]["unreadable records"], 2);
 
@@ -1041,6 +1051,7 @@ fn past_time_is_what_the_timestamps_say() {
     }
     holds(&told["waited"]["model"], 2, 77.0 + 10.0);
     holds(&told["waited"]["held"], 1, 30.0);
+    holds(&told["waited"]["other"], 1, 9.0);
     holds(&told["waited"]["check"], 1, 45.0);
     assert_eq!(told["read"]["unreadable records"], 1);
 

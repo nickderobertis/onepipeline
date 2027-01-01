@@ -453,7 +453,8 @@ describe("the offline tier split", () => {
     const { targets } = PROFILER[0];
     assert.match(targets.test.command, /just _host-history-journeys$/);
     assert.ok(targets.check.dependsOn.includes("test"), JSON.stringify(targets.check));
-    for (const target of ["timed", "test-quick", "budgets"]) assert.equal(targets[target], undefined);
+    for (const target of ["timed", "test-quick", "budgets"])
+      assert.equal(targets[target], undefined);
   });
 
   it("keeps the e2e and contract binaries out of the crate's own tier", () => {
