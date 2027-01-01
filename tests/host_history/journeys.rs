@@ -255,6 +255,9 @@ fn a_small_commands_memory_is_its_own() {
     let measured = ["command", "--runs", &dir, "--binary", &scene.work, "--"];
     let (stdout, _) = answered(&[&measured[..], &["nothing", &dir]].concat());
     let (got, own) = (record(&stdout).peak_rss_bytes, scene.first("peak") as u64);
+    // What is over the command's own is the library pages its last steps bring in, and the 32
+    // pages by which the kernel's counts of file and of anonymous memory may each lag: a bound
+    // on this command, whatever the size of the program that measures it.
     near(got, own, 256 * 1024, "peak_rss_bytes");
 }
 

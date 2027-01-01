@@ -126,12 +126,20 @@ static void spend(void) {
     note("cpu", spent(RUSAGE_SELF) + spent(RUSAGE_CHILDREN));
 }
 
-static void nothing(void) {
+static double peak(void) {
     char line[256];
     FILE *status = fopen("/proc/self/status", "r");
     long kb = 0;
     while (fgets(line, sizeof line, status) && !sscanf(line, "VmHWM: %ld", &kb)) {}
-    note("peak", kb * 1024.0);
+    fclose(status);
+    return kb * 1024.0;
+}
+
+/* Twice, because saying it the first time is what brings in most of the C library it says it
+ * with: the second figure is of a process that has done all but end. */
+static void nothing(void) {
+    note("before", peak());
+    note("peak", peak());
 }
 
 static void drive(void) {
