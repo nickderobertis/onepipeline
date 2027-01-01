@@ -95,6 +95,16 @@ char *does_a_little(void) {
     return block;
 }
 
+/* More than the block below in all, and a quarter of it at once: an attribution that lost
+ * sight of a free would put this first. Never written to, so it is no resident memory. */
+void gives_back_blocks(void) {
+    for (int i = 0; i < 8; i++) {
+        char *volatile block = malloc(HELD / 4);
+        need(block != 0, "malloc");
+        free(block);
+    }
+}
+
 static void spend(void) {
     for (int i = 0; i < 3; i++) reads_known_file("known");
     char *little = does_a_little();
@@ -119,6 +129,7 @@ static void spend(void) {
     char end;
     while (read(done[0], &end, 1) > 0) {}
     for (int i = 0; i < REQUESTS; i++) asks();
+    gives_back_blocks();
     char *block = holds_known_block();
     runs_known_loop(1);
     waits(0.7);
