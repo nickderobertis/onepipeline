@@ -359,7 +359,9 @@ class Board_(BaseHTTPRequestHandler):
         if mutation and armed.pop("hold", False):
             self.log(kind + ", never answered", who, began, 0, 0)
             (root / "held").touch()
-            time.sleep(30)
+            # Long enough for whoever asked to be killed; then the connection ends unanswered.
+            time.sleep(2)
+            self.close_connection = True
             return
         # The answer's own making is part of the delay, never on top of it.
         if holding["delays"]:

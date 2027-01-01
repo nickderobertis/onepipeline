@@ -6,11 +6,12 @@ private copy of ai-orchestrator, over a synthetic host and a loopback board.
     board_launch.py approve ROOT [--repeat 10] [--only today,version,here,keep,tidy] [--json FILE]
     board_launch.py changed ROOT           what each launch does after each change since the review
     board_launch.py trouble ROOT           what each approval does when something goes wrong
+    board_launch.py steps ROOT             what each whole operation does and when, process by process
     board_launch.py serve ROOT             the loopback and the environment, for one command by hand
 
 Delays are `delays.json` beside this file, each measured from this host; the report says where.
 """
-import argparse, collections, contextlib, json, os, pathlib, re, shutil, signal, statistics, subprocess, sys, tempfile, time, urllib.request
+import argparse, collections, contextlib, fcntl, json, os, pathlib, re, shutil, signal, statistics, subprocess, sys, tempfile, time, urllib.request
 
 here = pathlib.Path(__file__).resolve().parent
 # Each body ends in the 34 KB of notes this host's own task template adds.
@@ -27,10 +28,12 @@ LAUNCHES = {
     "cold": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "light", "ONEPIPELINE_SPIKE": AHEAD},
     # Launched on what this host holds; the driver asks the board before it dispatches anything.
     "behind": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "held", "ONEPIPELINE_SPIKE": AHEAD},
+    "behind-cold": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "held", "ONEPIPELINE_SPIKE": AHEAD},
 }
 APPROVALS = {
     "today": {"scripts": "today"},
     "version": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "version"},
+    "version-cold": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "version"},
     "here": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "here"},
     "keep": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "keep"},
     "tidy": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "tidy"},
@@ -110,13 +113,19 @@ class Bench:
         if (self.root / "items").exists():
             shutil.copytree(self.root / "items", self.runs / "human-items")
 
-    def timed(self, words, extra, held=True):
+    def timed(self, words, extra, held=True, behind=False):
         """One command with the board's answers held: how long it took, and who asked for what."""
         self.post("/forget")
         self.post("/delays", held)
         began, clock = time.time(), time.monotonic()
         done = self.run(words, extra, check=False)
         wall, ended = time.monotonic() - clock, time.time()
+        settled = None
+        # What the command left to be done once it had answered: the board asked, or told.
+        while behind and time.time() - began < 30 and settled is None:
+            time.sleep(0.01)
+            if any(self.runs.glob(PLAN + "*/confirmed.json")) or list((self.root / "held/approvals").glob("*.told")):
+                settled = time.time() - began
         asked = self.get("/log")["requests"]
         self.post("/delays", False)
         mine = [r for r in asked if r["began"] <= ended]
@@ -124,7 +133,7 @@ class Bench:
         for r in sorted(mine, key=lambda r: r["began"]):
             waited += max(0.0, min(r["ended"], ended) - max(r["began"], last))
             last = max(last, min(r["ended"], ended))
-        return {"wall": wall, "github": waited, "asked": [(r["kind"], r["by"]) for r in mine], "spans": [(round(r["began"] - began, 3), round(r["ended"] - began, 3), r["kind"]) for r in mine], "after": len(asked) - len(mine), "exit": done.returncode, "out": done.stdout[-3000:], "err": done.stderr[-3000:], "load": os.getloadavg()[0]}
+        return {"wall": wall, "zero": began, "github": waited, "asked": [(r["kind"], r["by"]) for r in mine], "spans": [(round(r["began"] - began, 3), round(r["ended"] - began, 3), r["kind"]) for r in mine], "after": len(asked) - len(mine), "later": [(r["kind"], r["by"]) for r in asked if r["began"] > ended], "settled": settled, "exit": done.returncode, "out": done.stdout[-3000:], "err": done.stderr[-3000:], "load": os.getloadavg()[0]}
 
 
 def bars(bench):
@@ -257,6 +266,10 @@ def show(name, records):
     print(f"{name:8} {len(wall):3} runs  median {mid(wall):6.2f}  slowest {max(wall):6.2f} s   GitHub {mid(r['github'] for r in records):6.2f}  this host {mid(r['wall'] - r['github'] for r in records):5.2f} s (slowest {max(r['wall'] - r['github'] for r in records):.2f})  requests {sorted({len(r['asked']) for r in records})}, after it {sorted({r['after'] for r in records})}  exits {sorted({r['exit'] for r in records})}  load {min(r['load'] for r in records):.1f}-{max(r['load'] for r in records):.1f}", flush=True)
     for (kind, by), count in collections.Counter(tuple(a) for a in records[0]["asked"]).items():
         print(f"          {count:2} x {kind:48} {by}")
+    for kind, by in records[0]["later"]:
+        print(f"           then {kind:46} {by}")
+    if records[0]["settled"]:
+        print(f"           the board asked or told after {mid(r['settled'] for r in records):.2f} s, at the slowest {max(r['settled'] for r in records):.2f}")
 
 
 def measure(bench, args, versions, words, state):
@@ -268,15 +281,15 @@ def measure(bench, args, versions, words, state):
         shutil.rmtree(bench.root / "held", ignore_errors=True)
         if words is launch_words:
             warm(bench, name, ids, state)
-        elif name != "today":
+        elif name != "today" and not name.endswith("cold"):
             # The question that showed the design holds what its key was made of.
             bench.reset(state)
             bench.store("document", "approval", "snapshot", f"plans:{ids['design']}", "--kind", "design-approval", "--bar", ids["template"], extra=bench.held)
         for _ in range(args.repeat):
             bench.reset(state)
-            if name == "cold":
+            if name.endswith("cold"):
                 shutil.rmtree(bench.root / "held", ignore_errors=True)
-            records.append(bench.timed(words(ids), told(bench, version)))
+            records.append(bench.timed(words(ids), told(bench, version), behind=name.startswith(("behind", "here"))))
             if records[-1]["exit"]:
                 print(records[-1]["out"][-800:], records[-1]["err"][-1800:])
                 break
@@ -446,6 +459,7 @@ def trouble(bench, args):
                 break
             time.sleep(0.05)
         os.killpg(killed.pid, signal.SIGKILL)
+        bench.post("/arm", {"hold": False})
         killed.wait()
         tell(name, "killed once the comment was written", None)
         tell(name, "  and answered again", answer(name))
@@ -465,6 +479,52 @@ def trouble(bench, args):
         ids["item"] = kept
 
 
+def steps(bench, args):
+    """What each whole operation spends its time on: its scripts by their own clock, the engine by
+    its own account, each board request by the board's. Tracing the processes would slow them."""
+    ids = states(bench)
+    for what, versions, words, state in (("launch", LAUNCHES, launch_words, "approved"), ("approval", APPROVALS, answer_words, "unapproved")):
+        for name in args.only.split(",") if args.only else ("today", "light" if what == "launch" else "version"):
+            version = versions[name]
+            bench.scripts(version["scripts"])
+            if what == "launch":
+                warm(bench, name, ids, state)
+            elif name != "today":
+                bench.store("document", "approval", "snapshot", f"plans:{ids['design']}", "--kind", "design-approval", "--bar", ids["template"], extra=bench.held)
+            bench.reset(state)
+            spans, trace = bench.root / "tmp/spans", bench.root / "tmp/trace"
+            shutil.rmtree(spans, ignore_errors=True)
+            spans.mkdir()
+            trace.unlink(missing_ok=True)
+            for script in ("orchestrate.sh", "onepipeline.sh", "plan-attestation-check.sh", "design-approval.sh", "plan-store.sh"):
+                at = bench.aio / "scripts" / script
+                text = at.read_text()
+                if "HOST_HISTORY_CLOCK" not in text:
+                    first, rest = text.split("\n", 1)
+                    at.write_text(f"{first}\nexec 7>>{trace}; BASH_XTRACEFD=7; PS4='+T $EPOCHREALTIME {script} $$ '; set -x # HOST_HISTORY_CLOCK\n{rest}")
+            done = bench.timed(words(ids), {**told(bench, version), "ONEPIPELINE_PROFILE_SPANS": str(spans)})
+            print(f"== {what}, {name}: {done['wall']:.2f} s, exit {done['exit']}")
+            lines = [m.groups() for line in open(trace, errors="replace") if (m := re.match(r"\++T ([\d.]+) (\S+) (\d+) (.*)", line))]
+            zero = done["zero"]
+            by = collections.defaultdict(list)
+            for at, script, pid, said in lines:
+                by[script, pid].append((float(at), said))
+            for (script, pid), ran in by.items():
+                ends = [at for at, _ in ran[1:]] + [None]
+                print(f"   {script}: from {ran[0][0] - zero:.2f} to {ran[-1][0] - zero:.2f} s")
+                for (at, said), end in zip(ran, ends):
+                    if end and end - at > 0.004:
+                        print(f"      at {at - zero:6.2f}  for {end - at:6.3f} s  {' '.join(os.path.basename(w) if w.startswith('/') else w for w in said.split())[:120]}")
+            for path in sorted(spans.glob("*.json")):
+                account = json.loads(path.read_text())
+                if account["verb"] not in ("drive-run", "stop"):
+                    print(f"   the engine, {account['verb']}: from {account['started_at'] - zero:.2f} s for {account['wall_ms'] / 1000:.2f}; " + ", ".join(f"{s['name']} x{s['count']} {s['self_wall_ms']:.0f} ms" for s in sorted(account["spans"], key=lambda s: -s["self_wall_ms"])[:12] if s["self_wall_ms"] >= 2))
+            for start, end, kind in done["spans"]:
+                print(f"   the board: at {start:6.2f}  for {end - start:6.3f} s  {kind}")
+            subprocess.run(["git", "checkout", "-q", "--", "scripts"], cwd=bench.aio, check=True)
+    bench.forget()
+
+
 def prepare(args):
     args.root.mkdir(exist_ok=True)
     for name in ("tmp", "home/.config", "home/.cache"):
@@ -479,7 +539,7 @@ def prepare(args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("verb", choices=["prepare", "launch", "approve", "changed", "trouble", "serve"])
+    ap.add_argument("verb", choices=["prepare", "launch", "approve", "changed", "trouble", "steps", "serve"])
     ap.add_argument("root", type=lambda p: pathlib.Path(p).resolve())
     ap.add_argument("--built", type=lambda p: pathlib.Path(p).resolve())
     ap.add_argument("--orchestrator", type=lambda p: pathlib.Path(p).resolve())
@@ -490,6 +550,9 @@ if __name__ == "__main__":
     if args.verb == "prepare":
         prepare(args)
         raise SystemExit
+    # One measurement at a time in a root: two would time each other and share one board's files.
+    only = open(args.root / "lock", "w")
+    fcntl.flock(only, fcntl.LOCK_EX | fcntl.LOCK_NB)
     bench = Bench(args.root)
     with bench.board():
         if args.verb == "launch":
@@ -500,6 +563,8 @@ if __name__ == "__main__":
             changed(bench, args)
         elif args.verb == "trouble":
             trouble(bench, args)
+        elif args.verb == "steps":
+            steps(bench, args)
         elif args.verb == "serve":
             print(json.dumps({"ids": states(bench), "env": bench.env}), flush=True)
             signal.pause()

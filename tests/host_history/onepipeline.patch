@@ -1,4 +1,4 @@
---- a/src/concurrency.rs	2026-12-31 18:39:22.000000000 -0600
+--- a/src/concurrency.rs	2026-12-31 19:05:48.000000000 -0600
 +++ a/src/concurrency.rs	2026-12-31 18:42:16.130370413 -0600
 @@ -73,7 +73,7 @@
      let mut by_identity_and_token = BTreeMap::new();
@@ -17,7 +17,7 @@
              .unwrap_or_else(|| crate::spans::within("onevcs:session_holders", || onevcs::session_holders(repo)))
                  .map_err(|error| {
                      sibling(format!(
---- a/src/destination.rs	2026-12-31 18:39:22.000000000 -0600
+--- a/src/destination.rs	2026-12-31 19:05:48.000000000 -0600
 +++ a/src/destination.rs	2026-12-31 18:42:16.130370413 -0600
 @@ -204,6 +204,17 @@
  /// one is a sentence for a person, and refusing to relay a diagnostic because a
@@ -37,7 +37,7 @@
      let binary = binary();
      let named = || format!("`{} {} {repo}`", binary.to_string_lossy(), verb.join(" "));
      let output = Command::new(&binary)
---- a/src/driver.rs	2026-12-31 18:39:22.000000000 -0600
+--- a/src/driver.rs	2026-12-31 19:05:48.000000000 -0600
 +++ a/src/driver.rs	2026-12-31 18:52:39.481840163 -0600
 @@ -1776,7 +1776,9 @@
      // Read whole, keeping each task as the store answered it beside the plan: the rendered-only
@@ -122,7 +122,7 @@
      // Scoped, so the watch is joined before this returns rather than left holding
      // the observer of a driver that has finished with it.
      let settled = {
---- a/src/plancheck.rs	2026-12-31 18:39:22.000000000 -0600
+--- a/src/plancheck.rs	2026-12-31 19:05:48.000000000 -0600
 +++ a/src/plancheck.rs	2026-12-31 18:41:53.890559911 -0600
 @@ -483,10 +483,10 @@
          inputs.user_words,
@@ -189,7 +189,7 @@
      .map_err(|error| {
          format!("the loaded plan could not be written as JSON, so there is no document to hand a check: {error}")
      })
---- a/src/planoutputs.rs	2026-12-31 18:39:22.000000000 -0600
+--- a/src/planoutputs.rs	2026-12-31 19:05:48.000000000 -0600
 +++ a/src/planoutputs.rs	2026-12-31 18:51:12.699686206 -0600
 @@ -595,3 +595,49 @@
          );
@@ -241,7 +241,7 @@
 +    });
 +    Some(Sha256Digest::of(said.to_string().as_bytes()).as_str().to_owned())
 +}
---- a/src/spike.rs	2026-12-31 18:39:22.000000000 -0600
+--- a/src/spike.rs	2026-12-31 19:05:48.000000000 -0600
 +++ a/src/spike.rs	2026-12-31 18:42:53.265394659 -0600
 @@ -272,3 +272,41 @@
          .process_group(0)
@@ -285,7 +285,7 @@
 +        });
 +    }
 +}
---- a/src/taskgraph.rs	2026-12-31 18:39:22.000000000 -0600
+--- a/src/taskgraph.rs	2026-12-31 19:05:48.000000000 -0600
 +++ a/src/taskgraph.rs	2026-12-31 18:41:53.891571219 -0600
 @@ -775,7 +775,23 @@
                  ),
@@ -386,7 +386,7 @@
  }
  
  /// What a dependency read could not ask, and why: a source declared private, or a tracker an
---- a/src/templates.rs	2026-12-31 18:39:22.000000000 -0600
+--- a/src/templates.rs	2026-12-31 19:05:48.000000000 -0600
 +++ a/src/templates.rs	2026-12-31 18:51:12.694618483 -0600
 @@ -1552,7 +1552,7 @@
      if !launch.require_rendered {
