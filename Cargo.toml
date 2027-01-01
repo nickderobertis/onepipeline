@@ -1171,7 +1171,7 @@ onevcs-usage = "0.1.2"
 #
 # 0.11.3 is the release `oneharness-core` 0.47.0 and `oneagentgraph` 0.22.1
 # require. It differs in its redactor alone, and the contract's marked copy is
-# re-decided against it with its wording kept (entry 201).
+# re-decided against it with its wording kept (entry 202).
 onemessagebus = "0.11.3"
 # **Not a third sibling this crate composes** — nothing here launches, calls, or
 # spawns onejudge. It is one vocabulary: the verdicts a two-party member settles
@@ -1859,7 +1859,7 @@ clap = { version = "4.6", features = ["derive"] }
 
 [package]
 name = "onepipeline"
-version = "0.142.0"
+version = "0.143.0"
 edition = "2021"
 rust-version.workspace = true
 description = "Execute a task DAG over oneagentgraph and onevcs, merging their event streams into one."

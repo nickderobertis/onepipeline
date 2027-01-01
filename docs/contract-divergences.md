@@ -15541,7 +15541,21 @@ What this build decided beyond it:
   a run the observer starts names the observed run and no node. Every reader of that variable
   takes blank as naming none.
 
-## 200. A turn's file changes are read and shown as their own text — OPEN
+## 200. A discard takes only the runs carrying a label — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *A discard takes
+only the runs carrying a label*, which the task of node `cleanup-selects-a-label` states and
+directs into the contract (issue 2104).
+
+What this build decided beyond it:
+
+- **The pairs are a field of the public `DiscardRequest`**, which breaks a caller that builds one
+  as a struct literal: such a caller adds `labels: BTreeMap::new()` to keep its selection.
+- **An unreadable record is reported whatever labels are named**, in the same words and with the
+  same exit status. Its labels are as unknown as its project, so a labelled discard that stayed
+  silent would claim the run carries none of them.
+
+## 201. A turn's file changes are read and shown as their own text — OPEN
 
 **Proposal to the planner who owns `docs/contract.md`, recording the amendment** *The files a turn
 changed*, which the task of node `engine-file-changes` states and directs into the contract.
@@ -15565,7 +15579,7 @@ What this build decided beyond it:
   bare kind and `watch` nothing, so a sealed file change had no size in either. `status` counts it in the node's sealed characters.
 - **A summary that is none is `unreadable`** to `resolve`, and refuses an `unseal`, naming the line.
 
-## 201. The marked bus copy re-decided against onemessagebus 0.11.3 — RESOLVED
+## 202. The marked bus copy re-decided against onemessagebus 0.11.3 — RESOLVED
 
 **Ruled by the manager, and `docs/contract.md` edited to match.** This build links
 `onemessagebus` 0.11.3, which the `oneharness-core` 0.47.0 and `oneagentgraph` 0.22.1 of node

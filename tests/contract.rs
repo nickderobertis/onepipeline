@@ -8601,7 +8601,7 @@ const RULINGS: &[(&str, &str)] = &[
     ("196.", "finds a task's change request **open**"),
     ("197.", "**A body the engine wrote passes.**"),
     // The 0.11.3 link: the marked bus copy is re-decided against it, wording kept.
-    ("201.", "decided against `onemessagebus` 0.11.3"),
+    ("202.", "decided against `onemessagebus` 0.11.3"),
 ];
 
 /// A plan spanning sources, as the contract's block states it: the store's own two member
@@ -14675,11 +14675,14 @@ fn the_discard_verb_is_the_shape_its_paragraphs_state() {
         "`UnpublishedDiscardedBranch { identity, branch, run, outcome }`",
         "`Discarded`, `WouldDiscard`, `Kept(refusal)` or `WouldKeep(refusal)`",
         "`onepipeline unpublished --project <QUALIFIED-ID> --discard [--dry-run]`",
+        "`onepipeline unpublished --project <QUALIFIED-ID> --discard [--label <KEY=VALUE>]... [--dry-run]`",
+        "`labels: BTreeMap<LabelKey, LabelValue>`",
     ] {
         assert!(doc.contains(named), "the contract does not state {named}");
     }
     let _ = DiscardRequest {
         project: "plans:board".to_owned(),
+        labels: std::collections::BTreeMap::<verbs::LabelKey, verbs::LabelValue>::new(),
         dry_run: true,
         runs_root: std::path::PathBuf::from("runs"),
         acknowledgements: std::path::PathBuf::from("acknowledged"),
