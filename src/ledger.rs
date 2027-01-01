@@ -791,7 +791,8 @@ pub struct LaunchRecord {
         deserialize_with = "crate::labels::launch_group"
     )]
     pub group: Option<String>,
-    /// The launched project's recorded copy origin, or none.
+    /// The project the launched one was copied from, or none: its recorded copy origin, or,
+    /// where it records none, the one project of a private folder that links to it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3639,6 +3640,9 @@ fn write_dispatch(
 /// does not know, and one whose stamp proves nothing are all failures with the
 /// path that caused them.
 ///
+/// An entry that was listed and is gone when it is read is the one exception: its
+/// dispatch ended and took its record with it, so there is nothing left to name.
+///
 /// Ordered because a caller acts on them — a teardown signals what they name —
 /// and a directory listing comes in whatever order the host gives.
 pub fn dispatches_of(paths: &RunPaths) -> Result<Vec<DispatchRecord>> {
@@ -3659,7 +3663,12 @@ pub fn dispatches_of(paths: &RunPaths) -> Result<Vec<DispatchRecord>> {
             path: registry.clone(),
             source,
         })?; // llmlint: ignore-end[changed_behavior_has_e2e]
-        let held: DispatchRecord = read_json(&entry.path())?;
+        let held: DispatchRecord = match read_json(&entry.path()) {
+            Err(Error::Ledger { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                continue
+            }
+            read => read?,
+        };
         if !held.is_usable() {
             return Err(Error::Invalid(format!(
                 "{}: the dispatch it records carries no start token, so nothing says pid {} is \
@@ -6083,6 +6092,35 @@ mod tests {
             .map(|held| held.pid)
             .collect();
         assert_eq!(read, vec![90, 300, 900]);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A dispatch that ends while the registry is being read takes its record with
+    /// it between the listing and the read, and the rest of the registry still reads.
+    ///
+    /// A link to nothing is that entry held still: the directory lists it and
+    /// reading it finds no file.
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_gone_between_the_listing_and_the_read_is_a_dispatch_that_ended() {
+        let root = scratch("dispatches-ended");
+        let paths = RunPaths::under(&root, "demo");
+        paths.create().expect("the run directory");
+        let running = DispatchRecord {
+            node: "build".into(),
+            pid: 4_242,
+            host: sys::hostname(),
+            dispatched_at: sys::now_rfc3339(),
+            started: "a start this host once reported".into(),
+        };
+        write_json(&paths.dispatch(running.pid, 0), &running).expect("an entry");
+        std::os::unix::fs::symlink(root.join("removed"), paths.dispatch(90, 0))
+            .expect("an entry that lists and does not read");
+
+        assert_eq!(
+            dispatches_of(&paths).expect("the registry reads without the ended dispatch"),
+            vec![running]
+        );
         fs::remove_dir_all(&root).ok();
     }
 

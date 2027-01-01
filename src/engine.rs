@@ -1925,6 +1925,10 @@ fn converge(
     // snapshot is made of — the number of times the board can actually be
     // behind — rather than once per pass.
     let mut unpublished = true;
+    // Whether the run was live when the last pass looked. What the host keeps for its project
+    // is offered as it becomes so: on this driver's first pass, or on the one an edit gave an
+    // ended run work again.
+    let mut live = false;
     // Whether this driver has made its one bounded attempt at claiming the plan on the store,
     // which it does before it starts any of the work that plan names.
     let mut claimed = false;
@@ -2040,6 +2044,11 @@ fn converge(
         }
 
         let statuses = statuses_of(&mut derived, state);
+        let was_live = live;
+        live = !crate::human_items::delivery::run_has_ended(state, &statuses);
+        if let Some(root) = paths.dir.parent().filter(|_| live && !was_live) {
+            crate::human_items::delivery::offer_kept(root, &paths.run);
+        }
         let readied = announce_ready(paths, journal, &statuses, &mut announced_ready)?;
         // The decision points holding subtrees back, and the nodes they hold.
         // Diffed against the last pass, so each one is reported when it begins

@@ -6377,6 +6377,73 @@ fn a_human_item_surface_on_a_mixed_run_withholds_what_the_boundary_refuses() {
     world.release("generalize.go");
 }
 
+/// An answer kept for a project nobody had launched is judged by the run that takes it: one
+/// whose boundary refuses the text is handed the item, the action and the actor alone.
+#[test]
+fn a_kept_answer_a_mixed_run_takes_withholds_what_the_boundary_refuses() {
+    let (world, private, _) = mixed_world("boundary-kept-item");
+    declare_terms(&world, &private, &["zephyrine"]);
+    let config = world.root.join("xdg/onepipeline");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.yaml"),
+        "human_items:\n  enabled: true\n",
+    )
+    .unwrap();
+    let name = "kept-item";
+    let project = world.plan(name, &exported_plan(name));
+    let input = world.root.join("question.json");
+    std::fs::write(
+        &input,
+        json!({
+            "schema_version": 1,
+            "dedup_key": "layout",
+            "kind": "question",
+            "title": "Pick the layout",
+            "body": "What it needs from a person.",
+            "priority": "high",
+            "owner": {"session": "mgr", "run": null, "plan": project},
+            "block": {"scope": "nothing"},
+            "approval": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let raised = world.run(&["human-items", "raise", "--input", input.to_str().unwrap()]);
+    raised.exited(0);
+    let id = raised.json()["item"]["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    world
+        .run(&["human-items", "answer", &id, "--text", "The zephyrine one."])
+        .exited(0);
+
+    world.script("generalize.wait", "hold");
+    world.run(&["start", &project, "--detach"]).exited(0);
+    world.until("the producer to be in flight", |world| {
+        !world.events_of(name, "node-dispatched").is_empty()
+    });
+    let log = std::fs::read_to_string(world.run_file(name, "channel/surfaces.jsonl")).unwrap();
+    assert!(!log.contains("zephyrine"), "{log}");
+    let told: Vec<String> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|record| record["kind"] == "human-item")
+        .map(|record| record["message"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].starts_with(&format!("human-item-answered: {id} by ")),
+        "{told:?}"
+    );
+    assert!(
+        told[0].contains("withheld") && !told[0].contains("Pick the layout"),
+        "{told:?}"
+    );
+    world.release("generalize.go");
+}
+
 /// The plan-edit hook is shown a public consumer's task as its dispatch is given it: the
 /// `## Repository boundary` section included, while the producer it waits on is still running
 /// — and byte for byte the task that consumer is dispatched with once the export is made.

@@ -44,8 +44,8 @@ use onetaskgraph_core::{
     SourceFailure, TaskRequest,
 };
 use onetaskgraph_plugin_api::{
-    DependencyKind, Direction, Document, ItemKind, MetadataKey, NativeId, Project, SourceName,
-    StatusCategory, Task,
+    DependencyKind, Direction, Document, ItemKind, MetadataKey, MetadataMatch, NativeId, Project,
+    SourceName, StatusCategory, Task,
 };
 use serde_json::{Map, Value};
 
@@ -292,6 +292,98 @@ impl Store {
             config.sources().get(&name).is_some_and(|configured| {
                 configured.visibility() == onetaskgraph_core::config::SourceVisibility::Private
             })
+        })
+    }
+
+    /// The project `project` was copied from, as its `metadata` records it, or else as the
+    /// private folder holding the original links to it: a copy out of a source declared
+    /// private records no origin. A lookup that fails is said on standard error and answers
+    /// none, so it never costs a launch.
+    ///
+    /// # Errors
+    ///
+    /// A recorded origin that is not a qualified project id.
+    pub(crate) fn origin_of(
+        &self,
+        project: &QualifiedId,
+        metadata: &BTreeMap<String, Value>,
+    ) -> Result<Option<String>> {
+        if let Some(recorded) = crate::labels::origin(metadata)? {
+            return Ok(Some(recorded));
+        }
+        Ok(self.linked_original(project).unwrap_or_else(|why| {
+            eprintln!(
+                "onepipeline: what project '{}' was copied from could not be looked up, so the \
+                 run is listed under its own: {why}",
+                project.as_str()
+            );
+            None
+        }))
+    }
+
+    /// The one project of a private `local-md` source whose copy link names `project`, and
+    /// none where several do. No other source is asked, so a hosted board answers no more
+    /// requests than it did, and `project` itself is not looked up where its own source is
+    /// private: a copy between private sources records its origin.
+    fn linked_original(&self, project: &QualifiedId) -> Result<Option<String>> {
+        use onetaskgraph_core::config::SourceVisibility;
+        let unread = |error: ConfigError| Error::Sibling {
+            tool: STORE,
+            message: format!(
+                "the configuration discovered from {} cannot be read: {error}",
+                self.dir.display()
+            ),
+        };
+        if self.source_declared_private(project.source()) {
+            return Ok(None);
+        }
+        let folders: Vec<SourceName> = self
+            .validate(&Layer::default())
+            .map_err(unread)?
+            .sources()
+            .iter()
+            .filter(|(_, source)| {
+                source.plugin() == onetaskgraph_core::PluginKind::LocalMd
+                    && source.visibility() == SourceVisibility::Private
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if folders.is_empty() {
+            return Ok(None);
+        }
+        let link = MetadataMatch::new(
+            MetadataKey::COPIES_KEY,
+            vec![project.source().to_owned()],
+            project.as_str(),
+        )
+        .map_err(Error::Invalid)?;
+        let reader = Reader::over(self.engine(&Layer::default()).map_err(unread)?)?;
+        let originals = crate::storeops::about(crate::storeops::Scope::Launch, || {
+            reader.paged(
+                crate::storeops::Operation::Projects,
+                "project list",
+                project.as_str(),
+                |token| {
+                    let request = onetaskgraph_core::ProjectRequest {
+                        sources: folders.clone(),
+                        filters: Filters::default(),
+                        paging: Paging {
+                            limit: reader.page,
+                            token,
+                        },
+                    };
+                    let (engine, link) = (&reader.engine, &link);
+                    async move {
+                        engine
+                            .projects_holding(&request, None, std::slice::from_ref(link))
+                            .await
+                    }
+                },
+            )
+        })?;
+        Ok(match originals.as_slice() {
+            [original] => Some(original.id.to_string()),
+            _ => None,
         })
     }
 

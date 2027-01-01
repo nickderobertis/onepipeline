@@ -323,6 +323,8 @@ none (`(no project)`). No name is used to infer membership.
 }
 ```
 
+**A copy's original, where the copy names none.** *Recorded as an amendment for onepipeline#2168, whose task states it, with the approved text above unedited; entry 201 of `docs/contract-divergences.md` records it.* `project_origin` is still the launched project's `onetaskgraph.origin` where it records one. The plan store records none on a copy out of a source declared `visibility: private`, so where there is none, and the launched project's own source is not declared private, `start` looks for the original: the one project, across every configured source that is both `local-md` and declared private, whose `onetaskgraph.copies` entry for the launched project's source is the launched project. Its qualified id is then `project_origin`. Where no project links to the copy, where more than one does, and where a read fails, `project_origin` is absent and the launch goes ahead; a read that failed is said on standard error. No other source is asked. `--group` still wins over `project_origin`, and `adopt` keeps what was recorded. An id found this way names a private source: it stays in the run's own records and the views over them, and is written to no plan store, change request or dispatched task.
+
 `onepipeline label RUN [--label KEY=VALUE]... [--unlabel KEY]...
 [--group SOURCE:PROJECT | --no-group] [--force]` replaces the whole overlay,
 `labels.json`, without changing `launch.json` or the journal or journalling anything.
@@ -1791,6 +1793,29 @@ choice's title and id, and its text; its `source` is the batch id, and where the
 publication boundary refuses that text the surface names only the ids, the action and
 the actor. A channel that refuses its surface is said on standard error,
 keeps it owed for the next carry, and holds nobody else's events back.
+
+**An item belongs to a project.** *Recorded as an amendment for onepipeline#2168, whose
+task states it, with the approved text above unedited; entry 201 of
+`docs/contract-divergences.md` records it.* A run's project is its effective group, the one
+`onepipeline runs` lists it under, label overlay included. The project of an id is the
+project of the most recently launched run whose launched project is that id, or the id
+itself where there is no such run or it has no project. An item's project is the project of
+`owner.plan` where that is set, otherwise the project of `owner.run` where that run is still
+recorded, otherwise none. Beside the runs named above, an item is tied to every run whose
+project is the item's, whatever that run is for.
+
+Where an event that surfaces belongs to an item with a project and no run of that project is
+live, it is also kept for the project, though a run of another project was told of it. A
+driver that takes a run, by `start` or by `adopt`, is offered what is kept before it
+dispatches anything, and takes each entry whose project, worked out again then as the
+project of the id the entry holds, is the run's own. The first run to take an entry takes
+it, through the same carry: its publication boundary chooses the text, a refused channel
+leaves it owed, and no run is told of one event twice. A run that still reads as ended takes
+nothing until an edit has made it live. A batch is kept as one entry per project, listing
+that project's answers. Kept events are `awaiting.json`, beside `delivered.json` in the
+bus's delivery queue: `{"kept": [{"project": string, "event": string, "message": string,
+"neutral": string}]}`, each project and event once, absent meaning empty. `delivered.json`
+keeps its shape.
 
 Event kinds: human-item-raised, human-item-answered, human-item-completed,
 human-item-dismissed, human-item-auto-resolved, human-item-reopened, human-item-noted.

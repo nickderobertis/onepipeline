@@ -1779,7 +1779,7 @@ fn start(args: &StartArgs) -> Result<i32> {
     // from this one read, so its first projection reads nothing the launch has just read.
     let mut read = store.read_plan(&project).map_err(Error::from)?;
     crate::continuation::publishing_of(project.as_str(), &read.project_metadata)?;
-    let mut project_origin = crate::labels::origin(&read.project_metadata)?;
+    let mut project_origin = store.origin_of(&project, &read.project_metadata)?;
     // The plan's own rules are held below, beside every other defect the preflight finds,
     // so a launch is refused once with all of them rather than with the first.
     // Who drives the project, off that same read: a read that failed has already refused
@@ -2202,7 +2202,7 @@ fn start(args: &StartArgs) -> Result<i32> {
             &crate::boundary::of_run(&plan).scope,
         )?;
         read = store.read_plan(&project).map_err(Error::from)?;
-        project_origin = crate::labels::origin(&read.project_metadata)?;
+        project_origin = store.origin_of(&project, &read.project_metadata)?;
         graph::validate(&read.plan)?;
         if !args.fresh {
             continuation = crate::continuation::continuation_of(
