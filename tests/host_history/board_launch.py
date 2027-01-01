@@ -116,6 +116,12 @@ class Bench:
 
     def reset(self, state):
         self.forget()
+        # An answer the pass before kept here is told to that pass's board, never to this one's.
+        for _ in range(300):
+            if not list((self.root / "held/approvals").glob("*.json")):
+                break
+            time.sleep(0.1)
+        shutil.rmtree(self.root / "held/approvals", ignore_errors=True)
         self.post("/restore", state)
         shutil.rmtree(self.runs / "human-items", ignore_errors=True)
         if (self.root / "items").exists():
