@@ -162,9 +162,10 @@ when it should become durable.
 
 A plan kept in one Linear issue launches like any other. Configure the `linear`
 source with `plans: issue` and name that issue's id: its sub-issues are the plan's
-tasks, a sub-issue titled `DESIGN: …` is one of its documents and never a node, and
-every settlement, published change and the plan's own status is written back to
-those issues:
+tasks, except that one whose metadata records `onetaskgraph.title_template` is one of
+its documents and never a node. A sub-issue's title never decides which it is: one
+titled `DESIGN: …` without that key is a task. Every settlement, published change and
+the plan's own status is written back to those issues:
 
 ```bash
 onepipeline start <source>:<plan-issue-id>
