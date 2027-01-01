@@ -15,6 +15,7 @@
 use std::path::PathBuf;
 
 use crate::harness::{agent, plan_of, World};
+use oneharness_core::domain::file_changes;
 use serde_json::{json, Value};
 
 const NODE: &str = "build";
@@ -391,6 +392,102 @@ fn a_dispatch_in_flight_shows_each_tool_calls_description_and_the_whole_instruct
             "{record}"
         );
     }
+}
+
+/// **What a turn changed on disk is one line, and never stands for what the dispatch is
+/// doing.** A file changes while the worker's turn is held, and oneharness records the
+/// change, diff and all, once the turn's next call ends: `transcript` and `monitor` name
+/// the file and its line counts and print none of the diff, and `status` still says which
+/// call the dispatch is on.
+#[test]
+fn a_file_change_reads_as_one_line_and_leaves_the_call_in_flight_on_the_status_line() {
+    let world = World::new("transcript-files-changed");
+    // oneharness compares snapshots it takes under the temporary directory, and notes
+    // there each one it has taken; this world's own, so the notes read are this run's.
+    let temp = world.root.join("tmp");
+    std::fs::create_dir_all(&temp).expect("a temporary directory");
+    let named = temp.to_string_lossy().into_owned();
+    let world = world
+        .with_env("TMPDIR", &named)
+        .with_env("TMP", &named)
+        .with_env("TEMP", &named);
+    let run = "changed";
+    world.write_graphs();
+    world.script("turn.hold", "hold");
+    let path = world.plan(run, &plan_of(run, vec![agent(NODE, &[])]));
+    world
+        .run_on_agentgraph(&["start", &path, "--detach"])
+        .exited(0);
+    // One as the turn starts and one as its first call ends, so what changes from here
+    // on is seen as the next call ends.
+    world.until("the held turn's two snapshots", |_| {
+        std::fs::read_dir(&temp)
+            .expect("the temporary directory lists")
+            .flatten()
+            .filter_map(|entry| std::fs::read_to_string(entry.path().join("taken")).ok())
+            .any(|taken| taken.lines().count() >= 2)
+    });
+    std::fs::write(
+        world.project.join("changed.md"),
+        "a line only the diff carries\n",
+    )
+    .expect("a file changes under the turn");
+    world.release("turn.go");
+    world.until("the change to be relayed", |world| {
+        activities(world, run)
+            .iter()
+            .any(|event| event["payload"]["kind"] == file_changes::KIND)
+    });
+    let relayed = activities(&world, run);
+    let change = relayed
+        .iter()
+        .find(|event| event["payload"]["kind"] == file_changes::KIND)
+        .expect("the change is in the journal");
+    assert!(
+        !change.to_string().contains("only the diff carries"),
+        "the journal carries the diff: {change}"
+    );
+    let call = relayed
+        .iter()
+        .rfind(|event| event["payload"]["kind"] == "tool_call")
+        .expect("the turn made a call");
+    let watched = world.run(&["watch", run, "--all", "--timeout", "0"]);
+    let called = watched_record(&machine(&watched.stdout), call)["transcript"]["description"]
+        .as_str()
+        .expect("the call is described")
+        .to_string();
+
+    let status = world.run(&["status", run]);
+    status.exited(0);
+    assert!(
+        status.stdout.contains(&format!("now {called} (")),
+        "`status` stopped naming the call {called:?} once a file changed:\n{}",
+        status.stdout
+    );
+    let monitor = world.run(&["monitor", run, "--all"]);
+    monitor.exited(0);
+    let transcript = world.run(&["transcript", run]);
+    transcript.exited(0);
+    for (view, printed) in [("monitor", &monitor), ("transcript", &transcript)] {
+        assert!(
+            printed
+                .stdout
+                .lines()
+                .any(|line| line.ends_with(&"± +1 -0 changed.md")),
+            "`{view}` does not say what changed:\n{}",
+            printed.stdout
+        );
+        assert!(
+            !printed.stdout.contains("only the diff carries"),
+            "`{view}` prints the diff:\n{}",
+            printed.stdout
+        );
+    }
+
+    world.release("turn.settle");
+    world.until("the run to settle", |world| {
+        !world.events_of(run, "node-settled").is_empty()
+    });
 }
 
 /// **A reference whose history is gone says so, on every view, rather than

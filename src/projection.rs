@@ -3088,6 +3088,12 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
     if let Some(domain) = event.payload.get("domain").and_then(Value::as_str) {
         activity.domain = Some(domain.to_owned());
         let sealed = activity.sealed.get_or_insert_with(SealedActivity::default);
+        sealed.last_at = at.or(sealed.last_at);
+        activity.doing = None;
+        // Nothing the dispatch said, so neither a message nor its characters.
+        if files_changed(event) {
+            return;
+        }
         match event.kind.0.as_str() {
             "turn-started" => sealed.turns += 1,
             TURN_ACTIVITY
@@ -3103,8 +3109,6 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
             .get("chars")
             .and_then(Value::as_u64)
             .unwrap_or_default();
-        sealed.last_at = at.or(sealed.last_at);
-        activity.doing = None;
         return;
     }
     if event.source == Source::Vcs {
@@ -3142,7 +3146,9 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
         } // llmlint: ignore-end[changed_behavior_has_e2e]
         return;
     }
-    if event.kind.0 != TURN_ACTIVITY {
+    // What changed on disk is read beside the turn as a call ends, and is not a thing
+    // the dispatch is doing: the call it followed stays on the line.
+    if event.kind.0 != TURN_ACTIVITY || files_changed(event) {
         return;
     }
     let text = |key: &str| {
@@ -3199,6 +3205,13 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
     if !summary.is_empty() {
         activity.doing = Some(Doing::Said(summary));
     }
+}
+
+/// Whether a record relays oneharness's `files_changed` event.
+fn files_changed(event: &Envelope) -> bool {
+    event.kind.0 == TURN_ACTIVITY
+        && event.payload.get("kind").and_then(Value::as_str)
+            == Some(oneharness_core::domain::file_changes::KIND)
 }
 
 /// Record one candidate a node's identity chain stepped past.
@@ -5045,6 +5058,64 @@ mod tests {
         assert_eq!(
             Some(seen.progress.expect("the activities counted").last_at()),
             millis_of(&activity(3, "Read", "x").ts)
+        );
+    }
+
+    /// A file change is progress, and neither what an unsealed node is doing nor a
+    /// message a sealed one said.
+    #[test]
+    fn a_relayed_file_change_is_progress_and_neither_a_doing_nor_a_message() {
+        let activity = |seq: u64, fields: &[(&str, Value)]| {
+            let mut event = pipeline(
+                journal::PipelineKind::NodeDispatched,
+                seq,
+                Some("build"),
+                fields,
+            );
+            event.source = Source::Agentgraph;
+            event.kind = crate::event::EventKind(TURN_ACTIVITY.into());
+            event
+        };
+        let changed = json!(oneharness_core::domain::file_changes::KIND);
+        let folded = |call: &[(&str, Value)], change: &[(&str, Value)]| {
+            fold(&[
+                pipeline(
+                    journal::PipelineKind::RunStarted,
+                    0,
+                    None,
+                    &[("plan", json!(plan_of_nodes(vec![agent("build", &[])])))],
+                ),
+                activity(1, call),
+                activity(2, change),
+            ])
+            .activity["build"]
+                .clone()
+        };
+
+        let open = folded(
+            &[("kind", json!("tool_call")), ("name", json!("Bash"))],
+            &[("kind", changed.clone()), ("detail", json!("changed.md"))],
+        );
+        assert_eq!(open.doing.as_ref().and_then(Doing::said), Some("Bash"));
+        assert_eq!(open.progress.expect("both counted").events(), 2);
+
+        let sealed = folded(
+            &[
+                ("domain", json!("vault")),
+                ("kind", json!("tool_call")),
+                ("chars", json!(5)),
+            ],
+            &[
+                ("domain", json!("vault")),
+                ("kind", changed),
+                ("chars", json!(900)),
+            ],
+        );
+        assert_eq!(sealed.progress.expect("both counted").events(), 2);
+        let counted = sealed.sealed.expect("a sealed node's counts");
+        assert_eq!(
+            (counted.tool_calls, counted.messages, counted.chars),
+            (1, 0, 5)
         );
     }
 

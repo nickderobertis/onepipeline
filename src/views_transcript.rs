@@ -22,8 +22,10 @@ use std::io::BufRead;
 use std::path::PathBuf;
 
 use oneagentgraph::event::{ActivityTranscript, Transcript};
+use oneharness_core::domain::file_changes;
+use oneharness_core::domain::render::render_event;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 /// The widest a [`Entry::description`] is, in characters.
 pub const DESCRIPTION_MAX_CHARS: usize = 120;
@@ -925,15 +927,27 @@ fn describe(text: &Text) -> String {
             name,
             input,
             output,
-        } => {
-            if *kind == ToolKind::Result {
-                first_line(output.as_deref().unwrap_or_default()).to_string()
-            } else {
-                describe_call(name.as_deref(), input.as_ref())
+        } => match kind {
+            ToolKind::Result => first_line(output.as_deref().unwrap_or_default()).to_string(),
+            ToolKind::Other(other) if other == file_changes::KIND => {
+                describe_changes(input.as_ref())
             }
-        }
+            ToolKind::Call | ToolKind::Other(_) => describe_call(name.as_deref(), input.as_ref()),
+        },
     };
     bounded(&line)
+}
+
+/// What changed on disk, on the line oneharness's own text view draws it on: the
+/// lines added and removed, and the paths. Its kind alone where it carries no
+/// summary that reads as one.
+fn describe_changes(input: Option<&Value>) -> String {
+    serde_json::from_value(json!({
+        "kind": file_changes::KIND, "index": 0, "input": input,
+    }))
+    .ok()
+    .and_then(|event| render_event(&event))
+    .unwrap_or_else(|| file_changes::KIND.to_string())
 }
 
 /// A tool call, by what kind of tool it is.

@@ -923,6 +923,13 @@ impl ActivityText {
                     output: output.clone().unwrap_or_default(),
                     truncated: Truncation::Whole,
                 },
+                // One line of what changed; the record it names holds the diff.
+                Text::Tool {
+                    kind: ToolKind::Other(ref kind),
+                    ..
+                } if kind == oneharness_core::domain::file_changes::KIND => {
+                    Self::Acted(resolved.description)
+                }
                 text => Self::Acted(text.input_text().unwrap_or_default()),
             },
             Some(Err(unresolved)) => Self::Unavailable(unresolved.to_string()),
