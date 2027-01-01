@@ -89,7 +89,7 @@ if "moves" in sys.argv:
     data, *_ = ask(members(q, q), id=project)
     node = data["node"]
     issues = [node] + node["subIssues"]["nodes"]
-    after, seen = {}, {}
+    after, seen, behind = {}, {}, {}
     for issue in issues:
         boards = max((i["updatedAt"] for i in issue["projectItems"]["nodes"]), default="")
         events = [(e["__typename"], e["createdAt"]) for e in issue["timelineItems"]["nodes"] if "createdAt" in e]
@@ -99,9 +99,12 @@ if "moves" in sys.argv:
             late = after.setdefault(kind, [0, 0])
             late[0] += at > issue["updatedAt"]
             late[1] += at > boards
+            if at > boards and boards:
+                seconds = lambda text: time.mktime(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
+                behind.setdefault(kind, []).append(seconds(at) - seconds(boards))
     print(f"{len(issues)} items; edits recorded per item {sorted(i['userContentEdits']['totalCount'] for i in issues)}")
     for kind in sorted(seen):
-        print(f"  {kind:32} {seen[kind]:4} seen, {after[kind][0]:3} later than the issue's own updatedAt, {after[kind][1]:3} later than its board item's")
+        print(f"  {kind:32} {seen[kind]:4} seen, {after[kind][0]:3} later than the issue's own updatedAt, {after[kind][1]:3} later than its board item's" + (f", by {min(behind[kind]):.0f} to {max(behind[kind]):.0f} s" if kind in behind else ""))
 else:
     listed, *_ = ask("query($id:ID!){node(id:$id){... on Issue{subIssues(first:100){nodes{id title}}}}}", id=project)
     documents = [n["id"] for n in listed["node"]["subIssues"]["nodes"] if n["title"].startswith("DESIGN: ")]
