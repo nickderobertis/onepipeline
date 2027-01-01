@@ -1,3 +1,47 @@
+diff --git a/onetaskgraph-core/src/attestation/canonical.rs b/onetaskgraph-core/src/attestation/canonical.rs
+index c7d33c5..68912f6 100644
+--- a/onetaskgraph-core/src/attestation/canonical.rs
++++ b/onetaskgraph-core/src/attestation/canonical.rs
+@@ -39,7 +39,38 @@ use serde_json::{Value, json};
+ /// `body`'s canonical form: see the module documentation.
+ #[must_use]
+ pub fn canonical_markdown(body: &str) -> Value {
+-    canonical_markdown_relabelled(body, &|_, _| false)
++    if !memo_on() {
++        return canonical_markdown_relabelled(body, &|_, _| false);
++    }
++    let held = MEMO.lock().ok().and_then(|memo| memo.get(body).cloned());
++    match held {
++        Some(held) => held.get_or_init(|| canonical_markdown_relabelled(body, &|_, _| false)).clone(),
++        None => canonical_markdown_relabelled(body, &|_, _| false),
++    }
++}
++
++type Memo = std::collections::HashMap<String, std::sync::Arc<std::sync::OnceLock<Value>>>;
++static MEMO: std::sync::LazyLock<std::sync::Mutex<Memo>> = std::sync::LazyLock::new(Default::default);
++fn memo_on() -> bool {
++    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("ORCHESTRATOR_SPIKE_READ").is_some());
++    *ON
++}
++
++/// SPIKE: work out the canonical form of `bodies` side by side, for whoever asks for one of them
++/// by its own text later. A body that is not among them is worked out when it is asked for.
++pub(crate) fn warm(bodies: Vec<String>) {
++    let Ok(mut memo) = MEMO.lock() else { return };
++    let held: Vec<_> = bodies.into_iter().map(|body| (memo.entry(body.clone()).or_default().clone(), body)).collect();
++    drop(memo);
++    let held = std::sync::Arc::new(std::sync::Mutex::new(held));
++    for _ in 0..8 {
++        let held = held.clone();
++        std::thread::spawn(move || {
++            while let Some((cell, body)) = held.lock().ok().and_then(|mut held| held.pop()) {
++                cell.get_or_init(|| canonical_markdown_relabelled(&body, &|_, _| false));
++            }
++        });
++    }
+ }
+ 
+ /// `body`'s canonical form with each untitled link whose destination and plain label
 diff --git a/onetaskgraph-core/src/cache/source.rs b/onetaskgraph-core/src/cache/source.rs
 index cfcc4bd..e4ee076 100644
 --- a/onetaskgraph-core/src/cache/source.rs
@@ -457,10 +501,10 @@ index 7963c2b..a3b99e5 100644
  mod stored;
 diff --git a/onetaskgraph-core/src/engine/reading.rs b/onetaskgraph-core/src/engine/reading.rs
 new file mode 100644
-index 0000000..72cd947
+index 0000000..c6bd288
 --- /dev/null
 +++ b/onetaskgraph-core/src/engine/reading.rs
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,147 @@
 +//! SPIKE, lands nowhere. The contract "one reading of a project", as the prototype found it.
 +use std::collections::{BTreeMap, BTreeSet};
 +use std::path::PathBuf;
@@ -558,11 +602,23 @@ index 0000000..72cd947
 +    pub async fn read_project(&self, project: &GlobalId) -> Result<ProjectReading, EngineError> {
 +        let source = self.built(&project.source)?;
 +        let failed = |error| source_failed(source, error);
++        let texts = std::env::var_os("ORCHESTRATOR_SPIKE_HELD").map(|dir| PathBuf::from(dir).join(format!("{}.texts", project.native.as_str())));
++        let before = texts.as_ref().and_then(|path| std::fs::read(path).ok());
++        if let Some(texts) = before.as_ref().and_then(|bytes| serde_json::from_slice::<Vec<String>>(bytes).ok()) {
++            crate::attestation::canonical::warm(texts);
++        }
 +        source.source().spike_read_ahead(&project.native).await.map_err(failed)?;
 +        let held = source.source().get_project(&project.native).await.map_err(failed)?
 +            .ok_or_else(|| EngineError::NoSuchProject { id: project.to_string() })?;
 +        let tasks = self.project_member_tasks(project, "for one reading").await?;
 +        let documents = self.project_documents(project).await?;
++        if let Some(path) = texts {
++            let now: Vec<&str> = held.content.as_deref().into_iter().chain(tasks.iter().filter_map(|task| task.item.content.as_deref())).chain(documents.iter().filter_map(|document| document.item.content.as_deref())).collect();
++            let now = serde_json::to_vec(&now).unwrap_or_default();
++            if before.as_deref() != Some(&now[..]) {
++                let _ = std::fs::create_dir_all(path.parent().expect("a directory")).and_then(|()| std::fs::write(&path, now));
++            }
++        }
 +        let mut dependencies = BTreeMap::new();
 +        let mut unanswered = BTreeMap::new();
 +        let mut images = BTreeMap::new();
@@ -673,10 +729,10 @@ index 6f9a9bb..7f3a8e9 100644
              for batch in documents.chunks(100) {
 diff --git a/onetaskgraph-github-projects/src/spike_reading.rs b/onetaskgraph-github-projects/src/spike_reading.rs
 new file mode 100644
-index 0000000..bcbe393
+index 0000000..1dc22e1
 --- /dev/null
 +++ b/onetaskgraph-github-projects/src/spike_reading.rs
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,294 @@
 +//! SPIKE, lands nowhere. One request that reads a project whole, and one update that approves.
 +//!
 +//! `ORCHESTRATOR_SPIKE_READ=one` asks for every body; `light` asks for each item's last body edit
@@ -697,22 +753,23 @@ index 0000000..bcbe393
 +const PLAIN: &str = r#"__typename id number title url createdAt updatedAt lastEditedAt state stateReason(enableDuplicate:true) repository{nameWithOwner} parent{id} subIssuesSummary{total}"#;
 +/// Its place on the board with what this source reads there, and that place's version alone.
 +const BOARD: &str = r#"projectItems(first:3){nodes{id updatedAt project{id number} status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2SingleSelectField{id name}}}} priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2SingleSelectField{id name}}}} origin:fieldValueByName(name:"onetaskgraph.origin"){... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2Field{id name}}}}}pageInfo{hasNextPage endCursor}}"#;
-+const BOARD_VERSION: &str = "projectItems(first:3){nodes{id updatedAt project{id number}}pageInfo{hasNextPage endCursor}}";
++/// The light read's whole question of one item: what moved, and what no time shows moving — its
++/// title, whether it is open, and what blocks it. Kept under GitHub's first burst of packets
++/// (about 14 kB for twenty tasks), past which an answer costs one round trip more.
++const SMALL: &str = "id title e:lastEditedAt s:state r:stateReason(enableDuplicate:true) p:projectItems(first:3){n:nodes{id u:updatedAt}} b:blockedBy(first:20){n:nodes{id}i:pageInfo{hasNextPage}}";
++const SMALL_COMMENTS: &str = "c:comments(first:100){n:nodes{id body viewerDidAuthor}i:pageInfo{hasNextPage}}";
 +const EDGES: &str = "blockedBy(first:20){nodes{id title parent{id} subIssuesSummary{total}}pageInfo{hasNextPage endCursor}}";
 +const COMMENTS: &str = "comments(first:100){nodes{viewerDidAuthor id author{__typename login} createdAt updatedAt body url}pageInfo{hasNextPage endCursor}}";
 +
-+/// The body of one item as this host last read it, and the edit it was read at.
-+#[derive(Clone, serde::Serialize, serde::Deserialize)]
-+struct Held {
-+    edited: String,
-+    body: Option<String>,
-+    /// Its board memberships, where none had changed within a minute of the answer.
-+    board: Value,
-+}
++/// What this host last read of a project.
 +#[derive(Default, serde::Serialize, serde::Deserialize)]
 +struct HeldProject {
-+    documents: BTreeSet<String>,
-+    items: BTreeMap<String, Held>,
++    /// Each document's comments, as last read: what `behind` launches on, and never `light`.
++    comments: BTreeMap<String, Value>,
++    /// Every item whole, in the board's order, the project first.
++    items: Vec<Value>,
++    /// The items whose every time was a minute old when they were read, so a later edit shows.
++    settled: BTreeSet<String>,
 +}
 +
 +fn held_dir() -> Option<PathBuf> {
@@ -725,6 +782,10 @@ index 0000000..bcbe393
 +
 +/// When the body last changed. `updatedAt` would also move for a comment; `lastEditedAt` is the
 +/// body's own, and a body never edited is the one the item was created with.
++fn is_document(item: &Value) -> bool {
++    item["title"].as_str().is_some_and(|title| title.starts_with(DESIGN_TITLE_PREFIX))
++}
++
 +fn edited(item: &Value) -> Option<String> {
 +    item["lastEditedAt"].as_str().or(item["createdAt"].as_str()).map(str::to_owned)
 +}
@@ -737,6 +798,39 @@ index 0000000..bcbe393
 +        (Some(served), Some(edit)) => served - edit > TimeDelta::seconds(60),
 +        _ => false,
 +    }
++}
++
++/// The comments of the small answer in the shape the whole one has.
++fn whole_comments(node: &Value) -> Value {
++    let nodes: Vec<Value> = node.pointer("/c/n").and_then(Value::as_array).into_iter().flatten().map(|comment| {
++        let login = if comment["viewerDidAuthor"] == json!(true) { "viewer" } else { "another" };
++        json!({"id": comment["id"], "body": comment["body"], "viewerDidAuthor": comment["viewerDidAuthor"], "author": {"__typename": "User", "login": login}})
++    }).collect();
++    json!({"id": node["id"], "comments": {"nodes": nodes, "pageInfo": {"hasNextPage": node.pointer("/c/i/hasNextPage")}}})
++}
++
++/// The held item brought up to the small answer, or `None` where only GitHub can say what it is
++/// now: its body or a board field moved, it was never held, or it waits on something not known here.
++fn refreshed(small: &Value, held: &HeldProject, known: &BTreeMap<&str, &Value>) -> Option<Value> {
++    let own = small["id"].as_str()?;
++    let was = *known.get(own).filter(|_| held.settled.contains(own))?;
++    if small["e"] != was["lastEditedAt"] { return None }
++    let version = |nodes: &Value, at: &str| -> Vec<(Value, Value)> { nodes.as_array().into_iter().flatten().map(|node| (node["id"].clone(), node[at].clone())).collect() };
++    if version(&small["p"]["n"], "u") != version(&was["projectItems"]["nodes"], "updatedAt") { return None }
++    let mut edges = Vec::new();
++    for far in small["b"]["n"].as_array()? {
++        let id = far["id"].as_str()?;
++        edges.push(match known.get(id) {
++            Some(item) => json!({"id": id, "title": item["title"], "parent": item["parent"], "subIssuesSummary": item["subIssuesSummary"]}),
++            None => was["blockedBy"]["nodes"].as_array()?.iter().find(|held| held["id"] == far["id"])?.clone(),
++        });
++    }
++    let mut item = was.clone();
++    item["title"] = small["title"].clone();
++    item["state"] = small["s"].clone();
++    item["stateReason"] = small["r"].clone();
++    item["blockedBy"] = json!({"nodes": edges, "pageInfo": {"hasNextPage": small["b"]["i"]["hasNextPage"], "endCursor": null}});
++    Some(item)
 +}
 +
 +/// When each of its board items last changed: what a field set on the board moves.
@@ -789,86 +883,29 @@ index 0000000..bcbe393
 +    /// Read `id` and everything filed under it, and keep it for this command's later reads.
 +    pub(super) async fn spike_read_project(&self, id: &NativeId) -> Result<(), SourceError> {
 +        let Ok(mode) = std::env::var("ORCHESTRATOR_SPIKE_READ") else { return Ok(()) };
-+        let light = mode == "light";
-+        let path = held_dir().filter(|_| light).map(|dir| dir.join(format!("{}.json", id.0)));
-+        let mut held: HeldProject = path.as_ref().and_then(|path| std::fs::read(path).ok())
++        let path = held_dir().filter(|_| mode != "one").map(|dir| dir.join(format!("{}.json", id.0)));
++        let held: HeldProject = path.as_ref().and_then(|path| std::fs::read(path).ok())
 +            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-+        // Nothing held is nothing to compare a version with, so the bodies are asked for at once.
-+        let whole = held.items.is_empty();
-+        let bodies = if whole { "body" } else { "" };
-+        let each = if whole { COMMENTS } else { "" };
-+        let known: Vec<String> = held.documents.iter().cloned().collect();
-+        let documents = if whole || known.is_empty() { String::new() } else { format!("documents:nodes(ids:$documents){{... on Issue{{id {COMMENTS}}}}}") };
-+        let declared = if documents.is_empty() { "" } else { ",$documents:[ID!]!" };
-+        let board = if whole { BOARD } else { BOARD_VERSION };
-+        let query = format!("query($id:ID!,$after:String{declared}){{node(id:$id){{... on Issue{{{PLAIN} {board} {bodies} {EDGES} subIssues(first:100,after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{PLAIN} {board} {bodies} {EDGES} {each}}}}}}}}}{documents}}}");
-+        let (mut members, mut comments) = (Vec::new(), BTreeMap::new());
-+        let mut after = Value::Null;
-+        let project = loop {
-+            let mut variables = json!({"id": id.0, "after": after});
-+            if !documents.is_empty() { variables["documents"] = json!(known); }
-+            let mut data = self.graphql(&query, variables).await?;
-+            let node = data.get_mut("node").map(Value::take).filter(|node| node.get("id").is_some());
-+            let Some(mut node) = node else { return Ok(()) };
-+            let mut page = node["subIssues"].take();
-+            members.extend(page["nodes"].as_array_mut().map(std::mem::take).unwrap_or_default());
-+            for document in data["documents"].as_array().into_iter().flatten().filter(|document| !document.is_null()) {
-+                comments.insert(document["id"].as_str().unwrap_or_default().to_owned(), document.clone());
-+            }
-+            if page["pageInfo"]["hasNextPage"] != json!(true) { break node }
-+            after = page["pageInfo"]["endCursor"].clone();
-+        };
-+        // The bodies: the answer's own, this host's where the edit has not moved, or one request more.
-+        let mut items: Vec<Value> = std::iter::once(project).chain(members).collect();
-+        let is_document = |item: &Value| item["title"].as_str().is_some_and(|title| title.starts_with(DESIGN_TITLE_PREFIX));
-+        if whole {
-+            for item in &items {
-+                if is_document(item) { comments.insert(item["id"].as_str().unwrap_or_default().to_owned(), item.clone()); }
-+            }
++        let (items, comments) = if held.items.is_empty() {
++            self.spike_whole(id).await?
++        } else if mode == "held" {
++            // No request: whoever asked says so, and confirms it before acting on it.
++            (held.items.clone(), held.comments.clone())
 +        } else {
-+            let mut wanted = Vec::new();
-+            for item in &mut items {
-+                let own = item["id"].as_str().unwrap_or_default().to_owned();
-+                match held.items.get(&own).filter(|held| Some(&held.edited) == edited(item).as_ref() && board_version(&json!({"projectItems": held.board})) == board_version(item)) {
-+                    Some(held) => {
-+                        item["body"] = json!(held.body);
-+                        item["projectItems"] = held.board.clone();
-+                    }
-+                    None => wanted.push(own),
-+                }
-+            }
-+            let unread: Vec<String> = items.iter().filter(|item| is_document(item)).filter_map(|item| item["id"].as_str())
-+                .filter(|own| !comments.contains_key(*own)).map(str::to_owned).collect();
-+            if !wanted.is_empty() || !unread.is_empty() {
-+                let query = format!("query($ids:[ID!]!,$documents:[ID!]!){{moved:nodes(ids:$ids){{... on Issue{{id title body createdAt updatedAt lastEditedAt {BOARD}}}}} documents:nodes(ids:$documents){{... on Issue{{id {COMMENTS}}}}}}}");
-+                let data = self.graphql(&query, json!({"ids": wanted, "documents": unread})).await?;
-+                for moved in data["moved"].as_array().into_iter().flatten().filter(|moved| !moved.is_null()) {
-+                    if let Some(item) = items.iter_mut().find(|item| item["id"] == moved["id"]) {
-+                        // The later answer's own title and edit, so what is held was read together.
-+                        for (key, value) in moved.as_object().into_iter().flatten() { item[key.as_str()] = value.clone(); }
-+                    }
-+                }
-+                for document in data["documents"].as_array().into_iter().flatten().filter(|document| !document.is_null()) {
-+                    comments.insert(document["id"].as_str().unwrap_or_default().to_owned(), document.clone());
-+                }
-+            }
-+            if items.iter().any(|item| item.get("body").is_none()) { return Err(malformed("an item's body was neither held nor answered")) }
-+        }
-+        if let Some(path) = &path {
-+            let mut next = HeldProject::default();
++            self.spike_light(id, &held).await?
++        };
++        if items.is_empty() { return Ok(()) }
++        if let Some(path) = path.filter(|_| mode != "held") {
++            let mut next = HeldProject { comments: comments.clone(), items: items.clone(), settled: BTreeSet::new() };
 +            for item in &items {
-+                let (Some(own), Some(edit)) = (item["id"].as_str(), edited(item)) else { continue };
-+                if settled(item, &edit) && board_version(item).iter().all(|(_, at)| settled(item, at)) {
-+                    next.items.insert(own.to_owned(), Held { edited: edit, body: item["body"].as_str().map(str::to_owned), board: item["projectItems"].clone() });
-+                }
-+                if is_document(item) { next.documents.insert(own.to_owned()); }
++                let Some(own) = item["id"].as_str() else { continue };
++                let moved = edited(item).is_some_and(|edit| settled(item, &edit)) && board_version(item).iter().all(|(_, at)| settled(item, at));
++                // Held as settled before and answered unmoved now is settled still.
++                if moved || (item.get(super::SERVED_AT).is_none() && held.settled.contains(own)) { next.settled.insert(own.to_owned()); }
 +            }
-+            let same = next.documents == held.documents && next.items.len() == held.items.len()
-+                && next.items.iter().all(|(own, now)| held.items.get(own).is_some_and(|was| was.edited == now.edited && was.board == now.board));
-+            if !same {
-+                held = next;
++            if next.items != held.items || next.settled != held.settled || next.comments != held.comments {
 +                let partial = path.with_extension(format!("{}.partial", std::process::id()));
-+                let kept = std::fs::create_dir_all(path.parent().expect("a directory")).and_then(|()| std::fs::write(&partial, serde_json::to_vec(&held).unwrap_or_default())).and_then(|()| std::fs::rename(&partial, path));
++                let kept = std::fs::create_dir_all(path.parent().expect("a directory")).and_then(|()| std::fs::write(&partial, serde_json::to_vec(&next).unwrap_or_default())).and_then(|()| std::fs::rename(&partial, &path));
 +                if let Err(error) = kept { eprintln!("spike: nothing was held: {error}"); }
 +            }
 +        }
@@ -887,6 +924,62 @@ index 0000000..bcbe393
 +            if let Some(comments) = comments_of(&node)? { kept.insert(NativeId(own), comments); }
 +        }
 +        Ok(())
++    }
++
++    /// Everything in one answer, every body included: what nothing held leaves to ask.
++    async fn spike_whole(&self, id: &NativeId) -> Result<(Vec<Value>, BTreeMap<String, Value>), SourceError> {
++        let query = format!("query($id:ID!,$after:String){{node(id:$id){{... on Issue{{{PLAIN} {BOARD} body {EDGES} subIssues(first:100,after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{PLAIN} {BOARD} body {EDGES} {COMMENTS}}}}}}}}}}}");
++        let (mut items, mut comments, mut after) = (Vec::new(), BTreeMap::new(), Value::Null);
++        loop {
++            let mut data = self.graphql(&query, json!({"id": id.0, "after": after})).await?;
++            let Some(mut node) = data.get_mut("node").map(Value::take).filter(|node| node.get("id").is_some()) else { return Ok((Vec::new(), comments)) };
++            let mut page = node["subIssues"].take();
++            if items.is_empty() { items.push(node); }
++            items.extend(page["nodes"].as_array_mut().map(std::mem::take).unwrap_or_default());
++            if page["pageInfo"]["hasNextPage"] != json!(true) { break }
++            after = page["pageInfo"]["endCursor"].clone();
++        }
++        for item in &mut items {
++            let said = item["comments"].take();
++            item.as_object_mut().map(|members| members.remove("comments"));
++            if is_document(item) { comments.insert(item["id"].as_str().unwrap_or_default().to_owned(), json!({"id": item["id"], "comments": said})); }
++        }
++        Ok((items, comments))
++    }
++
++    /// What moved since this host last read it, and then only that.
++    async fn spike_light(&self, id: &NativeId, held: &HeldProject) -> Result<(Vec<Value>, BTreeMap<String, Value>), SourceError> {
++        let known: BTreeMap<&str, &Value> = held.items.iter().filter_map(|item| Some((item["id"].as_str()?, item))).collect();
++        let documents: Vec<&str> = held.items.iter().filter(|item| is_document(item)).filter_map(|item| item["id"].as_str()).collect();
++        let query = format!("query($id:ID!,$documents:[ID!]!,$after:String){{node(id:$id){{... on Issue{{{SMALL} m:subIssues(first:100,after:$after){{i:pageInfo{{hasNextPage endCursor}}n:nodes{{{SMALL}}}}}}}}} d:nodes(ids:$documents){{... on Issue{{id {SMALL_COMMENTS}}}}}}}");
++        let (mut small, mut comments, mut after) = (Vec::new(), BTreeMap::new(), Value::Null);
++        loop {
++            let mut data = self.graphql(&query, json!({"id": id.0, "documents": documents, "after": after})).await?;
++            let Some(mut node) = data.get_mut("node").map(Value::take).filter(|node| node.get("id").is_some()) else { return Ok((Vec::new(), comments)) };
++            let mut page = node["m"].take();
++            if small.is_empty() { small.push(node); }
++            small.extend(page["n"].as_array_mut().map(std::mem::take).unwrap_or_default());
++            for document in data["d"].as_array().into_iter().flatten().filter(|document| !document.is_null()) {
++                comments.insert(document["id"].as_str().unwrap_or_default().to_owned(), whole_comments(document));
++            }
++            if page["i"]["hasNextPage"] != json!(true) { break }
++            after = page["i"]["endCursor"].clone();
++        }
++        let mut items: Vec<Option<Value>> = small.iter().map(|item| refreshed(item, held, &known)).collect();
++        let wanted: Vec<&str> = small.iter().zip(&items).filter(|(_, item)| item.is_none()).filter_map(|(small, _)| small["id"].as_str()).collect();
++        let unread: Vec<&str> = small.iter().filter(|item| is_document(item)).filter_map(|item| item["id"].as_str()).filter(|own| !comments.contains_key(*own)).collect();
++        if !wanted.is_empty() || !unread.is_empty() {
++            let query = format!("query($ids:[ID!]!,$documents:[ID!]!){{moved:nodes(ids:$ids){{... on Issue{{{PLAIN} {BOARD} body {EDGES}}}}} documents:nodes(ids:$documents){{... on Issue{{id {COMMENTS}}}}}}}");
++            let mut data = self.graphql(&query, json!({"ids": wanted, "documents": unread})).await?;
++            for moved in data["moved"].as_array_mut().into_iter().flatten().filter(|moved| !moved.is_null()) {
++                if let Some(at) = small.iter().position(|item| item["id"] == moved["id"]) { items[at] = Some(moved.take()); }
++            }
++            for document in data["documents"].as_array().into_iter().flatten().filter(|document| !document.is_null()) {
++                comments.insert(document["id"].as_str().unwrap_or_default().to_owned(), document.clone());
++            }
++        }
++        let items: Option<Vec<Value>> = items.into_iter().collect();
++        Ok((items.ok_or_else(|| malformed("an item was neither held nor answered"))?, comments))
 +    }
 +
 +    /// Add one comment to a document, answering it, the document as the write left it and every

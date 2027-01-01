@@ -170,9 +170,11 @@ def kind_of(query):
     if has("alone:node("):
         return "one document alone"
     if has("moved:nodes("):
-        return "fetch the bodies that moved"
+        return "the bodies that moved"
+    if has("m:subIssues(first:100"):
+        return "one light read"
     if has("lastEditedAt", "subIssues(first:100"):
-        return "one read, with every body" if re.search(r"\} body blockedBy", query) else "one light read"
+        return "one read, with every body"
     if has("project:parent{"):
         return "one document, its project and all its tasks"
     if has("subIssues(first:$memberFirst"):
@@ -189,6 +191,15 @@ def kind_of(query):
 
 
 def program(port):
+    """`asker`, looked for again where the process was still starting threads."""
+    for _ in range(4):
+        if (found := asker(port)) != "?":
+            return found
+        time.sleep(0.01)
+    return "?"
+
+
+def asker(port):
     """The program on the other end: the process holding that local port, and what started it."""
     wanted = "0100007F:%04X" % port
     for line in open("/proc/net/tcp"):
@@ -268,10 +279,9 @@ class Board_(BaseHTTPRequestHandler):
         pass
 
     def waits(self, kind):
-        """Milliseconds until this answer: its kind's own, and connecting where this is the first
-        on its connection."""
+        """Milliseconds until this answer, by its kind and whether its connection is new."""
         first, self.connected = not self.connected, True
-        return delays[kind] + (delays["connecting"] if first else 0)
+        return delays[kind][0 if first else 1]
 
     def reply(self, answer, status=200):
         raw = answer if isinstance(answer, bytes) else json.dumps(answer).encode()

@@ -3,7 +3,7 @@ private copy of ai-orchestrator, over a synthetic host and a loopback board.
 
     board_launch.py prepare ROOT --built OUT --orchestrator CHECKOUT    ROOT/host is what `host-history generate` wrote
     board_launch.py launch ROOT [--repeat 10] [--only today,one,light,cold] [--json FILE]
-    board_launch.py approve ROOT [--repeat 10] [--only today,version,keep,tidy] [--json FILE]
+    board_launch.py approve ROOT [--repeat 10] [--only today,version,here,keep,tidy] [--json FILE]
     board_launch.py changed ROOT           what each launch does after each change since the review
     board_launch.py trouble ROOT           what each approval does when something goes wrong
     board_launch.py serve ROOT             the loopback and the environment, for one command by hand
@@ -16,15 +16,22 @@ here = pathlib.Path(__file__).resolve().parent
 # Each body ends in the 34 KB of notes this host's own task template adds.
 PLAN, TASKS, BYTES = "launched", 20, 1_200_000 - 20 * 34_500
 # What each version is: which scripts of the checkout, and what the patched programs are told.
+AHEAD = "streams,asked,ahead"
 LAUNCHES = {
     "today": {"scripts": "today"},
-    "one": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "one", "ONEPIPELINE_SPIKE": "streams"},
-    "light": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "light", "ONEPIPELINE_SPIKE": "streams"},
-    "cold": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "light", "ONEPIPELINE_SPIKE": "streams"},
+    # One read with every body, and the check told the result.
+    "one": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "one", "ONEPIPELINE_SPIKE": "streams,asked"},
+    # One read of what moved; bodies this host holds. `light-plain` leaves out asking this host ahead.
+    "light": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "light", "ONEPIPELINE_SPIKE": AHEAD},
+    "light-plain": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "light", "ONEPIPELINE_SPIKE": "streams"},
+    "cold": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "light", "ONEPIPELINE_SPIKE": AHEAD},
+    # Launched on what this host holds; the driver asks the board before it dispatches anything.
+    "behind": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "held", "ONEPIPELINE_SPIKE": AHEAD},
 }
 APPROVALS = {
     "today": {"scripts": "today"},
     "version": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "version"},
+    "here": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "here"},
     "keep": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "keep"},
     "tidy": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "tidy"},
 }
@@ -230,7 +237,7 @@ def states(bench):
 
 
 def launch_words(ids):
-    return ["just", "orchestrate", f"plans:{ids['project']}", "--detach", "--dag-graph", "off"]
+    return ["just", "orchestrate", f"plans:{ids['project']}", "--detach", "--dag-graph", "off", "--success-hook", "", "--failure-hook", ""]
 
 
 def answer_words(ids):
@@ -259,13 +266,12 @@ def measure(bench, args, versions, words, state):
         bench.scripts(version["scripts"])
         records = []
         shutil.rmtree(bench.root / "held", ignore_errors=True)
-        if name == "light" or (words is answer_words and name != "today"):
-            # This host holds what was reviewed: an earlier read of the plan, or the question that showed the design.
+        if words is launch_words:
+            warm(bench, name, ids, state)
+        elif name != "today":
+            # The question that showed the design holds what its key was made of.
             bench.reset(state)
-            if name == "light":
-                bench.store("project", "attestation", "check-all", f"plans:{ids['project']}", "--require", "plan-review", extra={**bench.held, "ORCHESTRATOR_SPIKE_READ": "light"}, check=False)
-            else:
-                bench.store("document", "approval", "snapshot", f"plans:{ids['design']}", "--kind", "design-approval", "--bar", ids["template"], extra=bench.held)
+            bench.store("document", "approval", "snapshot", f"plans:{ids['design']}", "--kind", "design-approval", "--bar", ids["template"], extra=bench.held)
         for _ in range(args.repeat):
             bench.reset(state)
             if name == "cold":
@@ -284,9 +290,31 @@ def measure(bench, args, versions, words, state):
 def warm(bench, name, ids, state):
     """What this host holds after reading the plan as it was reviewed."""
     shutil.rmtree(bench.root / "held", ignore_errors=True)
-    if LAUNCHES[name].get("ORCHESTRATOR_SPIKE_READ") == "light":
+    if name.startswith(("light", "behind", "x")):
         bench.reset(state)
         bench.store("project", "attestation", "check-all", f"plans:{ids['project']}", "--require", "plan-review", extra={**bench.held, "ORCHESTRATOR_SPIKE_READ": "light"}, check=False)
+        # The launch before this one: which repositories the plan names.
+        bench.run(launch_words(ids), told(bench, {**LAUNCHES["light"]}), check=False)
+
+
+def confirmed(bench, done):
+    """What the driver of a launch made before the board was asked found, and when."""
+    began = time.monotonic()
+    while time.monotonic() - began < 20:
+        for run in bench.runs.glob(PLAN + "*"):
+            if (run / "confirmed.json").exists():
+                return
+            if (run / "refused-by-the-board.json").exists():
+                # Nothing may have been dispatched: the journal says what the run did.
+                kinds = collections.Counter(json.loads(line)["kind"] for line in open(run / "events.jsonl"))
+                done["err"] += " REFUSED BEHIND: " + json.loads((run / "refused-by-the-board.json").read_text())["why"] + f"; its journal: {dict(kinds)}"
+                shutil.rmtree(run)
+                return
+        time.sleep(0.02)
+    done["err"] += " the driver never said"
+
+
+Bench.confirmed = confirmed
 
 
 def outcome(bench, done):
@@ -296,6 +324,8 @@ def outcome(bench, done):
         said = said.replace(id_, name)
     reasons = sorted(set(re.findall(r"plans:([\w -]+: (?:plan-review|design-approval) is \w+(?: \([\w -]+\))?)", said)))
     started = bool(list(bench.runs.glob(PLAN + "*/launch.json")))
+    if behind := re.search(r"REFUSED BEHIND: (.*)", done["err"]):
+        return "ended", [behind[1]], ""
     other = "" if reasons or started else " ".join(said.split())[-300:]
     return ("LAUNCHED" if started else "refused"), reasons, other
 
@@ -327,7 +357,7 @@ def changed(bench, args):
         "a body, in the second it was read": "second",
     }
     table = {}
-    for name in args.only.split(",") if args.only else ("today", "one", "light"):
+    for name in args.only.split(",") if args.only else ("today", "one", "light", "behind"):
         bench.scripts(LAUNCHES[name]["scripts"])
         for case, steps in cases.items():
             warm(bench, name, ids, "approved")
@@ -339,7 +369,10 @@ def changed(bench, args):
                 steps = [{**text(task), "same": True}]
             for step in steps:
                 bench.post("/change", step)
-            done = bench.timed(launch_words(ids), told(bench, LAUNCHES[name]), held=False)
+            # Today's reading of the whole session history decides nothing here and takes 7 s.
+            done = bench.timed(launch_words(ids), {"ONEPIPELINE_SPIKE": "streams", **told(bench, LAUNCHES[name])}, held=False)
+            if name == "behind" and not done["exit"]:
+                bench.confirmed(done)
             table[case, name] = (*outcome(bench, done), len(done["asked"]), [kind for kind, _ in done["asked"]])
             verdict, reasons, other, asked, kinds = table[case, name]
             same = "" if name == "today" or (case, "today") not in table else "  as today" if table[case, "today"][:2] == (verdict, reasons) else "  NOT AS TODAY"
@@ -358,10 +391,17 @@ def trouble(bench, args):
 
     def item(name=None):
         """The items this design still waits on, and whether the one answered is settled."""
-        listed = bench.run([bench.env["ORCHESTRATOR_SPIKE_ENGINE"], "human-items", "show", ids["item"]], check=False).stdout
-        return "answered" if re.search(r"\b(answered|resolved|completed|approved)\b", listed, re.I) else "still open"
+        for one in json.loads(bench.run([bench.env["ORCHESTRATOR_SPIKE_ENGINE"], "human-items", "list", "--json"], check=False).stdout):
+            if (one.get("item") or one)["id"] == ids["item"]:
+                return "still open"
+        return "settled"
 
     def tell(name, case, done):
+        # What an answer kept here still has to tell the board, told.
+        for _ in range(100):
+            if name != "here" or not list((bench.root / "held/approvals").glob("*.json")):
+                break
+            time.sleep(0.2)
         comments = [c for c in bench.get("/issues")[design]["comments"] or []]
         launched = bench.timed(launch_words(ids), {**told(bench, LAUNCHES["today" if name == "today" else "one"]), **told(bench, APPROVALS[name])}, held=False)
         verdict, reasons, other = outcome(bench, launched)
@@ -369,7 +409,7 @@ def trouble(bench, args):
         said = " ".join((done["err"] + done["out"]).split()) if done else ""
         print(f"{name:8} {case:44} exit {done['exit'] if done else '-'}, {len(done['asked']) if done else 0} requests; {len(comments)} approval comments; the question is {item()}; a launch then: {verdict} {'; '.join(reasons)} {other}\n{'':9}said: {said[:330]}", flush=True)
 
-    for name in args.only.split(",") if args.only else APPROVALS:
+    for name in args.only.split(",") if args.only else ("today", "version", "here", "tidy"):
         bench.scripts(APPROVALS[name]["scripts"])
 
         def fresh():
@@ -415,7 +455,7 @@ def trouble(bench, args):
         bench.post("/change", edit)
         bench.timed(launch_words(ids), {**told(bench, LAUNCHES["today" if name == "today" else "one"]), **told(bench, APPROVALS[name])}, held=False)
         listed = bench.run([bench.env["ORCHESTRATOR_SPIKE_ENGINE"], "human-items", "list", "--json"], check=False).stdout
-        asked = [i for i in json.loads(listed).get("items", []) if "design" in json.dumps(i).lower() and "launched" in json.dumps(i)]
+        asked = [i for i in json.loads(listed) if "design" in json.dumps(i).lower() and "launched" in json.dumps(i)]
         mine, kept = [i for i in asked if (i.get("item") or i).get("id") != ids["item"]], ids["item"]
         if mine:
             ids["item"] = (mine[-1].get("item") or mine[-1])["id"]

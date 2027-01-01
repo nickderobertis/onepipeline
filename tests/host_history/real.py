@@ -29,7 +29,7 @@ path = held / (args.project.split(":", 1)[1] + ".json")
 def moved():
     """This host lost one body, as it would after somebody edited one."""
     kept = json.loads(path.read_text())
-    kept["items"].popitem()
+    kept["settled"].remove(kept["items"][-1]["id"])
     path.write_text(json.dumps(kept))
 
 

@@ -1,3 +1,22 @@
-{"connecting": 250, "one issue": 536, "a project's tasks": 1620, "comments of documents together": 457, "one document, its project and all its tasks": 1428, "who the token is": 177, "a document's comments": 206, "which issue a comment is on": 247,
- "add a comment": 539, "edit a comment": 807, "delete a comment": 450, "another write": 600, "another read": 450, "a repository (REST)": 300,
- "one read, with every body": 850, "one light read": 650, "fetch the bodies that moved": 550, "one update answered with the document": 802, "one update answered with the version": 579, "one document alone": 550}
+{
+  "_": "Milliseconds, each a median measured from this host on 2026-12-31: [the first request of a connection, a later one]. real.py and board.py for reads, writes.py for writes, the host's request log of 24 to 31 December for the rest. Where one position alone was measured the other is it with connecting (233 ms) added or taken off.",
+  "one issue": [950, 536],
+  "a project's tasks": [2695, 2462],
+  "comments of documents together": [806, 573],
+  "one document, its project and all its tasks": [2200, 1967],
+  "who the token is": [525, 177],
+  "a document's comments": [439, 206],
+  "which issue a comment is on": [480, 247],
+  "add a comment": [812, 579],
+  "edit a comment": [1040, 807],
+  "delete a comment": [812, 579],
+  "one read, with every body": [1800, 1567],
+  "one light read": [853, 620],
+  "the bodies that moved": [798, 565],
+  "one document alone": [853, 620],
+  "one update answered with the version": [812, 579],
+  "one update answered with the document": [1035, 802],
+  "a repository (REST)": [630, 405],
+  "another read": [950, 536],
+  "another write": [833, 600]
+}

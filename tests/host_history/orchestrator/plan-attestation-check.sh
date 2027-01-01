@@ -11,6 +11,15 @@ input=$(mktemp "${TMPDIR:-/tmp}/plan-attestation-check.XXXXXX")
 trap 'rm -f -- "$input"' EXIT
 # The reviews alone: the plan beside them is a megabyte no later step reads.
 jq -ce '{project, name, reviews: (.reviews // error("the engine handed this check no reviews"))}' >"$input"
+# An approval answered here and not yet on the board is told to it first, and this reading of the
+# board then predates it: the launch is refused with that said, and the next one finds it there.
+waiting=()
+if [ "${ORCHESTRATOR_SPIKE_APPROVAL:-}" = here ]; then
+    for answered in "$ORCHESTRATOR_SPIKE_HELD"/approvals/*.json; do
+        [ -f "$answered" ] || continue
+        scripts/design-approval.sh finish "$answered" once && waiting+=(told) || waiting+=(untold)
+    done
+fi
 bar=$(oneagentgraph run graphs/planner.yaml --judge-only --member worker --persona graphs/../personas/planner.yaml --bar-fingerprint)
 [ -n "$bar" ]
 found=$(jq -c --arg bar "$bar" '
@@ -23,6 +32,12 @@ found=$(jq -c --arg bar "$bar" '
           ([$r.records[] | select(.output.template == "design-doc") | {item: .id, kind: "design-approval", template: .output.template_digest, location: .output.location} + held("design-approval"; .output.template_digest)]
            | if . == [] then [{item: $plan, kind: "design-approval", state: "absent", reason: "the plan holds no design document rendered from onepipeline:design-doc"}] else . end) end)
     | map(select(.state != "valid"))' "$input")
+if [ "${#waiting[@]}" -gt 0 ] && [ "$found" != "[]" ]; then
+    said="an approval answered on this host had not reached the board when it was read"
+    [[ " ${waiting[*]} " != *" untold "* ]] && said+="; it is there now" || said+=", and the board did not take it"
+    printf '{"refusals":[{"node":null,"field":null,"reason":"%s; launch again"}]}\n' "$said"
+    exit 0
+fi
 if [ "$found" = "[]" ]; then
     printf '{"refusals":[]}\n'
     exit 0

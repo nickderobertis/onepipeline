@@ -1,14 +1,164 @@
---- a/src/plancheck.rs	2026-12-31 11:13:04.000000000 -0600
-+++ a/src/plancheck.rs	2026-12-31 18:25:55.145937370 -0600
-@@ -548,7 +548,7 @@
+--- a/src/concurrency.rs	2026-12-31 18:39:22.000000000 -0600
++++ a/src/concurrency.rs	2026-12-31 18:42:16.130370413 -0600
+@@ -73,7 +73,7 @@
+     let mut by_identity_and_token = BTreeMap::new();
+     let mut identities = BTreeMap::new();
+     let mut together: BTreeMap<&str, onevcs::Result<Vec<Holder>>> = BTreeMap::new();
+-    if crate::spike::on("streams") {
++    if crate::spike::on("streams") && !crate::spike::on("ahead") {
+         together = crate::spans::within("onevcs:session_holders", || {
+             std::thread::scope(|scope| {
+                 let asked: Vec<_> = repos.iter().map(|repo| (*repo, scope.spawn(move || onevcs::session_holders(repo)))).collect();
+@@ -84,6 +84,7 @@
+     for repo in repos {
+         let found = together
+             .remove(repo)
++            .or_else(|| crate::spike::held_holders(repo).map(Ok))
+             .unwrap_or_else(|| crate::spans::within("onevcs:session_holders", || onevcs::session_holders(repo)))
+                 .map_err(|error| {
+                     sibling(format!(
+--- a/src/destination.rs	2026-12-31 18:39:22.000000000 -0600
++++ a/src/destination.rs	2026-12-31 18:42:16.130370413 -0600
+@@ -204,6 +204,17 @@
+ /// one is a sentence for a person, and refusing to relay a diagnostic because a
+ /// byte in it was not UTF-8 loses the only thing that failure had to say.
+ fn ask(verb: &[&str], repo: &str) -> Result<String, String> {
++    if !crate::spike::on("asked") {
++        return ask_now(verb, repo);
++    }
++    // SPIKE: one process asks each question once, and whoever asks it meanwhile waits for it.
++    type Held = std::sync::Arc<std::sync::OnceLock<Result<String, String>>>;
++    static ASKED: std::sync::Mutex<std::collections::BTreeMap<String, Held>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
++    let held = ASKED.lock().expect("a lock").entry(format!("{verb:?} {repo}")).or_default().clone();
++    held.get_or_init(|| ask_now(verb, repo)).clone()
++}
++
++fn ask_now(verb: &[&str], repo: &str) -> Result<String, String> {
+     let binary = binary();
+     let named = || format!("`{} {} {repo}`", binary.to_string_lossy(), verb.join(" "));
+     let output = Command::new(&binary)
+--- a/src/driver.rs	2026-12-31 18:39:22.000000000 -0600
++++ a/src/driver.rs	2026-12-31 18:52:39.481840163 -0600
+@@ -1776,7 +1776,9 @@
+     // Read whole, keeping each task as the store answered it beside the plan: the rendered-only
+     // check below reads each task's own record, and the write-back's landed baseline is seeded
+     // from this one read, so its first projection reads nothing the launch has just read.
++    crate::spike::ask_ahead(project.as_str());
+     let mut read = store.read_plan(&project).map_err(Error::from)?;
++    crate::spike::keep_repositories(project.as_str(), read.plan.tasks.iter().filter_map(|node| node.repo.as_deref()));
+     crate::continuation::publishing_of(project.as_str(), &read.project_metadata)?;
+     let mut project_origin = crate::labels::origin(&read.project_metadata)?;
+     // The plan's own rules are held below, beside every other defect the preflight finds,
+@@ -2232,7 +2234,7 @@
+     if let Some(notice) = crate::unanswered::notice(&source_holds) {
+         eprintln!("{notice}");
+     }
+-    let holdings = concurrency::holders(&plan)?;
++    let holdings = crate::spans::within("spike:holders", || concurrency::holders(&plan))?;
+     let holders = &holdings.holders;
+     // Every stale holder the sibling still has anybody to answer for. Since
+     // `onevcs` 0.17.1 a record whose owner process has gone, whose run root
+@@ -2311,7 +2313,7 @@
+     // own record names it, so no record names a flow that cannot see the run.
+     let flow = crate::flow::join(&root, &run, &sys::launching_session());
+     // Before anything could project: the first projection carries the difference from this.
+-    crate::writeback::seed_landed(&paths.dir, &project, &read);
++    crate::spans::within("spike:seed", || crate::writeback::seed_landed(&paths.dir, &project, &read));
+ 
+     let labels = crate::labels::raw(&labels);
+     let mut record = LaunchRecord {
+@@ -2427,6 +2429,11 @@
+     // graph run are known.
+     ledger::write_json(&paths.launch(), &record)?;
+     crate::usage::driving(&record);
++    if std::env::var("ORCHESTRATOR_SPIKE_READ").is_ok_and(|read| read == "held") {
++        // SPIKE: launched on what this host holds, which the driver has yet to ask the board about.
++        let held = crate::planoutputs::spike_fingerprint(&read).unwrap_or_default();
++        ledger::write_json(&paths.dir.join("unconfirmed.json"), &json!({"project": project.as_str(), "launched": held}))?;
++    }
+     // Where the plan reaches, off this same read: what a human task of the run is filed with,
+     // so projecting one reads the plan no more.
+     crate::human_items::projection::keep_reach(
+@@ -2701,7 +2708,7 @@
+         // one it just started. Waiting for it also means a launch that could not
+         // start a driver says so, rather than printing a pid for a process that
+         // is already gone.
+-        confirm_driving(&paths, &mut driver)?;
++        crate::spans::within("spike:confirm", || confirm_driving(&paths, &mut driver))?;
+         // llmlint: ignore[no_panics_on_recoverable_errors] written the way every arm of `dispatch` writes, for the reason stated there: the exit codes are spent, and a closed pipe as an outcome of its own is the contract owner's decision.
+         println!("{}", announce_launch(&run, pid));
+         return Ok(EXIT_SUCCESS);
+@@ -2893,7 +2900,7 @@
+             }
+             break;
+         }
+-        std::thread::sleep(ATTACH_POLL);
++        std::thread::sleep(if crate::spike::on("asked") { ATTACH_POLL / 10 } else { ATTACH_POLL });
+     }
+     Err(Error::Refused(format!(
+         "the driver retained for run '{}' did not claim it: {}",
+@@ -3067,6 +3074,24 @@
+         eprintln!("onepipeline: {error}");
+     }
+ 
++    // SPIKE: nothing is dispatched until the board says the plan is the one launched.
++    let unconfirmed = paths.dir.join("unconfirmed.json");
++    if let Some(asked) = ledger::read_json_opt::<serde_json::Value>(&unconfirmed) {
++        std::env::set_var("ORCHESTRATOR_SPIKE_READ", "light");
++        let project: crate::taskgraph::QualifiedId = asked["project"].as_str().unwrap_or_default().parse()?;
++        let now = crate::taskgraph::Store::at(record.dir.clone()).read_plan(&project).map_err(Error::from).map(|read| crate::planoutputs::spike_fingerprint(&read));
++        let said = match now {
++            Ok(Some(now)) if Some(now.as_str()) == asked["launched"].as_str() => None,
++            Ok(_) => Some("the plan on the board is no longer the one this host launched".to_owned()),
++            Err(error) => Some(format!("the board could not say whether the plan had changed: {error}")),
++        };
++        if let Some(why) = said {
++            ledger::write_json(&paths.dir.join("refused-by-the-board.json"), &json!({"why": why}))?;
++            return Err(Error::Refused(format!("run '{}' dispatched nothing and ended: {why}; launch it again", paths.run)));
++        }
++        let _ = std::fs::rename(&unconfirmed, paths.dir.join("confirmed.json"));
++    }
++
+     // Scoped, so the watch is joined before this returns rather than left holding
+     // the observer of a driver that has finished with it.
+     let settled = {
+--- a/src/plancheck.rs	2026-12-31 18:39:22.000000000 -0600
++++ a/src/plancheck.rs	2026-12-31 18:41:53.890559911 -0600
+@@ -483,10 +483,10 @@
+         inputs.user_words,
+     )?);
+     engine.extend(
+-        crate::templates::check_plan(inputs.templates, read, inputs.launch_dir, inputs.inherited)
++        crate::spans::within("spike:templates", || crate::templates::check_plan(inputs.templates, read, inputs.launch_dir, inputs.inherited))
+             .err(),
+     );
+-    match crate::checkouts::resolve(plan) {
++    match crate::spans::within("spike:checkouts", || crate::checkouts::resolve(plan)) {
+         Ok(resolved) => {
+             engine.extend(resolved.refusals);
+             found.fallbacks = resolved.fallbacks;
+@@ -503,7 +503,7 @@
+     // Whether each release adoption can ever complete, which is onevcs's to say. Every
+     // `never-completes` rule is its own refusal; an unanswered one is a notice on stderr
+     // and refuses nothing.
+-    let adoptions = crate::adoptable::ask(plan, |_| true);
++    let adoptions = crate::spans::within("spike:adoptable", || crate::adoptable::ask(plan, |_| true));
+     adoptions.report_unanswered();
+     found
+         .refusals
+@@ -548,10 +548,10 @@
      // A document this build cannot write is one no check can be handed, so every
      // registered check is one that could not be run rather than one handed a plan with
      // a node missing from it.
 -    match document(read, inputs.project) {
-+    match document(read, inputs.project, inputs.templates, inputs.launch_dir) {
++    match crate::spans::within("spike:document", || document(read, inputs.project, inputs.templates, inputs.launch_dir)) {
          Ok(document) => {
              for check in inputs.checks {
-                 match offer(check, &document) {
+-                match offer(check, &document) {
++                match crate::spans::within("spike:offer", || offer(check, &document)) {
+                     Ok(answered) => found.refusals.extend(answered),
+                     Err(why) => found.unrunnable.push(why),
+                 }
 @@ -789,6 +789,8 @@
  fn document(
      read: &crate::taskgraph::Read,
@@ -39,9 +189,9 @@
      .map_err(|error| {
          format!("the loaded plan could not be written as JSON, so there is no document to hand a check: {error}")
      })
---- a/src/planoutputs.rs	2026-12-31 11:13:04.000000000 -0600
-+++ a/src/planoutputs.rs	2026-12-31 18:25:55.145937370 -0600
-@@ -595,3 +595,33 @@
+--- a/src/planoutputs.rs	2026-12-31 18:39:22.000000000 -0600
++++ a/src/planoutputs.rs	2026-12-31 18:51:12.699686206 -0600
+@@ -595,3 +595,49 @@
          );
      }
  }
@@ -75,8 +225,68 @@
 +    }
 +    Ok(Some(json!({"launched": read.project_metadata.contains_key("onepipeline.driver"), "records": records})))
 +}
---- a/src/taskgraph.rs	2026-12-31 11:13:04.000000000 -0600
-+++ a/src/taskgraph.rs	2026-12-31 18:36:11.325680869 -0600
++
++/// SPIKE: everything a launch decides by, as one digest: what a board must still say for a launch
++/// made before it was asked to stand.
++pub(crate) fn spike_fingerprint(read: &Read) -> Option<String> {
++    let (reading, checked) = read.reading.as_ref()?;
++    let task = |task: &Qualified<onetaskgraph_plugin_api::Task>| json!([task.id.to_string(), task.item.title, task.item.content, task.item.status.category, task.item.metadata, task.item.repositories]);
++    let document = |document: &Qualified<Document>| json!([document.id.to_string(), document.item.title, document.item.content, document.item.metadata]);
++    let said = json!({
++        "project": [reading.project.item.title, reading.project.item.content, reading.project.item.metadata],
++        "tasks": reading.tasks.iter().map(task).collect::<Vec<_>>(),
++        "dependencies": reading.dependencies.iter().map(|(id, edges)| json!([id.to_string(), edges])).collect::<Vec<_>>(),
++        "documents": reading.documents.iter().map(document).collect::<Vec<_>>(),
++        "checks": checked.entries,
++    });
++    Some(Sha256Digest::of(said.to_string().as_bytes()).as_str().to_owned())
++}
+--- a/src/spike.rs	2026-12-31 18:39:22.000000000 -0600
++++ a/src/spike.rs	2026-12-31 18:42:53.265394659 -0600
+@@ -272,3 +272,41 @@
+         .process_group(0)
+         .spawn();
+ }
++
++type Holders = std::sync::Arc<std::sync::OnceLock<Option<Vec<onevcs::SessionHolder>>>>;
++static HOLDERS: Mutex<BTreeMap<String, Holders>> = Mutex::new(BTreeMap::new());
++
++/// Who holds `repo`, asked once however many ask; none where it could not be asked, which the
++/// caller then asks for itself.
++pub(crate) fn held_holders(repo: &str) -> Option<Vec<onevcs::SessionHolder>> {
++    if !on("ahead") {
++        return None;
++    }
++    let held = HOLDERS.lock().expect("a lock").entry(repo.to_owned()).or_default().clone();
++    held.get_or_init(|| onevcs::session_holders(repo).ok()).clone()
++}
++
++fn repositories_of(project: &str) -> Option<std::path::PathBuf> {
++    Some(std::path::PathBuf::from(std::env::var_os("ORCHESTRATOR_SPIKE_HELD")?).join(format!("{}.repositories", project.replace([':', '/'], "-"))))
++}
++
++/// Keep which repositories `project` named, so its next launch can ask about them early.
++pub(crate) fn keep_repositories<'a>(project: &str, repos: impl Iterator<Item = &'a str>) {
++    if let Some(path) = repositories_of(project).filter(|_| on("ahead")) {
++        let named: BTreeSet<&str> = repos.collect();
++        let _ = std::fs::write(path, named.into_iter().collect::<Vec<_>>().join("\n"));
++    }
++}
++
++/// `ahead`: while the board answers, ask this host what a launch asks it about the repositories
++/// the plan named last time. Nothing is decided here: a repository the plan no longer names is
++/// asked about in vain, and one it names now and did not then is asked about when it is met.
++pub(crate) fn ask_ahead(project: &str) {
++    let Some(named) = repositories_of(project).filter(|_| on("ahead")).and_then(|path| std::fs::read_to_string(path).ok()) else { return };
++    for repo in named.lines().map(str::to_owned) {
++        std::thread::spawn(move || {
++            let _ = crate::destination::resolve(&repo);
++            held_holders(&repo);
++        });
++    }
++}
+--- a/src/taskgraph.rs	2026-12-31 18:39:22.000000000 -0600
++++ a/src/taskgraph.rs	2026-12-31 18:41:53.891571219 -0600
 @@ -775,7 +775,23 @@
                  ),
              })?;
@@ -90,7 +300,7 @@
 +                .call(crate::storeops::Operation::Project, reader.engine.read_project(&project.global()))
 +                .map_err(|error| failed("project read", project.as_str(), &error))?;
 +            reader.reading = Some(reading);
-+            let mut read = reader.load(project, &mut crate::boundary::Onevcs::default())?;
++            let mut read = crate::spans::within("spike:load", || reader.load(project, &mut crate::boundary::Onevcs::default()))?;
 +            let reading = reader.reading.take().expect("the reading");
 +            let requirements: Vec<_> = reading.attestation_kinds().into_iter()
 +                .map(|kind| onetaskgraph_core::attestation::AttestationRequirement { kind, bar: None }).collect();
@@ -119,7 +329,17 @@
          })
      }
  
-@@ -1297,6 +1316,7 @@
+@@ -1244,7 +1263,8 @@
+             crate::boundary::check(&plan, crate::boundary::Stage::Load, oracle)?;
+             return Err(refusal.into());
+         }
+-        crate::destination::check(&plan)?;
++        crate::spans::within("spike:destination", || crate::destination::check(&plan))?;
++        let _span = ();
+         crate::skills::check(&plan, None, &crate::skills::launch_dir(None))?;
+         crate::boundary::check(&plan, crate::boundary::Stage::Load, oracle)?;
+         // Keyed by node id, which the walk above has already established is
+@@ -1297,6 +1317,7 @@
              project_url,
              unanswered,
              withdrawn,
@@ -127,7 +347,7 @@
          })
      }
  
-@@ -1609,6 +1629,9 @@
+@@ -1609,6 +1630,9 @@
      }
  
      fn project(&self, project: &QualifiedId) -> Result<Qualified<Project>> {
@@ -137,7 +357,7 @@
          let id = project.global();
          let read = self
              .call(
-@@ -1647,6 +1670,9 @@
+@@ -1647,6 +1671,9 @@
      /// Refused here, where the project asked for and the item answered with can both
      /// still be named.
      fn tasks(&self, project: &QualifiedId, members: &[GlobalId]) -> Result<Vec<Qualified<Task>>> {
@@ -147,7 +367,7 @@
          let selector = selector(&self.engine, project);
          let tasks = self.paged(
              crate::storeops::Operation::Tasks,
-@@ -1697,6 +1723,9 @@
+@@ -1697,6 +1724,9 @@
          &self,
          task: &GlobalId,
      ) -> Result<(Vec<QualifiedEdge>, Vec<onetaskgraph_core::Unanswered>)> {
@@ -157,7 +377,7 @@
          self.walk(
              crate::storeops::Operation::Dependencies,
              "task deps",
-@@ -2216,6 +2245,8 @@
+@@ -2216,6 +2246,8 @@
      /// Each task a person withdrew, in the order the store answered them: no node of the plan,
      /// read for the change request a continuing launch closes.
      pub withdrawn: Vec<WithdrawnTask>,
@@ -166,3 +386,53 @@
  }
  
  /// What a dependency read could not ask, and why: a source declared private, or a tracker an
+--- a/src/templates.rs	2026-12-31 18:39:22.000000000 -0600
++++ a/src/templates.rs	2026-12-31 18:51:12.694618483 -0600
+@@ -1552,7 +1552,7 @@
+     if !launch.require_rendered {
+         return Ok(());
+     }
+-    for node in &read.plan.tasks {
++    let check = |node: &crate::plan::Node| -> std::result::Result<(), Refusal> {
+         // A node with steps carries no task of its own to be a rendering: its steps' tasks
+         // are what is dispatched, and C6b has already held each of them.
+         if matches!(
+@@ -1561,7 +1561,7 @@
+         ) || node.steps.is_some()
+             || inherited.contains(node.id.as_str())
+         {
+-            continue;
++            return Ok(());
+         }
+         let checkout = || match &node.repo {
+             Some(repo) => crate::destination::resolve(repo)
+@@ -1575,7 +1575,7 @@
+             None => Ok(launch_dir.to_path_buf()),
+         };
+         let Some(stored) = read.stored.get(&node.id) else {
+-            continue;
++            return Ok(());
+         };
+         let metadata: BTreeMap<String, Value> = read
+             .metadata
+@@ -1595,9 +1595,18 @@
+                 content: &stored.content,
+             },
+         )
+-        .map_err(|why| Refusal::node(&node.id, why).field("task"))?;
++        .map_err(|why| Refusal::node(&node.id, why).field("task"))
++    };
++    if !crate::spike::on("asked") {
++        return read.plan.tasks.iter().try_for_each(check);
+     }
+-    Ok(())
++    // SPIKE: each task is checked on its own, so they are checked side by side and the first
++    // refusal in the plan's order is the one said.
++    let share = read.plan.tasks.len().div_ceil(8).max(1);
++    std::thread::scope(|scope| {
++        let asked: Vec<_> = read.plan.tasks.chunks(share).map(|nodes| scope.spawn(|| nodes.iter().try_for_each(check))).collect();
++        asked.into_iter().try_for_each(|one| one.join().expect("a check"))
++    })
+ }
+ 
+ #[cfg(test)]
