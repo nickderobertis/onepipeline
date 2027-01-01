@@ -1,0 +1,168 @@
+--- a/src/plancheck.rs	2026-12-31 11:13:04.000000000 -0600
++++ a/src/plancheck.rs	2026-12-31 18:25:55.145937370 -0600
+@@ -548,7 +548,7 @@
+     // A document this build cannot write is one no check can be handed, so every
+     // registered check is one that could not be run rather than one handed a plan with
+     // a node missing from it.
+-    match document(read, inputs.project) {
++    match document(read, inputs.project, inputs.templates, inputs.launch_dir) {
+         Ok(document) => {
+             for check in inputs.checks {
+                 match offer(check, &document) {
+@@ -789,6 +789,8 @@
+ fn document(
+     read: &crate::taskgraph::Read,
+     project: &QualifiedId,
++    templates: &crate::templates::Launch,
++    launch_dir: &Path,
+ ) -> std::result::Result<Vec<u8>, String> {
+     let mut tasks = Vec::with_capacity(read.plan.tasks.len());
+     for node in &read.plan.tasks {
+@@ -807,14 +809,18 @@
+         }
+         tasks.push(written);
+     }
+-    serde_json::to_vec(&json!({
++    let mut document = json!({
+         "schema_version": read.plan.schema_version,
+         "project": project.as_str(),
+         "name": read.plan.name,
+         "goal": read.plan.goal,
+         "concurrency": read.plan.concurrency,
+         "tasks": tasks,
+-    }))
++    });
++    if let Some(reviews) = crate::planoutputs::spike_reviews(read, templates, launch_dir).map_err(|error| error.to_string())? {
++        document["reviews"] = reviews;
++    }
++    serde_json::to_vec(&document)
+     .map_err(|error| {
+         format!("the loaded plan could not be written as JSON, so there is no document to hand a check: {error}")
+     })
+--- a/src/planoutputs.rs	2026-12-31 11:13:04.000000000 -0600
++++ a/src/planoutputs.rs	2026-12-31 18:25:55.145937370 -0600
+@@ -595,3 +595,33 @@
+         );
+     }
+ }
++
++/// SPIKE: the contract "what a registered check is told of a plan's reviews", from the one reading.
++pub(crate) fn spike_reviews(read: &Read, templates: &crate::templates::Launch, launch_dir: &std::path::Path) -> Result<Option<Value>> {
++    let Some((reading, checked)) = &read.reading else { return Ok(None) };
++    let registry = Registry::load(templates.root.as_deref())?;
++    let plan = plan_digest(read);
++    if let Some(path) = std::env::var_os("ONEPIPELINE_SPIKE_PLAN_DIGEST") {
++        let _ = std::fs::write(path, plan.as_str());
++    }
++    let held = |id: &onetaskgraph_core::GlobalId| -> Vec<Value> {
++        checked.entries.iter().filter(|entry| entry.id == *id).filter_map(|entry| {
++            let record = entry.attestation.as_ref()?;
++            let (state, reason) = standing(record, (entry.state, entry.reason), Some(&plan), None);
++            let bar = binding(record.bar.as_str()).map_or(record.bar.as_str(), |(bar, _)| bar);
++            Some(json!({"kind": record.kind.as_str(), "state": state.as_str(), "reason": reason.map(|reason| reason.as_str()), "bar": bar}))
++        }).collect()
++    };
++    let mut records = vec![json!({"id": reading.project.id.to_string(), "record": "project", "status": null, "output": null, "attestations": held(&reading.project.id)})];
++    for task in &reading.tasks {
++        records.push(json!({"id": task.id.to_string(), "record": "task", "status": task.item.status.category, "output": null, "attestations": held(&task.id)}));
++    }
++    for output in outputs_of(&registry, reading.documents.clone()) {
++        let resolved = crate::templates::resolve(&registry, &output.registered.name, crate::templates::Search { explicit: None, repo: Some(launch_dir), root: templates.root.as_deref() })?;
++        let (url, path) = location(&output.document);
++        records.push(json!({"id": output.id.as_str(), "record": "document", "status": null,
++            "output": {"template": output.registered.name, "template_digest": resolved.stated.digest, "location": url.or(path)},
++            "attestations": held(&output.id.global())}));
++    }
++    Ok(Some(json!({"launched": read.project_metadata.contains_key("onepipeline.driver"), "records": records})))
++}
+--- a/src/taskgraph.rs	2026-12-31 11:13:04.000000000 -0600
++++ a/src/taskgraph.rs	2026-12-31 18:36:11.325680869 -0600
+@@ -775,7 +775,23 @@
+                 ),
+             })?;
+         crate::storeops::about(crate::storeops::Scope::Launch, || {
+-            Reader::over(built)?.load(project, &mut crate::boundary::Onevcs::default())
++            let mut reader = Reader::over(built)?;
++            if std::env::var_os("ORCHESTRATOR_SPIKE_READ").is_none() {
++                return reader.load(project, &mut crate::boundary::Onevcs::default());
++            }
++            let reading = reader
++                .call(crate::storeops::Operation::Project, reader.engine.read_project(&project.global()))
++                .map_err(|error| failed("project read", project.as_str(), &error))?;
++            reader.reading = Some(reading);
++            let mut read = reader.load(project, &mut crate::boundary::Onevcs::default())?;
++            let reading = reader.reading.take().expect("the reading");
++            let requirements: Vec<_> = reading.attestation_kinds().into_iter()
++                .map(|kind| onetaskgraph_core::attestation::AttestationRequirement { kind, bar: None }).collect();
++            let checked = reader
++                .call(crate::storeops::Operation::Documents, reader.engine.check_reading(&reading, &requirements, &onetaskgraph_core::attestation::TaskCheckFilter::default(), &[]))
++                .map_err(|error| failed("attestation check", project.as_str(), &error))?;
++            read.reading = Some((reading, checked));
++            Ok(read)
+         })
+     }
+ }
+@@ -1049,6 +1065,8 @@
+     /// Each edge from a remaining task onto a withdrawn one, as the read met it: collected over
+     /// every task, so the refusal names each such dependent rather than the first.
+     onto_withdrawn: std::cell::RefCell<Vec<OntoWithdrawn>>,
++    /// SPIKE: the plan in one reading, where the prototype made one.
++    reading: Option<onetaskgraph_core::ProjectReading>,
+ }
+ 
+ /// One remaining task depending on a withdrawn one.
+@@ -1072,6 +1090,7 @@
+             engine: built.engine,
+             page: built.page,
+             onto_withdrawn: std::cell::RefCell::new(Vec::new()),
++            reading: None,
+         })
+     }
+ 
+@@ -1297,6 +1316,7 @@
+             project_url,
+             unanswered,
+             withdrawn,
++            reading: None,
+         })
+     }
+ 
+@@ -1609,6 +1629,9 @@
+     }
+ 
+     fn project(&self, project: &QualifiedId) -> Result<Qualified<Project>> {
++        if let Some(reading) = &self.reading {
++            return Ok(reading.project.clone());
++        }
+         let id = project.global();
+         let read = self
+             .call(
+@@ -1647,6 +1670,9 @@
+     /// Refused here, where the project asked for and the item answered with can both
+     /// still be named.
+     fn tasks(&self, project: &QualifiedId, members: &[GlobalId]) -> Result<Vec<Qualified<Task>>> {
++        if let Some(reading) = self.reading.as_ref().filter(|_| members.is_empty()) {
++            return Ok(reading.tasks.clone());
++        }
+         let selector = selector(&self.engine, project);
+         let tasks = self.paged(
+             crate::storeops::Operation::Tasks,
+@@ -1697,6 +1723,9 @@
+         &self,
+         task: &GlobalId,
+     ) -> Result<(Vec<QualifiedEdge>, Vec<onetaskgraph_core::Unanswered>)> {
++        if let Some(reading) = self.reading.as_ref().filter(|reading| reading.dependencies.contains_key(task)) {
++            return Ok((reading.edges_of(task), reading.unanswered.get(task).cloned().unwrap_or_default()));
++        }
+         self.walk(
+             crate::storeops::Operation::Dependencies,
+             "task deps",
+@@ -2216,6 +2245,8 @@
+     /// Each task a person withdrew, in the order the store answered them: no node of the plan,
+     /// read for the change request a continuing launch closes.
+     pub withdrawn: Vec<WithdrawnTask>,
++    /// SPIKE: the reading it came from, and every record on it checked.
++    pub reading: Option<(onetaskgraph_core::ProjectReading, onetaskgraph_core::attestation::ProjectAttestationBatch)>,
+ }
+ 
+ /// What a dependency read could not ask, and why: a source declared private, or a tracker an

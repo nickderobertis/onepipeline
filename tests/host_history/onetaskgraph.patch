@@ -1,0 +1,967 @@
+diff --git a/onetaskgraph-core/src/cache/source.rs b/onetaskgraph-core/src/cache/source.rs
+index cfcc4bd..e4ee076 100644
+--- a/onetaskgraph-core/src/cache/source.rs
++++ b/onetaskgraph-core/src/cache/source.rs
+@@ -1206,6 +1206,21 @@ impl TaskSource for CachedSource {
+         self.inner.read_ahead_records_for_copy(&unserved).await
+     }
+ 
++    async fn spike_read_ahead(&self, project: &NativeId) -> Result<(), SourceError> {
++        self.inner.spike_read_ahead(project).await
++    }
++    async fn spike_approve_in_one(&self, document: &NativeId, body: &CommentBody) -> Result<Option<(onetaskgraph_plugin_api::DocumentComment, Document, Vec<onetaskgraph_plugin_api::DocumentComment>)>, SourceError> {
++        self.inner.spike_approve_in_one(document, body).await
++    }
++    async fn spike_document_alone(&self, document: &NativeId) -> Result<Option<(Document, String, Option<String>)>, SourceError> {
++        self.inner.spike_document_alone(document).await
++    }
++    async fn spike_approve_versioned(&self, document: &NativeId, body: &CommentBody) -> Result<Option<(onetaskgraph_plugin_api::DocumentComment, String, Option<String>)>, SourceError> {
++        self.inner.spike_approve_versioned(document, body).await
++    }
++    async fn spike_delete_comments(&self, comments: &[NativeId]) -> Result<(), SourceError> {
++        self.inner.spike_delete_comments(comments).await
++    }
+     async fn read_ahead_for_copy(&self, ids: &[NativeId]) -> Result<(), SourceError> {
+         let unserved: Vec<NativeId> = ids
+             .iter()
+diff --git a/onetaskgraph-core/src/engine/approval.rs b/onetaskgraph-core/src/engine/approval.rs
+index ef53aae..188473d 100644
+--- a/onetaskgraph-core/src/engine/approval.rs
++++ b/onetaskgraph-core/src/engine/approval.rs
+@@ -52,10 +52,20 @@ impl Engine {
+                 kind: source.kind().to_owned(),
+             });
+         }
+-        let document = self.approved_document(source, id).await?;
++        let alone = match std::env::var_os("ORCHESTRATOR_SPIKE_HELD") {
++            Some(_) => source.source().spike_document_alone(&id.native).await.map_err(|error| source_failed(source, error))?,
++            None => None,
++        };
++        let (document, version) = match alone {
++            Some((document, title, edit)) => (document, edit.map(|edit| (title, edit))),
++            None => (self.approved_document(source, id).await?, None),
++        };
++        let digest = self.approval_digest(source, &document).await?;
++        let key = ApprovalKey::of(kind, bar, &digest);
++        super::reading::hold_digest(&key, &digest, version);
+         Ok(DocumentApproval {
+             board_copy: id.clone(),
+-            key: ApprovalKey::of(kind, bar, &self.approval_digest(source, &document).await?),
++            key,
+         })
+     }
+ 
+diff --git a/onetaskgraph-core/src/engine/approval_comment.rs b/onetaskgraph-core/src/engine/approval_comment.rs
+index 357bd97..76c3b94 100644
+--- a/onetaskgraph-core/src/engine/approval_comment.rs
++++ b/onetaskgraph-core/src/engine/approval_comment.rs
+@@ -44,6 +44,11 @@ impl Engine {
+         label: Option<&AttestationLabel>,
+     ) -> Result<ApprovalRecorded, ApprovalError> {
+         let id = &request.board_copy;
++        if let Some(mode) = std::env::var_os("ORCHESTRATOR_SPIKE_APPROVAL")
++            && let Some(answer) = self.spike_record_in_one(source, request, kind, bar, label, mode == "tidy").await?
++        {
++            return Ok(answer);
++        }
+         let document = self.approved_document(source, id).await?;
+         let content_digest = self.approval_digest(source, &document).await?;
+         let current = ApprovalKey::of(kind, bar, &content_digest);
+@@ -136,6 +141,90 @@ impl Engine {
+         Ok(ApprovalRecorded::Recorded(request.approval()))
+     }
+ 
++    /// SPIKE: one update, checked from its own answer. `None` when this host does not hold the
++    /// digest the key was made of, so the caller reads the document as it does today.
++    async fn spike_record_in_one(
++        &self,
++        source: &ResolvedSource,
++        request: &DocumentApprovalRequest,
++        kind: &AttestationKind,
++        bar: &AttestationLabel,
++        label: Option<&AttestationLabel>,
++        tidy: bool,
++    ) -> Result<Option<ApprovalRecorded>, ApprovalError> {
++        let id = &request.board_copy;
++        // The key is a one-way digest of the content digest, so a held digest proves itself:
++        // it is the one the person was shown exactly when it makes the request's own key.
++        let Some((content_digest, version)) = super::reading::held_key(&request.key)
++            .filter(|(digest, _)| ApprovalKey::of(kind, bar, digest) == request.key) else { return Ok(None) };
++        let record = ApprovalComment {
++            schema: SchemaOne,
++            kind: kind.clone(),
++            label: match label {
++                Some(label) => label.clone(),
++                None => AttestationLabel::new("--label", kind.as_str()).map_err(|error| refused(source, error.to_string()))?,
++            },
++            content_digest,
++            digest_version: IMAGE_BOUND_DIGEST,
++            bar: bar.clone(),
++            board_copy: id.clone(),
++            actor: request.actor.clone(),
++            on_behalf_of: request.on_behalf_of.clone(),
++            at: now(),
++        };
++        let text = record.body(source.kind());
++        // Screened as for everybody to read, which is the strictest answer a visibility read could give.
++        let rewrite = self.admit_known(source, &id.to_string(), &id.native, onetaskgraph_plugin_api::Classification::Public, &[], &Exposure::text(&text)).await?;
++        let body = rewritten_body(source, &rewrite, &CommentBody::new(&text).map_err(|error| source_failed(source, error))?)?;
++        let same = |read: &ApprovalComment| read.kind == record.kind && read.content_digest == record.content_digest && read.bar == record.bar && read.board_copy == record.board_copy;
++        if !ApprovalComment::read(body.as_str()).is_some_and(|sent| same(&sent)) {
++            return Err(refused(source, "the write policy rewrote what the approval is of".to_owned()).into());
++        }
++        if let Some(read) = version.filter(|_| std::env::var_os("ORCHESTRATOR_SPIKE_APPROVAL").is_some_and(|mode| mode == "version")) {
++            let Some((added, title, edit)) = source.source().spike_approve_versioned(&id.native, &body).await.map_err(|error| source_failed(source, error))? else {
++                return Err(unconfirmed(id, kind, ApprovalWrite::Recorded));
++            };
++            if !trusted(&added, kind).is_some_and(|read| same(&read)) {
++                return Err(unconfirmed(id, kind, ApprovalWrite::Recorded));
++            }
++            if edit.is_some_and(|edit| (title, edit) == read) {
++                return Ok(Some(ApprovalRecorded::Recorded(request.approval())));
++            }
++            // It moved: read what it is now, which an edit put back leaves as it was.
++            let Some((document, title, edit)) = source.source().spike_document_alone(&id.native).await.map_err(|error| source_failed(source, error))? else {
++                return Err(unconfirmed(id, kind, ApprovalWrite::Recorded));
++            };
++            let current = self.approval_digest(source, &document).await?;
++            if current == record.content_digest {
++                return Ok(Some(ApprovalRecorded::Recorded(request.approval())));
++            }
++            source.source().spike_delete_comments(std::slice::from_ref(&added.comment.id)).await.map_err(|error| source_failed(source, error))?;
++            let key = ApprovalKey::of(kind, bar, &current);
++            super::reading::hold_digest(&key, &current, edit.map(|edit| (title, edit)));
++            return Ok(Some(ApprovalRecorded::Stale(DocumentApproval { board_copy: id.clone(), key })));
++        }
++        let Some((added, document, comments)) = source.source().spike_approve_in_one(&id.native, &body).await.map_err(|error| source_failed(source, error))? else {
++            return Err(unconfirmed(id, kind, ApprovalWrite::Recorded));
++        };
++        let current = self.approval_digest(source, &document).await?;
++        if current != record.content_digest {
++            source.source().spike_delete_comments(std::slice::from_ref(&added.comment.id)).await.map_err(|error| source_failed(source, error))?;
++            let key = ApprovalKey::of(kind, bar, &current);
++            super::reading::hold_digest(&key, &current, None);
++            return Ok(Some(ApprovalRecorded::Stale(DocumentApproval { board_copy: id.clone(), key })));
++        }
++        if !trusted(&added, kind).is_some_and(|read| same(&read)) {
++            return Err(unconfirmed(id, kind, ApprovalWrite::Recorded));
++        }
++        if tidy {
++            let older: Vec<NativeId> = comments.iter().filter(|comment| comment.comment.id != added.comment.id && trusted(comment, kind).is_some()).map(|comment| comment.comment.id.clone()).collect();
++            if !older.is_empty() {
++                source.source().spike_delete_comments(&older).await.map_err(|error| source_failed(source, error))?;
++            }
++        }
++        Ok(Some(ApprovalRecorded::Recorded(request.approval())))
++    }
++
+     /// Delete every approval comment of `kind` on the document `request` names, once one is
+     /// under the request's key; a document holding none is already undone.
+     pub(super) async fn undo_in_comment(
+@@ -191,6 +280,7 @@ impl Engine {
+         match held.as_slice() {
+             [] => Ok(None),
+             [one] => Ok(Some(one.record.attestation())),
++            [.., newest] if std::env::var_os("ORCHESTRATOR_SPIKE_APPROVAL").is_some() => Ok(Some(newest.record.attestation())),
+             several => Err(ambiguous(id, kind, several)),
+         }
+     }
+@@ -215,6 +305,7 @@ impl Engine {
+         match held.as_slice() {
+             [] => Ok(None),
+             [one] => Ok(Some(one.record.attestation())),
++            [.., newest] if std::env::var_os("ORCHESTRATOR_SPIKE_APPROVAL").is_some() => Ok(Some(newest.record.attestation())),
+             several => Err(ambiguous(id, kind, several)),
+         }
+     }
+diff --git a/onetaskgraph-core/src/engine/attestation.rs b/onetaskgraph-core/src/engine/attestation.rs
+index 7ea81c2..fd437a3 100644
+--- a/onetaskgraph-core/src/engine/attestation.rs
++++ b/onetaskgraph-core/src/engine/attestation.rs
+@@ -82,6 +82,8 @@ pub(super) enum GraphEdges {
+ /// together, and held for the rest of the operation; nothing outlives it.
+ #[derive(Default)]
+ pub(super) struct Endpoints {
++    /// SPIKE: the forward edges and images a reading already holds of each item.
++    read: HashMap<(ItemKind, GlobalId), (Vec<DependencyEdge>, Images)>,
+     held: HashMap<(ItemKind, GlobalId), Endpoint>,
+ }
+ 
+@@ -540,6 +542,169 @@ impl Engine {
+     ///
+     /// As [`check_project_attestations_filtered`](Self::check_project_attestations_filtered)
+     /// and [`check_attestation`](Self::check_attestation), including ambiguous approvals.
++    pub async fn check_reading(
++        &self,
++        reading: &super::reading::ProjectReading,
++        requirements: &[crate::attestation::AttestationRequirement],
++        tasks: &TaskCheckFilter,
++        document_metadata: &[MetadataMatch],
++    ) -> Result<crate::attestation::ProjectAttestationBatch, EngineError> {
++        use crate::attestation::{ProjectAttestationBatch, ProjectRecordCheck};
++        let project = &reading.project.id;
++        let source = self.built(&project.source)?;
++        let mut entries = Vec::new();
++        let item = reading.project.item.clone();
++        let listed = reading.tasks.clone();
++        let mut identities = HashMap::new();
++        let needs_identities = std::iter::once(&item.metadata)
++            .chain(
++                listed
++                    .iter()
++                    .filter(|task| tasks.keeps_status(task.item.status.category))
++                    .map(|task| &task.item.metadata),
++            )
++            .any(|metadata| {
++                requirements.iter().any(|requirement| {
++                    record_of(metadata, &requirement.kind)
++                        .is_some_and(|record| visible_graph(record.digest_version))
++                })
++            });
++        if needs_identities {
++            for task in &listed {
++                identities.insert(
++                    (ItemKind::Task, task.id.clone()),
++                    crate::attestation::graph_identity(&task.item.metadata).map_err(|message| {
++                        source_failed(
++                            source,
++                            onetaskgraph_plugin_api::SourceError::Malformed { message },
++                        )
++                    })?,
++                );
++            }
++        }
++        let mut endpoints = Endpoints::default();
++        endpoints.seed(ItemKind::Project, project, &item.metadata);
++        for (id, edges) in &reading.dependencies {
++            let kind = if id == project { ItemKind::Project } else { ItemKind::Task };
++            let images = reading.images.get(id).cloned().unwrap_or_default();
++            endpoints.read.insert((kind, id.clone()), (edges.clone(), images));
++        }
++        for task in &listed {
++            endpoints.seed(ItemKind::Task, &task.id, &task.item.metadata);
++        }
++        let identity = Identity::RecordedMany(
++            requirements
++                .iter()
++                .map(|requirement| requirement.kind.clone())
++                .collect(),
++        );
++        if needs_identities {
++            identities.insert(
++                (ItemKind::Project, project.clone()),
++                crate::attestation::graph_identity(&item.metadata).map_err(|message| {
++                    source_failed(
++                        source,
++                        onetaskgraph_plugin_api::SourceError::Malformed { message },
++                    )
++                })?,
++            );
++        }
++        let read = self
++            .authored_from(
++                source,
++                project,
++                ItemKind::Project,
++                Held {
++                    title: item.title,
++                    content: item.content,
++                    repositories: item.repositories,
++                    metadata: item.metadata,
++                    version: item.version,
++                },
++                identity.clone(),
++                (&mut identities, &mut endpoints),
++            )
++            .await?;
++        for requirement in requirements {
++            entries.push(ProjectRecordCheck::new(
++                project.clone(),
++                MetadataRecord::Project,
++                check_bound(
++                    &requirement.kind,
++                    record_of(read.metadata(), &requirement.kind),
++                    |version, excludes| read.digest_at(version, excludes),
++                    read.references_images(),
++                    requirement.bar.as_ref(),
++                ),
++            ));
++        }
++        for task in listed {
++            if !tasks.keeps_status(task.item.status.category) {
++                continue;
++            }
++            let read = self
++                .authored_from(
++                    source,
++                    &task.id,
++                    ItemKind::Task,
++                    Held {
++                        title: task.item.title,
++                        content: task.item.content,
++                        repositories: task.item.repositories,
++                        metadata: task.item.metadata,
++                        version: task.item.version,
++                    },
++                    identity.clone(),
++                    (&mut identities, &mut endpoints),
++                )
++                .await?;
++            for requirement in requirements {
++                let checked = check_bound(
++                    &requirement.kind,
++                    record_of(read.metadata(), &requirement.kind),
++                    |version, excludes| read.digest_at(version, excludes),
++                    read.references_images(),
++                    requirement.bar.as_ref(),
++                );
++                if tasks.keeps_state(checked.state) {
++                    entries.push(ProjectRecordCheck::new(
++                        task.id.clone(),
++                        MetadataRecord::Task,
++                        checked,
++                    ));
++                }
++            }
++        }
++        let documents = reading.documents.iter().filter(|doc| {
++            document_metadata.iter().all(|wanted| wanted.holds(&doc.item.metadata))
++        });
++        let none = Vec::new();
++        for document in documents {
++            let comments = reading.comments.get(&document.id).unwrap_or(&none);
++            let read = Read::Document(document.item.clone(), reading.images.get(&document.id).cloned().unwrap_or_default());
++            for requirement in requirements {
++                let commented =
++                    Self::read_comment_record(&document.id, &requirement.kind, comments)?;
++                entries.push(ProjectRecordCheck::new(
++                    document.id.clone(),
++                    MetadataRecord::Document,
++                    check_bound(
++                        &requirement.kind,
++                        commented.or_else(|| record_of(read.metadata(), &requirement.kind)),
++                        |version, excludes| read.digest_at(version, excludes),
++                        read.references_images(),
++                        requirement.bar.as_ref(),
++                    ),
++                ));
++            }
++        }
++        Ok(ProjectAttestationBatch {
++            project: project.clone(),
++            entries,
++        })
++    }
++
++    /// As [`check_reading`](Self::check_reading), reading the project itself.
+     pub async fn check_project_attestations_batch(
+         &self,
+         project: &GlobalId,
+@@ -549,6 +714,10 @@ impl Engine {
+     ) -> Result<crate::attestation::ProjectAttestationBatch, EngineError> {
+         use crate::attestation::{ProjectAttestationBatch, ProjectRecordCheck};
+         use onetaskgraph_plugin_api::{DocumentComment, PageRequest};
++        if std::env::var_os("ORCHESTRATOR_SPIKE_READ").is_some() {
++            let reading = Box::pin(self.read_project(project)).await?;
++            return Box::pin(self.check_reading(&reading, requirements, tasks, document_metadata)).await;
++        }
+         let source = self.built(&project.source)?;
+         let mut entries = Vec::new();
+         let item = source
+@@ -940,7 +1109,11 @@ impl Engine {
+         let visible = versions.iter().any(|version| visible_graph(*version));
+         let mut edges = Vec::new();
+         let mut legacy_edges = Vec::new();
+-        let forward = forward_edges(source, &id.native, level).await?;
++        let given = endpoints.read.get(&(kind, id.clone())).cloned();
++        let forward = match &given {
++            Some((edges, _)) => edges.clone(),
++            None => forward_edges(source, &id.native, level).await?,
++        };
+         if visible || legacy {
+             self.fetch_endpoints(source.name(), &forward, endpoints)
+                 .await;
+@@ -968,7 +1141,9 @@ impl Engine {
+                 .iter()
+                 .any(|edge| crate::attestation::names_identity(edge, *identity))
+         });
+-        let images = self
++        let images = match given {
++            Some((_, images)) => images,
++            None => self
+             .images_of(
+                 source,
+                 &id.native,
+@@ -976,7 +1151,8 @@ impl Engine {
+                 authoring.content.as_deref(),
+                 &authoring.metadata,
+             )
+-            .await?;
++            .await?,
++        };
+         Ok(Read::Work {
+             images,
+             held: authoring,
+diff --git a/onetaskgraph-core/src/engine/held_off.rs b/onetaskgraph-core/src/engine/held_off.rs
+index 2f01f8b..24a2d1e 100644
+--- a/onetaskgraph-core/src/engine/held_off.rs
++++ b/onetaskgraph-core/src/engine/held_off.rs
+@@ -1532,6 +1532,36 @@ impl TaskSource for HeldOff {
+         self.gated(async { self.inner.quota().await }).await
+     }
+ 
++    async fn spike_read_ahead(&self, project: &NativeId) -> Result<(), SourceError> {
++        self.gated(async {
++            self.refused()?;
++            self.noted(self.inner.spike_read_ahead(project).await)
++        }).await
++    }
++    async fn spike_approve_in_one(&self, document: &NativeId, body: &onetaskgraph_plugin_api::CommentBody) -> Result<Option<(onetaskgraph_plugin_api::DocumentComment, onetaskgraph_plugin_api::Document, Vec<onetaskgraph_plugin_api::DocumentComment>)>, SourceError> {
++        self.gated(async {
++            self.refused()?;
++            self.noted(self.inner.spike_approve_in_one(document, body).await)
++        }).await
++    }
++    async fn spike_document_alone(&self, document: &NativeId) -> Result<Option<(onetaskgraph_plugin_api::Document, String, Option<String>)>, SourceError> {
++        self.gated(async {
++            self.refused()?;
++            self.noted(self.inner.spike_document_alone(document).await)
++        }).await
++    }
++    async fn spike_approve_versioned(&self, document: &NativeId, body: &onetaskgraph_plugin_api::CommentBody) -> Result<Option<(onetaskgraph_plugin_api::DocumentComment, String, Option<String>)>, SourceError> {
++        self.gated(async {
++            self.refused()?;
++            self.noted(self.inner.spike_approve_versioned(document, body).await)
++        }).await
++    }
++    async fn spike_delete_comments(&self, comments: &[NativeId]) -> Result<(), SourceError> {
++        self.gated(async {
++            self.refused()?;
++            self.noted(self.inner.spike_delete_comments(comments).await)
++        }).await
++    }
+     async fn end_command(&self) -> Result<(), SourceError> {
+         self.gated(async { self.inner.end_command().await }).await
+     }
+diff --git a/onetaskgraph-core/src/engine/mod.rs b/onetaskgraph-core/src/engine/mod.rs
+index 7963c2b..a3b99e5 100644
+--- a/onetaskgraph-core/src/engine/mod.rs
++++ b/onetaskgraph-core/src/engine/mod.rs
+@@ -48,6 +48,7 @@ mod plan_graph;
+ mod projection;
+ mod quota;
+ pub(crate) mod relations;
++pub mod reading;
+ mod rendered;
+ mod resume;
+ mod stored;
+diff --git a/onetaskgraph-core/src/engine/reading.rs b/onetaskgraph-core/src/engine/reading.rs
+new file mode 100644
+index 0000000..72cd947
+--- /dev/null
++++ b/onetaskgraph-core/src/engine/reading.rs
+@@ -0,0 +1,135 @@
++//! SPIKE, lands nowhere. The contract "one reading of a project", as the prototype found it.
++use std::collections::{BTreeMap, BTreeSet};
++use std::path::PathBuf;
++
++use onetaskgraph_plugin_api::{DependencyEdge, Document, DocumentComment, MetadataRecord, PageRequest, Project, Task};
++
++use super::copy::{Level, forward_edges};
++use super::delivery::source_failed;
++use super::{Completeness, DependencyRequest, Engine, EngineError, Paging};
++use crate::attestation::approval::ApprovalKey;
++use crate::attestation::approval_comment::ApprovalComment;
++use crate::attestation::{AttestationKind, IMAGE_BOUND_DIGEST, Images, records};
++use crate::plan::Unanswered;
++use crate::template::Sha256Digest;
++use crate::{GlobalId, Qualified};
++
++/// A project as its source holds it at one moment.
++#[derive(Debug, Clone)]
++pub struct ProjectReading {
++    /// Itself.
++    pub project: Qualified<Project>,
++    /// Every task filed under it, in the source's order.
++    pub tasks: Vec<Qualified<Task>>,
++    /// Each task's own, and the project's.
++    pub dependencies: BTreeMap<GlobalId, Vec<DependencyEdge>>,
++    /// Every document filed under it.
++    pub documents: Vec<Qualified<Document>>,
++    /// FOUND: a private source that could not be asked what it records of a task. The launch
++    /// holds that task; without this it would dispatch it.
++    pub unanswered: BTreeMap<GlobalId, Vec<Unanswered>>,
++    pub(super) comments: BTreeMap<GlobalId, Vec<DocumentComment>>,
++    pub(super) images: BTreeMap<GlobalId, Images>,
++}
++
++impl ProjectReading {
++    /// FOUND: every kind a record of this reading is under, comments included. A caller that
++    /// relays what is held cannot name a kind only its host knows, such as `design-approval`.
++    #[must_use]
++    pub fn attestation_kinds(&self) -> BTreeSet<AttestationKind> {
++        let held = std::iter::once(&self.project.item.metadata)
++            .chain(self.tasks.iter().map(|task| &task.item.metadata))
++            .chain(self.documents.iter().map(|document| &document.item.metadata));
++        held.flat_map(|metadata| records(metadata).into_keys())
++            .filter_map(|kind| AttestationKind::new(kind).ok())
++            .chain(self.comments.values().flatten().filter_map(|comment| ApprovalComment::read(&comment.comment.body)).map(|record| record.kind))
++            .collect()
++    }
++
++    /// FOUND: the digest an approval of this document is recorded under, which the question that
++    /// asks for one is made of. Without it a refused launch reads the document again.
++    #[must_use]
++    pub fn document_digest(&self, id: &GlobalId) -> Option<Sha256Digest> {
++        let document = self.documents.iter().find(|document| document.id == *id)?;
++        super::attestation::Read::Document(document.item.clone(), self.images.get(id).cloned().unwrap_or_default()).digest_at(IMAGE_BOUND_DIGEST, &[])
++    }
++}
++
++impl ProjectReading {
++    /// FOUND: a task's edges as every other verb answers them, each end qualified. The contract's
++    /// `DependencyEdge` is the source's own spelling, which only this crate can qualify.
++    #[must_use]
++    pub fn edges_of(&self, task: &GlobalId) -> Vec<super::QualifiedEdge> {
++        self.dependencies.get(task).into_iter().flatten().map(|edge| super::QualifiedEdge {
++            from: super::qualify_endpoint(&task.source, edge.from.clone()),
++            to: super::qualify_endpoint(&task.source, edge.to.clone()),
++            kind: edge.kind,
++        }).collect()
++    }
++}
++
++/// What one approval key was made of, kept by whoever computed it for a person to approve.
++#[derive(Clone, serde::Serialize, serde::Deserialize)]
++pub(super) struct HeldKey {
++    pub digest: String,
++    /// The title and last body edit the document had, where that edit had settled.
++    pub version: Option<(String, String)>,
++}
++fn digest_path(key: &ApprovalKey) -> Option<PathBuf> {
++    Some(PathBuf::from(std::env::var_os("ORCHESTRATOR_SPIKE_HELD")?).join("keys").join(key.as_str().trim_start_matches("v1:")))
++}
++/// Keep what `key` was made of, so approving under it needs no read.
++pub(super) fn hold_digest(key: &ApprovalKey, digest: &Sha256Digest, version: Option<(String, String)>) {
++    if let Some(path) = digest_path(key) {
++        let held = serde_json::to_vec(&HeldKey { digest: digest.as_str().to_owned(), version }).unwrap_or_default();
++        let _ = std::fs::create_dir_all(path.parent().expect("a directory")).and_then(|()| std::fs::write(path, held));
++    }
++}
++pub(super) fn held_key(key: &ApprovalKey) -> Option<(Sha256Digest, Option<(String, String)>)> {
++    let held: HeldKey = serde_json::from_slice(&std::fs::read(digest_path(key)?).ok()?).ok()?;
++    Some((Sha256Digest::parse(&held.digest).ok()?, held.version))
++}
++
++impl Engine {
++    /// Read `project` whole. How little is fetched to do so is the store's own affair.
++    pub async fn read_project(&self, project: &GlobalId) -> Result<ProjectReading, EngineError> {
++        let source = self.built(&project.source)?;
++        let failed = |error| source_failed(source, error);
++        source.source().spike_read_ahead(&project.native).await.map_err(failed)?;
++        let held = source.source().get_project(&project.native).await.map_err(failed)?
++            .ok_or_else(|| EngineError::NoSuchProject { id: project.to_string() })?;
++        let tasks = self.project_member_tasks(project, "for one reading").await?;
++        let documents = self.project_documents(project).await?;
++        let mut dependencies = BTreeMap::new();
++        let mut unanswered = BTreeMap::new();
++        let mut images = BTreeMap::new();
++        dependencies.insert(project.clone(), forward_edges(source, &project.native, Level::Project).await?);
++        for task in &tasks {
++            dependencies.insert(task.id.clone(), forward_edges(source, &task.id.native, Level::Task).await?);
++            if self.reads_recorded_for(&project.source, &task.item) {
++                let answer = self.task_dependencies(&DependencyRequest {
++                    id: task.id.clone(),
++                    direction: onetaskgraph_plugin_api::Direction::DependsOn,
++                    completeness: Completeness::NamingUnasked,
++                    paging: Paging { limit: std::num::NonZeroU32::new(100).expect("a page"), token: None },
++                }).await?;
++                if !answer.unanswered.is_empty() {
++                    unanswered.insert(task.id.clone(), answer.unanswered);
++                }
++            }
++            images.insert(task.id.clone(), self.images_of(source, &task.id.native, Some(MetadataRecord::Task), task.item.content.as_deref(), &task.item.metadata).await?);
++        }
++        let mut comments = BTreeMap::new();
++        for document in &documents {
++            images.insert(document.id.clone(), self.images_of(source, &document.id.native, Some(MetadataRecord::Document), document.item.content.as_deref(), &document.item.metadata).await?);
++        }
++        if source.source().keeps_document_comments() && !documents.is_empty() {
++            let asked: Vec<_> = documents.iter().map(|document| (document.id.native.clone(), PageRequest { cursor: None, limit: 100 })).collect();
++            let answers = source.source().document_comments_many(&asked).await.map_err(failed)?;
++            for (document, answer) in documents.iter().zip(answers) {
++                comments.insert(document.id.clone(), answer.map(|page| page.items).unwrap_or_default());
++            }
++        }
++        Ok(ProjectReading { project: Qualified { id: project.clone(), item: held, projected: None }, tasks, dependencies, documents, unanswered, comments, images })
++    }
++}
+diff --git a/onetaskgraph-core/src/lib.rs b/onetaskgraph-core/src/lib.rs
+index 6dc4f8a..f44f80b 100644
+--- a/onetaskgraph-core/src/lib.rs
++++ b/onetaskgraph-core/src/lib.rs
+@@ -62,6 +62,7 @@ pub use config::{
+     Config, ConfigError, CreateSettings, Loaded, OutputFormat, SourceCacheConfig, SourceConfig,
+ };
+ pub use engine::boundary;
++pub use engine::reading::ProjectReading;
+ pub use engine::{
+     AddedComment, BATCH_SCHEMA_VERSION, BatchOutcome, CommentAddResult, CommentBatch,
+     CommentBatchItem, CommentsAdded, FindAnswer, FindIn, FindQuery, FindRequest, FoundTasks,
+diff --git a/onetaskgraph-github-projects/src/lib.rs b/onetaskgraph-github-projects/src/lib.rs
+index 6f9a9bb..7f3a8e9 100644
+--- a/onetaskgraph-github-projects/src/lib.rs
++++ b/onetaskgraph-github-projects/src/lib.rs
+@@ -692,6 +692,7 @@ mod projection;
+ mod quota;
+ mod relations;
+ mod reporting;
++mod spike_reading;
+ mod usage;
+ mod visibility;
+ 
+@@ -5355,6 +5356,7 @@ pub struct GitHubProjectsSource {
+     /// removes the entry here as it does there, and every answer is completed with this
+     /// process's own writes each time it is given.
+     children_cache: Mutex<ProjectChildren>,
++    spike_comments: Mutex<BTreeMap<NativeId, Vec<DocumentComment>>>,
+     /// The board's own id and field definitions as this process last read them on their
+     /// own, for the length of one command — dropped by [`TaskSource::end_command`].
+     ///
+@@ -6589,6 +6591,7 @@ impl GitHubProjectsSource {
+             carried: Mutex::new(BTreeMap::new()),
+             held_cache: Mutex::new(BTreeMap::new()),
+             children_cache: Mutex::new(BTreeMap::new()),
++            spike_comments: Mutex::new(BTreeMap::new()),
+             search_rows: Mutex::new(BTreeMap::new()),
+             search_next: Mutex::new(BTreeMap::new()),
+             walked: Mutex::new(None),
+@@ -18171,6 +18174,21 @@ impl TaskSource for GitHubProjectsSource {
+     /// A batch GitHub refuses because one of its ids resolves to no node at all holds nothing,
+     /// so each of its ids is read on its own and answered as that read answers; a draft, and an
+     /// answer naming another issue than the one asked for, are left to their own reads too.
++    async fn spike_read_ahead(&self, project: &NativeId) -> Result<(), SourceError> {
++        usage::operation("read_project", self.spike_read_project(project)).await
++    }
++    async fn spike_approve_in_one(&self, document: &NativeId, body: &CommentBody) -> Result<Option<(DocumentComment, Document, Vec<DocumentComment>)>, SourceError> {
++        usage::operation("approve_in_one", self.spike_approve(document, body)).await
++    }
++    async fn spike_document_alone(&self, document: &NativeId) -> Result<Option<(Document, String, Option<String>)>, SourceError> {
++        usage::operation("document_alone", self.spike_document(document)).await
++    }
++    async fn spike_approve_versioned(&self, document: &NativeId, body: &CommentBody) -> Result<Option<(DocumentComment, String, Option<String>)>, SourceError> {
++        usage::operation("approve_versioned", async move { self.spike_approve_by_version(document, body).await.map(Some) }).await
++    }
++    async fn spike_delete_comments(&self, comments: &[NativeId]) -> Result<(), SourceError> {
++        usage::operation("take_back", self.spike_take_back(comments)).await
++    }
+     async fn read_ahead_for_copy(&self, ids: &[NativeId]) -> Result<(), SourceError> {
+         usage::operation("read_ahead_for_copy", async move {
+             // The origins asked just before go out now, beside the members of the one project this
+@@ -18500,6 +18518,12 @@ impl TaskSource for GitHubProjectsSource {
+         &self,
+         documents: &[(NativeId, PageRequest)],
+     ) -> Result<Vec<Option<Page<DocumentComment>>>, SourceError> {
++        {
++            let kept = self.spike_comments.lock().expect("a lock");
++            if !documents.is_empty() && documents.iter().all(|(id, page)| page.cursor.is_none() && kept.get(id).is_some_and(|held| held.len() <= page.limit as usize)) {
++                return Ok(documents.iter().map(|(id, _)| Some(Page { items: kept[id].clone(), next: None })).collect());
++            }
++        }
+         usage::operation("document_comments_many", async move {
+             let mut answers = Vec::with_capacity(documents.len());
+             for batch in documents.chunks(100) {
+diff --git a/onetaskgraph-github-projects/src/spike_reading.rs b/onetaskgraph-github-projects/src/spike_reading.rs
+new file mode 100644
+index 0000000..bcbe393
+--- /dev/null
++++ b/onetaskgraph-github-projects/src/spike_reading.rs
+@@ -0,0 +1,257 @@
++//! SPIKE, lands nowhere. One request that reads a project whole, and one update that approves.
++//!
++//! `ORCHESTRATOR_SPIKE_READ=one` asks for every body; `light` asks for each item's last body edit
++//! instead and takes the body from `ORCHESTRATOR_SPIKE_HELD` where that has not moved, fetching
++//! the rest together in one more request. Either way the answer is handed to the plugin's own
++//! resolver and kept where its later reads of this command look first.
++use std::collections::{BTreeMap, BTreeSet};
++use std::path::PathBuf;
++
++use chrono::{DateTime, TimeDelta, Utc};
++use onetaskgraph_plugin_api::{CommentBody, Document, DocumentComment, NativeId, SourceError};
++use serde_json::{Value, json};
++
++use super::{DESIGN_TITLE_PREFIX, GitHubProjectsSource, comment_from, written_by};
++
++/// What is selected of every item either way: no labels, field lists or event counts, each of
++/// which is a connection GitHub walks for every row.
++const PLAIN: &str = r#"__typename id number title url createdAt updatedAt lastEditedAt state stateReason(enableDuplicate:true) repository{nameWithOwner} parent{id} subIssuesSummary{total}"#;
++/// Its place on the board with what this source reads there, and that place's version alone.
++const BOARD: &str = r#"projectItems(first:3){nodes{id updatedAt project{id number} status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2SingleSelectField{id name}}}} priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2SingleSelectField{id name}}}} origin:fieldValueByName(name:"onetaskgraph.origin"){... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2Field{id name}}}}}pageInfo{hasNextPage endCursor}}"#;
++const BOARD_VERSION: &str = "projectItems(first:3){nodes{id updatedAt project{id number}}pageInfo{hasNextPage endCursor}}";
++const EDGES: &str = "blockedBy(first:20){nodes{id title parent{id} subIssuesSummary{total}}pageInfo{hasNextPage endCursor}}";
++const COMMENTS: &str = "comments(first:100){nodes{viewerDidAuthor id author{__typename login} createdAt updatedAt body url}pageInfo{hasNextPage endCursor}}";
++
++/// The body of one item as this host last read it, and the edit it was read at.
++#[derive(Clone, serde::Serialize, serde::Deserialize)]
++struct Held {
++    edited: String,
++    body: Option<String>,
++    /// Its board memberships, where none had changed within a minute of the answer.
++    board: Value,
++}
++#[derive(Default, serde::Serialize, serde::Deserialize)]
++struct HeldProject {
++    documents: BTreeSet<String>,
++    items: BTreeMap<String, Held>,
++}
++
++fn held_dir() -> Option<PathBuf> {
++    std::env::var_os("ORCHESTRATOR_SPIKE_HELD").map(PathBuf::from)
++}
++
++fn malformed(message: &str) -> SourceError {
++    SourceError::Malformed { message: message.into() }
++}
++
++/// When the body last changed. `updatedAt` would also move for a comment; `lastEditedAt` is the
++/// body's own, and a body never edited is the one the item was created with.
++fn edited(item: &Value) -> Option<String> {
++    item["lastEditedAt"].as_str().or(item["createdAt"].as_str()).map(str::to_owned)
++}
++
++/// Whether a body read in this answer may be held: its edit is a minute older than the answer,
++/// so no later edit can share its second. `change_token::SETTLED`'s rule, for the same reason.
++fn settled(item: &Value, edit: &str) -> bool {
++    let at = |text: &str| DateTime::parse_from_rfc3339(text).ok().map(|t| t.with_timezone(&Utc));
++    match (item[super::SERVED_AT].as_str().and_then(at), at(edit)) {
++        (Some(served), Some(edit)) => served - edit > TimeDelta::seconds(60),
++        _ => false,
++    }
++}
++
++/// When each of its board items last changed: what a field set on the board moves.
++fn board_version(item: &Value) -> Vec<(&str, &str)> {
++    item.pointer("/projectItems/nodes").and_then(Value::as_array).into_iter().flatten()
++        .filter_map(|node| Some((node["id"].as_str()?, node["updatedAt"].as_str()?))).collect()
++}
++
++/// The item in the shape the resolver reads, from the aliases above.
++fn reshape(item: &mut Value, siblings: &BTreeSet<String>) {
++    if let Some(nodes) = item.pointer_mut("/projectItems/nodes").and_then(Value::as_array_mut) {
++        for node in nodes {
++            let values: Vec<Value> = ["status", "priority", "origin"].iter()
++                .filter_map(|key| node.get(*key).filter(|value| value.get("field").is_some()).cloned())
++                .map(|mut value| {
++                    if value.get("name").is_some() {
++                        value["field"]["options"] = json!([]);
++                    }
++                    value
++                }).collect();
++            node["fieldValues"] = json!({"nodes": values, "pageInfo": {"hasNextPage": false}});
++        }
++    }
++    // A far end outside the project, under no parent, says what it is only in its body: that
++    // item's edges are asked for on their own, as the contract allows.
++    let outside = item.pointer("/blockedBy/nodes").and_then(Value::as_array).is_some_and(|nodes| {
++        nodes.iter().any(|far| !siblings.contains(far["id"].as_str().unwrap_or_default()) && far["parent"].is_null())
++    });
++    if outside {
++        item.as_object_mut().map(|members| members.remove("blockedBy"));
++    }
++}
++
++fn comments_of(node: &Value) -> Result<Option<Vec<DocumentComment>>, SourceError> {
++    if node.pointer("/comments/pageInfo/hasNextPage").and_then(Value::as_bool) != Some(false) {
++        return Ok(None);
++    }
++    let nodes = node.pointer("/comments/nodes").and_then(Value::as_array).ok_or_else(|| malformed("no comments"))?;
++    nodes.iter().map(|comment| {
++        let parsed = comment_from(comment)?;
++        let viewer = if comment["viewerDidAuthor"] == json!(true) { parsed.author.clone() } else { None };
++        Ok(match viewer {
++            Some(login) => written_by(parsed, &login),
++            None => written_by(parsed, ""),
++        })
++    }).collect::<Result<Vec<_>, SourceError>>().map(Some)
++}
++
++impl GitHubProjectsSource {
++    /// Read `id` and everything filed under it, and keep it for this command's later reads.
++    pub(super) async fn spike_read_project(&self, id: &NativeId) -> Result<(), SourceError> {
++        let Ok(mode) = std::env::var("ORCHESTRATOR_SPIKE_READ") else { return Ok(()) };
++        let light = mode == "light";
++        let path = held_dir().filter(|_| light).map(|dir| dir.join(format!("{}.json", id.0)));
++        let mut held: HeldProject = path.as_ref().and_then(|path| std::fs::read(path).ok())
++            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
++        // Nothing held is nothing to compare a version with, so the bodies are asked for at once.
++        let whole = held.items.is_empty();
++        let bodies = if whole { "body" } else { "" };
++        let each = if whole { COMMENTS } else { "" };
++        let known: Vec<String> = held.documents.iter().cloned().collect();
++        let documents = if whole || known.is_empty() { String::new() } else { format!("documents:nodes(ids:$documents){{... on Issue{{id {COMMENTS}}}}}") };
++        let declared = if documents.is_empty() { "" } else { ",$documents:[ID!]!" };
++        let board = if whole { BOARD } else { BOARD_VERSION };
++        let query = format!("query($id:ID!,$after:String{declared}){{node(id:$id){{... on Issue{{{PLAIN} {board} {bodies} {EDGES} subIssues(first:100,after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{PLAIN} {board} {bodies} {EDGES} {each}}}}}}}}}{documents}}}");
++        let (mut members, mut comments) = (Vec::new(), BTreeMap::new());
++        let mut after = Value::Null;
++        let project = loop {
++            let mut variables = json!({"id": id.0, "after": after});
++            if !documents.is_empty() { variables["documents"] = json!(known); }
++            let mut data = self.graphql(&query, variables).await?;
++            let node = data.get_mut("node").map(Value::take).filter(|node| node.get("id").is_some());
++            let Some(mut node) = node else { return Ok(()) };
++            let mut page = node["subIssues"].take();
++            members.extend(page["nodes"].as_array_mut().map(std::mem::take).unwrap_or_default());
++            for document in data["documents"].as_array().into_iter().flatten().filter(|document| !document.is_null()) {
++                comments.insert(document["id"].as_str().unwrap_or_default().to_owned(), document.clone());
++            }
++            if page["pageInfo"]["hasNextPage"] != json!(true) { break node }
++            after = page["pageInfo"]["endCursor"].clone();
++        };
++        // The bodies: the answer's own, this host's where the edit has not moved, or one request more.
++        let mut items: Vec<Value> = std::iter::once(project).chain(members).collect();
++        let is_document = |item: &Value| item["title"].as_str().is_some_and(|title| title.starts_with(DESIGN_TITLE_PREFIX));
++        if whole {
++            for item in &items {
++                if is_document(item) { comments.insert(item["id"].as_str().unwrap_or_default().to_owned(), item.clone()); }
++            }
++        } else {
++            let mut wanted = Vec::new();
++            for item in &mut items {
++                let own = item["id"].as_str().unwrap_or_default().to_owned();
++                match held.items.get(&own).filter(|held| Some(&held.edited) == edited(item).as_ref() && board_version(&json!({"projectItems": held.board})) == board_version(item)) {
++                    Some(held) => {
++                        item["body"] = json!(held.body);
++                        item["projectItems"] = held.board.clone();
++                    }
++                    None => wanted.push(own),
++                }
++            }
++            let unread: Vec<String> = items.iter().filter(|item| is_document(item)).filter_map(|item| item["id"].as_str())
++                .filter(|own| !comments.contains_key(*own)).map(str::to_owned).collect();
++            if !wanted.is_empty() || !unread.is_empty() {
++                let query = format!("query($ids:[ID!]!,$documents:[ID!]!){{moved:nodes(ids:$ids){{... on Issue{{id title body createdAt updatedAt lastEditedAt {BOARD}}}}} documents:nodes(ids:$documents){{... on Issue{{id {COMMENTS}}}}}}}");
++                let data = self.graphql(&query, json!({"ids": wanted, "documents": unread})).await?;
++                for moved in data["moved"].as_array().into_iter().flatten().filter(|moved| !moved.is_null()) {
++                    if let Some(item) = items.iter_mut().find(|item| item["id"] == moved["id"]) {
++                        // The later answer's own title and edit, so what is held was read together.
++                        for (key, value) in moved.as_object().into_iter().flatten() { item[key.as_str()] = value.clone(); }
++                    }
++                }
++                for document in data["documents"].as_array().into_iter().flatten().filter(|document| !document.is_null()) {
++                    comments.insert(document["id"].as_str().unwrap_or_default().to_owned(), document.clone());
++                }
++            }
++            if items.iter().any(|item| item.get("body").is_none()) { return Err(malformed("an item's body was neither held nor answered")) }
++        }
++        if let Some(path) = &path {
++            let mut next = HeldProject::default();
++            for item in &items {
++                let (Some(own), Some(edit)) = (item["id"].as_str(), edited(item)) else { continue };
++                if settled(item, &edit) && board_version(item).iter().all(|(_, at)| settled(item, at)) {
++                    next.items.insert(own.to_owned(), Held { edited: edit, body: item["body"].as_str().map(str::to_owned), board: item["projectItems"].clone() });
++                }
++                if is_document(item) { next.documents.insert(own.to_owned()); }
++            }
++            let same = next.documents == held.documents && next.items.len() == held.items.len()
++                && next.items.iter().all(|(own, now)| held.items.get(own).is_some_and(|was| was.edited == now.edited && was.board == now.board));
++            if !same {
++                held = next;
++                let partial = path.with_extension(format!("{}.partial", std::process::id()));
++                let kept = std::fs::create_dir_all(path.parent().expect("a directory")).and_then(|()| std::fs::write(&partial, serde_json::to_vec(&held).unwrap_or_default())).and_then(|()| std::fs::rename(&partial, path));
++                if let Err(error) = kept { eprintln!("spike: nothing was held: {error}"); }
++            }
++        }
++        let siblings: BTreeSet<String> = items.iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect();
++        let mut resolved = Vec::new();
++        for mut item in items {
++            reshape(&mut item, &siblings);
++            resolved.extend(self.resolve_issue(&item).await?);
++        }
++        if resolved.first().is_none_or(|project| project.id != *id) { return Ok(()) }
++        let project = resolved.remove(0);
++        self.children_cache()?.insert(id.clone(), (id.clone(), resolved));
++        self.read_ahead()?.insert(id.clone(), Some(project));
++        let mut kept = self.spike_comments.lock().map_err(|_| malformed("a lock"))?;
++        for (own, node) in comments {
++            if let Some(comments) = comments_of(&node)? { kept.insert(NativeId(own), comments); }
++        }
++        Ok(())
++    }
++
++    /// Add one comment to a document, answering it, the document as the write left it and every
++    /// comment it then holds — all from the update's own answer. `None`: the answer was not whole.
++    pub(super) async fn spike_approve(&self, id: &NativeId, body: &CommentBody) -> Result<Option<(DocumentComment, Document, Vec<DocumentComment>)>, SourceError> {
++        const ONE: &str = "id author{__typename login} createdAt updatedAt body url viewerDidAuthor";
++        let query = format!("mutation($input:AddCommentInput!){{addComment(input:$input){{subject{{... on Issue{{{PLAIN} {BOARD} body {COMMENTS}}}}} commentEdge{{node{{{ONE}}}}}}}}}");
++        let data = self.graphql(&query, json!({"input": {"subjectId": id.0, "body": body.as_str()}})).await?;
++        let mut subject = data.pointer("/addComment/subject").cloned().ok_or_else(|| malformed("no subject"))?;
++        let added = data.pointer("/addComment/commentEdge/node").ok_or_else(|| malformed("no comment"))?;
++        let added = comments_of(&json!({"comments": {"nodes": [added], "pageInfo": {"hasNextPage": false}}}))?.and_then(|mut one| one.pop()).ok_or_else(|| malformed("no comment"))?;
++        let Some(comments) = comments_of(&subject)? else { return Ok(None) };
++        reshape(&mut subject, &BTreeSet::new());
++        Ok(self.resolve_issue(&subject).await?.map(|item| (added, item.document(), comments)))
++    }
++
++    /// One document alone: itself, its title as GitHub holds it, and its last body edit where that
++    /// is old enough to compare by.
++    pub(super) async fn spike_document(&self, id: &NativeId) -> Result<Option<(Document, String, Option<String>)>, SourceError> {
++        let query = format!("query($id:ID!){{alone:node(id:$id){{... on Issue{{{PLAIN} {BOARD} body {COMMENTS}}}}}}}");
++        let mut data = self.graphql(&query, json!({"id": id.0})).await?;
++        let mut item = data["alone"].take();
++        if item.get("id").is_none() { return Ok(None) }
++        let edit = edited(&item).filter(|edit| settled(&item, edit));
++        let title = item["title"].as_str().unwrap_or_default().to_owned();
++        reshape(&mut item, &BTreeSet::new());
++        Ok(self.resolve_issue(&item).await?.map(|item| (item.document(), title, edit)))
++    }
++
++    /// Add one comment, answered with no more than says whether the document is still the one read.
++    pub(super) async fn spike_approve_by_version(&self, id: &NativeId, body: &CommentBody) -> Result<(DocumentComment, String, Option<String>), SourceError> {
++        const QUERY: &str = "mutation($input:AddCommentInput!){addComment(input:$input){subject{... on Issue{id title createdAt lastEditedAt}} commentEdge{node{id author{__typename login} createdAt updatedAt body url viewerDidAuthor}}}}";
++        let data = self.graphql(QUERY, json!({"input": {"subjectId": id.0, "body": body.as_str()}})).await?;
++        let subject = data.pointer("/addComment/subject").ok_or_else(|| malformed("no subject"))?;
++        let added = data.pointer("/addComment/commentEdge/node").ok_or_else(|| malformed("no comment"))?;
++        let added = comments_of(&json!({"comments": {"nodes": [added], "pageInfo": {"hasNextPage": false}}}))?.and_then(|mut one| one.pop()).ok_or_else(|| malformed("no comment"))?;
++        Ok((added, subject["title"].as_str().unwrap_or_default().to_owned(), edited(subject)))
++    }
++
++    /// Take comments back, in one request: each mutation names its own.
++    pub(super) async fn spike_take_back(&self, comments: &[NativeId]) -> Result<(), SourceError> {
++        let inputs: Vec<String> = (0..comments.len()).map(|n| format!("$input{n}:DeleteIssueCommentInput!")).collect();
++        let fields: Vec<String> = (0..comments.len()).map(|n| format!("c{n}:deleteIssueComment(input:$input{n}){{clientMutationId}}")).collect();
++        let variables: serde_json::Map<String, Value> = comments.iter().enumerate().map(|(n, id)| (format!("input{n}"), json!({"id": id.0}))).collect();
++        self.graphql(&format!("mutation({}){{{}}}", inputs.join(","), fields.join(" ")), Value::Object(variables)).await.map(|_| ())
++    }
++}
+diff --git a/onetaskgraph-plugin-api/src/source.rs b/onetaskgraph-plugin-api/src/source.rs
+index 9149abf..b878139 100644
+--- a/onetaskgraph-plugin-api/src/source.rs
++++ b/onetaskgraph-plugin-api/src/source.rs
+@@ -2580,6 +2580,26 @@ pub trait TaskSource: Send + Sync {
+     async fn end_command(&self) -> Result<(), SourceError> {
+         Ok(())
+     }
++    /// SPIKE: read `project` whole and keep it for this command's own reads of it.
++    async fn spike_read_ahead(&self, _project: &NativeId) -> Result<(), SourceError> {
++        Ok(())
++    }
++    /// SPIKE: add a comment and answer the document it left behind, and every comment on it.
++    async fn spike_approve_in_one(&self, _document: &NativeId, _body: &CommentBody) -> Result<Option<(crate::DocumentComment, crate::Document, Vec<crate::DocumentComment>)>, SourceError> {
++        Ok(None)
++    }
++    /// SPIKE
++    async fn spike_document_alone(&self, _document: &NativeId) -> Result<Option<(crate::Document, String, Option<String>)>, SourceError> {
++        Ok(None)
++    }
++    /// SPIKE
++    async fn spike_approve_versioned(&self, _document: &NativeId, _body: &CommentBody) -> Result<Option<(crate::DocumentComment, String, Option<String>)>, SourceError> {
++        Ok(None)
++    }
++    /// SPIKE
++    async fn spike_delete_comments(&self, _comments: &[NativeId]) -> Result<(), SourceError> {
++        Ok(())
++    }
+ 
+     /// Rewrite every item of this source whose stored form is one this source no longer writes
+     /// into the form it writes now, changing nothing else about it. Under `dry_run`, send reads only
