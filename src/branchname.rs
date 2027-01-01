@@ -356,8 +356,7 @@ impl Naming {
                 use crate::boundary::Oracle;
                 crate::boundary::Onevcs::default()
                     .repository(repo)
-                    .clearance
-                    == crate::boundary::Clearance::Public
+                    .screened()
             },
             |source| self.sources.declared_private(source),
         )

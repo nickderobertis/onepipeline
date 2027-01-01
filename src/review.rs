@@ -428,6 +428,7 @@ fn answer_owed(
             };
             let key = crate::reply::key_of(&owed.root, comment);
             let posted = match crate::reply::post(
+                &crate::reply::repository_of(state, node, url),
                 url,
                 &reply.comment,
                 &reply.body,

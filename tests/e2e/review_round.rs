@@ -81,7 +81,13 @@ fn projection_lines(world: &World, run: &str) -> Vec<Value> {
 fn unledgered(args: &[String]) -> Option<Value> {
     let first = args.first().map(String::as_str)?;
     let second = args.get(1).map(String::as_str).unwrap_or_default();
-    // Answered by the remote double, whose ledger already charges them: every GraphQL read,
+    // The one GraphQL read this program answers itself: what the engine asks about visibility.
+    if crate::harness::is_visibility_probe(&json!({ "args": args })) && second == "graphql" {
+        return Some(
+            json!({"endpoint": "GraphQL visibility", "graphql_points": 1, "rest_requests": 0}),
+        );
+    }
+    // Answered by the remote double, whose ledger already charges them: every other GraphQL read,
     // every reply POST and every PATCH it is handed.
     if first == "api"
         && (second == "graphql" || args.iter().any(|arg| arg == "POST" || arg == "PATCH"))
@@ -1169,15 +1175,16 @@ fn the_busy_review_round_ends_answered_and_true_and_records_what_it_spent() {
         expected += phase["store_reads"].as_array().unwrap().len() as u64;
     }
     // One command asks the host a repository's visibility once, however many envelopes,
-    // edits and store writes its boundary judges: the decline's one ask is the engine's, and
-    // `onevcs`'s own guard on the reply it posts reads the answer that ask recorded.
+    // edits and store writes its boundary judges. This one is private, and a kept `private`
+    // decides no write until the host says it again, so the decline asks; `onevcs`'s own guard
+    // on the reply it posts reads the answer that ask recorded.
     let decline = &record["phases"][1];
     assert_eq!(decline["phase"], "decline");
     let probes = decline["gh"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|call| call["endpoint"] == "REST repository")
+        .filter(|call| call["endpoint"] == "GraphQL visibility")
         .count();
     assert_eq!(
         probes, 1,

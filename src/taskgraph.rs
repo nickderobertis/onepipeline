@@ -2882,6 +2882,7 @@ mod tests {
                 } else {
                     crate::boundary::Clearance::Private
                 },
+                unconfirmed: false,
                 identity: crate::boundary::Identity::Registered(repo.to_owned()),
             }
         }

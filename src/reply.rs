@@ -450,10 +450,26 @@ pub(crate) fn draft(
     })
 }
 
+/// The repository `node`'s change request is in: as the plan spells it, so that one command
+/// asks about it once, or the address the change is at where the graph no longer says.
+pub(crate) fn repository_of(
+    state: &crate::projection::RunState,
+    node: &str,
+    change_url: &str,
+) -> String {
+    let named = state.graph.get(node).and_then(|node| node.repo.clone());
+    named.unwrap_or_else(|| {
+        let at = change_url.split_once("/pull/");
+        at.map_or(change_url, |(repository, _)| repository)
+            .to_owned()
+    })
+}
+
 /// Post one reply with `onevcs`'s `reply_to_comment`: one POST, with no read of the
 /// thread first, because the read that decided it was owed has just shown no reply
-/// carrying `key`.
+/// carrying `key`. `repo` is the repository the change is in, as the plan names it.
 pub(crate) fn post(
+    repo: &str,
     change_url: &str,
     comment: &str,
     body: &str,
@@ -461,6 +477,7 @@ pub(crate) fn post(
     disposition: ReplyDisposition,
     term_scope: onevcs::TermScope,
 ) -> Result<onevcs::PostedReply> {
+    crate::boundary::clear_reply(repo, body, &term_scope)?;
     crate::vcs::reply_to_comment(&onevcs::ReplyRequest {
         change: onevcs::ChangeRef::Url(change_url.to_owned()),
         comment: onevcs::CommentId(comment.to_owned()),
@@ -852,11 +869,12 @@ fn transcript(paths: &RunPaths, rework: &str) -> Option<std::path::PathBuf> {
 pub(crate) struct ValidatedDecline {
     comments: Vec<crate::channel::ReworkComment>,
     paths: RunPaths,
-    // llmlint: ignore-block[invalid_states_unrepresentable] the plan node id the engine's edit validator resolved, the op's reason held non-blank by `staged_decline`, the launch record's resolved graph reference, the run's own change request URL and the lineage root `review::root` walked to.
+    // llmlint: ignore-block[invalid_states_unrepresentable] the plan node id the engine's edit validator resolved, the op's reason held non-blank by `staged_decline`, the launch record's resolved graph reference, the run's own change request URL, the repository `repository_of` names it by and the lineage root `review::root` walked to.
     node: String,
     reason: String,
     graph: Option<String>,
     change_url: String,
+    repo: String,
     root: String,
     // llmlint: ignore-end[invalid_states_unrepresentable]
     term_scope: onevcs::TermScope,
@@ -945,12 +963,13 @@ pub(crate) fn staged_decline(
     })?;
     Ok(crate::engine::Staged::Decline(Box::new(ValidatedDecline {
         root: crate::review::root(state, &node).to_owned(),
-        node,
         comments,
         reason,
         paths: paths.clone(),
         graph: graph.map(str::to_owned),
+        repo: repository_of(state, &node, &change_url),
         change_url,
+        node,
         term_scope: crate::boundary::of_run(&crate::boundary::plan_now(state)).term_scope(),
     })))
 }
@@ -1060,6 +1079,7 @@ pub(crate) fn decline(validated: &ValidatedDecline) -> Result<Vec<crate::edits::
             continue;
         };
         let posted = post(
+            &validated.repo,
             &validated.change_url,
             &comment.id.0,
             &reply.body,
