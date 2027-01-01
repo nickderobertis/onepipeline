@@ -4023,6 +4023,11 @@ fn an_answer_no_run_was_live_to_take_reaches_the_projects_next_run_once() {
     let batch = batch.json()["batch"].as_str().unwrap().to_owned();
     assert!(item_surfaces(&world, "planning").is_empty());
 
+    // A carry that starts over while they wait keeps each once.
+    assert!(forget_delivery(&world));
+    watch(&world, "mgr");
+    assert!(bus_document(&world, "delivered.json").is_some());
+
     let elsewhere = one_step(&world, "elsewhere", "other");
     world.run(&["start", &elsewhere, "--attach"]).exited(0);
     assert!(item_surfaces(&world, "elsewhere").is_empty());
@@ -4030,7 +4035,8 @@ fn an_answer_no_run_was_live_to_take_reaches_the_projects_next_run_once() {
     held_open(&world, "shipped", &copy, "build", &[]);
     let told = item_surfaces(&world, "shipped");
     assert_eq!(told.len(), 2, "{told:?}");
-    assert!(told[0].1.contains(&single) && told[0].1.contains("Alone."));
+    assert!(told[0].1.contains(&single));
+    assert_eq!(told[0].1.matches("Alone.").count(), 1, "{told:?}");
     assert_eq!(told[1].0, batch);
     for named in [
         of_run.as_str(),
@@ -4038,7 +4044,7 @@ fn an_answer_no_run_was_live_to_take_reaches_the_projects_next_run_once() {
         of_copy.as_str(),
         "For the copy.",
     ] {
-        assert!(told[1].1.contains(named), "{named}: {told:?}");
+        assert_eq!(told[1].1.matches(named).count(), 1, "{named}: {told:?}");
     }
     for (source, _) in &told {
         let surfaced = journalled_at(&world, "shipped", "planner-surface-queued", |event| {
