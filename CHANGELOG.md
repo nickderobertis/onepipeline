@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.145.0](https://github.com/nickderobertis/onepipeline/compare/v0.144.2...v0.145.0) - 2027-01-01
+
+### Fixed
+
+- *(deps)* [**breaking**] link the libraries that record how a dispatched Codex turn starts ([#2190](https://github.com/nickderobertis/onepipeline/pull/2190))
+
 ## [0.144.2](https://github.com/nickderobertis/onepipeline/compare/v0.144.1...v0.144.2) - 2027-01-01
 
 ### Added
