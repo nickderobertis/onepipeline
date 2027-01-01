@@ -668,6 +668,8 @@ fn answered_six_hours_ago(name: &str, visibility: &str) -> (World, FileHost, Hos
     let identity = &mut registry["identities"]["github.com/owner/service"];
     assert_eq!(identity["visibility"], visibility, "{identity}");
     assert_eq!(identity["observation"], "host", "{identity}");
+    // The launch's own moment is there to replace: a field `onevcs` renamed would be missing.
+    assert!(identity["observed_at"].is_string(), "{identity}");
     identity["observed_at"] = json!(hours_ago(6));
     std::fs::write(&path, registry.to_string()).expect("the registry is written");
     // llmlint: ignore-end[tests_mirror_real_usage]
