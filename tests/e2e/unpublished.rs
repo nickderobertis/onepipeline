@@ -1952,12 +1952,12 @@ fn the_documented_synopsis_is_the_verbs_own() {
         .expect("the proposal")
         .to_owned();
     // Entry 120 proposed the listing and its acknowledgement; the discard form is the
-    // contract's own amendment, so its synopsis is read from there.
+    // contract's own, so its synopsis is read from the last amendment that states it whole.
     let contract =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/contract.md"))
             .expect("the contract");
     let discard = contract
-        .split("**Discarding a project's preserved branches.**")
+        .split("**A discard takes only the runs carrying a label.**")
         .nth(1)
         .and_then(|rest| rest.split("`onepipeline unpublished --project").nth(1))
         .and_then(|rest| rest.split('`').next())
@@ -2456,6 +2456,17 @@ fn flags_that_mean_nothing_together_are_refused() {
         (vec!["unpublished", "--project", "plans:board"], "--discard"),
         (vec!["unpublished", "--discard"], "--project"),
         (vec!["unpublished", "--dry-run"], "--discard"),
+        (vec!["unpublished", "--label", "kind=spikes"], "--discard"),
+        (
+            vec![
+                "unpublished",
+                "--project",
+                "plans:board",
+                "--label",
+                "kind=spikes",
+            ],
+            "--discard",
+        ),
         (
             vec![
                 "unpublished",
@@ -2702,3 +2713,144 @@ fn a_projects_preserved_branches_are_discarded_or_kept_with_onevcs_refusal() {
         assert!(again.stdout.is_empty(), "{extra:?}: {}", again.stdout);
     }
 }
+
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] this journey drives the
+// discard of the one before it over the same host, listing and run helpers of this module, and
+// reads nothing that suite does not; a project of its own would rebuild the same binary behind
+// the same inputs to run one more case of one verb.
+/// A discard naming labels takes only the project's runs carrying every pair, as `label` last
+/// left them. Two runs of one project, `kind=spikes` and `kind=main`, and a `kind=spikes` run of
+/// another each preserve a branch: `--label kind=spikes` takes the first alone, and a bad pair,
+/// a repeated key or an unreadable record takes none. Relabelled, a run is taken by what it
+/// carries now.
+#[test]
+fn a_discard_naming_labels_takes_only_the_projects_runs_carrying_every_one() {
+    let (world, repository) = host("unpub-discard-label");
+    for id in ["ours", "theirs"] {
+        world.script(&format!("{id}.work-anew"), &format!("{id}'s change"));
+    }
+    let board = world.plan(
+        "label-board",
+        &crate::harness::plan_of("label-board", vec![kept_node("ours")]),
+    );
+    let elsewhere = world.plan(
+        "label-elsewhere",
+        &crate::harness::plan_of("label-elsewhere", vec![kept_node("theirs")]),
+    );
+    for (project, labels) in [
+        (&board, &["kind=spikes", "topic=cleanup"][..]),
+        (&board, &["kind=main"][..]),
+        (&elsewhere, &["kind=spikes"][..]),
+    ] {
+        let mut args = vec!["start", project.as_str(), "--attach", "--fresh"];
+        for label in labels {
+            args.extend(["--label", label]);
+        }
+        world.run_from(&world.project, &args).exited(0);
+    }
+    let (_, listing) = listed(&world, &["--host"]);
+    let [spike, main, foreign] = ["label-board", "label-board-2", "label-elsewhere"].map(|run| {
+        let preserved = preserved_by(&listing, run);
+        assert_eq!(preserved.len(), 1, "{run}: {listing:#}");
+        let identity = row(&listing, &preserved[0])["identity"]
+            .as_str()
+            .expect("an identity");
+        (
+            preserved[0].clone(),
+            format!("{} [{identity}] (run {run})", preserved[0]),
+        )
+    });
+    let on_origin = |expected: &[&(String, String)]| {
+        let held = git(&world, &repository.origin, &["branch", "--list"]);
+        let held: Vec<&str> = held.split_whitespace().collect();
+        for branch in [&spike, &main, &foreign] {
+            assert_eq!(
+                held.contains(&branch.0.as_str()),
+                expected.contains(&branch),
+                "{}: {held:?}",
+                branch.0
+            );
+        }
+    };
+    let discard = |extra: &[&str]| {
+        let mut args = vec!["unpublished", "--project", board.as_str(), "--discard"];
+        args.extend(extra);
+        world.run(&args)
+    };
+    let would_discard = |extra: &[&str], expected: &[&(String, String)]| {
+        let mut args = vec!["--dry-run"];
+        args.extend(extra);
+        let dry = discard(&args);
+        dry.exited(NOTHING_COUNTED);
+        let mut lines: Vec<&str> = dry.stdout.lines().collect();
+        lines.sort_unstable();
+        let mut wanted: Vec<String> = expected
+            .iter()
+            .map(|branch| format!("would discard {}", branch.1))
+            .collect();
+        wanted.sort();
+        assert_eq!(lines, wanted, "{extra:?}");
+    };
+    let spikes = ["--label", "kind=spikes"];
+
+    for (pairs, why) in [
+        (&["--label", "kind"][..], "expected KEY=VALUE"),
+        (&["--label", "Kind=spikes"][..], "invalid label key 'Kind'"),
+        (&["--label", "kind="][..], "invalid label 'kind'"),
+        (
+            &["--label", "kind=spikes", "--label", "kind=main"][..],
+            "duplicate label key 'kind'",
+        ),
+    ] {
+        let refused = discard(pairs);
+        refused.exited(crate::harness::USAGE_ERROR).err_has(why);
+        assert_eq!(refused.stdout, "", "{pairs:?}");
+    }
+
+    // llmlint: ignore-block[tests_mirror_real_usage] a run record a host left half-written is a
+    // fault on disk no verb produces; it is arranged on the record itself, and the discard that
+    // reads it is the compiled CLI's own.
+    let record = world.run_file("label-board", "launch.json");
+    let intact = std::fs::read(&record).expect("the record is read");
+    std::fs::write(&record, "not json").expect("the record is spoiled");
+    let labelled = discard(&spikes);
+    let unlabelled = discard(&["--dry-run"]);
+    std::fs::write(&record, intact).expect("the record is restored");
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    labelled
+        .exited(UNANSWERED)
+        .err_has("the record of run 'label-board' could not be read");
+    assert_eq!(labelled.stdout, "");
+    assert_eq!(labelled.stderr, unlabelled.stderr);
+    on_origin(&[&spike, &main, &foreign]);
+
+    let relabel = |run: &str, overlay: &[&str]| {
+        let mut args = vec!["label", run];
+        args.extend(overlay);
+        world.run(&args).exited(0);
+    };
+    relabel("label-board-2", &spikes);
+    would_discard(&spikes, &[&spike, &main]);
+    would_discard(
+        &["--label", "kind=spikes", "--label", "topic=cleanup"],
+        &[&spike],
+    );
+    relabel("label-board-2", &[]);
+    relabel("label-board", &["--unlabel", "kind"]);
+    would_discard(&spikes, &[]);
+    relabel("label-board", &[]);
+
+    would_discard(&spikes, &[&spike]);
+    on_origin(&[&spike, &main, &foreign]);
+    let real = discard(&spikes);
+    real.exited(NOTHING_COUNTED);
+    assert_eq!(real.stdout, format!("discarded {}\n", spike.1));
+    on_origin(&[&main, &foreign]);
+
+    relabel("label-elsewhere", &["--group", &board]);
+    let moved = discard(&spikes);
+    moved.exited(NOTHING_COUNTED);
+    assert_eq!(moved.stdout, format!("discarded {}\n", foreign.1));
+    on_origin(&[&main]);
+}
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]

@@ -1606,6 +1606,10 @@ pub struct UnpublishedArgs {
     /// kept.
     #[arg(long, requires = "project")]
     pub discard: bool,
+    /// With `--discard`, take only the branches of runs that carry this label now, as `label`
+    /// left them; repeatable, and a run must carry every pair named.
+    #[arg(long = "label", value_name = "KEY=VALUE", requires = "discard")]
+    pub labels: Vec<String>,
     /// With `--discard`, discard nothing: say what would become of each branch, as onevcs's own
     /// dry check answers, and exit as the real run would.
     #[arg(long, requires = "discard")]
