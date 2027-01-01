@@ -15540,3 +15540,17 @@ What this build decided beyond it:
 - **A run's observer is handed a blank `ONEPIPELINE_NODE_ID` where its driver inherited one**, so
   a run the observer starts names the observed run and no node. Every reader of that variable
   takes blank as naming none.
+
+## 200. A discard takes only the runs carrying a label — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *A discard takes
+only the runs carrying a label*, which the task of node `cleanup-selects-a-label` states and
+directs into the contract (issue 2104).
+
+What this build decided beyond it:
+
+- **The pairs are a field of the public `DiscardRequest`**, which breaks a caller that builds one
+  as a struct literal: such a caller adds `labels: BTreeMap::new()` to keep its selection.
+- **An unreadable record is reported whatever labels are named**, in the same words and with the
+  same exit status. Its labels are as unknown as its project, so a labelled discard that stayed
+  silent would claim the run carries none of them.

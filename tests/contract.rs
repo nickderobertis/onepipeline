@@ -14653,11 +14653,14 @@ fn the_discard_verb_is_the_shape_its_paragraphs_state() {
         "`UnpublishedDiscardedBranch { identity, branch, run, outcome }`",
         "`Discarded`, `WouldDiscard`, `Kept(refusal)` or `WouldKeep(refusal)`",
         "`onepipeline unpublished --project <QUALIFIED-ID> --discard [--dry-run]`",
+        "`onepipeline unpublished --project <QUALIFIED-ID> --discard [--label <KEY=VALUE>]... [--dry-run]`",
+        "`labels: BTreeMap<LabelKey, LabelValue>`",
     ] {
         assert!(doc.contains(named), "the contract does not state {named}");
     }
     let _ = DiscardRequest {
         project: "plans:board".to_owned(),
+        labels: std::collections::BTreeMap::<verbs::LabelKey, verbs::LabelValue>::new(),
         dry_run: true,
         runs_root: std::path::PathBuf::from("runs"),
         acknowledgements: std::path::PathBuf::from("acknowledged"),
