@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.144.0](https://github.com/nickderobertis/onepipeline/compare/v0.143.0...v0.144.0) - 2027-01-01
+
+### Fixed
+
+- *(deps)* [**breaking**] link the plan store that reads spike reports as documents ([#2182](https://github.com/nickderobertis/onepipeline/pull/2182))
+
 ## [0.143.0](https://github.com/nickderobertis/onepipeline/compare/v0.142.0...v0.143.0) - 2027-01-01
 
 ### Added
