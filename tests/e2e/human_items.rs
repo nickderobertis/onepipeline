@@ -680,6 +680,7 @@ fn a_settled_run_dismisses_only_its_open_holds_and_tells_only_its_owner() {
             json!({"scope": "nothing"}),
         ),
     );
+    let asked = raise_question(&world, "asked", owner, Some(name), nothing_block(), &[]);
     let other = raise(
         &world,
         "other",
@@ -706,6 +707,11 @@ fn a_settled_run_dismisses_only_its_open_holds_and_tells_only_its_owner() {
         "a resolved item is left as it was"
     );
     assert_eq!(state_of(&world, &question)["state"], "open");
+    assert_eq!(
+        state_of(&world, &asked)["state"],
+        "open",
+        "a question holding nothing outlives the run that asked it"
+    );
     assert_eq!(state_of(&world, &other)["state"], "open");
     let delivered: Vec<(String, String)> = watch(&world, owner)
         .iter()
@@ -2931,17 +2937,22 @@ fn next_item_surface(world: &World, run: &str) -> Value {
 /// record, as a crash between a push and its cursor leaves a carry redoing that push.
 // llmlint: ignore[tests_mirror_real_usage] a writer dying between a surface's push and the cursor passing it is the state this reaches, and no process outside that writer can schedule the death; removing the cursor leaves that same on-disk state without a failpoint in the engine. The failure a person can actually meet, a carry the host refused, is driven through the binary by `an_event_its_writer_could_not_carry_is_carried_by_the_next_driver`.
 fn forget_delivery(world: &World) -> bool {
-    fn find(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    bus_document(world, "delivered.json").is_some_and(|path| std::fs::remove_file(path).is_ok())
+}
+
+/// The bus document of the item store called `name`, where there is one.
+fn bus_document(world: &World, name: &str) -> Option<std::path::PathBuf> {
+    fn find(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
         std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
             let path = entry.path();
             if path.is_dir() {
-                find(&path)
+                find(&path, name)
             } else {
-                (entry.file_name() == "delivered.json").then_some(path)
+                (entry.file_name() == name).then_some(path)
             }
         })
     }
-    find(&world.runs.join("human-items/bus")).is_some_and(|path| std::fs::remove_file(path).is_ok())
+    find(&world.runs.join("human-items/bus"), name)
 }
 
 /// A manager watching a run learns a person acted: an item the run owns, one holding
@@ -3114,14 +3125,7 @@ fn a_person_resolving_a_tied_item_wakes_a_watch_on_the_run_once() {
 /// Whether delivery's document exists again: a carry has run since it was forgotten.
 #[cfg(unix)]
 fn forgotten_delivery_returned(world: &World) -> bool {
-    fn exists(dir: &std::path::Path) -> bool {
-        std::fs::read_dir(dir).is_ok_and(|entries| {
-            entries
-                .flatten()
-                .any(|entry| entry.file_name() == "delivered.json" || exists(&entry.path()))
-        })
-    }
-    exists(&world.runs.join("human-items/bus"))
+    bus_document(world, "delivered.json").is_some()
 }
 
 /// A run's channel that refuses its surface costs that run the surface for now and
@@ -3797,6 +3801,458 @@ fn a_batch_is_one_surface_per_tied_run_and_a_single_answer_wakes_a_run() {
     world.release("first-step.go");
     world.release("second-step.go");
 }
+/// A run of `project` whose one step is held at work, so it is live until
+/// [`let_end`] lets that step go.
+fn held_open(world: &World, name: &str, project: &str, step: &str, extra: &[&str]) {
+    world.script(&format!("{step}.wait"), "hold");
+    let mut args = vec!["start", project, "--detach"];
+    args.extend_from_slice(extra);
+    world.run(&args).exited(0);
+    world.until("the step to start", |w| dispatched(w, name) == [step]);
+}
+
+fn let_end(world: &World, name: &str, step: &str) {
+    world.release(&format!("{step}.go"));
+    world.until("the run to end", |w| {
+        w.run_file(name, "result.json").is_file()
+    });
+}
+
+fn one_step(world: &World, name: &str, step: &str) -> String {
+    world.plan(name, &plan_of(name, vec![agent(step, &[])]))
+}
+
+fn answer(world: &World, id: &str, text: &str) {
+    world
+        .run(&["human-items", "answer", id, "--text", text])
+        .exited(0);
+}
+
+/// A question holding nothing, owned as `run` and `plan` say.
+fn ask(world: &World, key: &str, run: Option<&str>, plan: Option<&str>) -> String {
+    raise(
+        world,
+        key,
+        &input(key, "question", "mgr", run, plan, nothing_block()),
+    )
+}
+
+/// The runs `onepipeline runs` lists under `project`.
+fn listed_under(world: &World, project: &str) -> Vec<String> {
+    let listed = world.run(&["runs"]);
+    listed.exited(0);
+    let header = format!("== {project} ");
+    listed
+        .stdout
+        .lines()
+        .skip_while(|line| !line.starts_with(&header))
+        .skip(1)
+        .take_while(|line| !line.starts_with("== "))
+        // A run this session launched is marked ahead of its id.
+        .filter_map(|line| line.split_whitespace().find(|word| *word != "*"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Where `run`'s journal first holds an event of `kind` that `wanted` picks.
+fn journalled_at(world: &World, run: &str, kind: &str, wanted: impl Fn(&Value) -> bool) -> usize {
+    world
+        .journal(run)
+        .iter()
+        .position(|event| event["kind"] == kind && wanted(event))
+        .unwrap_or_else(|| panic!("{run} journalled no such {kind}"))
+}
+
+/// A question outlives the planning run that asked it: answered once that run has ended,
+/// it wakes the watch on each live run listed under the same project, whichever plan each
+/// was launched from, and no run of another project. Neither a further carry nor one that
+/// starts over from the journal's first record tells a run twice.
+#[test]
+fn an_ended_runs_question_reaches_every_live_run_of_its_project_once() {
+    let world = World::new("human-item-project");
+    enabled(&world);
+    let project = one_step(&world, "rollout", "build");
+    let planning = one_step(&world, "planning", "plan");
+    let spikes = one_step(&world, "spikes", "spike");
+    let elsewhere = one_step(&world, "elsewhere", "other");
+    held_open(
+        &world,
+        "planning",
+        &planning,
+        "plan",
+        &["--group", &project],
+    );
+    let id = ask(&world, "which-store", Some("planning"), None);
+    let_end(&world, "planning", "plan");
+    held_open(&world, "rollout", &project, "build", &[]);
+    held_open(&world, "spikes", &spikes, "spike", &["--group", &project]);
+    held_open(&world, "elsewhere", &elsewhere, "other", &[]);
+
+    let waiting = ["rollout", "spikes"].map(|run| armed_watch(&world, run));
+    answer(&world, &id, "The second one.");
+    for watching in waiting {
+        let ended = watching.wait_with_output().unwrap();
+        assert_eq!(ended.status.code(), Some(4));
+        let printed = String::from_utf8_lossy(&ended.stdout).into_owned();
+        let ending = printed
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|record| record["watch"] == "return")
+            .unwrap();
+        assert_eq!(ending["condition"], "surface-waiting", "{ending}");
+    }
+    let told = |run: &str| item_surfaces(&world, run);
+    let first = told("rollout");
+    assert_eq!(first.len(), 1, "{first:?}");
+    for named in [id.as_str(), "Decide which-store", "The second one."] {
+        assert!(first[0].1.contains(named), "{named}: {first:?}");
+    }
+
+    watch(&world, "mgr");
+    assert!(forget_delivery(&world));
+    watch(&world, "mgr");
+    for run in ["rollout", "spikes"] {
+        assert_eq!(told(run), first, "{run}");
+    }
+    for run in ["planning", "elsewhere"] {
+        assert!(told(run).is_empty(), "{run}: {:?}", told(run));
+    }
+    for step in ["build", "spike", "other"] {
+        world.release(&format!("{step}.go"));
+    }
+}
+
+/// Which runs an item reaches is what the run list shows: a run launched from the project
+/// and moved out of it by `label --group` is told nothing, and one moved into it is told.
+#[test]
+fn the_runs_told_are_the_ones_listed_under_the_items_project() {
+    let world = World::new("human-item-relabelled");
+    enabled(&world);
+    let project = one_step(&world, "moved-out", "leaving");
+    let joining = one_step(&world, "moved-in", "joining");
+    let planning = one_step(&world, "planning", "plan");
+    world
+        .run(&["start", &planning, "--attach", "--group", &project])
+        .exited(0);
+    let id = ask(&world, "which-way", Some("planning"), None);
+    held_open(&world, "moved-out", &project, "leaving", &[]);
+    held_open(&world, "moved-in", &joining, "joining", &[]);
+    world
+        .run(&["label", "moved-out", "--group", "plans:another"])
+        .exited(0);
+    world
+        .run(&["label", "moved-in", "--group", &project])
+        .exited(0);
+
+    let mut listed = listed_under(&world, &project);
+    listed.sort();
+    assert_eq!(listed, ["moved-in", "planning"]);
+    answer(&world, &id, "Left.");
+    assert!(item_surfaces(&world, "moved-out").is_empty());
+    let told = item_surfaces(&world, "moved-in");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].1.contains("Left."), "{told:?}");
+    world.release("leaving.go");
+    world.release("joining.go");
+}
+
+/// A main run launched from a copy is told of a question naming the authored project, of
+/// one naming the copy, and of one a spikes run of the project asked before it ended.
+#[test]
+fn a_question_naming_the_authored_project_or_its_copy_reaches_the_main_run() {
+    let world = crate::store::with_authoring(World::new("human-item-copy"), None);
+    enabled(&world);
+    let (authored, copy) =
+        crate::store::authored_and_copied(&world, "shipped", vec![agent("build", &[])]);
+    let spikes = one_step(&world, "spikes", "spike");
+    world
+        .run(&["start", &spikes, "--attach", "--group", &authored])
+        .exited(0);
+    held_open(&world, "shipped", &copy, "build", &[]);
+    let mut listed = listed_under(&world, &authored);
+    listed.sort();
+    assert_eq!(listed, ["shipped", "spikes"]);
+
+    let questions = [
+        ask(&world, "by-project", None, Some(&authored)),
+        ask(&world, "by-copy", None, Some(&copy)),
+        ask(&world, "by-spike", Some("spikes"), None),
+    ];
+    for id in &questions {
+        answer(&world, id, "Go on.");
+    }
+    let told = item_surfaces(&world, "shipped");
+    assert_eq!(told.len(), questions.len(), "{told:?}");
+    for (surface, id) in told.iter().zip(&questions) {
+        assert!(surface.1.contains(id.as_str()), "{id}: {surface:?}");
+    }
+    assert!(item_surfaces(&world, "spikes").is_empty());
+    world.release("build.go");
+}
+
+/// What is answered while no run of the project is live waits for the next one to start,
+/// with nothing running in between. That is the first run launched from the copy a
+/// question named, though it is listed under the project the copy came from; a batch is one
+/// surface there, naming each answer whichever of the two its question named. A run of
+/// another project takes nothing on the way, and a later run of the project nothing after.
+#[test]
+fn an_answer_no_run_was_live_to_take_reaches_the_projects_next_run_once() {
+    let world = crate::store::with_authoring(World::new("human-item-kept"), None);
+    enabled(&world);
+    let (authored, copy) =
+        crate::store::authored_and_copied(&world, "shipped", vec![agent("build", &[])]);
+    let planning = one_step(&world, "planning", "plan");
+    world
+        .run(&["start", &planning, "--attach", "--group", &authored])
+        .exited(0);
+    let single = ask(&world, "single", Some("planning"), None);
+    let of_run = ask(&world, "of-run", Some("planning"), None);
+    let of_copy = ask(&world, "of-copy", None, Some(&copy));
+    answer(&world, &single, "Alone.");
+    let batch = answer_batch(
+        &world,
+        "kept",
+        &json!({"answers": [
+            {"id": of_run, "text": "For the planning run."},
+            {"id": of_copy, "text": "For the copy."},
+        ]}),
+    );
+    batch.exited(0);
+    let batch = batch.json()["batch"].as_str().unwrap().to_owned();
+    assert!(item_surfaces(&world, "planning").is_empty());
+
+    let elsewhere = one_step(&world, "elsewhere", "other");
+    world.run(&["start", &elsewhere, "--attach"]).exited(0);
+    assert!(item_surfaces(&world, "elsewhere").is_empty());
+
+    held_open(&world, "shipped", &copy, "build", &[]);
+    let told = item_surfaces(&world, "shipped");
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].1.contains(&single) && told[0].1.contains("Alone."));
+    assert_eq!(told[1].0, batch);
+    for named in [
+        of_run.as_str(),
+        "For the planning run.",
+        of_copy.as_str(),
+        "For the copy.",
+    ] {
+        assert!(told[1].1.contains(named), "{named}: {told:?}");
+    }
+    for (source, _) in &told {
+        let surfaced = journalled_at(&world, "shipped", "planner-surface-queued", |event| {
+            event["payload"]["source"] == json!(source)
+        });
+        let started = journalled_at(&world, "shipped", "node-dispatched", |_| true);
+        assert!(surfaced < started, "{source} came after the first dispatch");
+    }
+    let_end(&world, "shipped", "build");
+
+    // A carry that starts over finds them taken, by a run that has since ended.
+    assert!(forget_delivery(&world));
+    watch(&world, "mgr");
+    assert_eq!(item_surfaces(&world, "shipped"), told);
+    let later = one_step(&world, "later", "after");
+    world
+        .run(&["start", &later, "--attach", "--group", &authored])
+        .exited(0);
+    assert_eq!(settled(&world, "later", "after").as_deref(), Some("done"));
+    assert!(item_surfaces(&world, "later").is_empty());
+}
+
+/// A stopped run takes what was answered since when it is adopted. Its channel refusing
+/// the surface then costs nothing but time: it is owed, and told once the channel takes
+/// writes again.
+#[cfg(unix)]
+#[test]
+fn an_adopted_run_takes_what_was_kept_and_its_channel_refusing_it_keeps_it_owed() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new("human-item-kept-refused");
+    enabled(&world);
+    for (name, refuses) in [("taking", false), ("refusing", true)] {
+        let step = format!("{name}-step");
+        let project = one_step(&world, name, &step);
+        held_open(&world, name, &project, &step, &[]);
+        // Told of one while it is live, so the log a refusal is arranged on is there.
+        let live = ask(&world, &format!("{name}-live"), Some(name), None);
+        answer(&world, &live, "While live.");
+        let kept = ask(&world, &format!("{name}-kept"), Some(name), None);
+        world.run(&["stop", name]).exited(0);
+        answer(&world, &kept, "While stopped.");
+        let before = item_surfaces(&world, name);
+        assert_eq!(before.len(), 1, "{before:?}");
+
+        let log = world.run_file(name, "channel/surfaces.jsonl");
+        let mode = std::fs::metadata(&log).unwrap().permissions().mode();
+        if refuses {
+            std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o400)).unwrap();
+        }
+        let dispatches = dispatched(&world, name).len();
+        world.run(&["adopt", name, "--detach"]).exited(0);
+        world.until("the adopted run to dispatch", |w| {
+            dispatched(w, name).len() > dispatches
+        });
+        if refuses {
+            assert_eq!(item_surfaces(&world, name), before);
+            std::fs::set_permissions(&log, std::fs::Permissions::from_mode(mode)).unwrap();
+            watch(&world, "mgr");
+        }
+        watch(&world, "mgr");
+        let told = item_surfaces(&world, name);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(told[1].1.contains(&kept), "{told:?}");
+        assert!(told[1].1.contains("While stopped."), "{told:?}");
+        world.release(&format!("{step}.go"));
+    }
+}
+
+/// A run that ended on a failed step takes an answer only once something has made it live:
+/// adopted as it stands it takes nothing, and the next run of its project has the answer;
+/// adopted with a `retry` of the step queued, it has the answer before that step starts.
+#[cfg(unix)]
+#[test]
+fn a_failed_run_takes_an_answer_only_when_adopted_with_work_to_do() {
+    let world = World::new("human-item-kept-failed");
+    enabled(&world);
+
+    let project = one_step(&world, "still", "still-step");
+    world.script("still-step.fail", "1");
+    world.run(&["start", &project, "--attach"]);
+    assert_eq!(
+        settled(&world, "still", "still-step").as_deref(),
+        Some("failed")
+    );
+    let id = ask(&world, "still-asked", Some("still"), None);
+    answer(&world, &id, "Try the other.");
+    world.run(&["adopt", "still"]);
+    assert!(item_surfaces(&world, "still").is_empty());
+    let next = one_step(&world, "next", "next-step");
+    world
+        .run(&["start", &next, "--attach", "--group", &project])
+        .exited(0);
+    let told = item_surfaces(&world, "next");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].1.contains(&id), "{told:?}");
+
+    // llmlint: ignore-block[tests_mirror_real_usage] an ordering failpoint holds the real driver once its run has converged and before its last look at the queue, the one window in which an edit to an ended run is queued rather than applied by the reply itself; the answer, the reply and the adoption are the real CLI's own.
+    let project = one_step(&world, "redone", "redone-step");
+    world.script("redone-step.fail", "1");
+    let converged = crate::harness::Rendezvous::failpoint();
+    let mut start = world.cmd(&["start", &project, "--detach"]);
+    start.env("ONEPIPELINE_TEST_CONVERGED_GATE", converged.address());
+    let started = world.run_on(start, "start --detach");
+    started.exited(0);
+    let driver = started.json()["pid"].as_u64().unwrap() as u32;
+    let held = converged.arrived();
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    let id = ask(&world, "redone-asked", Some("redone"), None);
+    answer(&world, &id, "Once more.");
+    assert!(item_surfaces(&world, "redone").is_empty());
+    let mut reply = world.cmd(&["reply", "redone"]);
+    reply.env("ONEPIPELINE_REPLY_TIMEOUT_SECONDS", "1");
+    world
+        .run_with_stdin_on(
+            reply,
+            &json!({"version": onepipeline::channel::REPLY_ENVELOPE_VERSION, "commands": [
+                {"op": "retry", "id": "redone-step", "node": agent("redone-again", &[])},
+            ]})
+            .to_string(),
+        )
+        .exited(0);
+    assert!(
+        world.events_of("redone", "edit-committed").is_empty(),
+        "the retry was applied rather than queued"
+    );
+    crate::harness::end_process(driver);
+    drop(held);
+    world.run(&["adopt", "redone"]).exited(0);
+    assert_eq!(
+        settled(&world, "redone", "redone-again").as_deref(),
+        Some("done")
+    );
+    let told = item_surfaces(&world, "redone");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].1.contains(&id), "{told:?}");
+    let surfaced = journalled_at(&world, "redone", "planner-surface-queued", |event| {
+        event["payload"]["source"] == json!(told[0].0)
+    });
+    let started = journalled_at(&world, "redone", "node-dispatched", |event| {
+        event["labels"]["node"] == "redone-again"
+    });
+    assert!(surfaced < started, "the answer came after the retry began");
+}
+
+/// A question holding the whole host tells a live run of another project, which was
+/// waiting on it, and is still kept for its own project's next run.
+#[test]
+fn a_host_holds_answer_tells_the_runs_it_held_and_its_own_projects_next_run() {
+    let world = World::new("human-item-kept-host");
+    enabled(&world);
+    let asking = one_step(&world, "asking", "ask-step");
+    world.run(&["start", &asking, "--attach"]).exited(0);
+    let held = one_step(&world, "held", "held-step");
+    held_open(&world, "held", &held, "held-step", &[]);
+    let id = raise_question(
+        &world,
+        "host-wide",
+        "mgr",
+        Some("asking"),
+        json!({"scope": "host"}),
+        &[],
+    );
+    answer(&world, &id, "Carry on.");
+    let told = item_surfaces(&world, "held");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].1.contains(&id), "{told:?}");
+
+    let next = one_step(&world, "next", "next-step");
+    world
+        .run(&["start", &next, "--attach", "--group", &asking])
+        .exited(0);
+    assert_eq!(item_surfaces(&world, "next"), told);
+    watch(&world, "mgr");
+    assert_eq!(item_surfaces(&world, "next"), told);
+    assert_eq!(item_surfaces(&world, "held"), told);
+    world.release("held-step.go");
+}
+
+/// What an earlier release carried stays carried: a delivery record written before any
+/// event was kept gives a run of the project nothing of what it passed, and a question
+/// raised before then and answered now follows the project.
+#[test]
+fn an_earlier_releases_delivery_record_surfaces_nothing_again() {
+    let world = World::new("human-item-upgraded");
+    enabled(&world);
+    let project = one_step(&world, "earlier", "earlier-step");
+    world.run(&["start", &project, "--attach"]).exited(0);
+    let passed = ask(&world, "passed", Some("earlier"), None);
+    let open = ask(&world, "open", Some("earlier"), None);
+    answer(&world, &passed, "Long ago.");
+    let delivery = bus_document(&world, "delivered.json").expect("the delivery record");
+    let record: Value = serde_json::from_slice(&std::fs::read(&delivery).unwrap()).unwrap();
+    assert_eq!(
+        record
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["last", "through"].into(),
+        "an earlier release refuses a field it does not know here"
+    );
+    // llmlint: ignore[tests_mirror_real_usage] an earlier release told an ended run nothing and wrote nothing of it, so the store it leaves is this one without the document this release added; no process of this build can leave it.
+    std::fs::remove_file(bus_document(&world, "awaiting.json").expect("the kept event")).unwrap();
+
+    let next = one_step(&world, "next", "next-step");
+    held_open(&world, "next", &next, "next-step", &["--group", &project]);
+    watch(&world, "mgr");
+    assert!(item_surfaces(&world, "next").is_empty());
+    answer(&world, &open, "Today.");
+    let told = item_surfaces(&world, "next");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].1.contains(&open), "{told:?}");
+    world.release("next-step.go");
+}
+
 /// A question a human step stands for, answered in a batch, attests that step as a single
 /// answer would, and its dependent then runs.
 #[test]

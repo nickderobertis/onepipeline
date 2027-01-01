@@ -13476,7 +13476,7 @@ ruling leaves the approved text verbatim, so it records the passages this entry
 supersedes rather than amending them, and each of them is superseded by this entry
 wherever it still describes the built-in reset:
 
-- `docs/contract.md:548`, the channel contract's closing sentences from *Surface
+- `docs/contract.md:550`, the channel contract's closing sentences from *Surface
   consumption restarts the check-in clock of every member the run's recorded observer
   graph declares `resettable`* through *That is the whole check-in reset contract.*,
   including its `oneagentgraph reset-timer RUN MEMBER` invocation; and
@@ -15540,3 +15540,23 @@ What this build decided beyond it:
 - **A run's observer is handed a blank `ONEPIPELINE_NODE_ID` where its driver inherited one**, so
   a run the observer starts names the observed run and no node. Every reader of that variable
   takes blank as naming none.
+
+## 200. A human item belongs to a project, and a private copy's run to its original's — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendments** *An item belongs
+to a project* and *A copy's original, where the copy names none*, which the task of
+onepipeline#2168 states.
+
+What this build decided beyond it:
+
+- **A run with no journal yet, or one that cannot be read, is not live.** Its project's events are
+  kept rather than counted as told, and the run is offered them when its driver takes it.
+- **An event already on a channel of the project is not kept.** A carry that starts over from the
+  journal's first record would otherwise hand a later run what an ended one took.
+- **Two kept entries of one event become one surface**, their texts one after the other. A batch can
+  answer a question naming a project and one naming its copy before any run links the two, and a run
+  takes an event once.
+- **An `owner.plan` that is no qualified project id names no project**, and the item's run is asked
+  instead.
+- **An `awaiting.json` that does not read is refused and left as it is**, where a `delivered.json`
+  that does not read is started over: nothing else says what was kept, or for whom.

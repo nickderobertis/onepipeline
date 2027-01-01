@@ -791,7 +791,8 @@ pub struct LaunchRecord {
         deserialize_with = "crate::labels::launch_group"
     )]
     pub group: Option<String>,
-    /// The launched project's recorded copy origin, or none.
+    /// The project the launched one was copied from, or none: its recorded copy origin, or,
+    /// where it records none, the one project of a private folder that links to it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

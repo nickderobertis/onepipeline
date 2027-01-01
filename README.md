@@ -1052,6 +1052,12 @@ together with `answer-batch` are one batch: the owning manager's `watch` prints 
 batch in one delivery, a run tied to its items wakes on one `human-item` surface, and
 each refused entry is reported without being written.
 
+An item belongs to the project `onepipeline runs` lists its run under, so it outlives the
+run that asked. What a person does with it reaches `onepipeline watch` on every live run of
+that project, whether it is planning, a spike or the main work. With none live, it waits for
+the next run of the project to start or be adopted, which is told before it dispatches
+anything.
+
 Every question a manager asks a person is a question item, offering choices where a few answers cover it, and a person may always answer in their own words. An asker that must block on its harness's own question tool, because it can do nothing useful until the answer arrives, raises the question as an item first and records the answer that tool returns on that item, acting for the person, so the item store stays the record of every question.
 
 `list` and `report` print each item as one compact entry — title, priority,

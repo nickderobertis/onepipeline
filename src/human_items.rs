@@ -1,7 +1,7 @@
 //! Human attention records and their version-one wire contract.
 mod approval;
 pub mod config;
-mod delivery;
+pub(crate) mod delivery;
 mod durable;
 mod expiry;
 mod live;

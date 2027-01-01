@@ -1420,6 +1420,179 @@ fn a_plan_naming_no_private_item_launches_holding_nothing_and_asks_the_private_s
     );
 }
 
+/// This world, with a source `authoring`: a folder of Markdown a plan is written in before
+/// it is copied to the board, declared `visibility` where one is given.
+pub(crate) fn with_authoring(world: World, visibility: Option<&str>) -> World {
+    let root = world.root.join("authoring");
+    std::fs::create_dir_all(&root).expect("the authoring folder");
+    let world = world
+        .with_env("ONETASKGRAPH_SOURCES__AUTHORING__PLUGIN", "local-md")
+        .with_env(
+            "ONETASKGRAPH_SOURCES__AUTHORING__CONFIG__ROOT",
+            &root.display().to_string(),
+        );
+    match visibility {
+        Some(word) => world.with_env("ONETASKGRAPH_SOURCES__AUTHORING__VISIBILITY", word),
+        None => world,
+    }
+}
+
+/// A plan of `nodes` written in the authoring folder and copied to the board by the plan
+/// store's own command line: the authored project's id, and its copy's.
+pub(crate) fn authored_and_copied(
+    world: &World,
+    name: &str,
+    nodes: Vec<Value>,
+) -> (String, String) {
+    world.plan_in(&world.root.join("authoring"), name, &plan_of(name, nodes));
+    let authored = format!("authoring:{}", project_id(name));
+    std::fs::create_dir_all(world.store()).expect("the board's folder");
+    let onevcs = crate::harness::onevcs_binary().display().to_string();
+    let mut command = crate::publication_boundary::store_cli_command(world);
+    command
+        .env(
+            "ONETASKGRAPH_WRITE_POLICY__CHECK_COMMAND",
+            format!("{onevcs},boundary,check,--destination,public,--input,-"),
+        )
+        .env(
+            "ONETASKGRAPH_WRITE_POLICY__VISIBILITY_COMMAND",
+            format!("{onevcs},boundary,inspect,--input,-,--json"),
+        )
+        .args(["project", "copy", &authored, "--to", "plans"]);
+    world.run_on(command, "onetaskgraph project copy").exited(0);
+    (authored, format!("plans:{}", project_id(name)))
+}
+
+/// Every file under `dir` and what it holds.
+fn texts_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
+    std::fs::read_dir(dir)
+        .expect("a directory")
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                texts_under(&path)
+            } else {
+                let text = std::fs::read(&path).expect("a file");
+                vec![(path, String::from_utf8_lossy(&text).into_owned())]
+            }
+        })
+        .collect()
+}
+
+/// A run launched from a copy is listed beside the runs of the project it was copied from,
+/// whichever side recorded the link: a copy out of a folder declared private records no
+/// origin, so the launch finds the original by the folder's own link, and one out of a
+/// folder declaring nothing records it. Found that way, the original's id
+/// is named on no file of the board and to no agent.
+#[test]
+fn a_run_of_a_copy_is_listed_under_the_project_it_was_copied_from() {
+    for visibility in [Some("private"), None] {
+        let world = with_authoring(World::new("store-copy-origin"), visibility);
+        let (authored, copy) = authored_and_copied(&world, "shipped", vec![agent("build", &[])]);
+        let held = world.store_project(&copy);
+        assert_eq!(
+            held["items"][0]["item"]["metadata"]
+                .get("onetaskgraph.origin")
+                .is_some(),
+            visibility.is_none(),
+            "{held}"
+        );
+        world.run(&["start", &copy, "--attach"]).exited(0);
+        assert_eq!(
+            world.run_json("shipped", "launch.json")["project_origin"],
+            json!(authored)
+        );
+        assert_eq!(
+            world
+                .store_operations("shipped")
+                .iter()
+                .any(|operation| operation["operation"] == "projects"),
+            visibility.is_some(),
+            "only a copy recording no origin is looked up, and each look is counted"
+        );
+
+        let planning = world.plan("planning", &plan_of("planning", vec![agent("plan", &[])]));
+        world
+            .run(&["start", &planning, "--attach", "--group", &authored])
+            .exited(0);
+        let listed = world.run(&["runs"]);
+        listed.exited(0).out_has(&format!("== {authored} "));
+        assert_eq!(listed.stdout.matches("== ").count(), 1, "{}", listed.stdout);
+
+        if visibility.is_some() {
+            for (path, text) in texts_under(&world.store()) {
+                assert!(!text.contains(&authored), "{}: {text}", path.display());
+            }
+            let handed = world.invocations();
+            assert!(!handed.is_empty(), "no agent was dispatched");
+            assert!(
+                handed
+                    .iter()
+                    .all(|call| !call.to_string().contains(&authored)),
+                "{handed:?}"
+            );
+        }
+    }
+}
+
+/// A copy whose original cannot be told is listed under itself and launches all the same:
+/// one no project links to, one two projects link to, and one whose private folder cannot
+/// be read, which the launch says. Only private folders are asked, so another private
+/// source is sent nothing, and `--group` decides the group whatever was found.
+#[test]
+fn a_copy_whose_original_cannot_be_told_launches_under_its_own_project() {
+    let world = with_tracker(
+        with_authoring(World::new("store-copy-unknown"), Some("private")),
+        "vault",
+    )
+    // So the second project linking to one copy is on a page of its own.
+    .with_env("ONETASKGRAPH_PAGE_SIZE", "1");
+    let launched = |project: &str, run: &str, extra: &[&str]| {
+        let mut args = vec!["start", project, "--attach"];
+        args.extend_from_slice(extra);
+        let started = world.run(&args);
+        started.exited(0);
+        let record = world.run_json(run, "launch.json");
+        (started, record)
+    };
+
+    world.plan_in(
+        &world.root.join("authoring"),
+        "unrelated",
+        &plan_of("unrelated", vec![]),
+    );
+    let unlinked = world.plan("unlinked", &plan_of("unlinked", vec![agent("one", &[])]));
+    let (started, record) = launched(&unlinked, "unlinked", &[]);
+    assert!(record.get("project_origin").is_none(), "{record}");
+    started.err_lacks("copied from");
+
+    let (authored, copy) = authored_and_copied(&world, "twice", vec![agent("two", &[])]);
+    let (_, record) = launched(&copy, "twice", &["--group", "plans:chosen"]);
+    assert_eq!(record["project_origin"], json!(authored));
+    world
+        .run(&["runs"])
+        .exited(0)
+        .out_has("== plans:chosen ")
+        .out_lacks(&authored);
+    let projects = world.root.join("authoring/projects");
+    std::fs::copy(
+        projects.join(format!("{}.md", project_id("twice"))),
+        projects.join("second.md"),
+    )
+    .expect("a second project linking to the copy");
+    let (started, record) = launched(&copy, "twice-2", &[]);
+    assert!(record.get("project_origin").is_none(), "{record}");
+    started.err_lacks("copied from");
+
+    std::fs::write(projects.join("second.md"), "no front matter\n").expect("an unreadable one");
+    let (started, record) = launched(&copy, "twice-3", &[]);
+    assert!(record.get("project_origin").is_none(), "{record}");
+    started.err_has("copied from").err_has("authoring");
+
+    assert_eq!(received(&world, "vault"), Vec::<Value>::new());
+}
+
 /// The instants of the dependency reads each re-read pass over `source` asked for: one per
 /// pass while the source refuses, since a pass stops asking it at its first refusal.
 fn passes_over(world: &World, run: &str, source: &str) -> Vec<u64> {
