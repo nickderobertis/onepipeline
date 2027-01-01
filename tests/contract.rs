@@ -8590,7 +8590,8 @@ const RULINGS: &[(&str, &str)] = &[
     ),
     // The reader records, plan-node choices and step outputs its node's task directed.
     ("159.", "Step outputs and the items that quote them"),
-    // The 0.11.2 link: the marked bus copy is re-decided against it, wording kept.
+    // The 0.11.2 link: the marked bus copy was re-decided against it, wording kept. Entry 202
+    // re-decides it against 0.11.3, the release linked now.
     ("167.", "decided against `onemessagebus`"),
     ("188.", "close_change_request"),
     ("192.", "**`reparent` takes an optional `consumes`**"),
