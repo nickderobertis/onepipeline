@@ -48,21 +48,39 @@ pub(crate) enum Clearance {
 /// What a repository spelling resolves to, as far as the boundary is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Repository {
-    /// Which side its effective visibility puts it on: only a verified public repository
-    /// is public.
-    pub(crate) clearance: Clearance,
-    /// Whether that side is only a kept `private` the host did not confirm when it was
-    /// asked again ([`Answered::Unconfirmed`]): what is written there is screened as if
-    /// the repository were public, and its own terms stay in the run's scope.
-    pub(crate) unconfirmed: bool,
+    pub(crate) standing: Standing,
     /// What a term scope names it by.
     pub(crate) identity: Identity,
 }
 
-impl Repository {
-    /// Whether a write there must be screened: it is public, or may be by now.
-    pub(crate) fn screened(&self) -> bool {
-        self.clearance == Clearance::Public || self.unconfirmed
+/// Where a repository stands with the boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Verified public.
+    Public,
+    /// Anything else, `unknown` and local-only included.
+    Private,
+    /// Kept as `private`, which the host did not confirm when it was asked again
+    /// ([`Answered::Unconfirmed`]): private to the plan's rules and to the run's scope, and
+    /// public to the screen of what is written there.
+    Unconfirmed,
+}
+
+impl Standing {
+    /// The side it puts a node on.
+    fn clearance(self) -> Clearance {
+        match self {
+            Self::Public => Clearance::Public,
+            Self::Private | Self::Unconfirmed => Clearance::Private,
+        }
+    }
+
+    /// The side it puts what is written there on.
+    pub(crate) fn screened_as(self) -> Clearance {
+        match self {
+            Self::Public | Self::Unconfirmed => Clearance::Public,
+            Self::Private => Clearance::Private,
+        }
     }
 }
 
@@ -123,12 +141,13 @@ impl Oracle for Onevcs {
                     |targets| Identity::Registered(targets.identity),
                 );
         let answered = Repository {
-            clearance: if answer.visibility().effective() == onevcs::Visibility::Public {
-                Clearance::Public
-            } else {
-                Clearance::Private
+            standing: match answer {
+                Answered::Unconfirmed => Standing::Unconfirmed,
+                Answered::Said(said) if said.effective() == onevcs::Visibility::Public => {
+                    Standing::Public
+                }
+                Answered::Said(_) => Standing::Private,
             },
-            unconfirmed: answer == Answered::Unconfirmed,
             identity,
         };
         self.known.insert(repo.to_owned(), answered.clone());
@@ -140,24 +159,6 @@ impl Oracle for Onevcs {
         onevcs::check_public_output(input).unwrap_or(onevcs::BoundaryVerdict::Unavailable {
             reason: onevcs::boundary::Unavailability::Registry,
         })
-    }
-}
-
-/// A reading over `inner` that screens what it is asked about: a repository that may be
-/// public by now is read as public.
-struct Screening<'a>(&'a mut dyn Oracle);
-
-impl Oracle for Screening<'_> {
-    fn repository(&mut self, repo: &str) -> Repository {
-        let mut repository = self.0.repository(repo);
-        if repository.screened() {
-            repository.clearance = Clearance::Public;
-        }
-        repository
-    }
-
-    fn check(&mut self, input: onevcs::BoundaryInput) -> onevcs::BoundaryVerdict {
-        self.0.check(input)
     }
 }
 
@@ -369,6 +370,15 @@ fn without(mut identities: Vec<String>, own: &[String]) -> onevcs::TermScope {
 
 /// Resolve every node's clearance and the run's term scope.
 pub(crate) fn resolve(plan: &Plan, oracle: &mut dyn Oracle) -> Resolved {
+    resolve_by(plan, oracle, Standing::clearance)
+}
+
+/// [`resolve`], with the side each repository's standing puts a node on read by `side`.
+fn resolve_by(
+    plan: &Plan,
+    oracle: &mut dyn Oracle,
+    side: impl Fn(Standing) -> Clearance,
+) -> Resolved {
     let edges: BTreeSet<(&str, &str)> = plan
         .export_edges
         .iter()
@@ -385,12 +395,12 @@ pub(crate) fn resolve(plan: &Plan, oracle: &mut dyn Oracle) -> Resolved {
             .or_else(|| (!named.is_empty()).then_some(Clearance::Public));
         for repo in named {
             let repository = oracle.repository(repo);
-            if repository.clearance == Clearance::Private {
+            if side(repository.standing) == Clearance::Private {
                 clearance = Some(Clearance::Private);
             }
-            if repository.clearance == Clearance::Private || repository.unconfirmed {
+            if repository.standing != Standing::Public {
                 let identity = repository.identity.into_scope();
-                if repository.unconfirmed {
+                if repository.standing == Standing::Unconfirmed {
                     let unconfirmed = resolved.unconfirmed.entry(node.id.clone()).or_default();
                     unconfirmed.push(identity.clone());
                 }
@@ -1453,8 +1463,7 @@ pub(crate) fn judge(
     };
     // Resolved afresh every time: a repository whose visibility changed since the last
     // envelope is judged by what the host said of it at most `PROBED_FOR` ago.
-    let oracle = &mut Screening(oracle);
-    let resolved = resolve(&plan_now(&staged), oracle);
+    let resolved = resolve_by(&plan_now(&staged), oracle, Standing::screened_as);
     if !resolved.mixed() {
         return Judged::Pass;
     }
@@ -1463,7 +1472,7 @@ pub(crate) fn judge(
     let before = commands
         .iter()
         .any(|command| matches!(command, crate::channel::Command::Drop { .. }))
-        .then(|| resolve(&plan_now(state), oracle));
+        .then(|| resolve_by(&plan_now(state), oracle, Standing::screened_as));
     let clearance_of = |target: &str| {
         resolved.clearances.get(target).copied().or_else(|| {
             before
@@ -2301,12 +2310,11 @@ mod tests {
     impl Oracle for Table {
         fn repository(&mut self, repo: &str) -> Repository {
             Repository {
-                clearance: if repo.ends_with("-public") {
-                    Clearance::Public
+                standing: if repo.ends_with("-public") {
+                    Standing::Public
                 } else {
-                    Clearance::Private
+                    Standing::Private
                 },
-                unconfirmed: false,
                 identity: Identity::Registered(format!("github.com/owner/{repo}")),
             }
         }

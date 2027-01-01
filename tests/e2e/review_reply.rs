@@ -660,6 +660,8 @@ fn answered_six_hours_ago(name: &str, visibility: &str) -> (World, FileHost, Hos
         .to_string(),
     );
 
+    // llmlint: ignore-block[tests_mirror_real_usage] the age of a recorded answer is the condition
+    // under test, and `onevcs` takes no clock: the only other way to an answer hours old is hours.
     let path = world.onevcs_home().join("registry.json");
     let mut registry: Value =
         serde_json::from_slice(&std::fs::read(&path).expect("the registry")).expect("JSON");
@@ -668,6 +670,7 @@ fn answered_six_hours_ago(name: &str, visibility: &str) -> (World, FileHost, Hos
     assert_eq!(identity["observation"], "host", "{identity}");
     identity["observed_at"] = json!(hours_ago(6));
     std::fs::write(&path, registry.to_string()).expect("the registry is written");
+    // llmlint: ignore-end[tests_mirror_real_usage]
     (world, host, left)
 }
 
