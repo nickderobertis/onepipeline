@@ -1,4 +1,4 @@
-"""What this host's own request log says of the plans board: how long each kind of request took, and
+"""What this host's own request log says of its boards: how long each kind of request took, and
 what each real approval of a design asked for, in order. Reads only; prints counts and durations.
 
     python3 tests/host_history/log.py FIRST-DAY LAST-DAY        e.g. 2026-12-24 2026-12-31
@@ -15,7 +15,7 @@ while day <= last:
                 record = json.loads(line)
             except ValueError:
                 continue
-            if record["labels"].get("onetaskgraph.source") == "plans" and record["outcome"] == "answered":
+            if record["tool"] == "onetaskgraph" and record["outcome"] == "answered":
                 records.append(record)
     day += datetime.timedelta(1)
 kinds = collections.defaultdict(list)
