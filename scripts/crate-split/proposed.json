@@ -396,6 +396,7 @@
         "tests/e2e/run_end_hook.bat",
         "tests/e2e/stacked_drafts.rs",
         "tests/e2e/review_reply.rs",
+        "tests/e2e/mixed_world_support.rs",
         "tests/e2e/review.rs",
         "tests/golden/review-results-v4.json",
         "tests/e2e/draft_lifecycle.rs",
