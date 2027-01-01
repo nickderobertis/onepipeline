@@ -45,6 +45,14 @@ def write(path, text):
     path.write_text(text)
 
 
+def reference():
+    """Milliseconds of one fixed piece of arithmetic: this machine is a virtual one, and the same
+    work has taken it 1.6 times as long an hour later."""
+    began = time.perf_counter()
+    sum(at * at for at in range(300_000))
+    return (time.perf_counter() - began) * 1000
+
+
 class Bench:
     def __init__(self, root):
         self.root, self.aio = root, root / "aio"
@@ -133,7 +141,7 @@ class Bench:
         for r in sorted(mine, key=lambda r: r["began"]):
             waited += max(0.0, min(r["ended"], ended) - max(r["began"], last))
             last = max(last, min(r["ended"], ended))
-        return {"wall": wall, "zero": began, "github": waited, "asked": [(r["kind"], r["by"]) for r in mine], "spans": [(round(r["began"] - began, 3), round(r["ended"] - began, 3), r["kind"]) for r in mine], "after": len(asked) - len(mine), "later": [(r["kind"], r["by"]) for r in asked if r["began"] > ended], "settled": settled, "exit": done.returncode, "out": done.stdout[-3000:], "err": done.stderr[-3000:], "load": os.getloadavg()[0]}
+        return {"wall": wall, "zero": began, "github": waited, "asked": [(r["kind"], r["by"]) for r in mine], "spans": [(round(r["began"] - began, 3), round(r["ended"] - began, 3), r["kind"]) for r in mine], "after": len(asked) - len(mine), "later": [(r["kind"], r["by"]) for r in asked if r["began"] > ended], "settled": settled, "exit": done.returncode, "out": done.stdout[-3000:], "err": done.stderr[-3000:], "load": os.getloadavg()[0], "reference": reference()}
 
 
 def bars(bench):
@@ -263,7 +271,8 @@ def show(name, records):
     wall = [r["wall"] for r in records]
     kinds = collections.Counter(kind for kind, _ in records[0]["asked"])
     mid = statistics.median
-    print(f"{name:8} {len(wall):3} runs  median {mid(wall):6.2f}  slowest {max(wall):6.2f} s   GitHub {mid(r['github'] for r in records):6.2f}  this host {mid(r['wall'] - r['github'] for r in records):5.2f} s (slowest {max(r['wall'] - r['github'] for r in records):.2f})  requests {sorted({len(r['asked']) for r in records})}, after it {sorted({r['after'] for r in records})}  exits {sorted({r['exit'] for r in records})}  load {min(r['load'] for r in records):.1f}-{max(r['load'] for r in records):.1f}", flush=True)
+    print(f"{name:8} {len(wall):3} runs  median {mid(wall):6.2f}  slowest {max(wall):6.2f} s   GitHub {mid(r['github'] for r in records):6.2f}  this host {mid(r['wall'] - r['github'] for r in records):5.2f} s (slowest {max(r['wall'] - r['github'] for r in records):.2f})  requests {sorted({len(r['asked']) for r in records})}, after it {sorted({r['after'] for r in records})}  exits {sorted({r['exit'] for r in records})}  load {min(r['load'] for r in records):.1f}-{max(r['load'] for r in records):.1f}, reference {mid(r['reference'] for r in records):.0f} ms", flush=True)
+    print(f"          each: " + " ".join(f"{w:.2f}" for w in wall))
     for (kind, by), count in collections.Counter(tuple(a) for a in records[0]["asked"]).items():
         print(f"          {count:2} x {kind:48} {by}")
     for kind, by in records[0]["later"]:
