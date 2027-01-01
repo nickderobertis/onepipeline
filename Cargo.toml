@@ -1120,11 +1120,20 @@ oneagentgraph = "0.22.0"
 # after passing its export checks. `tests/e2e/sealed_held_by.rs` drives both ways back onto
 # a held branch. A requirement because `^0.78` admits no 0.80.x; onevcs-testing 0.23.23
 # pins it exactly.
-onevcs = "0.80.1"
+# 0.81.1 is the floor because it reads each recorded session once in a process and keeps what
+# it read for the next (onevcs #892): below it `runs` and `goals` read the whole of a host's
+# history once for every run and repository with a branch whose landing nothing settles, which
+# `just host-history` measured at tens of seconds over a host in use for months. It also keeps
+# GitHub's visibility answer for a day, shared by every command of the host, and answers about
+# many repositories for at most one question (`inspect_repositories`, onevcs #889); a declared
+# visibility still wins, and publication still asks. A requirement because `^0.80` admits no
+# 0.81.x; onevcs-testing 0.23.26 pins it exactly, and its `history` writes the recorded history
+# `tests/host_history` builds a synthetic host on.
+onevcs = "0.81.1"
 # The GitHub usage record's labels and manager session: `src/usage.rs` sets what this
 # process's own calls are recorded under, and hands the same to every process it launches.
 # The `onevcs` and `onetaskgraph` above link the same release, so it resolves once; 0.1.2 is
-# the one `onevcs` 0.80.1 requires.
+# the one `onevcs` 0.81.1 requires.
 onevcs-usage = "0.1.2"
 # The wire core, and the only bus package in this graph. The agent stack's
 # vocabulary — the envelope, its labels, the three sources, the four phases, the
@@ -1518,7 +1527,7 @@ oneharness-core = "0.44.4"
 # pair to the newest each requirement permits and refuses a lock carrying either
 # twice, so the versions stay on the line below and in the lock rather than being
 # restated here.
-onevcs-testing = "=0.23.23"
+onevcs-testing = "=0.23.26"
 # The store, linked: `src/taskgraph.rs` says how the engine calls it. `-plugin-api` is
 # named for the values the store answers with, and `-local-md` for the plugin
 # `crates/testfakes` hosts in process.

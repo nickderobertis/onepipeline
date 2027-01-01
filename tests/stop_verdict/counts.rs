@@ -76,6 +76,9 @@ const fn counts(git: u64, processes: u64, files: u64) -> Counts {
 /// `onevcs` 0.78.1 links `git2` 0.22, whose libgit2 2.0 reads a repository's `.git/config` once
 /// more each time it opens one: 127 more opens at scale 1 and 75 to 142 on the host shape, every
 /// one of them that file, with the git executions and processes unchanged.
+///
+/// `onevcs` 0.81.1 keeps which session opened each change request in its recovery cache, and the
+/// host-wide listing reads that one file (`streams-addresses.json`) once.
 pub(super) const EXPECTED: [(&str, Counts); 11] = [
     ("scale-1 none cold stop-guard", counts(4, 4, 6655)),
     ("scale-1 none warm stop-guard", counts(1, 1, 2937)),
@@ -83,7 +86,7 @@ pub(super) const EXPECTED: [(&str, Counts); 11] = [
     ("scale-1 owed warm stop-guard", counts(1, 1, 2936)),
     ("scale-1 unreadable cold stop-guard", counts(0, 0, 50)),
     ("scale-1 unreadable warm stop-guard", counts(0, 0, 50)),
-    ("host-shaped unpublished --host", counts(3, 3, 4564)),
+    ("host-shaped unpublished --host", counts(3, 3, 4565)),
     ("host-shaped unpublished --acknowledge", counts(3, 3, 5753)),
     ("host-shaped none stop-guard", counts(3, 3, 4054)),
     ("host-shaped owed stop-guard", counts(3, 3, 4054)),
