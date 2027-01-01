@@ -968,10 +968,12 @@ rust-version = "1.97"
 # pins), so a dispatched judge is attached the images its worker's change leaves. Each
 # requires the others' new minor, so the three move as one.
 #
+# **0.22.1 links the `oneharness-core` 0.47 that records file changes** (see that pin).
+#
 # Keep graph, judge and test reports on one core: resumed quota refusals must
 # fall through on both single-sided and judged dispatches. The graph
 # pre-1.0 minor also changes its publicly exposed core type identities.
-oneagentgraph = "0.22.0"
+oneagentgraph = "0.22.1"
 # 0.60.0 carries full-file exports, accepted opaque content and Git LFS objects;
 # it also carries term replacements and screened sanitizer locators.
 # 0.62 records each `post-checkout` run as `worktree-provisioned` or
@@ -1166,7 +1168,11 @@ onevcs-usage = "0.1.2"
 # `registry:events:compile` span is that saving. Its envelope, filter and wire
 # are 0.11.1's, and the contract's marked copy is re-decided against 0.11.2 with
 # its wording kept (`docs/contract-divergences.md` entry 167).
-onemessagebus = "0.11.2"
+#
+# 0.11.3 is the release `oneharness-core` 0.47.0 and `oneagentgraph` 0.22.1
+# require. It differs in its redactor alone, and the contract's marked copy is
+# re-decided against it with its wording kept (entry 201).
+onemessagebus = "0.11.3"
 # **Not a third sibling this crate composes** — nothing here launches, calls, or
 # spawns onejudge. It is one vocabulary: the verdicts a two-party member settles
 # on, which `oneagentgraph` copies onto the `member-settled` this crate relays.
@@ -1329,7 +1335,9 @@ onemessagebus = "0.11.2"
 # `artifacts` first, then those the worker's change adds or modifies, up to what the
 # judge's harness chain carries, naming each one left out. `tests/e2e/dispatch.rs`'s
 # artifacts journey holds it.
-onejudge = "0.31.0"
+#
+# **0.31.1 links the `oneharness-core` 0.47 that records file changes** (see that pin).
+onejudge = "0.31.1"
 # **Test-support only**, and named for one reason: `crates/testfakes`'s
 # `oneharness` double writes the report onejudge reads back, and that report is
 # oneharness's own typed contract. Written by hand it would be fifty fields of
@@ -1507,7 +1515,13 @@ onejudge = "0.31.0"
 # the JSON format before it. `tests/e2e/sealed.rs`'s
 # `a_sealed_launch_opens_shared_files_*` journeys hold both. Inside `^0.44`, so every
 # other linked consumer resolves this one copy.
-oneharness-core = "0.44.4"
+#
+# **0.47.0 records the files a turn changed** (`domain::file_changes`) as a
+# `files_changed` event of its history, which `src/views_transcript.rs` reads through
+# that module's own types. A **requirement**: `^0.44.4` admits no 0.47.x pre-1.0.
+# `oneagentgraph` 0.22.1, `onejudge` 0.31.1 and `crates/testfakes`'s `oneharness` 0.43.0
+# admit it, so the core resolves once. `tests/e2e/transcript_refs.rs` holds it.
+oneharness-core = "0.47.0"
 # The sibling's own test-support crate, from the **same** revision as the library
 # it implements — here by resolving both from the registry at the releases cut
 # from one commit, each release of this crate requiring the exact `onevcs` it was

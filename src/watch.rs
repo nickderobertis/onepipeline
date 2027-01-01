@@ -1649,7 +1649,7 @@ enum ResolvedRecord {
 }
 
 /// The whole text a reference resolved to, under the one field (or, for a
-/// tool, the two) naming what it is.
+/// tool or a file change, the two) naming what it is.
 #[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
 enum ResolvedText {
@@ -1665,6 +1665,10 @@ enum ResolvedText {
     Tool {
         input: Option<String>,
         output: Option<String>,
+    },
+    FileChanges {
+        summary: oneharness_core::domain::file_changes::FilesChanged,
+        patch: Option<String>,
     },
 }
 
@@ -1699,6 +1703,10 @@ impl From<std::result::Result<views::transcript::Entry, views::transcript::Unres
                     Text::Tool { output, .. } => ResolvedText::Tool {
                         input: resolved.text.input_text(),
                         output: output.clone(),
+                    },
+                    Text::FileChanges { summary, patch } => ResolvedText::FileChanges {
+                        summary: summary.clone(),
+                        patch: patch.clone(),
                     },
                 },
                 description: resolved.description,
@@ -1905,12 +1913,16 @@ mod tests {
     fn the_contracts_watch_transcript_example_is_what_the_machine_record_writes() {
         use views::transcript::{Entry as Resolved, Text, ToolKind, Unresolved, Why};
         let contract = include_str!("../docs/contract.md");
-        let (_, after) = contract
-            .split_once("```json watch-transcript\n")
-            .expect("the contract carries a watch-transcript example");
-        let (block, _) = after.split_once("```").expect("the example is closed");
-        let example: Vec<serde_json::Value> =
-            serde_json::from_str(block).expect("the example parses");
+        let block = |name: &str| -> serde_json::Value {
+            let (_, after) = contract
+                .split_once(&format!("```json {name}\n"))
+                .unwrap_or_else(|| panic!("the contract carries a {name} example"));
+            let (block, _) = after.split_once("```").expect("the example is closed");
+            serde_json::from_str(block).expect("the example parses")
+        };
+        let mut example: Vec<serde_json::Value> =
+            serde_json::from_value(block("watch-transcript")).expect("a list of records");
+        example.insert(2, block("watch-file-change"));
         let written = [
             Ok(Resolved {
                 text: Text::Tool {
@@ -1927,6 +1939,20 @@ mod tests {
             Ok(Resolved {
                 text: Text::Instruction("## What\nthe whole prompt".into()),
                 description: "## What".into(),
+                cut: false,
+            }),
+            Ok(Resolved {
+                text: Text::FileChanges {
+                    summary: serde_json::from_value(serde_json::json!({
+                        "files": [{"path": "src/a.rs", "old_path": null, "status": "modified",
+                                   "added": 1, "removed": 1, "omitted": null}],
+                        "files_total": 1, "added": 1, "removed": 1,
+                        "tool_call_ids": ["toolu_1"], "unavailable": null,
+                    }))
+                    .expect("a summary"),
+                    patch: Some("@@ -1 +1 @@\n-a\n+b\n".into()),
+                },
+                description: "+1 -1 src/a.rs".into(),
                 cut: false,
             }),
             Err(Unresolved {

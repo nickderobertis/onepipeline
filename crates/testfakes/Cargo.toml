@@ -64,7 +64,7 @@ oneharness-core = { workspace = true }
 # A normal dependency rather than a dev-dependency, because a `[[bin]]` cannot link
 # a dev-dependency; this package is test-support and publishes nothing, so the
 # dependency reaches no artifact either way.
-oneharness = "0.41.0"
+oneharness = "0.43.0"
 # What `fake-claude` decodes an attached image with, to refuse one that is no PNG.
 base64 = "0.22"
 # The graph document's own reader, so the observer double runs the judge-side

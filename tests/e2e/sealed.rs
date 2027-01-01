@@ -1824,7 +1824,8 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
     let world = sealed_world("sealed-unseal");
     world.script("harness.says", &format!("reading {CANARY} now"));
     let run = "sealed-unseal";
-    run_sealed(&world, run, "printf 'public\\n' > public.md");
+    world.script("turn.shell", "printf 'public\\n' > public.md");
+    run_sealed(&world, run, "true");
     let paths = onepipeline::views::RunPaths::under(&world.runs, run);
     let view = onepipeline::views::RunView::open(&paths).expect("the run folds");
     let key: [u8; 32] = std::fs::read(world.root.join("vault.key"))
@@ -1865,6 +1866,61 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
         )),
         "the unsealed records hold no tool call with its name and input: {unsealed:?}"
     );
+    // The file its shell command wrote is relayed as a kind and a size and shown as
+    // those alone, and the key holder reads the summary and the diff whole.
+    let (summary, patch) = entries
+        .iter()
+        .find_map(|entry| match &entry.text {
+            Text::FileChanges { summary, patch } => Some((summary, patch)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the unsealed records hold no file change: {unsealed:?}"));
+    assert_eq!((summary.added, summary.removed), (1, 0), "{summary:?}");
+    assert_eq!(summary.files[0].path.as_str(), "public.md", "{summary:?}");
+    let patch = patch.as_deref().expect("the change carries its diff");
+    assert!(patch.contains("\n+public\n"), "{patch}");
+    let changes: Vec<Value> = world
+        .events_of(run, "turn-activity")
+        .into_iter()
+        .filter(|event| event["labels"]["node"] == "vaulted")
+        .filter(|event| event["payload"]["kind"] == "files_changed")
+        .collect();
+    let [change] = &changes[..] else {
+        panic!("the sealed node relayed other than one file change: {changes:?}");
+    };
+    let chars = change["payload"]["chars"].as_u64().expect("its size");
+    assert!(chars as usize > patch.len(), "{change}");
+    assert_eq!(change["payload"]["domain"], DOMAIN, "{change}");
+    for content in ["public.md", "+public"] {
+        assert!(!change.to_string().contains(content), "{change}");
+    }
+    let shape = format!("sealed in {DOMAIN}: turn-activity, {chars} char(s)");
+    let from_the_start = format!("1:{run}:0");
+    let mut views = every_view(&world, run);
+    for args in [
+        vec!["monitor", run, "--all"],
+        vec!["watch", run, "--cursor", &from_the_start, "--all"],
+    ] {
+        let ran = world.run(&args);
+        assert!(
+            ran.stdout.contains(&shape) || ran.stderr.contains(&shape),
+            "`{args:?}` lacks {shape:?}: {}\n{}",
+            ran.stdout,
+            ran.stderr
+        );
+        views.push((args.join(" "), format!("{}\n{}", ran.stdout, ran.stderr)));
+    }
+    for (name, shown) in views {
+        for content in ["+1 -0", "public.md", "+public"] {
+            assert!(
+                !shown.contains(content),
+                "`{name}` shows {content:?}: {shown}"
+            );
+        }
+        if name.starts_with("transcript") {
+            assert!(shown.contains(&format!("sealed in {DOMAIN}: ")), "{shown}");
+        }
+    }
     // A node id names one record directly under the run's sealed records, never a
     // path reaching around them, even back to the same file.
     assert!(
