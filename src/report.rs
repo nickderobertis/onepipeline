@@ -730,8 +730,8 @@ impl Turn {
 /// because they are what says *why* it reached for the tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Activity {
-    /// `tool_call`, `tool_result`, `message` or `reasoning`, as the report names
-    /// it.
+    /// `tool_call`, `tool_result`, `message`, `reasoning` or `files_changed`, as
+    /// the report names it.
     pub kind: String,
     /// The tool, where the harness named one.
     pub name: String,
@@ -783,6 +783,9 @@ pub(crate) enum ActivityText {
         /// under `output`, and bounds them the same way.
         truncated: Truncation,
     },
+    /// What changed on disk during part of the turn, as the one line every view
+    /// shows: no tool's, and never the diff.
+    Changed(String),
     /// A reference whose content could not be read, as the diagnostic every
     /// view renders one as — `transcript unavailable: <path>: <why>` — rather
     /// than as a blank.
@@ -887,6 +890,16 @@ impl ActivityText {
                 truncated: Truncation::of(field("output_truncated")),
             };
         }
+        if kind == oneharness_core::domain::file_changes::KIND {
+            use serde::Deserialize as _;
+            let summary = field("input").and_then(|input| {
+                oneharness_core::domain::file_changes::FilesChanged::deserialize(input).ok()
+            });
+            return Self::Changed(summary.map_or_else(
+                || "which files is not recorded here".to_string(),
+                |summary| crate::views::transcript::describe_changes(&summary),
+            ));
+        }
         Self::Acted(compact(field("input").or_else(|| field("detail"))))
     }
 
@@ -923,13 +936,7 @@ impl ActivityText {
                     output: output.clone().unwrap_or_default(),
                     truncated: Truncation::Whole,
                 },
-                // One line of what changed; the record it names holds the diff.
-                Text::Tool {
-                    kind: ToolKind::Other(ref kind),
-                    ..
-                } if kind == oneharness_core::domain::file_changes::KIND => {
-                    Self::Acted(resolved.description)
-                }
+                Text::FileChanges { .. } => Self::Changed(resolved.description),
                 text => Self::Acted(text.input_text().unwrap_or_default()),
             },
             Some(Err(unresolved)) => Self::Unavailable(unresolved.to_string()),

@@ -159,6 +159,14 @@ fn generated_of(seed: u64, streams: u64, records: u64, kinds: &[&str]) -> String
         if let Some(phase) = phase {
             value["phase"] = json!(phase);
         }
+        // One that records a file change, and one whose text only quotes such a record.
+        if value["kind"] == "turn-activity" {
+            match record % 4 {
+                0 => value["payload"]["kind"] = json!("files_changed"),
+                1 => value["payload"]["text"] = json!("{\"kind\":\"files_changed\"}"),
+                _ => {}
+            }
+        }
         if rng.below(11) == 0 {
             value["artifacts"] = json!([{"id": format!("a-{record}"), "kind": "log", "bytes": 3}]);
         }

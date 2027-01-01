@@ -8590,7 +8590,8 @@ const RULINGS: &[(&str, &str)] = &[
     ),
     // The reader records, plan-node choices and step outputs its node's task directed.
     ("159.", "Step outputs and the items that quote them"),
-    // The 0.11.2 link: the marked bus copy was re-decided against it, wording kept.
+    // The 0.11.2 link: the marked bus copy was re-decided against it, wording kept. Entry 203
+    // re-decides it against 0.11.3, the release linked now.
     ("167.", "decided against `onemessagebus`"),
     ("188.", "close_change_request"),
     ("192.", "**`reparent` takes an optional `consumes`**"),
@@ -8601,7 +8602,7 @@ const RULINGS: &[(&str, &str)] = &[
     ("196.", "finds a task's change request **open**"),
     ("197.", "**A body the engine wrote passes.**"),
     // The 0.11.3 link: the marked bus copy is re-decided against it, wording kept.
-    ("202.", "decided against `onemessagebus` 0.11.3"),
+    ("203.", "decided against `onemessagebus` 0.11.3"),
 ];
 
 /// A plan spanning sources, as the contract's block states it: the store's own two member
@@ -12876,6 +12877,8 @@ fn the_transcript_resolver_and_the_watch_record_it_feeds_are_what_the_contract_s
             "`TranscriptRef::Activity`",
             "`TranscriptRef::Copy { text, cut }`",
             "`Text::Tool { kind, name, input, output }`",
+            "`Text::FileChanges { summary, patch }`",
+            "`oneharness_core::domain::file_changes::FilesChanged`",
             "`DESCRIPTION_MAX_CHARS` (120)",
             "`io::history::find_session_path`",
             "`transcript unavailable: <path>: <why>`",
@@ -12943,6 +12946,24 @@ fn the_transcript_resolver_and_the_watch_record_it_feeds_are_what_the_contract_s
     assert!(
         resolved >= 1 && unavailable >= 1,
         "the example shows {resolved} resolved and {unavailable} unavailable forms, not both"
+    );
+
+    let blocks = fenced_blocks("json watch-file-change");
+    let [block] = &blocks[..] else {
+        panic!("expected exactly one ```json watch-file-change block: {blocks:?}");
+    };
+    let record: Value = serde_json::from_str(block).expect("the file-change example parses");
+    let change = &record["transcript"];
+    let text = Text::FileChanges {
+        summary: serde_json::from_value(change["summary"].clone()).expect("a summary"),
+        patch: change["patch"].as_str().map(str::to_owned),
+    };
+    let Text::FileChanges { summary, patch } = &text else {
+        unreachable!("built above");
+    };
+    assert_eq!(
+        *change,
+        json!({"description": "+1 -1 src/a.rs", "summary": summary, "patch": patch})
     );
 }
 

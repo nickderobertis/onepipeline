@@ -2226,8 +2226,9 @@ impl RunView {
     /// `turn-message`, `turn-started` and `turn-completed`.
     ///
     /// Those five are the kinds the fold reads by their heads alone; a record of any
-    /// other kind, and any line not in the writers' field order or holding an escaped
-    /// string, is parsed whole to fold it. The state equals [`open`](Self::open)'s for
+    /// other kind, a `turn-activity` recording a file change, which a tally leaves out,
+    /// and any line not in the writers' field order or holding an escaped string, is
+    /// parsed whole to fold it. The state equals [`open`](Self::open)'s for
     /// every node's status, reason, awaits and result, the run's summary, `last_seq`
     /// and each node's event tally, which counts every record. What only those five
     /// kinds' payloads say, the line a running node is drawn as doing above all, is
@@ -5531,8 +5532,14 @@ fn summarize(event: &Envelope) -> String {
 
 /// The one line describing a turn record that references its history — the
 /// resolver's description, or `transcript unavailable: <path>: <why>` — and
-/// `None` for every record that carries no reference.
+/// `None` for every record that carries no reference. A sealed node's activity is
+/// described by its shape, as `transcript` describes it.
 pub(crate) fn described(event: &Envelope) -> Option<String> {
+    if event.source == Source::Agentgraph && event.kind.0 == "turn-activity" {
+        if let Some(sealed) = transcript::sealed_of(&event.kind.0, &event.payload) {
+            return Some(sealed.description());
+        }
+    }
     if event.source != Source::Agentgraph || !event.payload.contains_key("transcript") {
         return None;
     }
@@ -6926,7 +6933,8 @@ fn referenced_text(event: &Envelope, label: &str) -> String {
 /// [`activity_text`], its third column. The agent's own words are not a tool and are not drawn as one:
 /// they are oneharness's own text view of them ([`Voice::block`]), `›` before
 /// what it said and `(thinking)` before what it reasoned, a paragraph laid out
-/// under its mark rather than flattened into a column beside no tool name.
+/// under its mark rather than flattened into a column beside no tool name. A file
+/// change names no tool either, and is its kind and its one line.
 fn activity_lines(
     indent: &str,
     kind: &str,
@@ -6934,6 +6942,9 @@ fn activity_lines(
     text: &ActivityText,
     ceiling: usize,
 ) -> String {
+    if let ActivityText::Changed(line) = text {
+        return format!("{indent}{}  {}\n", one_line(kind), one_line(line));
+    }
     let ActivityText::Spoken {
         voice,
         text,
@@ -7008,7 +7019,9 @@ fn omissions(whole: usize, truncated: Truncation, ceiling: usize) -> Vec<String>
 /// a column; handed one anyway, this reads it as the text it carries.
 fn activity_text(text: &ActivityText, ceiling: usize) -> String {
     let (output, truncated) = match text {
-        ActivityText::Acted(detail) | ActivityText::Unavailable(detail) => return one_line(detail),
+        ActivityText::Acted(detail)
+        | ActivityText::Changed(detail)
+        | ActivityText::Unavailable(detail) => return one_line(detail),
         ActivityText::Returned { output, truncated }
         | ActivityText::Spoken {
             text: output,

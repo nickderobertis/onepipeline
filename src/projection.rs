@@ -935,16 +935,26 @@ const TURN_ACTIVITY: &str = "turn-activity";
 /// Whether one relayed envelope is evidence that its dispatch **did**
 /// something, rather than only that it is still there.
 ///
-/// Every kind but one is: fetching, gating, and publishing are work as much as
-/// a turn naming a tool. `member-heartbeat` is the exception by its producer's
+/// Every kind but two is: fetching, gating, and publishing are work as much as
+/// a turn naming a tool. `member-heartbeat` is an exception by its producer's
 /// own definition — "a member is alive but has produced nothing since the last
 /// heartbeat" — and arrives every few seconds from any live process regardless
-/// of progress, so a clock it advanced could never read a stall.
+/// of progress, so a clock it advanced could never read a stall. A file change is
+/// the other: it is read off the disk beside the turn, may be another process's
+/// doing, and arrives after the call that made it, which was already counted.
 ///
 /// The spelling is read off the producing library's enum, so a rename there is
 /// a compile error rather than a clock that silently stops reading.
 pub(crate) fn evidences_progress(event: &Envelope) -> bool {
     event.kind.0 != oneagentgraph::event::EventKind::MemberHeartbeat.as_str()
+        && !is_file_change(event)
+}
+
+/// Whether one relayed envelope records what changed on disk during a turn.
+fn is_file_change(event: &Envelope) -> bool {
+    event.kind.0 == TURN_ACTIVITY
+        && event.payload.get("kind").and_then(Value::as_str)
+            == Some(oneharness_core::domain::file_changes::KIND)
 }
 
 /// The driver a run-end hook's firing names: the host, and the process on it that
@@ -3043,7 +3053,8 @@ pub(crate) fn fold_operations(state: &mut RunState, operations: &[Operation], at
 /// names the tool a turn reached for, and any of `onevcs`'s own, which are the
 /// steps of a publication. A heartbeat is recorded as the separate fact it is:
 /// the node still reads as one something is driving, without its arrival reading
-/// as work.
+/// as work. A file change is shown as the last thing seen and counted as nothing:
+/// neither work, nor a tool call, nor a message, nor a sign of life.
 ///
 /// The second of those is why this is not only about turns. A publication is the
 /// driver's own subprocess and emits no `turn-activity`, so a node eleven
@@ -3075,6 +3086,17 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
         .activity
         .get_mut(node)
         .expect("a node's activity was just made where it had none");
+    if is_file_change(event) {
+        if let Some(domain) = event.payload.get("domain").and_then(Value::as_str) {
+            activity.domain = Some(domain.to_owned());
+            let sealed = activity.sealed.get_or_insert_with(SealedActivity::default);
+            sealed.chars += chars_of(event);
+            activity.doing = None;
+        } else if event.payload.contains_key("transcript") {
+            fold_reference(activity, event);
+        }
+        return;
+    }
     if !evidences_progress(event) {
         activity.last_heartbeat_at = at.or(activity.last_heartbeat_at);
         return;
@@ -3088,12 +3110,6 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
     if let Some(domain) = event.payload.get("domain").and_then(Value::as_str) {
         activity.domain = Some(domain.to_owned());
         let sealed = activity.sealed.get_or_insert_with(SealedActivity::default);
-        sealed.last_at = at.or(sealed.last_at);
-        activity.doing = None;
-        // Nothing the dispatch said, so neither a message nor its characters.
-        if files_changed(event) {
-            return;
-        }
         match event.kind.0.as_str() {
             "turn-started" => sealed.turns += 1,
             TURN_ACTIVITY
@@ -3104,11 +3120,9 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
             TURN_ACTIVITY | "turn-message" => sealed.messages += 1,
             _ => {}
         }
-        sealed.chars += event
-            .payload
-            .get("chars")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
+        sealed.chars += chars_of(event);
+        sealed.last_at = at.or(sealed.last_at);
+        activity.doing = None;
         return;
     }
     if event.source == Source::Vcs {
@@ -3146,9 +3160,7 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
         } // llmlint: ignore-end[changed_behavior_has_e2e]
         return;
     }
-    // What changed on disk is read beside the turn as a call ends, and is not a thing
-    // the dispatch is doing: the call it followed stays on the line.
-    if event.kind.0 != TURN_ACTIVITY || files_changed(event) {
+    if event.kind.0 != TURN_ACTIVITY {
         return;
     }
     let text = |key: &str| {
@@ -3166,16 +3178,7 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
         if text("kind") == crate::report::TOOL_RESULT {
             return;
         }
-        // An activity's `transcript` reads as an activity reference or not at
-        // all, so no other answer reaches the last arm.
-        match crate::views::transcript::TranscriptRef::of(TURN_ACTIVITY, &event.payload) {
-            Some(Ok(crate::views::transcript::TranscriptRef::Activity(reference))) => {
-                activity.doing = Some(Doing::Referenced(ActivityReference::new(reference)));
-            }
-            // llmlint: ignore[changed_behavior_has_e2e] a `transcript` that is not a reference is a record no producer in this stack writes — the linked sibling serializes it from its own typed `ActivityTranscript` — so only a store something wearing a producer's clothes left behind reaches this, the ground `fold_refusal` suppresses its own `None` half on; the diagnostic it renders is the resolver's, held by `views::transcript`'s `unreadable_history_names_the_file_and_says_so`.
-            Some(Err(unresolved)) => activity.doing = Some(Doing::Said(unresolved.to_string())),
-            Some(Ok(_)) | None => {}
-        }
+        fold_reference(activity, event);
         return;
     }
     // The agent's own words name no tool, and are what it is doing all the
@@ -3207,11 +3210,27 @@ fn fold_activity(state: &mut RunState, event: &Envelope, at: Option<u64>) {
     }
 }
 
-/// Whether a record relays oneharness's `files_changed` event.
-fn files_changed(event: &Envelope) -> bool {
-    event.kind.0 == TURN_ACTIVITY
-        && event.payload.get("kind").and_then(Value::as_str)
-            == Some(oneharness_core::domain::file_changes::KIND)
+/// How many characters a sealed record carried, as its shape counts them.
+fn chars_of(event: &Envelope) -> u64 {
+    event
+        .payload
+        .get("chars")
+        .and_then(Value::as_u64)
+        .unwrap_or_default()
+}
+
+/// Keep the history reference of one `turn-activity` as what its node is doing.
+fn fold_reference(activity: &mut NodeActivity, event: &Envelope) {
+    // An activity's `transcript` reads as an activity reference or not at
+    // all, so no other answer reaches the last arm.
+    match crate::views::transcript::TranscriptRef::of(TURN_ACTIVITY, &event.payload) {
+        Some(Ok(crate::views::transcript::TranscriptRef::Activity(reference))) => {
+            activity.doing = Some(Doing::Referenced(ActivityReference::new(reference)));
+        }
+        // llmlint: ignore[changed_behavior_has_e2e] a `transcript` that is not a reference is a record no producer in this stack writes — the linked sibling serializes it from its own typed `ActivityTranscript` — so only a store something wearing a producer's clothes left behind reaches this, the ground `fold_refusal` suppresses its own `None` half on; the diagnostic it renders is the resolver's, held by `views::transcript`'s `unreadable_history_names_the_file_and_says_so`.
+        Some(Err(unresolved)) => activity.doing = Some(Doing::Said(unresolved.to_string())),
+        Some(Ok(_)) | None => {}
+    }
 }
 
 /// Record one candidate a node's identity chain stepped past.
@@ -5061,64 +5080,6 @@ mod tests {
         );
     }
 
-    /// A file change is progress, and neither what an unsealed node is doing nor a
-    /// message a sealed one said.
-    #[test]
-    fn a_relayed_file_change_is_progress_and_neither_a_doing_nor_a_message() {
-        let activity = |seq: u64, fields: &[(&str, Value)]| {
-            let mut event = pipeline(
-                journal::PipelineKind::NodeDispatched,
-                seq,
-                Some("build"),
-                fields,
-            );
-            event.source = Source::Agentgraph;
-            event.kind = crate::event::EventKind(TURN_ACTIVITY.into());
-            event
-        };
-        let changed = json!(oneharness_core::domain::file_changes::KIND);
-        let folded = |call: &[(&str, Value)], change: &[(&str, Value)]| {
-            fold(&[
-                pipeline(
-                    journal::PipelineKind::RunStarted,
-                    0,
-                    None,
-                    &[("plan", json!(plan_of_nodes(vec![agent("build", &[])])))],
-                ),
-                activity(1, call),
-                activity(2, change),
-            ])
-            .activity["build"]
-                .clone()
-        };
-
-        let open = folded(
-            &[("kind", json!("tool_call")), ("name", json!("Bash"))],
-            &[("kind", changed.clone()), ("detail", json!("changed.md"))],
-        );
-        assert_eq!(open.doing.as_ref().and_then(Doing::said), Some("Bash"));
-        assert_eq!(open.progress.expect("both counted").events(), 2);
-
-        let sealed = folded(
-            &[
-                ("domain", json!("vault")),
-                ("kind", json!("tool_call")),
-                ("chars", json!(5)),
-            ],
-            &[
-                ("domain", json!("vault")),
-                ("kind", changed),
-                ("chars", json!(900)),
-            ],
-        );
-        assert_eq!(sealed.progress.expect("both counted").events(), 2);
-        let counted = sealed.sealed.expect("a sealed node's counts");
-        assert_eq!(
-            (counted.tool_calls, counted.messages, counted.chars),
-            (1, 0, 5)
-        );
-    }
-
     /// A record at an envelope version this build does not read is **reported**,
     /// not folded.
     ///
@@ -5439,6 +5400,42 @@ mod tests {
                 .events(),
             2
         );
+    }
+
+    /// A sealed node's file change adds its size and nothing else: no tool call, no
+    /// message, no progress and no later last record.
+    #[test]
+    fn a_sealed_file_change_is_no_tool_call_message_or_progress() {
+        let relayed = |seq: u64, kind: &str, chars: u64| {
+            let mut event = pipeline(
+                journal::PipelineKind::NodeDispatched,
+                seq,
+                Some("build"),
+                &[
+                    ("domain", json!("vault")),
+                    ("kind", json!(kind)),
+                    ("chars", json!(chars)),
+                ],
+            );
+            event.source = Source::Agentgraph;
+            event.kind = crate::event::EventKind(TURN_ACTIVITY.into());
+            event
+        };
+        let called = fold(&[relayed(1, "tool_call", 5)]);
+        let changed = fold(&[
+            relayed(1, "tool_call", 5),
+            relayed(2, oneharness_core::domain::file_changes::KIND, 7),
+        ]);
+        let (called, changed) = (&called.activity["build"], &changed.activity["build"]);
+        assert_eq!(
+            changed.sealed,
+            called.sealed.map(|sealed| SealedActivity {
+                chars: 12,
+                ..sealed
+            })
+        );
+        assert_eq!(changed.progress, called.progress);
+        assert_eq!(changed.last_heartbeat_at, None);
     }
 
     /// A heartbeat is evidence the dispatch is *there*, and evidence of nothing

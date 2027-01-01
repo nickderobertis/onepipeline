@@ -22,10 +22,9 @@ use std::io::BufRead;
 use std::path::PathBuf;
 
 use oneagentgraph::event::{ActivityTranscript, Transcript};
-use oneharness_core::domain::file_changes;
-use oneharness_core::domain::render::render_event;
+use oneharness_core::domain::file_changes::{self, FileStatus, FilesChanged, Omitted};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 /// The widest a [`Entry::description`] is, in characters.
 pub const DESCRIPTION_MAX_CHARS: usize = 120;
@@ -79,6 +78,15 @@ pub enum Text {
         /// What the tool returned, where the entry carries it.
         output: Option<String>,
     },
+    /// A `files_changed` activity: what changed on disk during one window of the
+    /// turn, however it was changed. Never a tool call.
+    FileChanges {
+        /// Which files changed and by how much, or why that is not known.
+        summary: FilesChanged,
+        /// One unified diff, in git's format, of the files whose content was
+        /// kept; `None` where none was.
+        patch: Option<String>,
+    },
 }
 
 /// Which half of a tool exchange an entry is.
@@ -114,7 +122,7 @@ pub struct Entry {
     /// One line of at most [`DESCRIPTION_MAX_CHARS`] characters: a shell tool's
     /// command's first line, a file tool's verb and path, a search tool's
     /// pattern, any other tool's name and first argument, a message's first
-    /// line.
+    /// line, or a file change's line counts and as many of its paths as fit.
     pub description: String,
     /// Whether the text is a copy its producer cut short. Never set for text
     /// read out of a history file, which holds it whole.
@@ -317,6 +325,14 @@ pub fn unseal(
                 SealedLine::Event { event } => match event.kind.as_str() {
                     "message" => event.text().map(Text::Message),
                     "reasoning" => event.text().map(Text::Reasoning),
+                    file_changes::KIND => {
+                        Some(changed(event.input.as_ref(), event.text()).ok_or_else(|| {
+                            crate::Error::Refused(format!(
+                                "sealed session {id}: line {} holds no readable file change",
+                                at + 1
+                            ))
+                        })?)
+                    }
                     kind => Some(Text::Tool {
                         kind: ToolKind::of(kind),
                         name: event.name.clone(),
@@ -483,6 +499,14 @@ impl TranscriptRef {
                         text: Text::Reasoning(output.unwrap_or_default()),
                         cut,
                     },
+                    // A copy says only that a change was seen: the sibling never
+                    // copies the summary or the diff out of the history.
+                    file_changes::KIND => {
+                        return Err(Unresolved {
+                            path: PathBuf::from(format!("<{kind} copy>")),
+                            why: Why::MissingEntry,
+                        })
+                    }
                     _ => {
                         let kind = ToolKind::of(&activity);
                         Self::Copy {
@@ -684,7 +708,10 @@ mod session_index {
 
     use serde_json::Value;
 
-    use super::{described, ActivityTranscript, Entry, Text, ToolKind, Unresolved, Why};
+    use super::{
+        changed, described, file_changes, ActivityTranscript, Entry, Text, ToolKind, Unresolved,
+        Why,
+    };
     use crate::appendstamp::Stamp;
 
     /// How many session files are held.
@@ -803,6 +830,8 @@ mod session_index {
                 return Ok(described(match event.kind.as_str() {
                     "message" => Text::Message(event.output.unwrap_or_default()),
                     "reasoning" => Text::Reasoning(event.output.unwrap_or_default()),
+                    file_changes::KIND => changed(event.input.as_ref(), event.output)
+                        .ok_or_else(|| unresolved(Why::Unreadable))?,
                     kind => Text::Tool {
                         kind: ToolKind::of(kind),
                         name: event.name,
@@ -874,6 +903,12 @@ mod session_index {
     }
 }
 
+/// A `files_changed` event's content, or `None` where its input is no summary.
+fn changed(input: Option<&Value>, patch: Option<String>) -> Option<Text> {
+    let summary = FilesChanged::deserialize(input?).ok()?;
+    Some(Text::FileChanges { summary, patch })
+}
+
 fn described(text: Text) -> Entry {
     Entry {
         description: describe(&text),
@@ -927,27 +962,78 @@ fn describe(text: &Text) -> String {
             name,
             input,
             output,
-        } => match kind {
-            ToolKind::Result => first_line(output.as_deref().unwrap_or_default()).to_string(),
-            ToolKind::Other(other) if other == file_changes::KIND => {
-                describe_changes(input.as_ref())
+        } => {
+            if *kind == ToolKind::Result {
+                first_line(output.as_deref().unwrap_or_default()).to_string()
+            } else {
+                describe_call(name.as_deref(), input.as_ref())
             }
-            ToolKind::Call | ToolKind::Other(_) => describe_call(name.as_deref(), input.as_ref()),
-        },
+        }
+        Text::FileChanges { summary, .. } => return describe_changes(summary),
     };
     bounded(&line)
 }
 
-/// What changed on disk, on the line oneharness's own text view draws it on: the
-/// lines added and removed, and the paths. Its kind alone where it carries no
-/// summary that reads as one.
-fn describe_changes(input: Option<&Value>) -> String {
-    serde_json::from_value(json!({
-        "kind": file_changes::KIND, "index": 0, "input": input,
-    }))
-    .ok()
-    .and_then(|event| render_event(&event))
-    .unwrap_or_else(|| file_changes::KIND.to_string())
+/// A file change in one line of at most [`DESCRIPTION_MAX_CHARS`] characters:
+/// `+12 -3 src/a.rs, src/b.rs and 4 more`, or why nothing was recorded.
+///
+/// A word this build does not know is shown as it came: a file's own beside its
+/// path, and a reason ahead of whatever files came with it.
+pub(crate) fn describe_changes(changes: &FilesChanged) -> String {
+    let mut line = String::new();
+    if let Some(why) = &changes.unavailable {
+        line = format!("file changes unavailable: {}", why.as_str());
+        if changes.files.is_empty() {
+            return bounded(&line);
+        }
+        line.push_str("; ");
+    }
+    line.push_str(&format!("+{} -{}", changes.added, changes.removed));
+    let width = |text: &str| text.chars().count();
+    let total = changes.files_total.max(changes.files.len() as u64);
+    let more = |named: u64| match total.saturating_sub(named) {
+        0 => String::new(),
+        unnamed => format!(" and {unnamed} more"),
+    };
+    let mut named = 0;
+    for file in &changes.files {
+        let separator = if named == 0 { " " } else { ", " };
+        let words = unknown_words(file);
+        let path = file.path.as_str();
+        let taken = width(&line) + width(separator) + width(&words) + width(&more(named + 1));
+        let room = DESCRIPTION_MAX_CHARS.saturating_sub(taken);
+        if width(path) <= room {
+            line.push_str(&format!("{separator}{path}{words}"));
+        } else if named == 0 {
+            // The end of a path is the part that names the file.
+            let skipped = width(path) - room.saturating_sub(1);
+            let end: String = path.chars().skip(skipped).collect();
+            line.push_str(&format!("{separator}…{end}{words}"));
+        } else {
+            break;
+        }
+        named += 1;
+    }
+    line.push_str(&more(named));
+    bounded(&line)
+}
+
+/// ` (<status>, <omitted>)`, holding only the words this build does not know: the
+/// ones it does are in the summary, and a line has room for paths instead.
+fn unknown_words(file: &file_changes::ChangedFile) -> String {
+    let status = match &file.status {
+        FileStatus::Other { word, .. } => Some(word.as_str()),
+        _ => None,
+    };
+    let omitted = match &file.omitted {
+        Some(Omitted::Other(word)) => Some(word.as_str()),
+        _ => None,
+    };
+    let words: Vec<&str> = status.into_iter().chain(omitted).collect();
+    if words.is_empty() {
+        return String::new();
+    }
+    format!(" ({})", words.join(", "))
 }
 
 /// A tool call, by what kind of tool it is.
@@ -1529,6 +1615,81 @@ mod tests {
         for described in [&search, &glob, &other, &long, &opened] {
             assert_one_line(&described.description);
         }
+    }
+
+    /// A change naming more than its line holds says how many files it leaves out, a
+    /// path longer than the line keeps the end that names the file, and a change with no
+    /// file is its reason.
+    #[test]
+    fn a_file_change_is_its_counts_and_the_paths_that_fit() {
+        let change = |files: &[String], total: u64, unavailable: Option<&str>| {
+            let files: Vec<Value> = files
+                .iter()
+                .map(|path| {
+                    json!({"path": path, "old_path": null, "status": "modified",
+                           "added": 1, "removed": 0, "omitted": "too_large"})
+                })
+                .collect();
+            json!({"files": files, "files_total": total, "added": 12, "removed": 3,
+                   "tool_call_ids": [], "unavailable": unavailable})
+        };
+        let paths = |count: usize, width: usize| -> Vec<String> {
+            (0..count)
+                .map(|at| format!("src/{at}{}.rs", "a".repeat(width)))
+                .collect()
+        };
+        let written = Written::new("file-changes", "## What\nchange it");
+        let described = |index: usize, input: Value| {
+            written.event(
+                index,
+                file_changes::KIND,
+                None,
+                Some(input),
+                Some("the diff"),
+            );
+            let mut reference = written.reference.clone();
+            reference["tool_call_id"] = json!(format!("call-{index}"));
+            let entry = resolved("turn-activity", &activity(reference, index as u64));
+            assert!(
+                matches!(&entry.text, Text::FileChanges { patch: Some(patch), .. } if patch == "the diff"),
+                "{:?}",
+                entry.text
+            );
+            assert_one_line(&entry.description);
+            entry.description
+        };
+
+        assert_eq!(
+            described(0, change(&paths(2, 1), 6, None)),
+            "+12 -3 src/0a.rs, src/1a.rs and 4 more"
+        );
+        let wide = paths(5, 30);
+        assert_eq!(
+            described(1, change(&wide, 205, None)),
+            format!("+12 -3 {}, {} and 203 more", wide[0], wide[1])
+        );
+        let long = described(2, change(&paths(2, 300), 2, None));
+        assert!(
+            long.starts_with("+12 -3 …aaa") && long.ends_with("aaa.rs and 1 more"),
+            "{long}"
+        );
+        assert_eq!(long.chars().count(), DESCRIPTION_MAX_CHARS);
+        assert_eq!(
+            described(3, change(&[], 0, Some("too_slow"))),
+            "file changes unavailable: too_slow"
+        );
+
+        // A change whose summary is none, and a copy, which never carries one.
+        written.event(4, file_changes::KIND, None, Some(json!("half")), None);
+        let mut reference = written.reference.clone();
+        reference["tool_call_id"] = json!("call-4");
+        assert_eq!(
+            unresolved("turn-activity", &activity(reference, 4)).why,
+            Why::Unreadable
+        );
+        let mut copy = Map::new();
+        copy.insert("kind".into(), json!(file_changes::KIND));
+        assert_eq!(unresolved("turn-activity", &copy).why, Why::MissingEntry);
     }
 
     /// A file still being written ends in half a line: that is not an entry yet,

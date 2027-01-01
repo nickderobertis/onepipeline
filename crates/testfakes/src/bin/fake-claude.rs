@@ -817,10 +817,22 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
             fake::wait_for(&dir.join(format!("{gate}.go")));
         }
     };
+    // `turn.shell` is the command one worker turn's own tool call runs, where
+    // `harness.shell` runs before any: what the files it changes are recorded against.
+    let shell = fake::node_script(dir, "turn", "shell")
+        .filter(|_| streaming && !observing && !dir.join("turn.shell.ran").exists())
+        .filter(|_| {
+            !prompt.contains("Read this branch's diff")
+                && !prompt.contains(fake::SUPERVISOR_OPENING)
+                && !prompt.contains(fake::EVALUATOR_OPENING)
+        });
     if streaming {
         thinking();
         hold_at("thought");
-        tool_call(1, "echo the turn ran");
+        match &shell {
+            Some(command) => shell_call(dir, &cwd, command),
+            None => tool_call(1, "echo the turn ran"),
+        }
     }
     // A worker turn that reports again after a hold: what a live readout of a
     // running dispatch is read against. The first event proves the stream
@@ -889,6 +901,18 @@ fn turn(args: &[String], dir: &std::path::Path) -> ExitCode {
                     fake::append(&dir.join("activity-emitted.txt"), &mark);
                 });
             }
+            // What a call changed is relayed as the harness next writes a line, and a
+            // real one goes on writing lines that are no activity.
+            _ if shell.is_some() => fake::wait_for_any_ticking(
+                &[dir.join("turn.go")],
+                std::time::Duration::from_millis(100),
+                &mut || {
+                    println!(
+                        "{}",
+                        serde_json::json!({"type": "system", "subtype": "status"})
+                    )
+                },
+            ),
             _ => fake::wait_for(&dir.join("turn.go")),
         }
         // `turn.late-child` names a task, and that task's released turn starts a
@@ -1180,6 +1204,12 @@ fn deaf_to_control() {}
 // the real `oneharness_core` normalizes these lines, so a shape it stops reading
 // is a transcript missing its tools rather than a double nobody checks.
 fn tool_call(index: u64, command: &str) {
+    ask(index, command);
+    observation(index);
+}
+
+/// The ask alone, for a call whose command really runs before it is answered.
+fn ask(index: u64, command: &str) {
     println!(
         "{}",
         serde_json::json!({
@@ -1192,7 +1222,51 @@ fn tool_call(index: u64, command: &str) {
             }]},
         })
     );
-    observation(index);
+}
+
+/// Run `command` in `cwd` as one tool call, its lines on either side of it.
+///
+/// Started once `oneharness` has noted a snapshot of the worktree for the turn's start
+/// and one for a call already made, so what the command changes is one change.
+fn shell_call(dir: &std::path::Path, cwd: &std::path::Path, command: &str) {
+    let _ = std::fs::write(dir.join("turn.shell.ran"), "");
+    let said = std::env::var_os("ONEHARNESS_DOMAIN").is_some()
+        && fake::node_script(dir, "harness", "says").is_some();
+    let owed = 1 + usize::from(said);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while snapshots_taken() < owed {
+        if std::time::Instant::now() > deadline {
+            fake::fail("oneharness took no snapshot for turn.shell to change files after");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ask(1, command);
+    let ran = std::process::Command::new("sh")
+        .args(["-c", command])
+        .current_dir(cwd)
+        .status();
+    if !ran.as_ref().is_ok_and(|status| status.success()) {
+        fake::fail(&format!("turn.shell did not succeed: {ran:?}"));
+    }
+    observation(1);
+}
+
+/// How many snapshots the captures under this turn's temporary directory have noted.
+/// A journey scripting `turn.shell` gives its run a temporary directory of its own.
+fn snapshots_taken() -> usize {
+    std::fs::read_dir(std::env::temp_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("oneharness-file-changes-")
+        })
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("taken")).ok())
+        .map(|taken| taken.lines().count())
+        .sum()
 }
 
 /// The observation that answered the call above, as the same wire shape carries
