@@ -15574,3 +15574,27 @@ What this build decided beyond it:
   instead.
 - **An `awaiting.json` that does not read is refused and left as it is**, where a `delivered.json`
   that does not read is started over: nothing else says what was kept, or for whom.
+
+## 202. The marked bus copy re-decided against onemessagebus 0.11.3 — RESOLVED
+
+**Ruled by the manager, and `docs/contract.md` edited to match.** This build links
+`onemessagebus` 0.11.3, which `oneharness-core` 0.48.0 and `oneagentgraph` 0.23.0 each require.
+The contract's marked copy of the bus's envelope shape and filter grammar is re-decided against
+0.11.3 with its wording kept: its two statements of the release it was decided against name 0.11.3
+where they named 0.11.2, and nothing else in either paragraph changes.
+
+**Evidence.** The published 0.11.2 and 0.11.3 crate sources differ only in `src/redact.rs`, beside
+their manifests, locks and VCS stamps. The envelope, the filter grammar, its parser and the wire
+are 0.11.2's unchanged.
+
+**The redactor behaves differently in 0.11.3**, so a record's text can read `[redacted]` across
+this relink where it did not before. Every emitter on the bus redacts what it writes, and:
+
+- a secret of several lines is replaced line by line, as well as whole, and the text keeps its
+  line count;
+- a token inside a word is replaced, after a mark such as `=` or an escape such as `\n`, and where
+  it is run into a name and unmistakably random, where only a word starting with one was;
+- secrets that overlap are replaced as one, so none leaves part of another behind.
+
+**Ruling:** the manager ruled the 0.11.3 re-decision and these contract edits (ruling reference
+`a10`, correlation `c-5c759c5662ee2cd523274d496d146faf`).

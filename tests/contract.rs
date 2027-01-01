@@ -8590,8 +8590,8 @@ const RULINGS: &[(&str, &str)] = &[
     ),
     // The reader records, plan-node choices and step outputs its node's task directed.
     ("159.", "Step outputs and the items that quote them"),
-    // The 0.11.2 link: the marked bus copy is re-decided against it, wording kept.
-    ("167.", "decided against `onemessagebus` 0.11.2"),
+    // The 0.11.2 link: the marked bus copy was re-decided against it, wording kept.
+    ("167.", "decided against `onemessagebus`"),
     ("188.", "close_change_request"),
     ("192.", "**`reparent` takes an optional `consumes`**"),
     (
@@ -8600,6 +8600,8 @@ const RULINGS: &[(&str, &str)] = &[
     ),
     ("196.", "finds a task's change request **open**"),
     ("197.", "**A body the engine wrote passes.**"),
+    // The 0.11.3 link: the marked bus copy is re-decided against it, wording kept.
+    ("202.", "decided against `onemessagebus` 0.11.3"),
 ];
 
 /// A plan spanning sources, as the contract's block states it: the store's own two member
