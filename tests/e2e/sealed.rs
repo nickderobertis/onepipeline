@@ -2003,6 +2003,10 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
             let at = lines
                 .iter()
                 .position(|line| line["event"]["kind"] == "files_changed")?;
+            // llmlint: ignore-block[tests_mirror_real_usage] no command writes a change whose
+            // summary does not read: only a damaged store or a later oneharness holds one. The
+            // session is a real turn's, resealed through the domain's public store, and the
+            // refusal is asserted through the public `unseal`.
             lines[at]["event"]["input"] = json!("half");
             let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
             Some((at + 1, lines.join("\n")))
@@ -2013,6 +2017,7 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
         .expect("the damaged session is sealed");
     sessions["history_ids"] = json!(["unreadable-change"]);
     std::fs::write(&sessions_file, sessions.to_string()).expect("the sessions are written");
+    // llmlint: ignore-end[tests_mirror_real_usage]
     let refused = unseal(
         &view,
         "vaulted",
