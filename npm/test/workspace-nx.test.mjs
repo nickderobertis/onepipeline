@@ -197,6 +197,11 @@ const BUDGET_READERS = {
   "onepipeline-status-read": "test",
 };
 
+// The profiler's tier (`tier:profiler`: `onepipeline-host-history`). Its journeys hold an
+// uninstrumented program's figures to known work through counters only Linux keeps, so it writes
+// no coverage profiles, has no cross-platform `test-quick`, and records no budget of its own.
+const PROFILER = projects.filter((declared) => declared.tags?.includes("tier:profiler"));
+
 // The Rust projects that run a share of the offline suite, each declaring
 // `test-quick` so `just check-cross` reaches all of it on the macOS and Windows
 // legs: the crate and every offline test tier.
@@ -205,6 +210,7 @@ const OFFLINE_RUST = projects.filter(
     declared.tags?.includes("lang:rust") &&
     !declared.tags?.includes("tier:live") &&
     !declared.tags?.includes("tier:budget") &&
+    !declared.tags?.includes("tier:profiler") &&
     !declared.tags?.includes("tier:workload"),
 );
 
@@ -439,6 +445,17 @@ describe("the offline tier split", () => {
     }
   });
 
+  it("runs the profiler's journeys in its own `test`, and times or budgets nothing there", () => {
+    assert.deepEqual(
+      PROFILER.map((declared) => declared.name),
+      ["onepipeline-host-history"],
+    );
+    const { targets } = PROFILER[0];
+    assert.match(targets.test.command, /just _host-history-journeys$/);
+    assert.ok(targets.check.dependsOn.includes("test"), JSON.stringify(targets.check));
+    for (const target of ["timed", "test-quick", "budgets"]) assert.equal(targets[target], undefined);
+  });
+
   it("keeps the e2e and contract binaries out of the crate's own tier", () => {
     const evaluate = (name) =>
       execFileSync("just", ["--evaluate", name], { cwd: root, encoding: "utf8" });
@@ -456,6 +473,7 @@ describe("the offline tier split", () => {
       "journal_workload",
       "human_items_workload",
       "status_read_workload",
+      "host_history",
     ]) {
       assert.ok(
         rest.includes(`not binary(${binary})`),

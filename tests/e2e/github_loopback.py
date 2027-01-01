@@ -33,10 +33,17 @@ the plan holds `anchor`, `work` and `other`, none blocked, at `Todo`. POST `/hom
 home that way: `refuse`d for good, `fail`ed with an HTTP 502, failed so once and then taken, or
 taken.
 
+`GITHUB_LOOPBACK_DELAY_SECONDS` holds every answer at least that long after its request arrived,
+requests side by side held side by side, as a host's latency is. `GITHUB_LOOPBACK_REQUEST_LOG`
+names a file given two JSON lines for each request, `{"request": N, "arrived": T, "method": M,
+"path": P}` as it arrives and `{"request": N, "ended": T}` once it is answered or closed, `T` in
+seconds since the epoch. Neither applies to a journey's own posts above, nor to `/state`.
+
 The URL is published to `<root>/endpoint` whole or not at all. For the regression journey that
 proves it, `GITHUB_LOOPBACK_PUBLISH_HOLD` names a directory: publication stops half-written,
 creates `held` there, and finishes only once `go` appears.
 """
+import itertools
 import json
 import os
 import pathlib
@@ -311,6 +318,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
     def do_GET(self):
+        repository = re.fullmatch(r"/repos/([\w.-]+/[\w.-]+)", self.path)
+        if repository:
+            self.reply({"full_name": repository[1], "private": False, "visibility": "public",
+                        "default_branch": "main"})
+            return
         if self.path != "/state":
             self.reply({"errors": [{"message": "unknown route"}]}, 404)
             return
@@ -505,6 +517,12 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def named(self, query, variables):
+        if "reviewThreads(" in query and "pullRequest(number:" in query:
+            # A change request nobody has commented on.
+            empty = connection([])
+            return {"data": {"rateLimit": {"cost": 1}, "repository": {"pullRequest": {
+                "url": "https://github.com/{owner}/{name}/pull/{number}".format(**variables),
+                "reviewThreads": empty, "comments": empty, "reviews": empty}}}}
         if "updateIssue(" in query:
             supplied = variables.get("input")
             if (not isinstance(supplied, dict) or not isinstance(supplied.get("id"), str)
@@ -567,7 +585,44 @@ def publish(path, text):
     os.replace(staged, path)
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+CONTROLS = {"/state", "/reads", "/fault", "/task-fault", "/home-fault", "/release", "/human"}
+delay = float(os.environ.get("GITHUB_LOOPBACK_DELAY_SECONDS") or 0)
+if not 0 <= delay <= 60:
+    raise SystemExit("GITHUB_LOOPBACK_DELAY_SECONDS must be from 0 to 60")
+request_log = os.environ.get("GITHUB_LOOPBACK_REQUEST_LOG")
+log_lock = threading.Lock()
+numbers = itertools.count(1)
+
+
+def logged(**entry):
+    if request_log:
+        with log_lock, open(request_log, "a") as out:
+            out.write(json.dumps(entry) + "\n")
+
+
+class TimedHandler(Handler):
+    """The same answers, each request logged and its answer held for the delay."""
+
+    def timed(self, answer):
+        if self.path in CONTROLS:
+            answer()
+            return
+        number = next(numbers)
+        logged(request=number, arrived=time.time(), method=self.command, path=self.path)
+        try:
+            time.sleep(delay)
+            answer()
+        finally:
+            logged(request=number, ended=time.time())
+
+    def do_GET(self):
+        self.timed(super().do_GET)
+
+    def do_POST(self):
+        self.timed(super().do_POST)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), TimedHandler)
 # Published by a rename, so a reader that sees `endpoint` sees the whole address: a
 # file written in place exists, empty, before its contents land, and a journey that
 # read it then sent its first request to a bare path.

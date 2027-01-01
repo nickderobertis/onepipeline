@@ -2198,6 +2198,18 @@ path = "tests/human_items/main.rs"
 name = "status_read_workload"
 path = "tests/status_read/main.rs"
 
+# What one host command, or a driver, costs, over a synthetic host of a real one's size: a
+# program `just host-history` runs by hand and budget journeys run. An example rather than a
+# binary so that it never ships, and its journeys a binary of their own, run only by the
+# `onepipeline-host-history` project's `test` (`tests/host_history/project.json`).
+[[example]]
+name = "host-history"
+path = "tests/host_history/main.rs"
+
+[[test]]
+name = "host_history"
+path = "tests/host_history/journeys.rs"
+
 # A CLI binary: optimize for a small, fast-starting artifact.
 #
 # `codegen-units` stays at Cargo's release default of 16 for every crate,
