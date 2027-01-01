@@ -43,6 +43,7 @@ use onemessagebus::{
 use serde::{Deserialize, Serialize};
 
 use crate::event::Envelope;
+use crate::labels::RunGroup;
 
 /// The consumer every watch of a session reads its queue as.
 const WATCH: &str = "watch";
@@ -103,12 +104,12 @@ struct Awaiting {
     kept: Vec<KeptEvent>,
 }
 
-// llmlint: ignore-block[invalid_states_unrepresentable] the document's shape is fixed as four strings by the task that adds it, and like `OwedSurface`, which it becomes, it is written only by this module from a validated journal record; its project is resolved again through the run listing before anything takes it.
+// llmlint: ignore-block[invalid_states_unrepresentable] the event and its two messages are strings for the reason `OwedSurface`, which this becomes, gives: it is written only by this module from a validated journal record.
 /// One event kept for one project, its messages meaning what an [`OwedSurface`]'s do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeptEvent {
-    project: String,
+    project: RunGroup,
     event: String,
     message: String,
     neutral: String,
@@ -203,10 +204,10 @@ fn batch_messages(id: &str, answers: &[&super::HumanItemEventPayload]) -> Option
 
 /// One listed run: the project it was launched from, when, and the one it is listed under.
 struct ListedRun {
-    run: String,
-    launched_from: Option<String>,
+    paths: crate::ledger::RunPaths,
+    launched_from: Option<RunGroup>,
     launched_at: String,
-    project: Option<String>,
+    project: Option<RunGroup>,
 }
 
 /// The runs root as `onepipeline runs` groups it, which is what says whose an item is.
@@ -227,81 +228,79 @@ impl Listing {
                     ListedRun {
                         project: launch
                             .as_ref()
-                            .and_then(|launch| crate::labels::effective(&paths, launch).ok()?.1),
+                            .and_then(|launch| crate::labels::effective(&paths, launch).ok()?.1)
+                            .and_then(|group| RunGroup::try_from(group).ok()),
                         launched_at: launch
                             .as_ref()
                             .map(|launch| launch.started_at.clone())
                             .unwrap_or_default(),
-                        launched_from: launch.map(|launch| launch.project),
-                        run: paths.run,
+                        launched_from: launch
+                            .and_then(|launch| RunGroup::try_from(launch.project).ok()),
+                        paths,
                     }
                 })
                 .collect(),
         )
     }
 
-    fn project_of_run(&self, run: &str) -> Option<&str> {
+    fn project_of_run(&self, run: &str) -> Option<&RunGroup> {
         self.0
             .iter()
-            .find(|listed| listed.run == run)?
+            .find(|listed| listed.paths.run == run)?
             .project
-            .as_deref()
+            .as_ref()
     }
 
     /// The project of a project id: a copy's is the one the last run launched from it is
     /// listed under, and an id nothing was launched from is its own.
-    fn project_of<'a>(&'a self, id: &'a str) -> &'a str {
+    fn project_of(&self, id: RunGroup) -> RunGroup {
         self.0
             .iter()
-            .filter(|listed| listed.launched_from.as_deref() == Some(id))
+            .filter(|listed| listed.launched_from.as_ref() == Some(&id))
             .max_by_key(|listed| &listed.launched_at)
-            .and_then(|listed| listed.project.as_deref())
+            .and_then(|listed| listed.project.clone())
             .unwrap_or(id)
     }
 
     /// The project an item belongs to. Its plan and run are a raiser's words, so a plan
     /// that is no qualified id names none.
-    fn project_of_item<'a>(&'a self, item: &'a super::HumanItem) -> Option<&'a str> {
-        let plan = item
-            .owner
-            .plan
-            .as_deref()
-            .filter(|plan| plan.parse::<crate::taskgraph::QualifiedId>().is_ok());
-        match plan {
+    fn project_of_item(&self, item: &super::HumanItem) -> Option<RunGroup> {
+        let plan = item.owner.plan.clone();
+        match plan.and_then(|plan| RunGroup::try_from(plan).ok()) {
             Some(plan) => Some(self.project_of(plan)),
-            None => self.project_of_run(item.owner.run.as_deref()?),
+            None => self.project_of_run(item.owner.run.as_deref()?).cloned(),
         }
     }
 
     /// Every run `item` is tied to: those of its project, its owner, the run its work hold
     /// names, the runs of the plan its plan hold names, and for a host hold every run.
     /// Whether each has ended is asked when its surface is pushed.
-    fn tied<'a>(
-        &'a self,
-        item: &'a super::HumanItem,
-        project: Option<&'a str>,
-    ) -> impl Iterator<Item = &'a str> {
+    fn tied<'a>(&'a self, item: &'a super::HumanItem, project: Option<&RunGroup>) -> Vec<&'a str> {
         use super::HumanItemBlock as Block;
         self.0
             .iter()
-            .filter(move |listed| {
-                (project.is_some() && listed.project.as_deref() == project)
-                    || item.owner.run.as_deref() == Some(listed.run.as_str())
+            .filter(|listed| {
+                (project.is_some() && listed.project.as_ref() == project)
+                    || item.owner.run.as_deref() == Some(listed.paths.run.as_str())
                     || match &item.block {
                         Block::Host => true,
-                        Block::Work { run, .. } => run == &listed.run,
-                        Block::Plan { plan } => listed.launched_from.as_ref() == Some(plan),
+                        Block::Work { run, .. } => run == &listed.paths.run,
+                        Block::Plan { plan } => listed
+                            .launched_from
+                            .as_ref()
+                            .is_some_and(|from| from.as_str() == plan),
                         Block::Nothing => false,
                     }
             })
-            .map(|listed| listed.run.as_str())
+            .map(|listed| listed.paths.run.as_str())
+            .collect()
     }
 
-    fn runs_of<'a>(&'a self, project: &'a str) -> impl Iterator<Item = &'a str> {
+    fn runs_of<'a>(&'a self, project: &'a RunGroup) -> impl Iterator<Item = &'a str> {
         self.0
             .iter()
-            .filter(move |listed| listed.project.as_deref() == Some(project))
-            .map(|listed| listed.run.as_str())
+            .filter(move |listed| listed.project.as_ref() == Some(project))
+            .map(|listed| listed.paths.run.as_str())
     }
 }
 
@@ -327,19 +326,22 @@ fn owed_and_kept(root: &Path, group: &[Record<'_>]) -> (Vec<OwedSurface>, Vec<Ke
     };
     let listing = Listing::read(root);
     let mut by_run: BTreeMap<&str, Answers<'_>> = BTreeMap::new();
-    let mut by_project: BTreeMap<&str, Answers<'_>> = BTreeMap::new();
+    let mut by_project: Vec<(RunGroup, Answers<'_>)> = Vec::new();
     for payload in acted {
         let project = listing.project_of_item(&payload.item);
-        for run in listing.tied(&payload.item, project) {
+        for run in listing.tied(&payload.item, project.as_ref()) {
             by_run.entry(run).or_default().push(payload);
         }
         if let Some(project) = project {
-            by_project.entry(project).or_default().push(payload);
+            match by_project.iter_mut().find(|(held, _)| *held == project) {
+                Some((_, answers)) => answers.push(payload),
+                None => by_project.push((project, vec![payload])),
+            }
         }
     }
     // A carry that starts over meets events a run took before it ended: one on a channel
     // of the project was taken, and is not kept a second time.
-    by_project.retain(|project, _| {
+    by_project.retain(|(project, _)| {
         !listing
             .runs_of(project)
             .any(|run| is_live(root, run) || holds(root, run, &event))
@@ -361,7 +363,7 @@ fn owed_and_kept(root: &Path, group: &[Record<'_>]) -> (Vec<OwedSurface>, Vec<Ke
         .filter_map(|(project, answers)| {
             let (message, neutral) = messages(&answers)?;
             Some(KeptEvent {
-                project: project.to_owned(),
+                project,
                 event: event.clone(),
                 message,
                 neutral,
@@ -629,13 +631,13 @@ fn take_kept(root: &Path, run: &str) -> Result<(), TransportError> {
         return Ok(());
     }
     let listing = Listing::read(root);
-    let Some(own) = listing.project_of_run(run) else {
+    let Some(own) = listing.project_of_run(run).cloned() else {
         return Ok(());
     };
     let (taken, kept): (Vec<_>, Vec<_>) = awaiting
         .kept
         .into_iter()
-        .partition(|entry| listing.project_of(&entry.project) == own);
+        .partition(|entry| listing.project_of(entry.project.clone()) == own);
     if taken.is_empty() {
         return Ok(());
     }

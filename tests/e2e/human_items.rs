@@ -4217,6 +4217,60 @@ fn a_host_holds_answer_tells_the_runs_it_held_and_its_own_projects_next_run() {
     world.release("held-step.go");
 }
 
+/// `value` with the word for its type in place of each string it holds.
+fn shape_of(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, field)| (key.clone(), shape_of(field)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        Value::Array(entries) => entries.iter().map(shape_of).collect(),
+        Value::String(_) => json!("string"),
+        other => other.clone(),
+    }
+}
+
+/// The shape `docs/contract.md` states for `awaiting.json`, holding one event.
+fn documented_awaiting() -> Value {
+    let contract = std::fs::read_to_string(crate::harness::repo_file("docs/contract.md"))
+        .expect("the contract ships");
+    let from = contract.find("{\"kept\"").expect("the contract states it");
+    let stated = &contract[from..];
+    let stated = &stated[..stated.find('`').expect("its code span closes")];
+    serde_json::from_str(&stated.replace(": string", ": \"string\"")).expect("a JSON shape")
+}
+
+/// A project id names the project its newest launch is listed under: one launched from it
+/// before, and since moved to another project, does not take its answers there.
+#[test]
+fn a_project_id_follows_the_newest_run_launched_from_it() {
+    let world = World::new("human-item-newest");
+    enabled(&world);
+    let project = one_step(&world, "twice", "step");
+    world.run(&["start", &project, "--attach"]).exited(0);
+    world
+        .run(&["label", "twice", "--group", "plans:another"])
+        .exited(0);
+    let another = one_step(&world, "another", "other-step");
+    held_open(
+        &world,
+        "another",
+        &another,
+        "other-step",
+        &["--group", "plans:another"],
+    );
+    held_open(&world, "twice-2", &project, "step", &["--fresh"]);
+    let id = ask(&world, "which-launch", None, Some(&project));
+    answer(&world, &id, "This one.");
+    let told = item_surfaces(&world, "twice-2");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].1.contains(&id), "{told:?}");
+    assert!(item_surfaces(&world, "another").is_empty());
+    world.release("step.go");
+    world.release("other-step.go");
+}
+
 /// What an earlier release carried stays carried: a delivery record written before any
 /// event was kept gives a run of the project nothing of what it passed, and a question
 /// raised before then and answered now follows the project.
@@ -4241,8 +4295,11 @@ fn an_earlier_releases_delivery_record_surfaces_nothing_again() {
         ["last", "through"].into(),
         "an earlier release refuses a field it does not know here"
     );
+    let awaiting = bus_document(&world, "awaiting.json").expect("the kept event");
+    let kept: Value = serde_json::from_slice(&std::fs::read(&awaiting).unwrap()).unwrap();
+    assert_eq!(shape_of(&kept), documented_awaiting(), "{kept}");
     // llmlint: ignore[tests_mirror_real_usage] an earlier release told an ended run nothing and wrote nothing of it, so the store it leaves is this one without the document this release added; no process of this build can leave it.
-    std::fs::remove_file(bus_document(&world, "awaiting.json").expect("the kept event")).unwrap();
+    std::fs::remove_file(awaiting).unwrap();
 
     let next = one_step(&world, "next", "next-step");
     held_open(&world, "next", &next, "next-step", &["--group", &project]);
