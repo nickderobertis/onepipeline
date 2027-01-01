@@ -313,7 +313,7 @@ impl Store {
         }
         Ok(self.linked_original(project).unwrap_or_else(|why| {
             eprintln!(
-                "onepipeline: the project '{}' was copied from could not be looked up, so the \
+                "onepipeline: what project '{}' was copied from could not be looked up, so the \
                  run is listed under its own: {why}",
                 project.as_str()
             );

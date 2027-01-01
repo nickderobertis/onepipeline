@@ -3977,6 +3977,8 @@ fn a_question_naming_the_authored_project_or_its_copy_reaches_the_main_run() {
         ask(&world, "by-project", None, Some(&authored)),
         ask(&world, "by-copy", None, Some(&copy)),
         ask(&world, "by-spike", Some("spikes"), None),
+        // A plan that is no project id names none, and the run that asked still does.
+        ask(&world, "by-misnamed", Some("spikes"), Some("not-an-id")),
     ];
     for id in &questions {
         answer(&world, id, "Go on.");
