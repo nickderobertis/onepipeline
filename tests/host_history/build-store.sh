@@ -28,5 +28,9 @@ patched=()
 for crate in onetaskgraph-core onetaskgraph-plugin-api onetaskgraph-github-projects; do patched+=(--config "patch.crates-io.$crate.path=\"$out/b/$crate\""); done
 export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0
 (cd "$out/b/onetaskgraph" && cargo build --release --quiet --bin onetaskgraph --target-dir "$out/target" "${patched[@]}")
+# One program's build at a time on disk: the compiler cache keeps what both share.
+cp "$out/target/release/onetaskgraph" "$out/onetaskgraph"
+rm -r "${out:?}/target"
 (cd "$out/engine" && cargo build --release --quiet --bin onepipeline --target-dir "$out/target" --config "patch.crates-io.onevcs.path=\"$out/b/onevcs\"" "${patched[@]}")
-ln -f "$out/target/release/onepipeline" "$out/target/release/onetaskgraph" "$out/"
+cp "$out/target/release/onepipeline" "$out/onepipeline"
+rm -r "${out:?}/target"

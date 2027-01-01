@@ -4,6 +4,7 @@ private copy of ai-orchestrator, over a synthetic host and a loopback board.
     board_launch.py prepare ROOT --built OUT --orchestrator CHECKOUT    ROOT/host is what `host-history generate` wrote
     board_launch.py launch ROOT [--repeat 10] [--only today,one,light,cold] [--json FILE]
     board_launch.py approve ROOT [--repeat 10] [--only today,version,here,keep,tidy] [--json FILE]
+        --record adds each ten's times and request counts, and nothing else, to `timings.json` beside this file
     board_launch.py changed ROOT           what each launch does after each change since the review
     board_launch.py trouble ROOT           what each approval does when something goes wrong
     board_launch.py steps ROOT             what each whole operation does and when, process by process
@@ -22,6 +23,8 @@ LAUNCHES = {
     "today": {"scripts": "today"},
     # One read with every body, and the check told the result.
     "one": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "one", "ONEPIPELINE_SPIKE": "streams,asked"},
+    # The same with the plan held, which it does not look at.
+    "one-held": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "one", "ONEPIPELINE_SPIKE": "streams,asked"},
     # One read of what moved; bodies this host holds. `light-plain` leaves out asking this host ahead.
     "light": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "light", "ONEPIPELINE_SPIKE": AHEAD},
     "light-plain": {"scripts": "spike", "ORCHESTRATOR_SPIKE_READ": "light", "ONEPIPELINE_SPIKE": "streams"},
@@ -35,6 +38,8 @@ APPROVALS = {
     "version": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "version"},
     "version-cold": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "version"},
     "here": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "here"},
+    "here-cold": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "here"},
+    "tidy-cold": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "tidy"},
     "keep": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "keep"},
     "tidy": {"scripts": "spike", "ORCHESTRATOR_SPIKE_APPROVAL": "tidy"},
 }
@@ -278,6 +283,7 @@ def show(name, records):
     kinds = collections.Counter(kind for kind, _ in records[0]["asked"])
     mid = statistics.median
     print(f"{name:8} {len(wall):3} runs  median {mid(wall):6.2f}  slowest {max(wall):6.2f} s   GitHub {mid(r['github'] for r in records):6.2f}  this host {mid(r['wall'] - r['github'] for r in records):5.2f} s (slowest {max(r['wall'] - r['github'] for r in records):.2f})  requests {sorted({len(r['asked']) for r in records})}, after it {sorted({r['after'] for r in records})}  exits {sorted({r['exit'] for r in records})}  load {min(r['load'] for r in records):.1f}-{max(r['load'] for r in records):.1f}, reference {mid(r['reference'] for r in records):.0f} ms", flush=True)
+    print(f"          the whole operation, what follows the answer included: {sorted({len(r['asked']) + r['after'] for r in records})} requests")
     print(f"          each: " + " ".join(f"{w:.2f}" for w in wall))
     for (kind, by), count in collections.Counter(tuple(a) for a in records[0]["asked"]).items():
         print(f"          {count:2} x {kind:48} {by}")
@@ -311,6 +317,15 @@ def measure(bench, args, versions, words, state):
         bench.forget()
         show(name, records)
         kept[name] = records
+        if args.record:
+            at = here / "timings.json"
+            sets = json.loads(at.read_text()) if at.exists() else []
+            commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=here, capture_output=True, text=True).stdout.strip()
+            sets.append({"operation": "launch" if words is launch_words else "approval", "candidate": name, "commit": commit, "seconds": [round(r["wall"], 2) for r in records],
+                         "requests_before_answer": sorted({len(r["asked"]) for r in records}), "requests_whole": sorted({len(r["asked"]) + r["after"] for r in records}),
+                         "told_after_seconds": [round(r["settled"], 2) for r in records if r["settled"]], "github_median": round(statistics.median(r["github"] for r in records), 2),
+                         "load": [round(min(r["load"] for r in records), 1), round(max(r["load"] for r in records), 1)], "reference_ms": round(statistics.median(r["reference"] for r in records), 1)})
+            at.write_text("[\n" + ",\n".join(json.dumps(one) for one in sets) + "\n]\n")
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps(kept))
 
@@ -318,7 +333,7 @@ def measure(bench, args, versions, words, state):
 def warm(bench, name, ids, state):
     """What this host holds after reading the plan as it was reviewed."""
     shutil.rmtree(bench.root / "held", ignore_errors=True)
-    if name.startswith(("light", "behind", "x")):
+    if name.startswith(("light", "behind", "one-held", "x")):
         bench.reset(state)
         bench.store("project", "attestation", "check-all", f"plans:{ids['project']}", "--require", "plan-review", extra={**bench.held, "ORCHESTRATOR_SPIKE_READ": "light"}, check=False)
         # The launch before this one: which repositories the plan names.
@@ -561,6 +576,7 @@ if __name__ == "__main__":
     ap.add_argument("--repeat", type=int, default=10)
     ap.add_argument("--only")
     ap.add_argument("--json")
+    ap.add_argument("--record", action="store_true")
     args = ap.parse_args()
     if args.verb == "prepare":
         prepare(args)
