@@ -920,6 +920,61 @@ fn a_sealed_nodes_content_reaches_no_journal_store_or_view() {
     );
 }
 
+/// What a sealed turn changed on disk is relayed as its shape, and the node's counts
+/// take it as neither a message nor characters it said.
+#[cfg(unix)]
+#[test]
+fn a_sealed_nodes_file_change_counts_as_no_message_and_no_characters() {
+    let world = sealed_world("sealed-changes");
+    let run = "sealed-changes";
+    // Written once oneharness has noted its first snapshot of the worktree, so the
+    // change falls inside the turn it compares.
+    run_sealed(
+        &world,
+        run,
+        "tries=0\nuntil cat \"$TMPDIR\"/oneharness-file-changes-*/taken 2>/dev/null | grep -q .; do\n  \
+         tries=$((tries + 1)); [ $tries -lt 600 ] || exit 1; sleep 0.05\ndone\n\
+         echo public > changed.md",
+    );
+    let relayed: Vec<Value> = world
+        .journal(run)
+        .into_iter()
+        .filter(|event| event["source"] == "agentgraph" && event["payload"]["domain"] == DOMAIN)
+        .collect();
+    let of = |kind: &str| {
+        relayed
+            .iter()
+            .filter(|event| event["payload"]["kind"] == kind)
+            .count()
+    };
+    let changed = oneharness_core::domain::file_changes::KIND;
+    assert!(of(changed) >= 1, "no change was relayed: {relayed:#?}");
+    let said: Vec<&Value> = relayed
+        .iter()
+        .filter(|event| event["payload"]["kind"] != changed)
+        .collect();
+    let messages = said
+        .iter()
+        .filter(|event| event["kind"] == "turn-message" || event["kind"] == "turn-activity")
+        .filter(|event| event["payload"]["kind"] != "tool_call")
+        .count();
+    let chars: u64 = said
+        .iter()
+        .filter_map(|event| event["payload"]["chars"].as_u64())
+        .sum();
+
+    let paths = onepipeline::views::RunPaths::under(&world.runs, run);
+    let view = onepipeline::views::RunView::open(&paths).expect("the run folds");
+    let counted = view.state.activity["vaulted"]
+        .sealed
+        .expect("a sealed node's activity is counted");
+    assert_eq!(
+        (counted.messages, counted.tool_calls, counted.chars),
+        (messages as u64, of("tool_call") as u64, chars),
+        "{relayed:#?}"
+    );
+}
+
 /// A `branch` export carries the sealed history ids its content came from: a check
 /// that reads them fails a branch carrying a value only the sealed turn's history
 /// holds, and passes the same branch carrying a value of that shape the history
