@@ -15561,8 +15561,8 @@ What this build decided beyond it:
 - **An unknown word stands in parentheses after its file's path**, or after `file changes
   unavailable:`, and a first path longer than the line keeps its end, which names the file.
 - **`monitor` and `watch` give a sealed node's `turn-activity` its shape line**, `sealed in
-  <domain>: turn-activity, N char(s)`, as `transcript` does. Both showed the bare kind, so a
-  sealed file change had no size there. `status` counts it in the node's sealed characters.
+  <domain>: turn-activity, N char(s)`, as `transcript` does. `monitor` showed the
+  bare kind and `watch` nothing, so a sealed file change had no size in either. `status` counts it in the node's sealed characters.
 - **A summary that is none is `unreadable`** to `resolve`, and refuses an `unseal`, naming the line.
 
 ## 201. The marked bus copy re-decided against onemessagebus 0.11.3 — RESOLVED

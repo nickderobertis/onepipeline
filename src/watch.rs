@@ -1263,14 +1263,17 @@ fn meaningful(event: &Envelope) -> bool {
 /// Beside rather than among them, because the set above is this crate's own
 /// closed vocabulary and these are a sibling's records; and only those carrying
 /// a reference, so a record carrying a bounded copy — every record a journal
-/// written before references holds — is passed over exactly as it always was.
+/// written before references holds — is passed over exactly as it always was. A sealed
+/// node's activity carries neither, and is shown as its shape.
 fn referenced(event: &Envelope) -> bool {
     event.source == Source::Agentgraph
         && matches!(
             event.kind.0.as_str(),
             "turn-started" | "turn-message" | "turn-activity"
         )
-        && event.payload.contains_key("transcript")
+        && (event.payload.contains_key("transcript")
+            || (event.kind.0 == "turn-activity"
+                && views::transcript::sealed_of(&event.kind.0, &event.payload).is_some()))
 }
 
 /// The terminal condition this pass reached, if it reached one, and whether a
