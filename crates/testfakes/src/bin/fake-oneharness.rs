@@ -1490,6 +1490,18 @@ fn work(
         }
         view.event(event)
     };
+    // `turn.file-changes` holds the changes this turn's history records beside its
+    // tool calls, one per line: the first after the opening exchange, and the rest
+    // after the held one, once `turn.change.go` is there.
+    let mut changes = if observing {
+        Vec::new()
+    } else {
+        scripted_changes(dir)?
+    }
+    .into_iter();
+    if let Some(change) = changes.next() {
+        events.push(file_change(events.len(), change));
+    }
     for event in &events {
         drew_any |= draw(event)?;
     }
@@ -1538,15 +1550,22 @@ fn work(
         // and what it returned with `turn.held-output`, [`OBSERVED`] otherwise.
         let command = fake::node_script(dir, "turn", "held-call")
             .unwrap_or_else(|| "cargo llvm-cov --workspace".to_string());
-        let mut answered = observation(4);
+        let next = events.len();
+        let mut answered = observation(next + 1);
         if let Some(output) = fake::node_script(dir, "turn", "held-output") {
             answered.output = Some(output);
         }
-        let held = [call(3, &command), answered];
+        let held = [call(next, &command), answered];
         for event in &held {
             drew_any |= draw(event)?;
         }
         events.extend(held);
+        for change in changes {
+            fake::wait_for(&dir.join("turn.change.go"));
+            let change = file_change(events.len(), change);
+            drew_any |= draw(&change)?;
+            events.push(change);
+        }
         // Held again, so the node is *still in flight* when the second reading
         // is taken: a readout that only advances as the dispatch ends proves
         // nothing about supervising a live one.
@@ -1693,6 +1712,7 @@ fn refused(identity: &Identity, requested: &Model, served: &Model) -> RunResult 
     };
     RunResult {
         domain: None,
+        codex_reindex: None,
         skills_invoked: None,
         text_chars: None,
         harness: identity.as_str().into(),
@@ -2346,6 +2366,46 @@ fn spoken(index: usize, kind: &str, text: &str) -> ActionEvent {
     }
 }
 
+/// One line of `turn.file-changes`: a `files_changed` event's `input` and `output`,
+/// as the history spells them. Not read through oneharness's own types, because what
+/// a journey scripts may be what a later release of it writes.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptedChange {
+    input: serde_json::Value,
+    output: Option<String>,
+}
+
+fn scripted_changes(dir: &std::path::Path) -> Result<Vec<ScriptedChange>, String> {
+    fake::node_script(dir, "turn", "file-changes")
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .map_err(|error| format!("turn.file-changes holds {line:?}: {error}"))
+        })
+        .collect()
+}
+
+/// What changed on disk during a window of the turn, as the history records it.
+fn file_change(index: usize, change: ScriptedChange) -> ActionEvent {
+    ActionEvent {
+        category: None,
+        chars: None,
+        kind: oneharness_core::domain::file_changes::KIND.into(),
+        name: None,
+        input: Some(change.input),
+        output: change.output,
+        index,
+        tool_call_id: None,
+        started_at: None,
+        finished_at: None,
+        duration_ms: None,
+        status: None,
+        timing_source: None,
+    }
+}
+
 /// The observation that answered the call before it, joined to it by the same
 /// call id.
 ///
@@ -2425,6 +2485,7 @@ fn report(
         control: control::reported(),
         results: vec![RunResult {
             domain: None,
+            codex_reindex: None,
             skills_invoked: None,
             text_chars: None,
             harness: identity.as_str().into(),

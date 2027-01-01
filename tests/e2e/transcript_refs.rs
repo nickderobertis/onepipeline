@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use crate::harness::{agent, plan_of, World};
+use crate::harness::{agent, lifecycle, plan_of, World, SERVICE_README, STALL_AFTER_ENV};
 use serde_json::{json, Value};
 
 const NODE: &str = "build";
@@ -115,14 +115,17 @@ fn held_mid_turn(world: &World, run: &str) -> Value {
     });
     world.release("turn.go");
     world.until("the held call to be relayed", |world| {
-        activities(world, run)
-            .iter()
-            .any(|event| event["payload"]["index"] == 3)
+        held_call(world, run).is_some()
     });
+    held_call(world, run).expect("the held call is in the journal")
+}
+
+/// The call the worker's turn made once released: its second.
+fn held_call(world: &World, run: &str) -> Option<Value> {
     activities(world, run)
         .into_iter()
-        .find(|event| event["payload"]["index"] == 3)
-        .expect("the held call is in the journal")
+        .filter(|event| event["payload"]["kind"] == "tool_call")
+        .nth(1)
 }
 
 /// **A dispatch in flight shows each tool call's description, and the whole of
@@ -264,7 +267,7 @@ fn a_dispatch_in_flight_shows_each_tool_calls_description_and_the_whole_instruct
         &std::fs::read(&checkpoint).expect("reading the run left a checkpoint"),
     )
     .expect("the checkpoint is JSON");
-    assert_eq!(earlier["schema_version"], json!(17), "{earlier}");
+    assert_eq!(earlier["schema_version"], json!(18), "{earlier}");
     let doing = &mut earlier["state"]["activity"][NODE]["doing"];
     assert!(
         doing["activity"]["history_id"].is_string(),
@@ -529,4 +532,321 @@ fn assert_unavailable_everywhere(
         "a call whose transcript is gone rendered as something else:\n{}",
         transcript.stdout
     );
+}
+
+/// The relayed records of `node`'s file changes, in order.
+fn changes(world: &World, run: &str) -> Vec<Value> {
+    activities(world, run)
+        .into_iter()
+        .filter(|event| event["payload"]["kind"] == FILES_CHANGED)
+        .collect()
+}
+
+/// The kind a recorded file change is relayed under.
+const FILES_CHANGED: &str = oneharness_core::domain::file_changes::KIND;
+
+/// The event a relayed reference names, as the history file itself holds it.
+fn recorded_event(event: &Value) -> Value {
+    let reference = &event["payload"]["transcript"];
+    std::fs::read_to_string(referenced_file(event))
+        .expect("the session file reads")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a history line is JSON"))
+        .find(|line| {
+            line["type"] == "event"
+                && line["run_id"] == reference["history_id"]
+                && line["event"]["index"] == reference["index"]
+        })
+        .unwrap_or_else(|| panic!("the history holds no entry for {event}"))["event"]
+        .clone()
+}
+
+/// `monitor`, `watch` and `transcript` each show the change `event` relays as
+/// `line`, and `status` too while its dispatch is `in_flight`; and the machine
+/// record carries the summary and the diff the history holds.
+fn assert_change_shown(world: &World, run: &str, event: &Value, line: &str, in_flight: bool) {
+    let monitor = world.run(&["monitor", run, "--all"]);
+    monitor.exited(0);
+    let shown = |text: &str| {
+        text.lines()
+            .any(|shown| shown.ends_with(&format!("turn-activity {line}")))
+    };
+    assert!(shown(&monitor.stdout), "`monitor`:\n{}", monitor.stdout);
+    let watched = world.run(&["watch", run, "--all", "--timeout", "0"]);
+    assert!(shown(&watched.stderr), "`watch`:\n{}", watched.stderr);
+    let transcript = world.run(&["transcript", run]);
+    transcript.exited(0);
+    assert!(
+        transcript
+            .stdout
+            .lines()
+            .any(|shown| shown == format!("    {FILES_CHANGED}  {line}")),
+        "`transcript`:\n{}",
+        transcript.stdout
+    );
+    if in_flight {
+        let status = world.run(&["status", run]);
+        status.exited(0);
+        assert!(
+            status.stdout.contains(&format!("now {line} (")),
+            "`status`:\n{}",
+            status.stdout
+        );
+    }
+    let recorded = recorded_event(event);
+    let records = machine(&watched.stdout);
+    assert_eq!(
+        watched_record(&records, event)["transcript"],
+        json!({"description": line, "summary": recorded["input"], "patch": recorded["output"]})
+    );
+}
+
+/// Run one lifecycle node whose worker changes files with a shell command, and hold
+/// every view to that change while the worker runs and once its worktree is gone.
+fn a_shell_commands_change_is_shown(name: &str, supervised: bool) {
+    /// Held by the diff alone.
+    const WRITTEN: &str = "SENTINEL-IN-THE-DIFF";
+    const LINE: &str = "+4 -1 README.md, notes/plan.md";
+    let world = World::new(name);
+    world.write_graphs();
+    if supervised {
+        world.write_supervised_node_graph();
+    }
+    world.repository("local-direct", &[]);
+    world.script(
+        "turn.shell",
+        &format!(
+            "printf '{WRITTEN}\\n' > README.md && mkdir notes && printf 'a\\nb\\nc\\n' > notes/plan.md"
+        ),
+    );
+    world.script("turn.hold", "hold");
+    let path = world.plan(name, &plan_of(name, vec![lifecycle(NODE, &[])]));
+    let args = ["start", &path, "--detach"];
+    let mut launch = world.agentgraph_cmd(&args);
+    // Each turn of a supervised worker is a `oneharness` process: the released CLI,
+    // whose own capture is what reads the worktree.
+    launch.env(
+        "ONEAGENTGRAPH_ONEHARNESS_BIN",
+        crate::harness::double("oneharness-cli"),
+    );
+    // Where that capture keeps its snapshots, which the worker's command waits for.
+    let captures = world.root.join("captures");
+    std::fs::create_dir(&captures).expect("the captures' directory");
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        launch.env(name, &captures);
+    }
+    world.run_on(launch, "start --detach").exited(0);
+    world.until("the change to be relayed", |world| {
+        !changes(world, name).is_empty()
+    });
+    let seen = changes(&world, name);
+    let [change] = &seen[..] else {
+        panic!(
+            "one command was recorded as {} changes: {seen:#?}",
+            seen.len()
+        );
+    };
+    assert_change_shown(&world, name, change, LINE, true);
+
+    // What the history recorded is the change the command made.
+    let recorded = recorded_event(change);
+    let patch = recorded["output"].as_str().expect("a diff was kept");
+    for hunk in [
+        format!("-{SERVICE_README}+{WRITTEN}\n"),
+        "+++ b/notes/plan.md\n@@ -0,0 +1,3 @@\n+a\n+b\n+c\n".to_string(),
+    ] {
+        assert!(
+            patch.contains(&hunk),
+            "the diff holds no {hunk:?}:\n{patch}"
+        );
+    }
+
+    // The worktree taken from under the turn: no view reads it.
+    let opened = world.events_of(name, "session-opened");
+    let worktree = PathBuf::from(
+        opened[0]["payload"]["worktree"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the session names no worktree: {opened:#?}")),
+    );
+    assert!(worktree.is_dir(), "{}", worktree.display());
+    // Windows holds a directory a process runs in.
+    if cfg!(unix) {
+        let aside = world.root.join("worktree-aside");
+        std::fs::rename(&worktree, &aside).expect("the worktree is taken away");
+        assert_change_shown(&world, name, change, LINE, true);
+        std::fs::rename(&aside, &worktree).expect("the worktree is put back");
+    }
+
+    world.release("turn.go");
+    world.release("turn.settle");
+    world.until("the run to settle", |world| {
+        world.run_file(name, "result.json").is_file()
+    });
+    assert_eq!(
+        world.events_of(name, "node-settled")[0]["payload"]["status"],
+        "done",
+        "{}",
+        world.dump()
+    );
+    assert!(
+        !worktree.exists(),
+        "the worktree outlived its node, so nothing here shows a view doing without it"
+    );
+    assert_change_shown(&world, name, change, LINE, false);
+    let journal = std::fs::read_to_string(world.run_file(name, "events.jsonl"))
+        .expect("the run's journal reads");
+    for held in [WRITTEN, "notes/plan.md", "@@ "] {
+        assert!(!journal.contains(held), "the journal holds {held:?}");
+    }
+}
+
+/// **What a worker's shell command changed shows as one line in every view**, and the
+/// diff is the history's alone.
+#[test]
+fn a_change_a_lone_workers_shell_command_made_is_one_line_in_every_view() {
+    a_shell_commands_change_is_shown("transcript-changed-alone", false);
+}
+
+/// The same, for a worker dispatched with a simulated user.
+#[test]
+fn a_change_a_supervised_workers_shell_command_made_is_one_line_in_every_view() {
+    a_shell_commands_change_is_shown("transcript-changed-supervised", true);
+}
+
+/// One line of the double's `turn.file-changes`.
+fn scripted_change(input: &Value, patch: Option<&str>) -> String {
+    json!({"input": input, "output": patch}).to_string()
+}
+
+/// **A word a later release added reads as text**: a `status`, an `omitted` and an
+/// `unavailable` this build does not know are on the change's one line and on its whole
+/// record, and the rest of the turn reads on.
+#[test]
+fn a_change_recorded_in_words_this_release_does_not_know_shows_them_as_text() {
+    let world = World::new("transcript-later-words");
+    let run = "laterwords";
+    let summary = json!({
+        "files": [
+            {"path": "src/a.rs", "old_path": "src/b.rs", "status": "copied",
+             "added": 12, "removed": 3, "omitted": null},
+            {"path": "data.bin", "old_path": null, "status": "modified",
+             "added": null, "removed": null, "omitted": "encrypted"},
+        ],
+        "files_total": 2, "added": 12, "removed": 3,
+        "tool_call_ids": ["toolu_1"], "unavailable": "quota_spent",
+    });
+    world.script(
+        "turn.file-changes",
+        &scripted_change(&summary, Some("diff --git a/src/b.rs b/src/a.rs\n")),
+    );
+    let held = held_mid_turn(&world, run);
+    let seen = changes(&world, run);
+    let [change] = &seen[..] else {
+        panic!("the turn records one change: {seen:#?}");
+    };
+    assert_change_shown(
+        &world,
+        run,
+        change,
+        "file changes unavailable: quota_spent; +12 -3 src/a.rs (copied), data.bin (encrypted)",
+        false,
+    );
+    let watched = world.run(&["watch", run, "--all", "--timeout", "0"]);
+    let records = machine(&watched.stdout);
+    assert_eq!(
+        watched_record(&records, change)["transcript"]["summary"],
+        summary,
+        "a word was not kept as it came"
+    );
+    assert_eq!(
+        watched_record(&records, &held)["transcript"]["description"],
+        "cargo nextest run --workspace --no-fail-fast",
+        "the call after the change does not read"
+    );
+    world.release("turn.settle");
+}
+
+/// **A file change is no tool call and no progress.** The same turn with file changes
+/// among its tool calls and without them counts the same calls and the same events, and
+/// a change arriving in a silence does not end it: the worker is reported quiet when it
+/// would have been.
+#[test]
+fn file_changes_move_neither_the_tool_call_count_nor_progress_nor_silence() {
+    const STALL_AFTER: u64 = 600;
+    let read = |name: &str, scripted: &[String]| {
+        let world = World::new(name)
+            .with_env(STALL_AFTER_ENV, &STALL_AFTER.to_string())
+            .on_journey_clock();
+        world.script("turn.file-changes", &scripted.join("\n"));
+        held_mid_turn(&world, name);
+        world.until("the held call's result to be relayed", |world| {
+            activities(world, name)
+                .iter()
+                .filter(|event| event["payload"]["kind"] == "tool_result")
+                .count()
+                == 2
+        });
+        let clock = world.clock();
+        clock.settle();
+        // Most of a silence, a change in the middle of it, and the rest.
+        clock.advance(std::time::Duration::from_secs(STALL_AFTER * 2 / 3));
+        world.release("turn.change.go");
+        world.until("every change to be relayed", |world| {
+            changes(world, name).len() == scripted.len()
+        });
+        clock.settle();
+        assert!(
+            world.events_of(name, "quiet-worker").is_empty(),
+            "the worker was reported quiet before its threshold"
+        );
+        let calls = world
+            .run(&["transcript", name])
+            .stdout
+            .lines()
+            .filter(|line| line.trim_start().starts_with("tool_call "))
+            .count();
+        let paths = onepipeline::views::RunPaths::under(&world.runs, name);
+        let view = onepipeline::views::RunView::open(&paths).expect("the run folds");
+        let progress = view.state.activity[NODE]
+            .progress
+            .expect("the worker did something");
+        let status = world.run(&["status", name]);
+        status.exited(0);
+        assert!(
+            status
+                .stdout
+                .contains(&format!("({} event(s), ", progress.events())),
+            "{}",
+            status.stdout
+        );
+        // The last thing the worker did is its call's answer, whatever came after it.
+        let answered = activities(&world, name)
+            .into_iter()
+            .rfind(|event| event["payload"]["kind"] == "tool_result")
+            .expect("the held call was answered");
+        assert_eq!(
+            oneharness_core::domain::report::RunInstant::from_epoch_millis(
+                progress.last_at().into()
+            )
+            .as_str(),
+            answered["ts"],
+        );
+        clock.advance(std::time::Duration::from_secs(STALL_AFTER / 2));
+        world.until("the worker to be reported quiet", |world| {
+            !world.events_of(name, "quiet-worker").is_empty()
+        });
+        world.release("turn.settle");
+        (calls, progress.events())
+    };
+    let change = scripted_change(
+        &json!({
+            "files": [{"path": "src/a.rs", "old_path": null, "status": "modified",
+                       "added": 1, "removed": 1, "omitted": null}],
+            "files_total": 1, "added": 1, "removed": 1, "tool_call_ids": [], "unavailable": null,
+        }),
+        None,
+    );
+    let without = read("turnwithout", &[]);
+    assert_eq!(without.0, 2, "the turn makes two calls");
+    assert_eq!(read("turnwith", &[change.clone(), change]), without);
 }
