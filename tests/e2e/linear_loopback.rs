@@ -411,7 +411,7 @@ impl Linear {
     }
 
     /// File one sub-issue of the issue `parent`, at the workflow state named `state`, and
-    /// answer its id: a task, or a document when its title begins `DESIGN: `.
+    /// answer its id: a document when `description` records a title template, or else a task.
     pub fn file_under(&self, parent: &str, title: &str, description: &str, state: &str) -> String {
         let id = self.file(title, description, state);
         let mut world = self.lock();
