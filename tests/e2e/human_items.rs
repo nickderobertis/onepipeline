@@ -4149,7 +4149,6 @@ fn a_failed_run_takes_an_answer_only_when_adopted_with_work_to_do() {
     start.env("ONEPIPELINE_TEST_CONVERGED_GATE", converged.address());
     let started = world.run_on(start, "start --detach");
     started.exited(0);
-    let driver = started.json()["pid"].as_u64().unwrap() as u32;
     let held = converged.arrived();
     // llmlint: ignore-end[tests_mirror_real_usage]
     let id = ask(&world, "redone-asked", Some("redone"), None);
@@ -4170,7 +4169,7 @@ fn a_failed_run_takes_an_answer_only_when_adopted_with_work_to_do() {
         world.events_of("redone", "edit-committed").is_empty(),
         "the retry was applied rather than queued"
     );
-    crate::harness::end_process(driver);
+    crate::harness::end_driver(&world, "redone");
     drop(held);
     world.run(&["adopt", "redone"]).exited(0);
     assert_eq!(

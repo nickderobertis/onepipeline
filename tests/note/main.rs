@@ -3829,15 +3829,7 @@ fn a_note_submitted_with_nothing_driving_waits_on_no_turn_and_leaves_the_run_ado
     let run = "undriven";
     held_conversation(&world, run, vec![agent("build", &[])]);
     let lock = world.run_file(run, "owner.lock");
-    let holder: Value = serde_json::from_str(
-        &std::fs::read_to_string(&lock).expect("the driver holds the run's lock"),
-    )
-    .expect("the lock is a record");
-    let driver = holder["pid"]
-        .as_u64()
-        .and_then(|pid| u32::try_from(pid).ok())
-        .unwrap_or_else(|| panic!("the lock names its holder's pid: {holder}"));
-    harness::end_process(driver);
+    harness::end_driver(&world, run);
     // The driver's member goes with it, and until it has let go of its note spool
     // a note offered there can be taken by a courier that is about to vanish —
     // carried at once rather than waited on, and the reply gone before anything
@@ -9329,16 +9321,7 @@ fn a_carried_note_withdrawn_with_nothing_driving_stays_withdrawn_once_the_run_is
     }
     let sent = queued_id_of(&world, run, NOTE);
     // Then nothing drives the run: the withdrawal is applied by `reply` itself.
-    let holder: Value = serde_json::from_str(
-        &std::fs::read_to_string(world.run_file(run, "owner.lock"))
-            .expect("the driver holds the run's lock"),
-    )
-    .expect("the lock is a record");
-    let driver = holder["pid"]
-        .as_u64()
-        .and_then(|pid| u32::try_from(pid).ok())
-        .unwrap_or_else(|| panic!("the lock names its holder's pid: {holder}"));
-    harness::end_process(driver);
+    harness::end_driver(&world, run);
     world
         .run_with_stdin_on(
             world.agentgraph_cmd(&["reply", run]),
@@ -9391,22 +9374,6 @@ fn a_carried_note_withdrawn_with_nothing_driving_stays_withdrawn_once_the_run_is
     });
 }
 
-/// End the driver holding `run`'s lock, as the adoption journeys do, so nothing
-/// drives the run until something adopts it.
-#[cfg(unix)]
-fn end_the_holder(world: &World, run: &str) {
-    let holder: Value = serde_json::from_str(
-        &std::fs::read_to_string(world.run_file(run, "owner.lock"))
-            .expect("the driver holds the run's lock"),
-    )
-    .expect("the lock is a record");
-    let driver = holder["pid"]
-        .as_u64()
-        .and_then(|pid| u32::try_from(pid).ok())
-        .unwrap_or_else(|| panic!("the lock names its holder's pid: {holder}"));
-    harness::end_process(driver);
-}
-
 /// Send a carried note to `later` on a run nothing drives, and read the envelope
 /// id its receipt names: `reply` applies it itself, as the run's writer.
 #[cfg(unix)]
@@ -9439,7 +9406,7 @@ fn a_note_applied_with_nothing_driving_is_withdrawn_by_the_envelope_its_receipt_
         run,
         vec![agent("build", &[]), agent("later", &["build"])],
     );
-    end_the_holder(&world, run);
+    harness::end_driver(&world, run);
     let sent = applied_with_nothing_driving(&world, run, NOTE);
     let kept = applied_with_nothing_driving(&world, run, SECOND_CARRIED);
 
@@ -9511,7 +9478,7 @@ fn a_note_applied_with_nothing_driving_is_withdrawn_after_a_driver_adopts_the_ru
         run,
         vec![agent("build", &[]), agent("later", &["build"])],
     );
-    end_the_holder(&world, run);
+    harness::end_driver(&world, run);
     let sent = applied_with_nothing_driving(&world, run, NOTE);
     let kept = applied_with_nothing_driving(&world, run, SECOND_CARRIED);
 
@@ -9592,7 +9559,7 @@ fn an_envelope_applied_with_nothing_driving_is_applied_once_after_the_run_is_ado
         .exited(0)
         .out_has("\"state\":\"applied\"");
     let queued = queued_id_of(&world, run, SECOND_CARRIED);
-    end_the_holder(&world, run);
+    harness::end_driver(&world, run);
     let sent = applied_with_nothing_driving(&world, run, NOTE);
     assert_eq!(
         [sent, queued_id_of(&world, run, NOTE)],
@@ -9667,7 +9634,7 @@ fn an_envelope_whose_reply_ended_before_journalling_it_is_not_applied_by_the_ado
         run,
         vec![agent("build", &[]), agent("later", &["build"])],
     );
-    end_the_holder(&world, run);
+    harness::end_driver(&world, run);
     let seam = world.root.join("applied-here-seam");
     std::fs::create_dir_all(&seam).expect("the seam's directory");
     std::fs::write(seam.join("applied-here-answered"), "").expect("the seam is armed");
