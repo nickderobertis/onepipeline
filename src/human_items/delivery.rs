@@ -22,6 +22,12 @@
 //! was carried: a crash after a push, a retried carry and an adopted driver all find
 //! it there and push nothing.
 //!
+//! An item outlives the run that asked, because it belongs to the project that run is
+//! listed under: its event is owed to every run of that project, and where none is live it
+//! is kept in `awaiting.json` until a driver takes the next one. That document is written
+//! before the delivery document passes the event and cleared after it owes it, so a crash
+//! between the two leaves the event in both and never in neither.
+//!
 //! A batch's answers arrive together. They are one write of the journal, carried as one
 //! step — every record onto its owner's queue in one exclusive section, under the journal
 //! lock every carrier holds — and owed to each tied run as one surface whose `source` is
@@ -37,11 +43,16 @@ use onemessagebus::{
 use serde::{Deserialize, Serialize};
 
 use crate::event::Envelope;
+use crate::labels::RunGroup;
 
 /// The consumer every watch of a session reads its queue as.
 const WATCH: &str = "watch";
 /// The queue delivery's own documents are kept beside.
 const DELIVERY: &str = "delivery";
+/// How far delivery has reached, and what it owes.
+const DELIVERED: &str = "delivered.json";
+/// What is kept for a project with no live run.
+const AWAITING: &str = "awaiting.json";
 
 fn bus_dir(root: &Path) -> PathBuf {
     root.join(super::JOURNAL_PATH).with_file_name("bus")
@@ -82,6 +93,25 @@ struct OwedSurface {
     event: String,
     message: String,
     /// The message to carry instead where the run's publication boundary refuses it.
+    neutral: String,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// The events kept for a project none of whose runs was live to take them.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Awaiting {
+    kept: Vec<KeptEvent>,
+}
+
+// llmlint: ignore-block[invalid_states_unrepresentable] the event and its two messages are strings for the reason `OwedSurface`, which this becomes, gives: it is written only by this module from a validated journal record.
+/// One event kept for one project, its messages meaning what an [`OwedSurface`]'s do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptEvent {
+    project: RunGroup,
+    event: String,
+    message: String,
     neutral: String,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
@@ -172,78 +202,205 @@ fn batch_messages(id: &str, answers: &[&super::HumanItemEventPayload]) -> Option
     ))
 }
 
-/// Every listed run `item` is tied to: its owner, the run its work hold names, the runs
-/// of the plan its plan hold names, and for a host hold every run. Read off the listing
-/// because an item's run and plan are a raiser's words, and whether each has ended is
-/// asked when its surface is pushed.
-fn tied_runs(runs: &[crate::ledger::RunPaths], item: &super::HumanItem) -> Vec<String> {
-    use super::HumanItemBlock as Block;
-    runs.iter()
-        .filter(|paths| {
-            item.owner.run.as_deref() == Some(paths.run.as_str())
-                || match &item.block {
-                    Block::Host => true,
-                    Block::Work { run, .. } => run == &paths.run,
-                    Block::Plan { plan } => {
+/// One listed run: the project it was launched from, when, and the one it is listed under.
+struct ListedRun {
+    paths: crate::ledger::RunPaths,
+    launched_from: Option<RunGroup>,
+    launched_at: String,
+    project: Option<RunGroup>,
+}
+
+/// The runs root as `onepipeline runs` groups it, which is what says whose an item is.
+struct Listing(Vec<ListedRun>);
+
+impl Listing {
+    fn read(root: &Path) -> Self {
+        Self(
+            crate::ledger::all_runs(root)
+                .runs
+                .into_iter()
+                .map(|paths| {
+                    // A record nobody can read is of no project, and is still the run an
+                    // item names.
+                    let launch =
                         crate::ledger::read_json::<crate::ledger::LaunchRecord>(&paths.launch())
-                            .is_ok_and(|launch| &launch.project == plan)
+                            .ok();
+                    ListedRun {
+                        project: launch
+                            .as_ref()
+                            .and_then(|launch| crate::labels::effective(&paths, launch).ok()?.1)
+                            .and_then(|group| RunGroup::try_from(group).ok()),
+                        launched_at: launch
+                            .as_ref()
+                            .map(|launch| launch.started_at.clone())
+                            .unwrap_or_default(),
+                        launched_from: launch
+                            .and_then(|launch| RunGroup::try_from(launch.project).ok()),
+                        paths,
                     }
-                    Block::Nothing => false,
-                }
-        })
-        .map(|paths| paths.run.clone())
-        .collect()
+                })
+                .collect(),
+        )
+    }
+
+    fn project_of_run(&self, run: &str) -> Option<&RunGroup> {
+        self.0
+            .iter()
+            .find(|listed| listed.paths.run == run)?
+            .project
+            .as_ref()
+    }
+
+    /// The project of a project id: a copy's is the one the last run launched from it is
+    /// listed under, and an id nothing was launched from is its own.
+    fn project_of(&self, id: RunGroup) -> RunGroup {
+        self.0
+            .iter()
+            .filter(|listed| listed.launched_from.as_ref() == Some(&id))
+            .max_by_key(|listed| &listed.launched_at)
+            .and_then(|listed| listed.project.clone())
+            .unwrap_or(id)
+    }
+
+    /// The project an item belongs to. Its plan and run are a raiser's words, so a plan
+    /// that is no qualified id names none.
+    fn project_of_item(&self, item: &super::HumanItem) -> Option<RunGroup> {
+        let plan = item.owner.plan.clone();
+        match plan.and_then(|plan| RunGroup::try_from(plan).ok()) {
+            Some(plan) => Some(self.project_of(plan)),
+            None => self.project_of_run(item.owner.run.as_deref()?).cloned(),
+        }
+    }
+
+    /// Every run `item` is tied to: those of its project, its owner, the run its work hold
+    /// names, the runs of the plan its plan hold names, and for a host hold every run.
+    /// Whether each has ended is asked when its surface is pushed.
+    fn tied<'a>(&'a self, item: &'a super::HumanItem, project: Option<&RunGroup>) -> Vec<&'a str> {
+        use super::HumanItemBlock as Block;
+        self.0
+            .iter()
+            .filter(|listed| {
+                (project.is_some() && listed.project.as_ref() == project)
+                    || item.owner.run.as_deref() == Some(listed.paths.run.as_str())
+                    || match &item.block {
+                        Block::Host => true,
+                        Block::Work { run, .. } => run == &listed.paths.run,
+                        Block::Plan { plan } => listed
+                            .launched_from
+                            .as_ref()
+                            .is_some_and(|from| from.as_str() == plan),
+                        Block::Nothing => false,
+                    }
+            })
+            .map(|listed| listed.paths.run.as_str())
+            .collect()
+    }
+
+    fn runs_of<'a>(&'a self, project: &'a RunGroup) -> impl Iterator<Item = &'a str> {
+        self.0
+            .iter()
+            .filter(move |listed| listed.project.as_ref() == Some(project))
+            .map(|listed| listed.paths.run.as_str())
+    }
 }
 
-fn owed_for(root: &Path, seq: u64, payload: &super::HumanItemEventPayload) -> Vec<OwedSurface> {
-    let Some((message, neutral)) = surface_messages(payload) else {
-        return Vec::new();
+/// What one event, or one batch, is owed to: a surface for each run tied to any of its
+/// items, and an entry for each project of theirs with no live run to take it. Each names
+/// only the answers that are its own.
+fn owed_and_kept(root: &Path, group: &[Record<'_>]) -> (Vec<OwedSurface>, Vec<KeptEvent>) {
+    use std::collections::BTreeMap;
+    type Answers<'a> = Vec<&'a super::HumanItemEventPayload>;
+    let acted: Answers<'_> = group
+        .iter()
+        .map(|record| &record.payload)
+        .filter(|payload| acted_by(payload).is_some())
+        .collect();
+    if acted.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let batch = group[0].payload.batch.as_ref().map(|batch| &batch.id);
+    let event = batch.map_or_else(|| super::live::event_id(group[0].seq), Clone::clone);
+    let messages = |answers: &Answers<'_>| match batch {
+        Some(id) => batch_messages(id, answers),
+        None => surface_messages(answers.first()?),
     };
-    tied_runs(&crate::ledger::all_runs(root).runs, &payload.item)
-        .into_iter()
-        .map(|run| OwedSurface {
-            run,
-            event: super::live::event_id(seq),
-            message: message.clone(),
-            neutral: neutral.clone(),
-        })
-        .collect()
-}
-
-/// One surface per run tied to any answer of the batch, naming the answers tied to it.
-fn owed_for_batch(root: &Path, id: &str, records: &[Record<'_>]) -> Vec<OwedSurface> {
-    let runs = crate::ledger::all_runs(root).runs;
-    let mut tied: std::collections::BTreeMap<String, Vec<&super::HumanItemEventPayload>> =
-        std::collections::BTreeMap::new();
-    for record in records {
-        if acted_by(&record.payload).is_some() {
-            for run in tied_runs(&runs, &record.payload.item) {
-                tied.entry(run).or_default().push(&record.payload);
+    let listing = Listing::read(root);
+    let mut by_run: BTreeMap<&str, Answers<'_>> = BTreeMap::new();
+    let mut by_project: Vec<(RunGroup, Answers<'_>)> = Vec::new();
+    for payload in acted {
+        let project = listing.project_of_item(&payload.item);
+        for run in listing.tied(&payload.item, project.as_ref()) {
+            by_run.entry(run).or_default().push(payload);
+        }
+        if let Some(project) = project {
+            match by_project.iter_mut().find(|(held, _)| *held == project) {
+                Some((_, answers)) => answers.push(payload),
+                None => by_project.push((project, vec![payload])),
             }
         }
     }
-    tied.into_iter()
+    // A carry that starts over meets events a run took before it ended: one on a channel
+    // of the project was taken, and is not kept a second time.
+    by_project.retain(|(project, _)| {
+        !listing
+            .runs_of(project)
+            .any(|run| is_live(root, run) || holds(root, run, &event))
+    });
+    let owed = by_run
+        .into_iter()
         .filter_map(|(run, answers)| {
-            let (message, neutral) = batch_messages(id, &answers)?;
+            let (message, neutral) = messages(&answers)?;
             Some(OwedSurface {
-                run,
-                event: id.to_owned(),
+                run: run.to_owned(),
+                event: event.clone(),
                 message,
                 neutral,
             })
         })
-        .collect()
+        .collect();
+    let kept = by_project
+        .into_iter()
+        .filter_map(|(project, answers)| {
+            let (message, neutral) = messages(&answers)?;
+            Some(KeptEvent {
+                project,
+                event: event.clone(),
+                message,
+                neutral,
+            })
+        })
+        .collect();
+    (owed, kept)
 }
 
 /// Whether a run has ended, by the test that retires its holds: stopped, or converged on
 /// anything but waiting. A run waiting on a person has not ended, and neither has one
 /// whose failed branch leaves others still moving.
-fn run_has_ended(state: &crate::projection::RunState) -> bool {
-    let statuses = state.statuses();
+pub(crate) fn run_has_ended(
+    state: &crate::projection::RunState,
+    statuses: &std::collections::BTreeMap<String, crate::graph::NodeStatus>,
+) -> bool {
     state.stop_recorded()
         || (!statuses.is_empty()
-            && crate::graph::is_terminal(&statuses)
-            && crate::graph::state_of(&statuses) != crate::graph::GraphState::Waiting)
+            && crate::graph::is_terminal(statuses)
+            && crate::graph::state_of(statuses) != crate::graph::GraphState::Waiting)
+}
+
+/// Whether `run` can be handed a surface now. One that has written nothing yet, or cannot
+/// be read, is not live: what it would have taken is kept, so it is not lost with it.
+fn is_live(root: &Path, run: &str) -> bool {
+    let paths = crate::ledger::RunPaths::under(root, run);
+    paths.journal().is_file()
+        && crate::views::RunView::open(&paths)
+            .is_ok_and(|view| !run_has_ended(&view.state, &view.state.statuses()))
+}
+
+/// Whether `run`'s channel already holds the surface of `event`.
+fn holds(root: &Path, run: &str, event: &str) -> bool {
+    crate::channel::ChannelState::new(&crate::ledger::RunPaths::under(root, run))
+        .every_surface()
+        .iter()
+        .any(|surface| surface.source == event)
 }
 
 /// Put one owed surface on its run's channel. Answers `Ok` when nothing more is owed:
@@ -254,15 +411,7 @@ fn push_owed(root: &Path, owed: &OwedSurface) -> crate::error::Result<()> {
         return Ok(());
     }
     let view = crate::views::RunView::open(&paths)?;
-    if run_has_ended(&view.state) {
-        return Ok(());
-    }
-    let channel = crate::channel::ChannelState::new(&paths);
-    if channel
-        .every_surface()
-        .iter()
-        .any(|s| s.source == owed.event)
-    {
+    if run_has_ended(&view.state, &view.state.statuses()) || holds(root, &owed.run, &owed.event) {
         return Ok(());
     }
     let allowed =
@@ -386,26 +535,144 @@ fn journal_error(journal: &Path, error: impl std::fmt::Display) -> TransportErro
     }
 }
 
+fn delivered_record(transport: &LocalTransport) -> Result<Delivered, TransportError> {
+    Ok(
+        match transport.document(&name(DELIVERY), &name(DELIVERED))? {
+            None => Delivered::default(),
+            // llmlint: ignore[changed_behavior_has_e2e] the bus replaces this document atomically, so a garbled one is a hand edit; carrying from the start is the path `delivery_survives_a_failed_carry_a_truncated_journal_and_a_failed_print` drives through a journal cut back under delivery, with the watch skipping what it printed.
+            Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|why| {
+                // Carried again from the start rather than guessed at: every watch drops
+                // what it already printed by sequence, so nothing is printed twice.
+                eprintln!(
+                    "onepipeline: the human-item delivery record is not one ({why}); every \
+                     event is carried again and each watch skips what it has printed"
+                );
+                Delivered::default()
+            }),
+        },
+    )
+}
+
+fn write_delivered(
+    transport: &LocalTransport,
+    delivered: &Delivered,
+) -> Result<(), TransportError> {
+    transport.replace_document(
+        &name(DELIVERY),
+        &name(DELIVERED),
+        &serde_json::to_vec(delivered).unwrap_or_default(),
+    )
+}
+
+fn awaiting_record(transport: &LocalTransport) -> Result<Awaiting, TransportError> {
+    match transport.document(&name(DELIVERY), &name(AWAITING))? {
+        None => Ok(Awaiting::default()),
+        // llmlint: ignore[changed_behavior_has_e2e] the bus replaces this document atomically, so a garbled one is a hand edit, and a journey for it would be one more launched world; refusing it loses nothing, since the failure reaches the handler `an_event_its_writer_could_not_carry_is_carried_by_the_next_driver` drives, with the event still uncarried.
+        Some(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|why| TransportError::Backend {
+                transport: "human-items".to_owned(),
+                // Never started over from empty, as the delivery record is: nothing else
+                // says what these events were kept for.
+                detail: format!("{AWAITING} is not a record of kept events: {why}"),
+            })
+        }
+    }
+}
+
+fn write_awaiting(transport: &LocalTransport, awaiting: &Awaiting) -> Result<(), TransportError> {
+    transport.replace_document(
+        &name(DELIVERY),
+        &name(AWAITING),
+        &serde_json::to_vec(awaiting).unwrap_or_default(),
+    )
+}
+
+/// Keep `events` for their projects, each project and event once.
+fn keep(transport: &LocalTransport, events: Vec<KeptEvent>) -> Result<(), TransportError> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    let mut awaiting = awaiting_record(transport)?;
+    for event in events {
+        if !awaiting
+            .kept
+            .iter()
+            .any(|held| held.project == event.project && held.event == event.event)
+        {
+            awaiting.kept.push(event);
+        }
+    }
+    write_awaiting(transport, &awaiting)
+}
+
+/// Offer `run` what is kept for its project, as its driver does before it dispatches
+/// anything. A failure is said, and what it did not take stays kept for the next offer.
+pub(crate) fn offer_kept(root: &Path, run: &str) {
+    let journal = root.join(super::JOURNAL_PATH);
+    if !journal.is_file() {
+        return;
+    }
+    // Under the lock an event is kept under, so an answer given as the run starts either
+    // found it live or is found here.
+    let held = crate::ledger::open_healed_for_append(&journal).map_err(|e| e.to_string());
+    if let Err(error) = held.and_then(|_lock| take_kept(root, run).map_err(|e| e.to_string())) {
+        // llmlint: ignore[changed_behavior_has_e2e] only a store refusing this process's read or write reaches it, between a driver's first two writes of its own, and arranging that is a launched world racing a permission change; what a refused write costs is driven where a channel refuses a kept answer.
+        eprintln!(
+            "onepipeline: run '{run}' could not be offered the human-item events kept for its \
+             project ({error}); they stay kept for its next driver or the project's next run"
+        );
+    }
+}
+
+fn take_kept(root: &Path, run: &str) -> Result<(), TransportError> {
+    let transport = LocalTransport::open(bus_dir(root))?;
+    let awaiting = awaiting_record(&transport)?;
+    if awaiting.kept.is_empty() || !is_live(root, run) {
+        return Ok(());
+    }
+    let listing = Listing::read(root);
+    let Some(own) = listing.project_of_run(run).cloned() else {
+        return Ok(());
+    };
+    let (taken, kept): (Vec<_>, Vec<_>) = awaiting
+        .kept
+        .into_iter()
+        .partition(|entry| listing.project_of(entry.project.clone()) == own);
+    if taken.is_empty() {
+        return Ok(());
+    }
+    let mut owed: Vec<OwedSurface> = Vec::new();
+    for entry in taken {
+        // A batch answered for a project and for its copy, before anything linked the two,
+        // is two entries of one event: one surface, since a run takes an event once.
+        if let Some(same) = owed.iter_mut().find(|owed| owed.event == entry.event) {
+            same.message = format!("{}\n{}", same.message, entry.message);
+            same.neutral = format!("{}\n{}", same.neutral, entry.neutral);
+        } else {
+            owed.push(OwedSurface {
+                run: run.to_owned(),
+                event: entry.event,
+                message: entry.message,
+                neutral: entry.neutral,
+            });
+        }
+    }
+    let mut delivered = delivered_record(&transport)?;
+    delivered.owed.extend(owed);
+    write_delivered(&transport, &delivered)?;
+    write_awaiting(&transport, &Awaiting { kept })?;
+    if push_every_owed(root, &mut delivered) {
+        write_delivered(&transport, &delivered)?;
+    }
+    Ok(())
+}
+
 /// Carry everything recorded and not yet delivered. Answers how many records
 /// were carried.
 pub(crate) fn catch_up(root: &Path) -> Result<u64, TransportError> {
     let dir = bus_dir(root);
     let transport = LocalTransport::open(&dir)?;
-    let control: QueueName = name(DELIVERY);
-    let document: DocumentName = name("delivered.json");
-    let mut delivered: Delivered = match transport.document(&control, &document)? {
-        None => Delivered::default(),
-        // llmlint: ignore[changed_behavior_has_e2e] the bus replaces this document atomically, so a garbled one is a hand edit; carrying from the start is the path `delivery_survives_a_failed_carry_a_truncated_journal_and_a_failed_print` drives through a journal cut back under delivery, with the watch skipping what it printed.
-        Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|why| {
-            // Carried again from the start rather than guessed at: every watch drops
-            // what it already printed by sequence, so nothing is printed twice.
-            eprintln!(
-                "onepipeline: the human-item delivery record is not one ({why}); every event \
-                 is carried again and each watch skips what it has printed"
-            );
-            Delivered::default()
-        }),
-    };
+    let mut delivered = delivered_record(&transport)?;
     let journal = root.join(super::JOURNAL_PATH);
     let mut file = match std::fs::File::open(&journal) {
         Ok(file) => file,
@@ -426,13 +693,6 @@ pub(crate) fn catch_up(root: &Path) -> Result<u64, TransportError> {
     let mut rest = Vec::new();
     file.read_to_end(&mut rest)
         .map_err(|e| journal_error(&journal, e))?;
-    let write = |delivered: &Delivered| {
-        transport.replace_document(
-            &control,
-            &document,
-            &serde_json::to_vec(delivered).unwrap_or_default(),
-        )
-    };
     let start = delivered.through;
     let mut carried = 0;
     let mut offset = 0usize;
@@ -460,20 +720,20 @@ pub(crate) fn catch_up(root: &Path) -> Result<u64, TransportError> {
         if !group.is_empty()
             && (batch.is_none() || group[0].payload.batch.as_ref().map(|b| &b.id) != batch.as_ref())
         {
-            carried += carry_group(root, &transport, &mut delivered, &write, &group)?;
+            carried += carry_group(root, &transport, &mut delivered, &group)?;
             group.clear();
         }
         group.push(Record { line, seq, payload });
         offset += end + 1;
     }
     if !group.is_empty() {
-        carried += carry_group(root, &transport, &mut delivered, &write, &group)?;
+        carried += carry_group(root, &transport, &mut delivered, &group)?;
     }
     if let Some(broken) = broken {
         return Err(broken);
     }
     if push_every_owed(root, &mut delivered) {
-        write(&delivered)?;
+        write_delivered(&transport, &delivered)?;
     }
     Ok(carried)
 }
@@ -490,7 +750,6 @@ fn carry_group(
     root: &Path,
     transport: &LocalTransport,
     delivered: &mut Delivered,
-    write: &dyn Fn(&Delivered) -> Result<(), TransportError>,
     group: &[Record<'_>],
 ) -> Result<u64, TransportError> {
     let mut owners: std::collections::BTreeMap<&str, Vec<&[u8]>> =
@@ -534,15 +793,12 @@ fn carry_group(
         delivered.through += record.line.len() as u64 + 1;
         delivered.last = digest(record.line);
     }
-    match group[0].payload.batch.as_ref() {
-        Some(batch) => delivered
-            .owed
-            .extend(owed_for_batch(root, &batch.id, group)),
-        None => delivered
-            .owed
-            .extend(owed_for(root, group[0].seq, &group[0].payload)),
-    }
-    write(delivered)?;
+    let (owed, kept) = owed_and_kept(root, group);
+    delivered.owed.extend(owed);
+    // Kept before the cursor passes its records: a crash here carries them again, and each
+    // is kept once.
+    keep(transport, kept)?;
+    write_delivered(transport, delivered)?;
     Ok(group.len() as u64)
 }
 

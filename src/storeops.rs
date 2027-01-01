@@ -40,6 +40,8 @@ pub(crate) enum Operation {
     Tasks,
     /// One project, by its id.
     Project,
+    /// One page of the projects linked to a launched copy.
+    Projects,
     /// One document, by its id.
     Document,
     /// One page of a project's documents.
@@ -70,6 +72,7 @@ impl Operation {
             Self::Task => "task",
             Self::Tasks => "tasks",
             Self::Project => "project",
+            Self::Projects => "projects",
             Self::Document => "document",
             Self::Documents => "documents",
             Self::TaskUpdate => "task-update",

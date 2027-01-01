@@ -13476,7 +13476,7 @@ ruling leaves the approved text verbatim, so it records the passages this entry
 supersedes rather than amending them, and each of them is superseded by this entry
 wherever it still describes the built-in reset:
 
-- `docs/contract.md:548`, the channel contract's closing sentences from *Surface
+- `docs/contract.md:550`, the channel contract's closing sentences from *Surface
   consumption restarts the check-in clock of every member the run's recorded observer
   graph declares `resettable`* through *That is the whole check-in reset contract.*,
   including its `oneagentgraph reset-timer RUN MEMBER` invocation; and
@@ -15555,7 +15555,27 @@ What this build decided beyond it:
   same exit status. Its labels are as unknown as its project, so a labelled discard that stayed
   silent would claim the run carries none of them.
 
-## 201. A turn's file changes are read and shown as their own text — OPEN
+## 201. A human item belongs to a project, and a private copy's run to its original's — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendments** *An item belongs
+to a project* and *A copy's original, where the copy names none*, which the task of
+onepipeline#2168 states.
+
+What this build decided beyond it:
+
+- **A run with no journal yet, or one that cannot be read, is not live.** Its project's events are
+  kept rather than counted as told, and the run is offered them when its driver takes it.
+- **An event already on a channel of the project is not kept.** A carry that starts over from the
+  journal's first record would otherwise hand a later run what an ended one took.
+- **Two kept entries of one event become one surface**, their texts one after the other. A batch can
+  answer a question naming a project and one naming its copy before any run links the two, and a run
+  takes an event once.
+- **An `owner.plan` that is no qualified project id names no project**, and the item's run is asked
+  instead.
+- **An `awaiting.json` that does not read is refused and left as it is**, where a `delivered.json`
+  that does not read is started over: nothing else says what was kept, or for whom.
+
+## 202. A turn's file changes are read and shown as their own text — OPEN
 
 **Proposal to the planner who owns `docs/contract.md`, recording the amendment** *The files a turn
 changed*, which the task of node `engine-file-changes` states and directs into the contract.
@@ -15579,7 +15599,7 @@ What this build decided beyond it:
   bare kind and `watch` nothing, so a sealed file change had no size in either. `status` counts it in the node's sealed characters.
 - **A summary that is none is `unreadable`** to `resolve`, and refuses an `unseal`, naming the line.
 
-## 202. The marked bus copy re-decided against onemessagebus 0.11.3 — RESOLVED
+## 203. The marked bus copy re-decided against onemessagebus 0.11.3 — RESOLVED
 
 **Ruled by the manager, and `docs/contract.md` edited to match.** This build links
 `onemessagebus` 0.11.3, which the `oneharness-core` 0.47.0 and `oneagentgraph` 0.22.1 of node

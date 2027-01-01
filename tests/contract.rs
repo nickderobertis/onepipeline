@@ -8093,8 +8093,8 @@ fn the_removed_reset_names_every_approved_passage_it_supersedes() {
         .is_some_and(|heading| heading.ends_with("— ACCEPTED")));
     let lines: Vec<&str> = CONTRACT.lines().collect();
     for (line, superseded) in [
-        (548, "`oneagentgraph reset-timer RUN MEMBER` for each"),
-        (548, "That is the whole check-in reset contract."),
+        (550, "`oneagentgraph reset-timer RUN MEMBER` for each"),
+        (550, "That is the whole check-in reset contract."),
         (296, "beside a resettable-cron `check-in` member"),
     ] {
         assert!(
@@ -8590,7 +8590,7 @@ const RULINGS: &[(&str, &str)] = &[
     ),
     // The reader records, plan-node choices and step outputs its node's task directed.
     ("159.", "Step outputs and the items that quote them"),
-    // The 0.11.2 link: the marked bus copy was re-decided against it, wording kept. Entry 202
+    // The 0.11.2 link: the marked bus copy was re-decided against it, wording kept. Entry 203
     // re-decides it against 0.11.3, the release linked now.
     ("167.", "decided against `onemessagebus`"),
     ("188.", "close_change_request"),
@@ -8602,7 +8602,7 @@ const RULINGS: &[(&str, &str)] = &[
     ("196.", "finds a task's change request **open**"),
     ("197.", "**A body the engine wrote passes.**"),
     // The 0.11.3 link: the marked bus copy is re-decided against it, wording kept.
-    ("202.", "decided against `onemessagebus` 0.11.3"),
+    ("203.", "decided against `onemessagebus` 0.11.3"),
 ];
 
 /// A plan spanning sources, as the contract's block states it: the store's own two member
