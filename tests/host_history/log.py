@@ -21,7 +21,7 @@ while day <= last:
 kinds = collections.defaultdict(list)
 for record in records:
     kinds[record["operation"]].append(record["duration_ms"] / 1000)
-for kind, times in sorted(kinds.items(), key=lambda item: -len(item[1]))[:30]:
+for kind, times in sorted(kinds.items(), key=lambda item: -len(item[1]))[:60]:
     print(f"{str(kind)[:66]:66} n {len(times):4}  median {statistics.median(times):.3f}  slowest {max(times):.3f} s")
 approvals, before = [], None
 for record in sorted((r for r in records if r["labels"].get("onetaskgraph.verb") == "document approval record"), key=at):
