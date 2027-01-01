@@ -1965,6 +1965,67 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
             "a read of a sealed record answered more than its shape: {record:?}"
         );
     }
+
+    // The same session with its change's summary unreadable refuses the whole read,
+    // naming the line, rather than leaving the change out.
+    let mut config = oneharness_core::domain::config::parse(
+        &std::fs::read_to_string(world.graphs().join("oneharness-worker.toml"))
+            .expect("the worker's configuration"),
+    )
+    .expect("the declaration parses");
+    config.domain = Some(DOMAIN.to_owned());
+    let store = oneharness_core::io::confidentiality::Domain::from_config(&config)
+        .expect("the domain is declared")
+        .expect("the domain is named")
+        .store_with(DomainKey::from_bytes(key))
+        .expect("the key opens the store");
+    let sessions_file = world.run_file(run, "sealed").join("vaulted.sessions.json");
+    let mut sessions: Value =
+        serde_json::from_slice(&std::fs::read(&sessions_file).expect("the node's sessions"))
+            .expect("the sessions are JSON");
+    let (at, damaged) = sessions["history_ids"]
+        .as_array()
+        .expect("the sessions' ids")
+        .iter()
+        .find_map(|id| {
+            let reference = format!("{DOMAIN}:history/{}", id.as_str().expect("an id"));
+            let bytes = store
+                .get(
+                    &reference.try_into().expect("a reference"),
+                    "a cleared person",
+                )
+                .expect("the session reads");
+            let mut lines: Vec<Value> = String::from_utf8(bytes)
+                .expect("the session is text")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("a history line is JSON"))
+                .collect();
+            let at = lines
+                .iter()
+                .position(|line| line["event"]["kind"] == "files_changed")?;
+            lines[at]["event"]["input"] = json!("half");
+            let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
+            Some((at + 1, lines.join("\n")))
+        })
+        .expect("a sealed session holds the change");
+    store
+        .put("history", "unreadable-change", damaged.as_bytes())
+        .expect("the damaged session is sealed");
+    sessions["history_ids"] = json!(["unreadable-change"]);
+    std::fs::write(&sessions_file, sessions.to_string()).expect("the sessions are written");
+    let refused = unseal(
+        &view,
+        "vaulted",
+        &DomainKey::from_bytes(key),
+        "a cleared person",
+    )
+    .expect_err("an unreadable change was unsealed");
+    assert!(
+        refused.to_string().contains(&format!(
+            "sealed session unreadable-change: line {at} holds no readable file change"
+        )),
+        "{refused}"
+    );
 }
 
 /// Complete the newest open text-free item, as a cleared person does once they have
