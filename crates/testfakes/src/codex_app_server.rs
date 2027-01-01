@@ -20,8 +20,9 @@
 //!   until this **process** has started `N` turns, bounded by [`AWAIT_LIMIT`].
 //!   Turns served by two different servers can never satisfy it, so turns that
 //!   each completed having seen `N` started ran concurrently on one process.
-//! * [`RESUMES_FILE`] — accepted resume requests, with server pid and thread:
-//!   the linked judged-retry journey proves this request schema against its client.
+//! * [`RESUMES_FILE`] — accepted resume requests, with server pid, thread and
+//!   whether the client asked for the thread's past turns to be left out: the linked
+//!   judged-retry journey proves this request schema against its client.
 //! * [`TURNS_FILE`] — written, never read: one JSON line per completed turn,
 //!   `{"server_pid", "thread", "turns_started"}`, the last being how many turns
 //!   this process had started when the turn completed.
@@ -49,6 +50,14 @@ pub const TURNS_FILE: &str = "codex-turns.jsonl";
 
 /// Accepted resume requests, proving the linked client's shape reaches this double.
 pub const RESUMES_FILE: &str = "codex-resumes.jsonl";
+
+/// The release this server says it is, in the user agent a real one answers
+/// `initialize` with (`<client>/<release> (<system>)`). The client reads it to decide
+/// what it may ask: from 0.152 a resume asks for the thread's past turns to be left out.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] Codex's own wire, which no
+// crate here declares as data; its one reader is the linked `oneharness_core`, and
+// `tests/e2e/dispatch.rs`'s resumed-turn journey fails if it stops reading this release.
+const RELEASE: &str = "0.177.4";
 
 /// How long a turn waits for [`AWAIT_TURNS_FILE`]'s count before completing
 /// anyway, so a journey whose turns never meet fails on what was recorded
@@ -533,6 +542,9 @@ struct ResumeParams {
     model: Option<String>,
     #[serde(default, rename = "config")]
     _config: Option<ThreadConfig>,
+    /// Answer with the thread's metadata alone, which is all this double ever does.
+    #[serde(default)]
+    exclude_turns: bool,
 }
 
 #[derive(Deserialize)]
@@ -617,7 +629,7 @@ fn handle(server: &Server, writer: &Writer, message: Message) -> Result<(), Stri
     };
     match call {
         Call::Initialize(InitializeParams { client_info }) => reply(json!({
-            "userAgent": format!("onepipeline-fake-codex-app-server (for {})", client_info.name)
+            "userAgent": format!("{}/{RELEASE} (onepipeline-fake-codex-app-server)", client_info.name)
         })),
         Call::ThreadStart(ThreadParams { model, .. }) => {
             let thread = ThreadId(format!(
@@ -628,12 +640,16 @@ fn handle(server: &Server, writer: &Writer, message: Message) -> Result<(), Stri
             reply(opened(server, thread, model));
         }
         Call::ThreadResume(ResumeParams {
-            thread_id, model, ..
+            thread_id,
+            model,
+            exclude_turns,
+            ..
         }) => {
             crate::append(
                 &server.dir.join(RESUMES_FILE),
                 &json!({
-                    "server_pid": std::process::id(), "thread": thread_id
+                    "server_pid": std::process::id(), "thread": thread_id,
+                    "exclude_turns": exclude_turns
                 })
                 .to_string(),
             );

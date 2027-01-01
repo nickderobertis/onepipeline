@@ -4855,6 +4855,189 @@ fn two_concurrent_judged_codex_turns_share_one_app_server() {
     );
 }
 
+/// A dispatched Codex worker's history says how each of its turns started, and a turn
+/// resuming a thread asks Codex to leave the thread's past turns out of its answer.
+///
+/// Both are **this build's lock**: `oneharness-core` records `startup` and sends
+/// `excludeTurns` from 0.48.0. The path is the one a supervised node takes, as in the
+/// journey above — real engine, graph, onejudge and `oneharness` CLI, with only `codex`
+/// stood in for — and the worker's supervisor sends it back once, so its second turn
+/// resumes the thread its first opened. The records are the ones the run's own pointer
+/// file leads to. A second dispatch in the same world runs on Claude Code, which has no
+/// such steps and records none, and `transcript` and `agents` read both runs.
+#[cfg(unix)]
+#[test]
+fn a_dispatched_codex_workers_turns_record_how_they_started_and_a_resume_skips_past_turns() {
+    use oneharness_core::io::history::{read_pointers, read_session};
+    use onepipeline_testfakes::codex_app_server::{RESUMES_FILE, TURNS_FILE};
+
+    let world = World::new("codex-turn-startup");
+    world.write_graphs();
+    world.write_supervised_node_graph();
+    // The supervisor is a command, so only the worker's turns are harness runs: its
+    // first decision of a run sends the worker back, and its next is satisfied.
+    let judge = world.root.join("judge.sh");
+    std::fs::write(
+        &judge,
+        "IFS= read -r request\nasked=\"$0.$1.asked\"\ncase \"$request\" in\n  \
+         *'\"op\":\"supervisor\"'*)\n    if [ -e \"$asked\" ]; then\n      \
+         echo '{\"completion\": true, \"reason\": \"both turns ran\"}'\n    else\n      \
+         : > \"$asked\"\n      \
+         echo '{\"completion\": false, \"message\": \"Go on.\", \"reason\": \"one turn ran\"}'\n    \
+         fi ;;\n  *) echo '{\"value\": true, \"reason\": \"both turns ran\"}' ;;\nesac\n",
+    )
+    .expect("the judge command is written");
+
+    let on_path = world.root.join("codex-on-path");
+    std::fs::create_dir_all(&on_path).expect("a directory for codex");
+    std::fs::copy(crate::harness::double("fake-codex"), on_path.join("codex"))
+        .expect("the codex double is placed under codex's own name");
+    std::fs::write(
+        on_path.join("onepipeline-fake-dir"),
+        world.fakes.to_string_lossy().as_bytes(),
+    )
+    .expect("the codex double is told where its world is");
+    // Short for the reason the shared-server journey gives: both sockets' path budget.
+    let state = ShortDir::new("op-start");
+
+    // Runs one node on `harness` and answers its worker's two turns, in order.
+    let dispatched = |harness: &str| {
+        write_judged_node_graph(
+            &world,
+            1,
+            &format!("{{command: [sh, '{}', {harness}]}}", judge.display()),
+            &[],
+        );
+        std::fs::write(
+            world.graphs().join("oneharness.toml"),
+            format!(
+                "run_mode = \"fallback\"\nharnesses = [\"{harness}\"]\n\
+                 server_overloaded_max_retries = 0\n"
+            ),
+        )
+        .expect("the worker's config is written");
+        let run = format!("startup-{harness}");
+        let path = world.plan(&run, &plan_of(&run, vec![agent("build", &[])]));
+        let mut launch = world.agentgraph_cmd(&["start", &path, "--attach"]);
+        let inherited = launch
+            .get_envs()
+            .find(|(key, _)| *key == "PATH")
+            .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+            .expect("the graph's launch names a PATH");
+        launch
+            .env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(on_path.clone()).chain(std::env::split_paths(&inherited)),
+                )
+                .expect("a PATH"),
+            )
+            .env(
+                "ONEAGENTGRAPH_ONEHARNESS_BIN",
+                crate::harness::oneharness_binary(),
+            )
+            .env(
+                oneharness_core::io::app_server::DAEMON_DIR_ENV,
+                world.root.join("codex-daemon"),
+            )
+            .env(crate::harness::STATE_HOME_ENV, &state.0)
+            .env_remove("ONEHARNESS_BIN_CODEX");
+        world.run_on(launch, "start --attach").exited(0).settled();
+
+        let pointers = read_pointers(&world.run_file(&run, onepipeline::agents::SESSIONS_FILE))
+            .expect("the run's pointer file reads")
+            .pointers;
+        let worker: Vec<_> = pointers
+            .iter()
+            .filter(|pointer| {
+                pointer
+                    .labels()
+                    .as_map()
+                    .get(onepipeline::agents::NODE_LABEL)
+                    .is_some_and(|node| node == "build")
+            })
+            .collect();
+        let files: std::collections::BTreeSet<&str> = worker
+            .iter()
+            .map(|pointer| pointer.history_file())
+            .collect();
+        let mut records: Vec<_> = files
+            .into_iter()
+            .flat_map(|file| {
+                read_session(std::path::Path::new(file)).expect("the session file reads")
+            })
+            .collect();
+        records.sort_by(|one, next| one.started_at.cmp(&next.started_at));
+        assert_eq!(
+            records.len(),
+            2,
+            "the worker did not take two turns: {records:#?}\n{}",
+            world.dump()
+        );
+        for record in &records {
+            assert_eq!(record.harness_id, harness, "{record:#?}");
+        }
+
+        let transcript = world.run(&["transcript", &run]);
+        transcript.exited(0);
+        let agents = world.run(&["agents", &run, "build"]);
+        agents.exited(0);
+        for pointer in &worker {
+            agents.out_has(pointer.history_session());
+        }
+        for shown in ["  turn 1\n", "  turn 2\n"] {
+            assert!(
+                transcript.stdout.contains(shown),
+                "`transcript` does not show {shown:?}:\n{}",
+                transcript.stdout
+            );
+        }
+        records
+    };
+
+    let records = dispatched("codex");
+    for record in &records {
+        let startup = record
+            .startup
+            .unwrap_or_else(|| panic!("a Codex turn recorded no start: {record:#?}"));
+        let instants: Vec<u64> = [
+            startup.server_ready_ms,
+            startup.thread_open_sent_ms,
+            startup.thread_opened_ms,
+            startup.turn_started_ms,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(instants.len(), 4, "an instant is missing: {startup:?}");
+        assert!(
+            instants.is_sorted(),
+            "the instants are out of order: {startup:?}"
+        );
+    }
+    let turns = crate::harness::read_jsonl(&world.fakes.join(TURNS_FILE));
+    let resumes = crate::harness::read_jsonl(&world.fakes.join(RESUMES_FILE));
+    assert_eq!(turns.len(), 2, "{turns:#?}");
+    assert_eq!(
+        turns[0]["thread"], turns[1]["thread"],
+        "the second turn ran on another thread: {turns:#?}"
+    );
+    assert_eq!(resumes.len(), 1, "{resumes:#?}");
+    assert_eq!(resumes[0]["thread"], turns[0]["thread"], "{resumes:#?}");
+    assert_eq!(
+        resumes[0]["exclude_turns"],
+        json!(true),
+        "the resume asked Codex to send back the thread's past turns: {resumes:#?}"
+    );
+
+    for record in dispatched("claude-code") {
+        assert_eq!(
+            record.startup, None,
+            "a harness with no such steps recorded a start: {record:#?}"
+        );
+    }
+}
+
 /// A completed or refused controlled turn leaves neither the shared server nor
 /// its sweeper alive after the last lease's linger. The sibling's mock stays
 /// listening until the pool stops it, unlike our short-lived Codex double.

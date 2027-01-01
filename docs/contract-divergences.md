@@ -15612,5 +15612,16 @@ changes.
 beside their manifests, lock and VCS stamps. The envelope, the filter grammar, its parser and the
 wire are 0.11.2's unchanged.
 
+**The redactor behaves differently in 0.11.3**, so a record's text can read `[redacted]` across
+that relink where it did not before. Every emitter on the bus redacts what it writes, and:
+
+- a secret of several lines is replaced line by line, as well as whole, and the text keeps its
+  line count;
+- a token inside a word is replaced, after a mark such as `=` or an escape such as `\n`, and where
+  it is run into a name and unmistakably random, where only a word starting with one was;
+- secrets that overlap are replaced as one, so none leaves part of another behind.
+
 **Ruling:** the manager ruled the 0.11.3 re-decision and these contract edits (ruling reference
-`a4`, correlation `c-09233781f89d983520405e66dfc20173`).
+`a4`, correlation `c-09233781f89d983520405e66dfc20173`), and ruled the same for the link of
+`oneharness-core` 0.48.0 and `oneagentgraph` 0.23.0, which require 0.11.3 too (ruling reference
+`a10`, correlation `c-5c759c5662ee2cd523274d496d146faf`).

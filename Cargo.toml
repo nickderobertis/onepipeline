@@ -970,10 +970,14 @@ rust-version = "1.97"
 #
 # **0.22.1 links the `oneharness-core` 0.47 that records file changes** (see that pin).
 #
+# **0.23.0 relinks onto `onejudge` 0.32.0 and `oneharness-core` 0.48.0**, so each
+# dispatched Codex turn records how it started and a resumed one starts sooner (see the
+# core's pin). Each requires the others' new minor, so the three move as one.
+#
 # Keep graph, judge and test reports on one core: resumed quota refusals must
 # fall through on both single-sided and judged dispatches. The graph
 # pre-1.0 minor also changes its publicly exposed core type identities.
-oneagentgraph = "0.22.1"
+oneagentgraph = "0.23.0"
 # 0.60.0 carries full-file exports, accepted opaque content and Git LFS objects;
 # it also carries term replacements and screened sanitizer locators.
 # 0.62 records each `post-checkout` run as `worktree-provisioned` or
@@ -1337,7 +1341,10 @@ onemessagebus = "0.11.3"
 # artifacts journey holds it.
 #
 # **0.31.1 links the `oneharness-core` 0.47 that records file changes** (see that pin).
-onejudge = "0.31.1"
+#
+# **0.32.0 is the release on `oneharness-core` 0.48.0**, whose Codex starts a two-party
+# worker's turns take through it. Its own behaviour is 0.31.0's.
+onejudge = "0.32.0"
 # **Test-support only**, and named for one reason: `crates/testfakes`'s
 # `oneharness` double writes the report onejudge reads back, and that report is
 # oneharness's own typed contract. Written by hand it would be fifty fields of
@@ -1513,15 +1520,25 @@ onejudge = "0.31.1"
 # writes and no earlier core opens: below it, a sealed launch over shared files that CLI
 # has written is refused `confidentiality domain authentication failed`. It still opens
 # the JSON format before it. `tests/e2e/sealed.rs`'s
-# `a_sealed_launch_opens_shared_files_*` journeys hold both. Inside `^0.44`, so every
-# other linked consumer resolves this one copy.
+# `a_sealed_launch_opens_shared_files_*` journeys hold both.
+#
+# 0.45.0 hands a run outside every confidentiality domain no tool-call guard, and 0.46.0
+# waits up to two minutes for Codex's seeded thread index on a busy host, where it gave up
+# after five seconds and had Codex index every saved session.
 #
 # **0.47.0 records the files a turn changed** (`domain::file_changes`) as a
 # `files_changed` event of its history, which `src/views_transcript.rs` reads through
-# that module's own types. A **requirement**: `^0.44.4` admits no 0.47.x pre-1.0.
-# `oneagentgraph` 0.22.1, `onejudge` 0.31.1 and `crates/testfakes`'s `oneharness` 0.43.0
-# admit it, so the core resolves once. `tests/e2e/transcript_refs.rs` holds it.
-oneharness-core = "0.47.0"
+# that module's own types. `tests/e2e/transcript_refs.rs` holds it.
+#
+# **0.48.0 records how a Codex turn starts, and resumes a thread without its past
+# turns.** A history record carries `startup`, the instants the turn's server was ready,
+# its thread was asked for and opened, and it began; and a resume asks Codex 0.152 or
+# later to leave past turns out of its answer, which a compacted thread spent seconds
+# rebuilding. `tests/e2e/dispatch.rs`'s `a_dispatched_codex_workers_turns_record_*`
+# journey holds both. A **requirement**: `^0.47.0` admits no 0.48.x pre-1.0, and
+# `oneagentgraph` 0.23.0, `onejudge` 0.32.0 and `crates/testfakes`'s `oneharness` 0.44.0
+# each require `^0.48.0`, so the core resolves once.
+oneharness-core = "0.48.0"
 # The sibling's own test-support crate, from the **same** revision as the library
 # it implements — here by resolving both from the registry at the releases cut
 # from one commit, each release of this crate requiring the exact `onevcs` it was

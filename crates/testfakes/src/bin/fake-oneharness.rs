@@ -1712,7 +1712,6 @@ fn refused(identity: &Identity, requested: &Model, served: &Model) -> RunResult 
     };
     RunResult {
         domain: None,
-        codex_reindex: None,
         skills_invoked: None,
         text_chars: None,
         harness: identity.as_str().into(),
@@ -1744,6 +1743,8 @@ fn refused(identity: &Identity, requested: &Model, served: &Model) -> RunResult 
         skills: Vec::new(),
         overlay_env: std::collections::BTreeMap::new(),
         overlay_timings: None,
+        codex_reindex: None,
+        startup: None,
         session_id: None,
         events: None,
         events_source: None,
@@ -2485,7 +2486,6 @@ fn report(
         control: control::reported(),
         results: vec![RunResult {
             domain: None,
-            codex_reindex: None,
             skills_invoked: None,
             text_chars: None,
             harness: identity.as_str().into(),
@@ -2511,6 +2511,8 @@ fn report(
             skills: Vec::new(),
             overlay_env: std::collections::BTreeMap::new(),
             overlay_timings: None,
+            codex_reindex: None,
+            startup: None,
             session_id: Some("fake-oneharness-session".into()),
             events,
             events_source: Some("json".into()),
