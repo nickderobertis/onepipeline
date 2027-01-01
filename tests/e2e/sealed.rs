@@ -1824,7 +1824,8 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
     let world = sealed_world("sealed-unseal");
     world.script("harness.says", &format!("reading {CANARY} now"));
     let run = "sealed-unseal";
-    run_sealed(&world, run, "printf 'public\\n' > public.md");
+    world.script("turn.shell", "printf 'public\\n' > public.md");
+    run_sealed(&world, run, "true");
     let paths = onepipeline::views::RunPaths::under(&world.runs, run);
     let view = onepipeline::views::RunView::open(&paths).expect("the run folds");
     let key: [u8; 32] = std::fs::read(world.root.join("vault.key"))
@@ -1865,6 +1866,61 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
         )),
         "the unsealed records hold no tool call with its name and input: {unsealed:?}"
     );
+    // The file its shell command wrote is relayed as a kind and a size and shown as
+    // those alone, and the key holder reads the summary and the diff whole.
+    let (summary, patch) = entries
+        .iter()
+        .find_map(|entry| match &entry.text {
+            Text::FileChanges { summary, patch } => Some((summary, patch)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the unsealed records hold no file change: {unsealed:?}"));
+    assert_eq!((summary.added, summary.removed), (1, 0), "{summary:?}");
+    assert_eq!(summary.files[0].path.as_str(), "public.md", "{summary:?}");
+    let patch = patch.as_deref().expect("the change carries its diff");
+    assert!(patch.contains("\n+public\n"), "{patch}");
+    let changes: Vec<Value> = world
+        .events_of(run, "turn-activity")
+        .into_iter()
+        .filter(|event| event["labels"]["node"] == "vaulted")
+        .filter(|event| event["payload"]["kind"] == "files_changed")
+        .collect();
+    let [change] = &changes[..] else {
+        panic!("the sealed node relayed other than one file change: {changes:?}");
+    };
+    let chars = change["payload"]["chars"].as_u64().expect("its size");
+    assert!(chars as usize > patch.len(), "{change}");
+    assert_eq!(change["payload"]["domain"], DOMAIN, "{change}");
+    for content in ["public.md", "+public"] {
+        assert!(!change.to_string().contains(content), "{change}");
+    }
+    let shape = format!("sealed in {DOMAIN}: turn-activity, {chars} char(s)");
+    let from_the_start = format!("1:{run}:0");
+    let mut views = every_view(&world, run);
+    for args in [
+        vec!["monitor", run, "--all"],
+        vec!["watch", run, "--cursor", &from_the_start, "--all"],
+    ] {
+        let ran = world.run(&args);
+        assert!(
+            ran.stdout.contains(&shape) || ran.stderr.contains(&shape),
+            "`{args:?}` lacks {shape:?}: {}\n{}",
+            ran.stdout,
+            ran.stderr
+        );
+        views.push((args.join(" "), format!("{}\n{}", ran.stdout, ran.stderr)));
+    }
+    for (name, shown) in views {
+        for content in ["+1 -0", "public.md", "+public"] {
+            assert!(
+                !shown.contains(content),
+                "`{name}` shows {content:?}: {shown}"
+            );
+        }
+        if name.starts_with("transcript") {
+            assert!(shown.contains(&format!("sealed in {DOMAIN}: ")), "{shown}");
+        }
+    }
     // A node id names one record directly under the run's sealed records, never a
     // path reaching around them, even back to the same file.
     assert!(
@@ -1909,6 +1965,72 @@ fn a_sealed_nodes_records_unseal_only_with_the_domains_key() {
             "a read of a sealed record answered more than its shape: {record:?}"
         );
     }
+
+    // The same session with its change's summary unreadable refuses the whole read,
+    // naming the line, rather than leaving the change out.
+    let mut config = oneharness_core::domain::config::parse(
+        &std::fs::read_to_string(world.graphs().join("oneharness-worker.toml"))
+            .expect("the worker's configuration"),
+    )
+    .expect("the declaration parses");
+    config.domain = Some(DOMAIN.to_owned());
+    let store = oneharness_core::io::confidentiality::Domain::from_config(&config)
+        .expect("the domain is declared")
+        .expect("the domain is named")
+        .store_with(DomainKey::from_bytes(key))
+        .expect("the key opens the store");
+    let sessions_file = world.run_file(run, "sealed").join("vaulted.sessions.json");
+    let mut sessions: Value =
+        serde_json::from_slice(&std::fs::read(&sessions_file).expect("the node's sessions"))
+            .expect("the sessions are JSON");
+    let (at, damaged) = sessions["history_ids"]
+        .as_array()
+        .expect("the sessions' ids")
+        .iter()
+        .find_map(|id| {
+            let reference = format!("{DOMAIN}:history/{}", id.as_str().expect("an id"));
+            let bytes = store
+                .get(
+                    &reference.try_into().expect("a reference"),
+                    "a cleared person",
+                )
+                .expect("the session reads");
+            let mut lines: Vec<Value> = String::from_utf8(bytes)
+                .expect("the session is text")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("a history line is JSON"))
+                .collect();
+            let at = lines
+                .iter()
+                .position(|line| line["event"]["kind"] == "files_changed")?;
+            // llmlint: ignore-block[tests_mirror_real_usage] no command writes a change whose
+            // summary does not read: only a damaged store or a later oneharness holds one. The
+            // session is a real turn's, resealed through the domain's public store, and the
+            // refusal is asserted through the public `unseal`.
+            lines[at]["event"]["input"] = json!("half");
+            let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
+            Some((at + 1, lines.join("\n")))
+        })
+        .expect("a sealed session holds the change");
+    store
+        .put("history", "unreadable-change", damaged.as_bytes())
+        .expect("the damaged session is sealed");
+    sessions["history_ids"] = json!(["unreadable-change"]);
+    std::fs::write(&sessions_file, sessions.to_string()).expect("the sessions are written");
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    let refused = unseal(
+        &view,
+        "vaulted",
+        &DomainKey::from_bytes(key),
+        "a cleared person",
+    )
+    .expect_err("an unreadable change was unsealed");
+    assert!(
+        refused.to_string().contains(&format!(
+            "sealed session unreadable-change: line {at} holds no readable file change"
+        )),
+        "{refused}"
+    );
 }
 
 /// Complete the newest open text-free item, as a cleared person does once they have

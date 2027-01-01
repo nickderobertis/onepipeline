@@ -12104,7 +12104,7 @@ launch setting.
   "store_review_keys": [],
   "results_schema_version": 2,
   "results_golden": "tests/golden/review-results-v2.json",
-  "checkpoint_schema_version": 17,
+  "checkpoint_schema_version": 18,
   "test_seams": ["after-reply-post", "after-decline-post", "after-edit-rejected"],
   "bundle_versions": {"events": "1.7.0", "planner_channel": "1.5.0"}
 }
@@ -15574,3 +15574,43 @@ What this build decided beyond it:
   instead.
 - **An `awaiting.json` that does not read is refused and left as it is**, where a `delivered.json`
   that does not read is started over: nothing else says what was kept, or for whom.
+
+## 202. A turn's file changes are read and shown as their own text — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *The files a turn
+changed*, which the task of node `engine-file-changes` states and directs into the contract.
+
+What this build decided beyond it:
+
+- **The `watch` machine record names the two fields `summary` and `patch`**, as `Text::FileChanges`
+  does. The record is additive: a consumer reading `description` alone needs no change.
+- **A change leaves every tally alone.** It adds to no node's event count, tool calls or messages
+  and moves no last-progress time, so the engine's stall clock reads the same with and without one.
+  A sealed one adds its characters to the node's sealed size. `status` still names it as what the
+  node is doing.
+- **A heads read parses a file change whole.** It counts the other `turn-activity` records from
+  their heads, and this kind is in the payload, so its tally equals a whole read's.
+- **A checkpoint is at 18.** One written at 17 may have counted a file change as progress, so it
+  is refused by its number and the run folds again. Golden: `tests/golden/checkpoint-v18.json`.
+- **An unknown word stands in parentheses after its file's path**, or after `file changes
+  unavailable:`, and a first path longer than the line keeps its end, which names the file.
+- **`monitor` and `watch` give a sealed node's `turn-activity` its shape line**, `sealed in
+  <domain>: turn-activity, N char(s)`, as `transcript` does. `monitor` showed the
+  bare kind and `watch` nothing, so a sealed file change had no size in either. `status` counts it in the node's sealed characters.
+- **A summary that is none is `unreadable`** to `resolve`, and refuses an `unseal`, naming the line.
+
+## 203. The marked bus copy re-decided against onemessagebus 0.11.3 — RESOLVED
+
+**Ruled by the manager, and `docs/contract.md` edited to match.** This build links
+`onemessagebus` 0.11.3, which the `oneharness-core` 0.47.0 and `oneagentgraph` 0.22.1 of node
+`engine-file-changes` require. The contract's marked copy of the bus's envelope shape and filter
+grammar is re-decided against 0.11.3 with its wording kept: its two statements of the release it
+was decided against name 0.11.3 where they named 0.11.2, and nothing else in either paragraph
+changes.
+
+**Evidence.** The published 0.11.2 and 0.11.3 crate sources differ only in `src/redact.rs`,
+beside their manifests, lock and VCS stamps. The envelope, the filter grammar, its parser and the
+wire are 0.11.2's unchanged.
+
+**Ruling:** the manager ruled the 0.11.3 re-decision and these contract edits (ruling reference
+`a4`, correlation `c-09233781f89d983520405e66dfc20173`).

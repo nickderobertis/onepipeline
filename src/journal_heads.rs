@@ -71,7 +71,8 @@ pub struct RecordHead {
 /// The kinds whose payload the heads read's fold never parses: by far the most numerous
 /// records of a long run, and none of them decides a node's status, reason, awaits or
 /// result, the run's summary or its tallies. Their records are folded by their heads.
-/// [`RunView::heads`](crate::views::RunView::heads) states them to its readers.
+/// [`RunView::heads`](crate::views::RunView::heads) states them to its readers, and the
+/// one exception, a [`FILE_CHANGE`].
 pub(crate) const HEADED_KINDS: [&str; 5] = [
     "member-heartbeat",
     "turn-activity",
@@ -79,6 +80,18 @@ pub(crate) const HEADED_KINDS: [&str; 5] = [
     "turn-started",
     "turn-completed",
 ];
+
+/// The one headed kind whose payload can say its record is no evidence of progress.
+const TURN_ACTIVITY: &str = "turn-activity";
+
+/// What a `turn-activity` recording a file change holds in the writers' form. A quote in
+/// a string is escaped there, so no text quoting this matches. Such a record is left out
+/// of its node's tally, which its head alone does not say, so its line is parsed whole.
+static FILE_CHANGE: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
+    std::sync::LazyLock::new(|| {
+        let kind = oneharness_core::domain::file_changes::KIND;
+        memchr::memmem::Finder::new(&format!("\"kind\":\"{kind}\"")).into_owned()
+    });
 
 /// What a heads read hands the view it folded for: every record's head, and what the
 /// records cover.
@@ -205,7 +218,8 @@ fn labels_read(rest: &[u8]) -> bool {
 
 /// One line as the heads read takes it, before the merge: the skim the merge reads, which
 /// holds no record where the line is one of [`HEADED_KINDS`] in the writers' form whose
-/// labels [`labels_of`] reads, and is headed off its opening. Every other line is the
+/// labels [`labels_of`] reads and which holds no [`FILE_CHANGE`], and is headed off its
+/// opening. Every other line is the
 /// complete reader's own parse, whose record the skim holds, so a line that parse refuses
 /// is dropped here, as the complete read drops it, and is never merged.
 // llmlint: ignore-block[boundary_inputs_validated] the planner's ruling for this read: a
@@ -224,7 +238,10 @@ fn labels_read(rest: &[u8]) -> bool {
 // reader's own parse, and dropped where that parse refuses it.
 fn taken(line: &[u8]) -> Option<Skim<'_>> {
     if let Some((skim, opening)) = skimmed_opening(line) {
-        if HEADED_KINDS.contains(&opening.kind) && labels_read(opening.labels) {
+        if HEADED_KINDS.contains(&opening.kind)
+            && !(opening.kind == TURN_ACTIVITY && FILE_CHANGE.find(line).is_some())
+            && labels_read(opening.labels)
+        {
             return Some(skim);
         }
     }
@@ -859,6 +876,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Of the headed kinds, a heads read parses whole a `turn-activity` recording a file
+    /// change and no other, one quoting such a record included: a tally leaves the first
+    /// out and counts the second.
+    #[test]
+    fn a_file_change_is_parsed_whole_and_left_out_of_its_nodes_tally() {
+        let line = |seq: u64, payload: Value| {
+            serde_json::to_string(
+                &serde_json::from_value::<Envelope>(json!({
+                    "v": 1, "ts": "2026-11-06T10:00:00.700Z", "stream": "graph-changes",
+                    "seq": seq, "source": "agentgraph", "kind": "turn-activity",
+                    "labels": {"run_id": "demo", "node": "build"}, "payload": payload,
+                }))
+                .expect("a record"),
+            )
+            .expect("a line")
+        };
+        let run = written_with(
+            "file-changes",
+            &[
+                line(0, json!({"index": 0, "kind": "files_changed"})),
+                line(1, json!({"text": "{\"kind\":\"files_changed\"}"})),
+            ],
+        );
+        whole_parses::start();
+        let read = RunView::heads(&run.paths).expect("the heads read");
+        let parsed: Vec<u64> = whole_parses::finish()
+            .iter()
+            .filter(|parsed| parsed.stream == "graph-changes")
+            .map(|parsed| parsed.seq)
+            .collect();
+        assert_eq!(parsed, [0]);
+        let tally = |view: &RunView| {
+            view.state.activity["build"]
+                .progress
+                .expect("the node did something")
+                .events()
+        };
+        let without = written("no-file-changes");
+        let open = |run: &Written| RunView::open(&run.paths).expect("opens");
+        assert_eq!(tally(&read.view), tally(&open(&run)));
+        assert_eq!(tally(&open(&run)), tally(&open(&without)) + 1);
     }
 
     /// A line of a kind the fold parses whole, in the writers' form but malformed in its
