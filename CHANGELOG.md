@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.143.0](https://github.com/nickderobertis/onepipeline/compare/v0.142.0...v0.143.0) - 2027-01-01
+
+### Added
+
+- *(unpublished)* [**breaking**] discard only a project's branches that carry a named label ([#2179](https://github.com/nickderobertis/onepipeline/pull/2179))
+
 ## [0.142.0](https://github.com/nickderobertis/onepipeline/compare/v0.141.6...v0.142.0) - 2026-12-30
 
 ### Added

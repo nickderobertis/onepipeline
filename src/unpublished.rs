@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::executor::{SESSION_LAUNCHER_LABEL, SESSION_NODE_LABEL, SESSION_RUN_LABEL};
+use crate::labels::{LabelKey, LabelValue};
 
 /// Nothing is counted for the target.
 pub const EXIT_NOTHING_COUNTED: i32 = 0;
@@ -511,12 +512,15 @@ fn decided(
 // contract does not name; the project is parsed as a qualified id by `discard` before anything
 // is read, and each branch and identity are the strings onevcs's own validated row carries, as
 // the listing's `Row` beside them already spells them.
-/// What `unpublished --project <ID> --discard [--dry-run]` is asked for.
+/// What `unpublished --project <ID> --discard [--label <KEY=VALUE>]... [--dry-run]` is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscardRequest {
     /// The project, by its qualified id: every branch the host listing names for a run whose
     /// recorded group it is.
     pub project: String,
+    /// The pairs a run must carry, every one, for its branches to be taken; empty takes every
+    /// run of the project.
+    pub labels: BTreeMap<LabelKey, LabelValue>,
     /// Say what would become of each branch, and discard nothing.
     pub dry_run: bool,
     /// The runs root each listed branch's run is read under.
@@ -602,7 +606,7 @@ pub struct Discarded {
     pub project: String,
     /// Whether it was a dry run.
     pub dry_run: bool,
-    /// Every branch listed for the project's runs, in the host listing's order.
+    /// Every branch listed for the runs asked about, in the host listing's order.
     pub branches: Vec<DiscardedBranch>,
     /// What could not be read, one line each: the host listing's own, and each listed branch
     /// whose run's record could not be read.
@@ -637,9 +641,10 @@ impl Discarded {
 }
 
 /// Discard — or, in a dry run, say what would become of — every preserved branch the host
-/// listing names for a run whose recorded group is `request.project`, each through the linked
-/// `onevcs`'s `reclaim --discard` ([`onevcs::retire`] at [`onevcs::RetireMode::Discard`]), so
-/// a branch is refused exactly as that command refuses it, and the others still proceed.
+/// listing names for a run whose recorded group is `request.project` and which carries every
+/// pair of `request.labels`, each through the linked `onevcs`'s `reclaim --discard`
+/// ([`onevcs::retire`] at [`onevcs::RetireMode::Discard`]), so a branch is refused exactly as
+/// that command refuses it, and the others still proceed.
 ///
 /// # Errors
 ///
@@ -658,16 +663,16 @@ pub fn discard(request: &DiscardRequest) -> Result<Discarded> {
     } else {
         Vec::new()
     };
-    let mut groups: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut selected: BTreeMap<String, bool> = BTreeMap::new();
     let mut branches = Vec::new();
     for row in &listing.rows {
         let Some(run) = &row.run else {
             continue;
         };
-        let group = match groups.get(run) {
-            Some(group) => group.clone(),
+        let takes = match selected.get(run) {
+            Some(takes) => *takes,
             None => {
-                let group = run_group(&request.runs_root, run).unwrap_or_else(|why| {
+                let takes = selects(request, &project, run).unwrap_or_else(|why| {
                     unresolved.push(format!(
                         "{} [{}]: the record of run '{run}' could not be read, so whether it \
                          is {}'s is not known: {why}",
@@ -675,13 +680,13 @@ pub fn discard(request: &DiscardRequest) -> Result<Discarded> {
                         row.identity,
                         project.as_str()
                     ));
-                    None
+                    false
                 });
-                groups.insert(run.clone(), group.clone());
-                group
+                selected.insert(run.clone(), takes);
+                takes
             }
         };
-        if group.as_deref() != Some(project.as_str()) {
+        if !takes {
             continue;
         }
         let outcome = discarded(&row.identity, &row.branch, request.dry_run);
@@ -700,22 +705,30 @@ pub fn discard(request: &DiscardRequest) -> Result<Discarded> {
     })
 }
 
-/// The recorded group of `run` under `root`, as a grouped listing reads it — the launch's
-/// group, its project's origin or its project, and any label overlay over them — or `None` for
-/// a run this runs root holds no record of, which is another root's.
-fn run_group(root: &Path, run: &str) -> Result<Option<String>> {
+/// Whether `request` takes `run`'s branches: its group is `project` and it carries every pair
+/// asked for, both as a grouped listing reads them — the launch's own, and any label overlay
+/// over them. A run this runs root holds no record of is another root's, and never taken.
+fn selects(
+    request: &DiscardRequest,
+    project: &crate::taskgraph::QualifiedId,
+    run: &str,
+) -> Result<bool> {
     // The label is another process's word: only a run id names a directory under the root.
     if !crate::ledger::is_valid_run_id(run) {
         return Err(Error::Invalid(format!(
             "'{run}' is not a run id, so it names no run under the runs root"
         )));
     }
-    let paths = crate::ledger::RunPaths::under(root, run);
+    let paths = crate::ledger::RunPaths::under(&request.runs_root, run);
     if !paths.launch().is_file() {
-        return Ok(None);
+        return Ok(false);
     }
     let launch: crate::ledger::LaunchRecord = crate::ledger::read_json(&paths.launch())?;
-    Ok(crate::labels::effective(&paths, &launch)?.1)
+    let (carried, group) = crate::labels::effective(&paths, &launch)?;
+    Ok(group.as_deref() == Some(project.as_str())
+        && request.labels.iter().all(|(key, value)| {
+            carried.get(key.as_str()).map(String::as_str) == Some(value.as_str())
+        }))
 }
 
 /// One branch through `onevcs reclaim --discard`, or its dry check.

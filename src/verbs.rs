@@ -662,9 +662,10 @@ pub fn unpublished(request: &UnpublishedRequest) -> Result<Unpublished> {
     crate::unpublished::unpublished(request)
 }
 
-/// `onepipeline unpublished --project ID --discard [--dry-run]`: discard, or say what would
-/// become of, every preserved branch the host listing names for a run whose recorded group is
-/// the project, each through `onevcs reclaim --discard`.
+/// `onepipeline unpublished --project ID --discard [--label KEY=VALUE]... [--dry-run]`:
+/// discard, or say what would become of, every preserved branch the host listing names for a
+/// run whose recorded group is the project and which carries every label named, each through
+/// `onevcs reclaim --discard`.
 ///
 /// # Errors
 ///

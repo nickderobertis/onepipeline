@@ -828,6 +828,7 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
             if let Some(project) = &args.project {
                 let discarded = verbs::discard_unpublished(&verbs::DiscardRequest {
                     project: project.clone(),
+                    labels: crate::labels::parse(&args.labels)?,
                     dry_run: args.dry_run,
                     runs_root: ledger::runs_root(),
                     acknowledgements,
