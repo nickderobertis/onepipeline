@@ -431,7 +431,16 @@ impl Store {
     /// the store answered it. A consumer's check reads keys this engine does not, and
     /// the launch seeds the write-back's landed baseline from the tasks.
     pub(crate) fn read_plan(&self, project: &QualifiedId) -> std::result::Result<Read, Load> {
-        self.load(project)
+        self.read_plan_by(project, &mut crate::boundary::Onevcs::default())
+    }
+
+    /// [`read_plan`](Self::read_plan), by what `oracle` learns of the repositories it names.
+    pub(crate) fn read_plan_by(
+        &self,
+        project: &QualifiedId,
+        oracle: &mut dyn crate::boundary::Oracle,
+    ) -> std::result::Result<Read, Load> {
+        self.load(project, oracle)
     }
 
     /// One task, document or project, read by its qualified id.
@@ -856,7 +865,11 @@ impl Store {
         Ok(read)
     }
 
-    fn load(&self, project: &QualifiedId) -> std::result::Result<Read, Load> {
+    fn load(
+        &self,
+        project: &QualifiedId,
+        oracle: &mut dyn crate::boundary::Oracle,
+    ) -> std::result::Result<Read, Load> {
         let built = self
             .engine(&Layer::default())
             .map_err(|error| Error::Sibling {
@@ -867,7 +880,7 @@ impl Store {
                 ),
             })?;
         crate::storeops::about(crate::storeops::Scope::Launch, || {
-            Reader::over(built)?.load(project, &mut crate::boundary::Onevcs::default())
+            Reader::over(built)?.load(project, oracle)
         })
     }
 }
@@ -2877,10 +2890,10 @@ mod tests {
     impl crate::boundary::Oracle for Hosted {
         fn repository(&mut self, repo: &str) -> crate::boundary::Repository {
             crate::boundary::Repository {
-                standing: if repo.ends_with("acme/widget") {
-                    crate::boundary::Standing::Public
+                clearance: if repo.ends_with("acme/widget") {
+                    crate::boundary::Clearance::Public
                 } else {
-                    crate::boundary::Standing::Private
+                    crate::boundary::Clearance::Private
                 },
                 identity: crate::boundary::Identity::Registered(repo.to_owned()),
             }

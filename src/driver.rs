@@ -311,6 +311,7 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Verb::DriveRun(args) => drive_run_verb(&args),
+        Verb::FinishHumanItems(args) => crate::human_items::finishing::run(&args),
         Verb::Next(args) => {
             let next = match (&args.run, &args.flow) {
                 (_, Some(flow)) => {
@@ -2042,6 +2043,7 @@ fn start(args: &StartArgs) -> Result<i32> {
         checks: &registered,
         user_words: crate::user_words::Claims::Shaped,
         verb: crate::plancheck::Verb::Start,
+        required_checks: None,
     })?;
     preflight.notify();
     if !preflight.accepted() {
@@ -5247,9 +5249,20 @@ pub(crate) fn submit_offered(
     channel.declares(&envelope.author)?;
     // The publication boundary, before anything is queued, applied or journalled: an
     // envelope arriving here never met a bus validator, so it meets the same rule.
-    crate::boundary::guard(
+    //
+    // One question for everything the envelope needs of its repositories: what a merge into
+    // those of the nodes it edits requires is asked with what the boundary asks, and is what
+    // the validation below and the run's driver then decide by.
+    let mut repositories = crate::boundary::Onevcs::default();
+    repositories.merging(edits::merging(
+        &view.state,
+        &envelope.author,
+        &envelope.commands,
+    ));
+    crate::boundary::guard_by(
         &view.state,
         &serde_json::to_value(envelope).map_err(|error| Error::Invalid(error.to_string()))?,
+        &mut repositories,
     )?;
 
     // A correlation names the question a verdict answers, so an envelope with no
@@ -5280,7 +5293,7 @@ pub(crate) fn submit_offered(
     // What the configuration's hooks make of it, once: from here on the envelope is
     // what they left, re-checked where a hook changed it, because a hook's author,
     // grants or text are no more trusted than the planner's.
-    let offered = channel.offer_reply(envelope)?;
+    let mut offered = channel.offer_reply(envelope)?;
     if offered.whole_drop {
         channel.record_offer(&offered)?;
         return Ok((Submitted::Dropped, offered));
@@ -5288,13 +5301,20 @@ pub(crate) fn submit_offered(
     if offered.changed {
         channel.declares(&offered.envelope.author)?;
         // llmlint: ignore[changed_behavior_has_e2e] this is the same `boundary::guard` the envelope met before the hooks, held end to end by `tests/e2e/publication_boundary.rs`; a hook that rewrites an envelope into a boundary violation is that path over changed input.
-        crate::boundary::guard(
+        repositories.merging(edits::merging(
+            &view.state,
+            &offered.envelope.author,
+            &offered.envelope.commands,
+        ));
+        crate::boundary::guard_by(
             &view.state,
             &serde_json::to_value(&offered.envelope)
                 .map_err(|error| Error::Invalid(error.to_string()))?,
+            &mut repositories,
         )?;
         channel.allows_completion(offered.envelope.author.clone(), offered.envelope.completion)?;
     }
+    offered.required_checks = repositories.required().cloned();
     let envelope = &offered.envelope;
 
     if envelope.commands.is_empty() {
@@ -5387,6 +5407,7 @@ pub(crate) fn submit_offered(
             &view.launch,
             &view.state.graph,
         ),
+        required_checks: offered.required_checks.clone().map(std::sync::Arc::new),
         ..view.state.frontier()
     };
     // Advanced as it goes, and on a **copy**, because two of the facts an edit is
@@ -5495,6 +5516,7 @@ pub(crate) fn submit_offered(
                         launch_dir: readjusted.launch.dir.clone(),
                     }),
                     approved: frontier.approved.clone(),
+                    required_checks: frontier.required_checks.clone(),
                     ..readjusted.state.frontier()
                 };
                 (&readjusted, frontier)
@@ -5796,12 +5818,17 @@ pub(crate) fn submit_offered(
         engine::Accepted::Queued(id) => {
             let deadline = Instant::now() + Duration::from_secs(reply_timeout_seconds());
             let mut answered = None;
+            // Set before the first look, so an answer written between the two ends the wait.
+            let moves =
+                crate::filewatch::Watch::on(&paths.channel_dir(), &["command-outcomes.jsonl"]);
             while Instant::now() < deadline {
                 if let Some(outcome) = channel.outcome_of(id) {
                     answered = Some(outcome);
                     break;
                 }
-                std::thread::sleep(ATTACH_POLL);
+                crate::spans::within("wait:driver", || {
+                    crate::filewatch::wait(moves.as_ref(), ATTACH_POLL);
+                });
             }
             // The wait ran out with nothing answering, so the question this fork
             // was taken on is asked again: is anything still driving this run?

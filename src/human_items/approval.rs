@@ -19,6 +19,9 @@ use super::live::Actor;
 use super::phases::phase_of;
 use super::{HumanItem, HumanItemApproval, HumanItemInput, HumanItemRefusal};
 
+/// What a completed task is left as where its approval could not be undone.
+pub(crate) const STAYS_COMPLETED: &str = "the task stays completed";
+
 /// What a completion refuses with when the document changed since the task was
 /// raised.
 pub const REREAD: &str = "Re-read the current document";
@@ -102,11 +105,12 @@ pub(crate) fn undoable(config: &EffectiveConfig, item: &HumanItem) -> bool {
 
 /// Run the configured undo of a completed task's approval. Only `{board_copy,key}`
 /// naming the stored version means undone; anything else refuses with what the script
-/// said on standard error, and the task stays completed.
+/// said on standard error, ending in `stands`: what the approval's item is left as.
 pub(crate) fn undo(
     config: &EffectiveConfig,
     item: &HumanItem,
     actor: &Actor,
+    stands: &str,
 ) -> Result<(), HumanItemRefusal> {
     let (Some(stored), Some(argv)) = (
         &item.approval,
@@ -117,13 +121,13 @@ pub(crate) fn undo(
         ));
     };
     let Some((program, arguments)) = argv.split_first() else {
-        return Err(refused(
-            "the approval adapter's undo names no program; the task stays completed",
-        ));
+        return Err(refused(format!(
+            "the approval adapter's undo names no program; {stands}"
+        )));
     };
     let output = invoke((program, arguments), &request(stored, actor)?).map_err(|e| {
         refused(format!(
-            "the undo script {program} could not be started: {e}; the task stays completed"
+            "the undo script {program} could not be started: {e}; {stands}"
         ))
     })?;
     let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -136,17 +140,15 @@ pub(crate) fn undo(
     };
     if !output.status.success() {
         return Err(refusal(format!(
-            "the undo script refused ({}); the task stays completed",
+            "the undo script refused ({}); {stands}",
             output.status
         )));
     }
     match serde_json::from_slice::<Answer>(&output.stdout) {
         Ok(answer) if answer.board_copy == stored.board_copy && answer.key == stored.key => Ok(()),
-        _ => Err(refusal(
-            "the undo script did not answer {board_copy,key} naming the stored version; the \
-             task stays completed"
-                .to_owned(),
-        )),
+        _ => Err(refusal(format!(
+            "the undo script did not answer {{board_copy,key}} naming the stored version; {stands}"
+        ))),
     }
 }
 

@@ -930,8 +930,12 @@ impl Spent {
 
 /// The ids of the tasks whose failed try `run` said, in the order it said them.
 fn failed_attempts(run: &crate::harness::Run) -> Vec<String> {
-    run.stderr
-        .lines()
+    failed_in(&run.stderr)
+}
+
+/// [`failed_attempts`], of what processes left running said.
+fn failed_in(said: &str) -> Vec<String> {
+    said.lines()
         .filter_map(|line| {
             line.strip_prefix("onepipeline: the task ")?
                 .split_once(" is recorded and held")
@@ -1170,9 +1174,20 @@ impl Host {
     fn raise_failing(&self, input: &Value, env: &[(&str, &str)]) -> String {
         let raised = self.raise(input, env);
         raised.exited(0);
+        // By its own id: another lane's task may fail while this one does.
+        let receipt: Value = serde_json::from_str(raised.stdout.trim()).expect("a receipt");
+        let id = receipt["item"]["item"]["id"]
+            .as_str()
+            .expect("its id")
+            .to_owned();
         let tried = failed_attempts(&raised);
-        assert_eq!(tried.len(), 1, "one failed copy: {}", raised.stderr);
-        tried[0].clone()
+        assert_eq!(
+            tried.iter().filter(|tried| **tried == id).count(),
+            1,
+            "one failed copy: {}",
+            raised.stderr
+        );
+        id
     }
 
     /// The task `dedup` of plan `plan`, which no run holds, raised in `session`'s name.
@@ -1402,7 +1417,9 @@ fn a_write_spends_requests_only_on_the_task_it_wrote_and_a_pass_on_the_tasks_it_
 
     // The running plan raises a new task, which the board accepts.
     let mark = host.mark();
+    let from = host.world.finishing();
     let raised = host.raise(&host.task("quota-plan", "release"), &[]);
+    let (left, _) = host.world.finished_since(from);
     let raise = host.since(&mark);
     let earlier = raise.lookups()
         + raise
@@ -1468,6 +1485,12 @@ fn a_write_spends_requests_only_on_the_task_it_wrote_and_a_pass_on_the_tasks_it_
     // The raise copied the new task alone: no plan read, no visibility read of the three
     // repositories it names, and no try of any earlier-failed task.
     raised.exited(0).err_lacks("its projection into");
+    assert_eq!(
+        left.len(),
+        1,
+        "a raise leaves one process: {}",
+        raised.stderr
+    );
     let item = host.item("release");
     assert!(item["tracker"]["url"].is_string(), "{item:#}");
     assert_eq!(raise.creates(), ["Decide release"], "{:#?}", raise.requests);
@@ -1664,14 +1687,17 @@ fn an_undeclared_public_repository_is_read_once_by_every_process_and_never_by_a_
         host.raise_unread(&host.unheld_task("open-plan", "open-loose", dedup));
     }
 
-    // One process: it writes a third task, and its recovery pass delivers the two owed.
+    // One process, left by the command that wrote a third task: it copies that one, and its
+    // recovery pass delivers the two owed.
     let mark = host.mark();
+    let from = host.world.finishing();
     host.raise(
         &host.task("open-plan", "third"),
         &[(RECOVERY_ENV, AT_ONCE), (RETRY_ENV, NEVER)],
     )
     .exited(0)
     .err_lacks("its projection into");
+    assert_eq!(host.world.finished_since(from).0.len(), 1);
     let spent = host.since(&mark);
     for dedup in ["first", "second", "third"] {
         let item = host.item(dedup);
@@ -2188,6 +2214,7 @@ fn one_recovery_pass_runs_an_interval_for_the_whole_host() {
 
     let env = [(RECOVERY_ENV, every.as_str()), (RETRY_ENV, NEVER)];
     let mark = host.mark();
+    let from = host.world.finishing();
     let began = std::time::Instant::now();
     let mut runs: Vec<crate::harness::Run> = std::thread::scope(|scope| {
         let at_once: Vec<_> = (0..3)
@@ -2210,18 +2237,15 @@ fn one_recovery_pass_runs_an_interval_for_the_whole_host() {
         "the processes outlasted the {EVERY}-second interval they share, so they prove nothing"
     );
     let within = host.since(&mark);
-    let passes: Vec<Vec<String>> = runs
-        .iter()
-        .map(|run| {
-            run.exited(0);
-            failed_attempts(run)
-        })
-        .filter(|tried| !tried.is_empty())
-        .collect();
-    assert_eq!(passes.len(), 1, "{passes:?}");
-    assert_eq!(passes[0].len(), 3, "{passes:?}");
+    for run in &runs {
+        run.exited(0);
+    }
+    // Read once over what every process left said: one pass's three tasks, each tried once.
+    let (_, said) = host.world.finished_since(from);
+    let pass = failed_in(&said);
+    assert_eq!(pass.len(), 3, "{said}");
     assert_eq!(within.requests.len(), 3, "{:#?}", within.requests);
-    assert!(passes[0].iter().all(|id| owed.contains(id)));
+    assert!(pass.iter().all(|id| owed.contains(id)));
 
     std::thread::sleep(
         interval.saturating_sub(began.elapsed()) + std::time::Duration::from_millis(500),
@@ -2234,7 +2258,7 @@ fn one_recovery_pass_runs_an_interval_for_the_whole_host() {
     assert_eq!(tried.len(), 3, "{}", next.stderr);
     assert!(tried
         .iter()
-        .all(|id| owed.contains(id) && !passes[0].contains(id)));
+        .all(|id| owed.contains(id) && !pass.contains(id)));
     assert!(failed_attempts(&after).is_empty(), "{}", after.stderr);
     assert_eq!(spent.requests.len(), 3, "{:#?}", spent.requests);
 }

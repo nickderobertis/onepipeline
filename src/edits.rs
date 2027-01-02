@@ -630,6 +630,9 @@ pub struct Frontier {
     /// repository publication boundary is judged: it asks `onevcs` about every
     /// repository the graph names, which a judgement off the ledger alone does not.
     pub graph_validation: Option<GraphValidation>,
+    /// What a merge requires, as the host just said it for the envelope being judged. An
+    /// edit of a repository it does not name asks for itself.
+    pub required_checks: Option<std::sync::Arc<crate::channel::layout::RequiredChecksRead>>,
     /// The plan's export edges as they stand, each end following its retries.
     pub export_edges: Vec<crate::plan::ExportEdge>,
     /// Where an operator has already stated each node's work landed.
@@ -927,6 +930,7 @@ pub fn compile(
                     crate::merge_path::refuse_edit(
                         &crate::merge_path::stated(node, scope),
                         prefix,
+                        frontier.required_checks.as_deref(),
                     )?;
                 }
             }
@@ -1949,6 +1953,40 @@ fn compile_into(
             reason,
         } => compile_decline(graph, frontier, id, comments, reason),
     }
+}
+
+/// The repositories whose merge paths `commands` are held to: those of the nodes an edit
+/// leaves stating a merge-path-verified criterion it stated. Empty past the first edit the
+/// graph refuses, which is refused before any host is asked about it.
+pub(crate) fn merging(
+    state: &crate::projection::RunState,
+    author: &crate::channel::Author,
+    commands: &[Command],
+) -> BTreeSet<String> {
+    let mut repos = BTreeSet::new();
+    if !commands
+        .iter()
+        .any(|command| criteria_stated_by(command).is_some())
+    {
+        return repos;
+    }
+    let mut graph = state.graph.clone();
+    let mut frontier = state.frontier();
+    for command in commands {
+        let Ok(operations) = compile(&mut graph, &frontier, author.clone(), command) else {
+            break;
+        };
+        advance(&mut frontier, &operations);
+        let Some(node) = criteria_stated_by(command)
+            .and_then(|(id, scope)| Some((graph.get(id)?, scope)))
+            .filter(|(node, scope)| !crate::merge_path::stated(node, *scope).is_empty())
+            .map(|(node, _)| node)
+        else {
+            continue;
+        };
+        repos.extend(node.repo.clone());
+    }
+    repos
 }
 
 /// The node whose criteria an edit states, and which of them it states: the

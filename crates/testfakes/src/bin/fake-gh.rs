@@ -600,28 +600,106 @@ fn scripted_visibility(dir: &Path) -> Option<Visibility> {
     }))
 }
 
-/// The repositories `query` asks the visibility of, where it is that question and nothing
-/// else: `onevcs::inspect_repositories`'s, one alias `v<index>` for each.
-fn visibility_question(query: &str) -> Option<Vec<String>> {
-    let mut rest = query.strip_prefix("query {")?.strip_suffix(" }")?;
-    let mut slugs = Vec::new();
-    while !rest.is_empty() {
-        rest = rest.strip_prefix(&format!(" v{}: repository(owner: \"", slugs.len()))?;
-        let (owner, after) = rest.split_once("\", name: \"")?;
-        let (name, after) = after.split_once("\") { visibility }")?;
-        slugs.push(format!("{owner}/{name}"));
-        rest = after;
-    }
-    (!slugs.is_empty()).then_some(slugs)
+/// What `onevcs::inspect_repositories` asks of several repositories in one query.
+struct TogetherQuestion {
+    /// Those whose visibility it asks, one alias `v<index>` for each.
+    visibility_of: Vec<String>,
+    /// Those whose merge requirements it asks, one alias `r<index>` for each.
+    required_of: Vec<String>,
 }
 
-/// Answer that question as [`repository`] answers of one: `gh.visibility` says it of every
-/// repository, and `gh.visibility.rate-limited` is GraphQL's own refusal of the whole query.
+/// The repositories `query` asks about, where it is that question and nothing else.
+fn question_together(query: &str) -> Option<TogetherQuestion> {
+    let mut rest = query.strip_prefix("query {")?;
+    let mut aliased = |alias: &str, selection: &str| {
+        let mut slugs = Vec::new();
+        while let Some(after) =
+            rest.strip_prefix(&format!(" {alias}{}: repository(owner: \"", slugs.len()))
+        {
+            let (owner, after) = after.split_once("\", name: \"")?;
+            let (name, after) = after.split_once(&format!("\") {{ {selection} }}"))?;
+            slugs.push(format!("{owner}/{name}"));
+            rest = after;
+        }
+        Some(slugs)
+    };
+    let asked = TogetherQuestion {
+        visibility_of: aliased("v", "visibility")?,
+        required_of: aliased("r", "...Required")?,
+    };
+    let fragment = rest.strip_prefix(" }")?;
+    // Every field the answer below carries is one the fragment selects, and it selects what
+    // onevcs reads: one dropped from either is a query this host does not answer.
+    let whole = match asked.required_of.is_empty() {
+        true => fragment.is_empty(),
+        false => [
+            " fragment Required on Repository { viewerCanAdminister defaultBranchRef { name ",
+            "rules(first: 100) { pageInfo { hasNextPage }",
+            "requiredStatusChecks { context }",
+            "branchProtectionRule { requiredStatusCheckContexts }",
+        ]
+        .iter()
+        .all(|selected| fragment.contains(selected)),
+    };
+    (whole && !(asked.visibility_of.is_empty() && asked.required_of.is_empty())).then_some(asked)
+}
+
+/// What a merge into the default branch of the repository at `alias` requires, as
+/// [`protection`] answers it over REST, or GraphQL's refusal of it.
+fn required_together(
+    alias: &str,
+    dir: &Path,
+    errors: &mut Vec<serde_json::Value>,
+) -> serde_json::Value {
+    let mut forbidden = |path: serde_json::Value| {
+        errors.push(serde_json::json!({
+            "type": "FORBIDDEN", "path": path,
+            "message": "Resource not accessible by integration",
+        }));
+    };
+    if dir.join("gh.protection.unreadable").exists() {
+        forbidden(serde_json::json!([alias]));
+        return serde_json::Value::Null;
+    }
+    if dir.join("gh.protection.classic-unreadable").exists() {
+        forbidden(serde_json::json!([
+            alias,
+            "defaultBranchRef",
+            "branchProtectionRule"
+        ]));
+    }
+    let mut required = declared_required(dir);
+    required.sort();
+    required.dedup();
+    let rules: Vec<serde_json::Value> = match required.is_empty() {
+        true => Vec::new(),
+        false => {
+            let checks: Vec<serde_json::Value> = required
+                .iter()
+                .map(|name| serde_json::json!({"context": name}))
+                .collect();
+            vec![serde_json::json!({
+                "type": "REQUIRED_STATUS_CHECKS", "parameters": {"requiredStatusChecks": checks},
+            })]
+        }
+    };
+    serde_json::json!({
+        "viewerCanAdminister": true,
+        "defaultBranchRef": {
+            "name": "main",
+            "rules": {"pageInfo": {"hasNextPage": false}, "nodes": rules},
+            "branchProtectionRule": null,
+        },
+    })
+}
+
+/// Answer that question as [`repository`] and [`protection`] answer of one: `gh.visibility`
+/// says it of every repository, and `gh.visibility.rate-limited` is GraphQL's own refusal of the whole query.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the query and its answer are
 // `onevcs`'s and GitHub's, declared as no data this repository can read. The gate is the real
 // linked `onevcs` asking it: a query that drifts is refused, and an answer that drifts reads as
 // none, so `review_reply`'s journeys of a kept visibility fail.
-fn visibilities(slugs: &[String], dir: &Path) -> ExitCode {
+fn answer_together(asked: &TogetherQuestion, dir: &Path) -> ExitCode {
     if dir.join("gh.visibility.rate-limited").exists() {
         eprintln!("gh: GraphQL: API rate limit exceeded for user ID 1.");
         return ExitCode::from(1);
@@ -629,7 +707,7 @@ fn visibilities(slugs: &[String], dir: &Path) -> ExitCode {
     let visibility = scripted_visibility(dir);
     let mut data = serde_json::Map::new();
     let mut errors = Vec::new();
-    for (at, slug) in slugs.iter().enumerate() {
+    for (at, slug) in asked.visibility_of.iter().enumerate() {
         let alias = format!("v{at}");
         let answer = match visibility {
             Some(visibility) => {
@@ -645,12 +723,17 @@ fn visibilities(slugs: &[String], dir: &Path) -> ExitCode {
         };
         data.insert(alias, answer);
     }
+    for at in 0..asked.required_of.len() {
+        let alias = format!("r{at}");
+        let answer = required_together(&alias, dir, &mut errors);
+        data.insert(alias, answer);
+    }
     if errors.is_empty() {
         println!("{}", serde_json::json!({ "data": data }));
         return ExitCode::SUCCESS;
     }
     println!("{}", serde_json::json!({ "data": data, "errors": errors }));
-    eprintln!("gh: Could not resolve to a Repository");
+    eprintln!("gh: {}", errors[0]["message"].as_str().unwrap_or_default());
     ExitCode::from(1)
 }
 
@@ -3044,8 +3127,8 @@ fn review_read(args: &[String], dir: &Path) -> ExitCode {
         }
     }
     let field = |key: &str| fields.get(key).map(String::as_str);
-    if let (1, Some(Some(asked))) = (fields.len(), field("query").map(visibility_question)) {
-        return visibilities(&asked, dir);
+    if let (1, Some(Some(asked))) = (fields.len(), field("query").map(question_together)) {
+        return answer_together(&asked, dir);
     }
     // `onevcs::release_holdup`'s listing of the open change requests by head branch,
     // replayed from `gh.holdup-listing` — a GitHub response as it was recorded.

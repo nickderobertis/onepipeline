@@ -2117,7 +2117,11 @@ pub(crate) fn child_start_token(child: &std::process::Child) -> Option<StartToke
 /// on both platforms a reader, or a process appending without this lock, opens
 /// the file while the handle is held.
 pub fn open_locked_append(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    platform_open_locked_append(path)
+    // Asked without the wait first, so a profile says what was spent waiting for the holder.
+    if let Some(file) = platform_try_open_locked_append(path)? {
+        return Ok(file);
+    }
+    crate::spans::within("wait:lock", || platform_open_locked_append(path))
 }
 
 /// [`open_locked_append`] without the wait: `None` while another appender holds

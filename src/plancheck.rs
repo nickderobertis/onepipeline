@@ -334,7 +334,10 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
     // nothing to hand one. Reporting each as not run is the whole point: a check that
     // never ran has said nothing, and reading its silence as an accept is what a
     // drifting re-implementation already did once.
-    let read = match store.read_plan(&project) {
+    // One question for the whole plan: what each repository's merge requires is asked with
+    // whether it is public, which the loader reads first.
+    let mut repositories = crate::boundary::Onevcs::of_a_whole_plan();
+    let read = match store.read_plan_by(&project, &mut repositories) {
         Err(Load::Unreadable(error)) => return Err(error),
         Err(Load::Refused(refusal)) => {
             return Ok(Answered::LoaderRefused {
@@ -377,6 +380,7 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
             crate::user_words::Claims::Shaped
         },
         verb: Verb::Check,
+        required_checks: repositories.required(),
     })?;
     evaluated.notify();
     let Preflight {
@@ -418,6 +422,8 @@ pub(crate) struct Inputs<'a> {
     /// How far the plan's claims to the user's words are held.
     pub(crate) user_words: crate::user_words::Claims,
     pub(crate) verb: Verb,
+    /// What the host said a merge requires as the plan was loaded, where it was asked.
+    pub(crate) required_checks: Option<&'a crate::channel::layout::RequiredChecksRead>,
 }
 
 /// Every defect a launch of one plan would be refused for, gathered in one pass.
@@ -523,7 +529,7 @@ pub(crate) fn preflight(inputs: &Inputs<'_>) -> Result<Preflight> {
             .iter()
             .flat_map(|node| crate::merge_path::stated(node, crate::merge_path::Scope::Whole))
             .collect();
-        for finding in crate::merge_path::check(&stated) {
+        for finding in crate::merge_path::check(&stated, inputs.required_checks) {
             if finding.verdict == crate::merge_path::Verdict::Refused {
                 found.refusals.push(Reported {
                     source: Source::Engine,

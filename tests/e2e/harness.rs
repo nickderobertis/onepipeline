@@ -3184,9 +3184,80 @@ impl World {
     /// For a journey that needs one environment override — a timeout it is
     /// deliberately driving past — without a second copy of everything
     /// [`cmd`](World::cmd) wires up.
+    ///
+    /// What it leaves a process running to write on a board is its own too, as far as a
+    /// journey reads the board or what was said of it: that process is waited for, and what
+    /// it said follows on `stderr`. `tests/host_actions` holds the command to not waiting.
     pub fn run_on(&self, command: Command, args: &str) -> Run {
         let mut command = command;
-        Run::of(command.output().expect("the binary runs"), &[args], self)
+        let from = self.finishing();
+        let mut run = Run::of(command.output().expect("the binary runs"), &[args], self);
+        run.stderr.push_str(&self.finished_since(from).1);
+        run
+    }
+
+    /// How much the processes this world's commands left running have said so far: what a
+    /// journey notes before a command whose own it then reads.
+    pub fn finishing(&self) -> usize {
+        std::fs::read_to_string(self.runs.join("human-items/finish.log")).map_or(0, |log| log.len())
+    }
+
+    /// Wait for every process left running to write a board since `from`, and answer their
+    /// pids and what they said. A command exits without waiting for the one it leaves, so a
+    /// journey that reads the board, or counts requests, waits here first — or it reads what
+    /// is not there yet, and passes proving nothing. One left a check alone writes no board,
+    /// and lasts as long as the check does: [`checked_since`](Self::checked_since) waits for it.
+    pub fn finished_since(&self, from: usize) -> (Vec<u32>, String) {
+        self.ended_since(from, |what| what != "the expiry checks that are due")
+    }
+
+    /// Wait for every process left running since `from`, those running checks among them, and
+    /// answer what they said.
+    pub fn checked_since(&self, from: usize) -> String {
+        self.ended_since(from, |_| true).1
+    }
+
+    /// The pids of the processes left running since `from`, each named beside what it was left.
+    pub fn left_since(&self, from: usize) -> Vec<(u32, String)> {
+        let log = std::fs::read_to_string(self.runs.join("human-items/finish.log"));
+        log.unwrap_or_default()
+            .get(from..)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let (before, what) = line.split_once(" is left to finish: ")?;
+                let pid = before.rsplit_once("process ")?.1.parse().ok()?;
+                Some((pid, what.to_owned()))
+            })
+            .collect()
+    }
+
+    fn ended_since(&self, from: usize, waited: impl Fn(&str) -> bool) -> (Vec<u32>, String) {
+        let left: Vec<u32> = self
+            .left_since(from)
+            .into_iter()
+            .filter(|(_, what)| waited(what))
+            .map(|(pid, _)| pid)
+            .collect();
+        let said = || {
+            let log = std::fs::read_to_string(self.runs.join("human-items/finish.log"));
+            log.unwrap_or_default()
+                .get(from..)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let patience = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        for pid in &left {
+            while !process_ended(*pid) {
+                assert!(
+                    std::time::Instant::now() < patience,
+                    "process {pid} was left running and never finished:\n{}",
+                    said()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        (left, said())
     }
 
     /// [`run_on`](World::run_on), within `patience`: a command that has not answered by
@@ -6978,7 +7049,8 @@ impl World {
 /// `onevcs` 0.44.0 on asks it before every write that could reach a public
 /// destination, to decide what the public boundary screens, and 0.56.0 on asks it
 /// with `--include`, so a host that did not answer is told from one that refused. The engine's
-/// own ask of it, `onevcs::inspect_repositories`, is one GraphQL query. Either reads the
+/// own ask of it, `onevcs::inspect_repositories`, is one GraphQL query, which also asks what
+/// a merge requires where a criterion names it. Either reads the
 /// repository's metadata and nothing of a change request, a merge path or a ref,
 /// so a journey counting what a run asked the host about its *work* leaves it out.
 pub fn is_visibility_probe(call: &Value) -> bool {
@@ -6988,7 +7060,10 @@ pub fn is_visibility_probe(call: &Value) -> bool {
         .unwrap_or_default();
     match args.as_slice() {
         ["api", path, "--include"] => path.split('/').count() == 3 && path.starts_with("repos/"),
-        ["api", "graphql", "-f", query] => query.starts_with("query=query { v0: repository("),
+        ["api", "graphql", "-f", query] => {
+            query.starts_with("query=query { v0: repository(")
+                || query.starts_with("query=query { r0: repository(")
+        }
         _ => false,
     }
 }

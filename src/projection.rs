@@ -1142,6 +1142,8 @@ impl RunState {
             node_validator: None,
             run_node_sets: self.run_node_sets.clone(),
             graph_validation: None,
+            // The envelope's being judged, and only what judges one has it.
+            required_checks: None,
             stated_landings: self.stated_landings.clone(),
             landings: self.landings.clone(),
             branches: self.branches.clone(),

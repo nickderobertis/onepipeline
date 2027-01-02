@@ -41,6 +41,13 @@ const CLAIM_GRACE: Duration = Duration::from_secs(5);
 const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 /// How often a running check is looked at.
 const POLL: Duration = Duration::from_millis(20);
+/// How long a read waits for the checks that are due: one that has not answered by then
+/// finishes afterwards, and its item is shown with its last result until the next read.
+pub(super) const READ_WAITS: Duration = Duration::from_millis(500);
+/// How soon a driver looks again at a check another process is running.
+const RUNNING_LOOK_MS: u64 = 1_000;
+/// The private record of every check's claim and last run, beside the journal.
+const RECORD_FILE: &str = "checks.json";
 /// The check record's own format version; any other is read as empty.
 const RECORD_VERSION: u32 = 1;
 /// What a check that answers anything but the protocol is failed with.
@@ -53,8 +60,9 @@ pub(super) struct Held {
     pub(super) reason: String,
 }
 
-/// What one sweep did: the summary a caller is answered with, the items it expired as
-/// the journal now holds them, and how many conditions it read.
+/// What one sweep did: the summary a caller is answered with, the items it expired by what
+/// it read itself, as the journal now holds them, whose steps are the caller's to release,
+/// and how many conditions it read.
 pub(super) struct Swept {
     pub(super) sweep: HumanItemExpirySweep,
     pub(super) expired: Vec<HumanItem>,
@@ -293,22 +301,35 @@ impl Entry {
 }
 
 fn record_path(store: &HumanItems) -> PathBuf {
-    store.store_dir().join("checks.json")
+    store.store_dir().join(RECORD_FILE)
 }
 
 /// The record as it stands. One that cannot be read is said and read as empty: every
 /// check is then due, and runs once more.
 fn read_record(store: &HumanItems) -> Record {
+    let (record, said) = stored_record(store);
+    if let Some(said) = said {
+        eprintln!("onepipeline: {said}");
+    }
+    record
+}
+
+/// [`read_record`]'s record, and what it says of one it could not read whole.
+fn stored_record(store: &HumanItems) -> (Record, Option<String>) {
     let path = record_path(store);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Record::default(),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
+            return (Record::default(), None);
+        }
         Err(why) => {
-            eprintln!(
-                "onepipeline: the check record {} cannot be read ({why}); every check is due",
-                path.display()
+            return (
+                Record::default(),
+                Some(format!(
+                    "the check record {} cannot be read ({why}); every check is due",
+                    path.display()
+                )),
             );
-            return Record::default();
         }
     };
     // llmlint: ignore[changed_behavior_has_e2e] `keep` replaces this record whole through `write_atomic`, so one that does not parse is a hand edit or another version; reading it as empty only makes every check due, which runs each once more through the path the check journeys drive, and costs a person nothing.
@@ -318,23 +339,23 @@ fn read_record(store: &HumanItems) -> Record {
             // due, and its next run writes it whole.
             let held = record.checks.len();
             record.checks.retain(|_, entry| entry.well_formed());
-            if record.checks.len() != held {
-                eprintln!(
-                    "onepipeline: {} holds {} check entries this build never writes; their \
-                     checks are due again",
-                    path.display(),
-                    held - record.checks.len()
-                );
-            }
-            record
+            let dropped = held - record.checks.len();
+            let said = (dropped > 0).then(|| {
+                format!(
+                    "{} holds {dropped} check entries this build never writes; their checks are \
+                     due again",
+                    path.display()
+                )
+            });
+            (record, said)
         }
-        Ok(_) | Err(_) => {
-            eprintln!(
-                "onepipeline: {} is not a check record this build reads; every check is due",
+        Ok(_) | Err(_) => (
+            Record::default(),
+            Some(format!(
+                "{} is not a check record this build reads; every check is due",
                 path.display()
-            );
-            Record::default()
-        }
+            )),
+        ),
     }
 }
 
@@ -427,10 +448,12 @@ pub(super) fn next_wake(
                         .get(&candidate.key())
                         .filter(|e| e.digest == digest(condition));
                     let due = match entry {
+                        // Running now: what it came to is looked for soon, and a claimant
+                        // that died is found as its claim lapses.
                         Some(Entry {
                             claim_lapses_ms: Some(lapses),
                             ..
-                        }) if *lapses > now => *lapses,
+                        }) if *lapses > now => (*lapses).min(now + RUNNING_LOOK_MS),
                         Some(Entry {
                             ran_at_ms: Some(ran),
                             ..
@@ -446,6 +469,15 @@ pub(super) fn next_wake(
     wake
 }
 
+/// What a sweep does about the checks that are due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Checks {
+    /// Runs them, and waits for the last.
+    Run,
+    /// Leaves them to a process of their own, waiting this long at most for what they answer.
+    Left(Duration),
+}
+
 /// Sweep every open item of `snapshot`: retire each whose time, run or node condition
 /// holds, run the due checks of the rest, and retire each whose check answered that it
 /// holds. Answers what it did and the items as their expiry left them.
@@ -458,6 +490,7 @@ pub(super) fn sweep(
     store: &HumanItems,
     items: &BTreeMap<String, HumanItem>,
     runs: &BTreeMap<String, RunDag>,
+    checks: Checks,
 ) -> Result<Swept, super::HumanItemRefusal> {
     let now = crate::sys::now_millis();
     let mut held = Vec::new();
@@ -494,53 +527,135 @@ pub(super) fn sweep(
         let record = read_record(store);
         candidates.retain(|candidate| claimable(&record, candidate, now));
     }
+    let expired = expire(store, held)?;
     if !candidates.is_empty() {
-        let claimed = claim(store, items, &candidates, now);
-        let ran = run_all(&claimed);
-        record(store, &ran);
-        let mut answered = BTreeSet::new();
-        for (candidate, run) in &ran {
-            sweep.checks_run += 1;
-            if run.outcome() == HumanItemCheckOutcome::Failed {
-                sweep.checks_failed += 1;
+        match checks {
+            Checks::Run => {
+                let claimed = claim(store, items, &candidates, now);
+                sweep = run_all(store, claimed)?;
             }
-            let Answer::Holds { reason } = &run.answer else {
-                continue;
-            };
-            if answered.insert(candidate.id.clone()) {
-                held.push(Held {
-                    id: candidate.id.clone(),
-                    condition: candidate.condition.clone(),
-                    reason: reason_for(
-                        &candidate.condition,
-                        reason.clone(),
-                        format!(
-                            "the check {} answered that the item no longer matters",
-                            program_of(&candidate.condition)
-                        ),
-                    ),
-                });
-            }
+            Checks::Left(wait) => sweep.checks_run = left(store, &candidates, now, wait),
         }
     }
-    let expired = if held.is_empty() {
-        Vec::new()
-    } else {
-        store
-            .expire(held)
-            .map_err(|why| super::HumanItemRefusal::Conflict {
-                reason: format!(
-                    "an expiry condition holds and the item could not be expired: {why}; the \
-                     next sweep expires it"
-                ),
-            })?
-    };
-    sweep.expired = expired.iter().map(|item| item.id.clone()).collect();
+    sweep
+        .expired
+        .extend(expired.iter().map(|item| item.id.clone()));
     Ok(Swept {
         sweep,
         expired,
         evaluated,
     })
+}
+
+fn expire(store: &HumanItems, held: Vec<Held>) -> Result<Vec<HumanItem>, super::HumanItemRefusal> {
+    if held.is_empty() {
+        return Ok(Vec::new());
+    }
+    store
+        .expire(held)
+        .map_err(|why| super::HumanItemRefusal::Conflict {
+            reason: format!(
+                "an expiry condition holds and the item could not be expired: {why}; the next \
+                 sweep expires it"
+            ),
+        })
+}
+
+/// Leave `candidates` to be run by a process of their own, and wait for what they answer
+/// until each has or `wait` is over. Answers how many did.
+fn left(store: &HumanItems, candidates: &[Candidate], now: u64, wait: Duration) -> u32 {
+    /// When this process last left a sweep to another without waiting for it.
+    static LEFT: Mutex<Option<Instant>> = Mutex::new(None);
+    if wait.is_zero() {
+        // A driver looks several times a second, and the one it left has yet to claim them.
+        let mut last = LEFT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let looked = Duration::from_millis(RUNNING_LOOK_MS);
+        if last.is_some_and(|at| at.elapsed() < looked) {
+            return 0;
+        }
+        *last = Some(Instant::now());
+    }
+    let began = Instant::now();
+    // Set before anything runs, so no answer is written unseen.
+    let moves = crate::filewatch::Watch::on(&store.store_dir(), &[RECORD_FILE]);
+    let finishing = super::finishing::Left {
+        checks: true,
+        ..Default::default()
+    };
+    // A program that embeds this crate has no process to leave: its own thread finishes
+    // them, for as long as the program runs, and a claim it leaves behind lapses.
+    if !super::finishing::leave(store, &finishing) {
+        let store = store.clone();
+        let _ = std::thread::Builder::new()
+            .name("expiry-checks".to_owned())
+            .spawn(move || {
+                if let Err(why) = store.expire_due() {
+                    eprintln!("onepipeline: {why}");
+                }
+            });
+    }
+    loop {
+        // Read again and again: what is wrong with it was said before this sweep began.
+        let (record, _) = stored_record(store);
+        let answered = candidates
+            .iter()
+            .filter(|candidate| {
+                record
+                    .checks
+                    .get(&candidate.key())
+                    .filter(|entry| entry.digest == digest(&candidate.condition))
+                    .is_some_and(|entry| {
+                        entry.claimed_at_ms.is_none()
+                            && entry.ran_at_ms.is_some_and(|ran| ran >= now)
+                    })
+            })
+            .count();
+        let left = wait.saturating_sub(began.elapsed());
+        if answered == candidates.len() || left.is_zero() {
+            return u32::try_from(answered).unwrap_or(u32::MAX);
+        }
+        crate::filewatch::wait(moves.as_ref(), left.min(POLL));
+    }
+}
+
+/// By item id, each check of an open item of `items` that is due and has not answered: one
+/// running now, and one nobody has started.
+pub(super) fn unanswered<'a>(
+    store: &HumanItems,
+    items: impl Iterator<Item = &'a HumanItem>,
+) -> super::present::Waiting {
+    let now = crate::sys::now_millis();
+    let mut record = None;
+    let mut waiting = super::present::Waiting::new();
+    for item in items.filter(|item| item.state == HumanItemState::Open) {
+        for (index, condition) in item.expiry.iter().enumerate() {
+            if !matches!(condition, Condition::Check { .. }) {
+                continue;
+            }
+            let candidate = Candidate {
+                id: item.id.clone(),
+                index,
+                condition: condition.clone(),
+            };
+            let record = record.get_or_insert_with(|| read_record(store));
+            if running(record, &candidate, now) || claimable(record, &candidate, now) {
+                waiting.entry(item.id.clone()).or_default().push(index);
+            }
+        }
+    }
+    waiting
+}
+
+/// Whether a live claim of `record` holds `candidate` at `now`.
+fn running(record: &Record, candidate: &Candidate, now: u64) -> bool {
+    record
+        .checks
+        .get(&candidate.key())
+        .filter(|entry| entry.digest == digest(&candidate.condition))
+        .and_then(|entry| entry.claim_lapses_ms)
+        .is_some_and(|lapses| now < lapses)
 }
 
 /// Whether `record` leaves `candidate` free to be claimed at `now`: no live claim holds
@@ -553,11 +668,10 @@ fn claimable(record: &Record, candidate: &Candidate, now: u64) -> bool {
     else {
         return true;
     };
-    let live = entry.claim_lapses_ms.is_some_and(|lapses| now < lapses);
     let due = entry
         .ran_at_ms
         .is_none_or(|ran| now >= ran.saturating_add(u64::from(candidate.interval()) * 1000));
-    !live && due
+    due && !running(record, candidate, now)
 }
 
 fn program_of(condition: &Condition) -> String {
@@ -662,40 +776,110 @@ impl CheckRun {
     }
 }
 
-/// Run every claimed check at once, and wait for the last: a sweep is held at most as
-/// long as its longest timeout, never the sum of them.
-fn run_all(claimed: &[Candidate]) -> Vec<(Candidate, CheckRun)> {
-    let handles: Vec<_> = claimed
+/// Run every claimed check at once, and wait for the last: a sweep is held at most as long
+/// as its longest timeout, never the sum of them. What each answers is acted on as it
+/// does — its item expired and its step released where it holds, and only then its outcome
+/// recorded, so a reader that finds the outcome finds the expiry too — and never held for a
+/// slower one.
+///
+/// # Errors
+///
+/// The journal's refusal of an expiry owed, once every check has been recorded.
+fn run_all(
+    store: &HumanItems,
+    claimed: Vec<Candidate>,
+) -> Result<HumanItemExpirySweep, super::HumanItemRefusal> {
+    let mut sweep = HumanItemExpirySweep::default();
+    let mut refused = None;
+    let (answer, answers) = std::sync::mpsc::channel();
+    let mut running: BTreeSet<(String, usize)> = claimed
         .iter()
-        .cloned()
-        .map(|candidate| {
+        .map(|candidate| (candidate.id.clone(), candidate.index))
+        .collect();
+    for candidate in claimed {
+        let run = {
+            let (answer, candidate) = (answer.clone(), candidate.clone());
             std::thread::Builder::new()
                 .name(format!("check-{}", candidate.key()))
                 .spawn(move || {
-                    let run = run_check(&candidate);
-                    (candidate, run)
+                    // llmlint: ignore[changed_behavior_has_e2e] a panic inside one check's run is an engine fault no journey can stage from outside; it is recorded as the same `failed` outcome every failing check is, which the failing-checks journey drives, so the item stays open with its failure shown.
+                    let run = std::panic::catch_unwind(|| run_check(&candidate))
+                        .unwrap_or_else(|_| unstarted("its thread panicked"));
+                    let _ = answer.send((candidate, run));
                 })
-        })
-        .collect();
-    handles
-        .into_iter()
-        .zip(claimed)
-        .map(|(handle, candidate)| {
-            // llmlint: ignore[changed_behavior_has_e2e] a thread the host refuses to start, or a panic inside one check's run, is a host or engine fault no journey can stage from outside; it is recorded as the same `failed` outcome every failing check is, which the failing-checks journey drives, so the item stays open with its failure shown.
-            handle
-                .map_err(|e| e.to_string())
-                .and_then(|h| h.join().map_err(|_| "its thread panicked".to_owned()))
-                .unwrap_or_else(|why| {
-                    (
-                        candidate.clone(),
-                        failed(
-                            crate::sys::now_millis(),
-                            format!("the check could not be started: {why}"),
+        };
+        // llmlint: ignore[changed_behavior_has_e2e] a thread the host refuses to start is a host fault no journey can stage; it is the same recorded failure as a program that cannot start, which the failing-checks journey drives.
+        if let Err(why) = run {
+            let _ = answer.send((candidate, unstarted(&why.to_string())));
+        }
+    }
+    drop(answer);
+    let mut kept: Vec<(Candidate, CheckRun)> = Vec::new();
+    while let Ok(first) = answers.recv() {
+        for answered in std::iter::once(first).chain(answers.try_iter()) {
+            running.remove(&(answered.0.id.clone(), answered.0.index));
+            kept.push(answered);
+        }
+        // Of an item's checks that hold, the first declared is the one its expiry names: one
+        // that holds is kept until those declared before it have answered.
+        let (mut ran, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut kept)
+                .into_iter()
+                .partition(|(candidate, run)| {
+                    !matches!(run.answer, Answer::Holds { .. })
+                        || running
+                            .range(
+                                (candidate.id.clone(), 0)..(candidate.id.clone(), candidate.index),
+                            )
+                            .next()
+                            .is_none()
+                });
+        kept = waiting;
+        ran.sort_by_key(|(candidate, _)| candidate.index);
+        let mut held: Vec<Held> = Vec::new();
+        for (candidate, run) in &ran {
+            sweep.checks_run += 1;
+            if run.outcome() == HumanItemCheckOutcome::Failed {
+                sweep.checks_failed += 1;
+            }
+            let Answer::Holds { reason } = &run.answer else {
+                continue;
+            };
+            if held.iter().all(|held| held.id != candidate.id) {
+                held.push(Held {
+                    id: candidate.id.clone(),
+                    condition: candidate.condition.clone(),
+                    reason: reason_for(
+                        &candidate.condition,
+                        reason.clone(),
+                        format!(
+                            "the check {} answered that the item no longer matters",
+                            program_of(&candidate.condition)
                         ),
-                    )
-                })
-        })
-        .collect()
+                    ),
+                });
+            }
+        }
+        match expire(store, held) {
+            Ok(items) => {
+                store.release_expired(&items);
+                sweep.expired.extend(items.into_iter().map(|item| item.id));
+            }
+            Err(why) => refused = Some(why),
+        }
+        record(store, &ran);
+    }
+    match refused {
+        Some(why) => Err(why),
+        None => Ok(sweep),
+    }
+}
+
+fn unstarted(why: &str) -> CheckRun {
+    failed(
+        crate::sys::now_millis(),
+        format!("the check could not be started: {why}"),
+    )
 }
 
 fn failed(ran_at_ms: u64, detail: String) -> CheckRun {
@@ -963,7 +1147,7 @@ impl HumanItems {
     /// fails is no error: it is recorded on its item, which stays open.
     pub fn expire_due(&self) -> Result<HumanItemExpirySweep, super::HumanItemRefusal> {
         let (snapshot, _) = self.read_referenced()?;
-        let swept = sweep(self, &snapshot.items, &snapshot.runs)?;
+        let swept = sweep(self, &snapshot.items, &snapshot.runs, Checks::Run)?;
         self.release_expired(&swept.expired);
         Ok(swept.sweep)
     }
@@ -996,7 +1180,15 @@ impl HumanItems {
         let (snapshot, _) = self.read_referenced()?;
         // A driver holds and releases by what the store says even when an expiry it owes
         // cannot be written: that is said, and the next pass sweeps again.
-        let swept = sweep(self, &snapshot.items, &snapshot.runs).unwrap_or_else(|why| {
+        // And it waits for no check: a pass is what a reply to the run waits for. One that
+        // holds is expired, and its step released, by the process it is left to.
+        let swept = sweep(
+            self,
+            &snapshot.items,
+            &snapshot.runs,
+            Checks::Left(Duration::ZERO),
+        )
+        .unwrap_or_else(|why| {
             eprintln!("onepipeline: {why}");
             Swept {
                 sweep: HumanItemExpirySweep::default(),

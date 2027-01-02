@@ -1226,7 +1226,12 @@ pub(crate) struct OfferedReply {
     /// Records that landed on neither half's queue, and the drops: appended at
     /// the envelope's commit point by [`ChannelState::record_offer`].
     rest: Hooked,
+    /// What a merge requires, as the command submitting this read it.
+    pub(crate) required_checks: Option<layout::RequiredChecksRead>,
 }
+
+/// The queue record's field [`layout::QueuedCommands::required_checks`].
+const REQUIRED_CHECKS: &str = "required_checks";
 
 /// The commands half of a record a hook left on the command queue.
 #[derive(Deserialize)]
@@ -1264,6 +1269,7 @@ impl OfferedReply {
                 records: Vec::new(),
                 dropped: Vec::new(),
             },
+            required_checks: None,
         }
     }
 
@@ -1358,6 +1364,7 @@ impl OfferedReply {
                 records: rest,
                 dropped: hooked.dropped,
             },
+            required_checks: None,
         })
     }
 }
@@ -1422,6 +1429,14 @@ pub struct QueuedCommands {
     pub provenance: Provenance,
     /// The commands, reconciled in order.
     pub commands: Vec<Command>,
+    /// What a merge requires, as the command that queued this just read it — see
+    /// [`layout::RequiredChecksRead`].
+    #[serde(
+        default,
+        deserialize_with = "layout::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub required_checks: Option<layout::RequiredChecksRead>,
 }
 
 /// What the command queue holds that a reconciler has not claimed yet.
@@ -2558,7 +2573,7 @@ impl ChannelState {
     /// Offered through the bus, so the layout checks each op against the
     /// author's grants before anything is appended.
     pub fn submit(&self, author: Author, commands: &[Command]) -> crate::Result<u64> {
-        self.submit_as(author, Provenance::Manager, commands)
+        self.submit_as(author, Provenance::Manager, commands, None)
     }
 
     /// [`submit`](Self::submit), recording whose words the commands are. The
@@ -2569,10 +2584,14 @@ impl ChannelState {
         author: Author,
         provenance: Provenance,
         commands: &[Command],
+        required: Option<&layout::RequiredChecksRead>,
     ) -> crate::Result<u64> {
         let mut offered = serde_json::json!({"id": 0, "author": author, "commands": commands});
         if !provenance.is_manager() {
             offered["provenance"] = serde_json::json!(provenance);
+        }
+        if let Some(required) = required {
+            offered[REQUIRED_CHECKS] = serde_json::json!(required);
         }
         let sent = self
             .bus()?
@@ -2585,14 +2604,38 @@ impl ChannelState {
     }
 
     /// Append the command queue's record of an envelope the hooks already
-    /// decided, or, where nothing decided one, the envelope as it stands.
+    /// decided, or, where nothing decided one, the envelope as it stands. What this
+    /// command read of what a merge requires goes on the record, for the driver that takes
+    /// it up, and never in the envelope, which an older driver would refuse it in.
     pub(crate) fn submit_offered(&self, offered: &OfferedReply) -> crate::Result<u64> {
+        self.submit_reading(offered, offered.required_checks.as_ref())
+    }
+
+    fn submit_reading(
+        &self,
+        offered: &OfferedReply,
+        required: Option<&layout::RequiredChecksRead>,
+    ) -> crate::Result<u64> {
         match &offered.commands_record {
-            Some(record) => self.append_decided(&self.bus()?, COMMANDS, record),
+            Some(record) => {
+                let mut framed = record.clone().into_value();
+                let Some(fields) = framed.as_object_mut() else {
+                    return self.append_decided(&self.bus()?, COMMANDS, record);
+                };
+                // Whatever a hook left there is no answer this command read.
+                let left = fields.remove(REQUIRED_CHECKS);
+                if let Some(required) = required {
+                    fields.insert(REQUIRED_CHECKS.to_owned(), serde_json::json!(required));
+                } else if left.is_none() {
+                    return self.append_decided(&self.bus()?, COMMANDS, record);
+                }
+                self.append_decided(&self.bus()?, COMMANDS, &RawRecord::from_value(&framed))
+            }
             None => self.submit_as(
                 offered.envelope.author.clone(),
                 offered.envelope.provenance,
                 &offered.envelope.commands,
+                required,
             ),
         }
     }
@@ -2611,7 +2654,8 @@ impl ChannelState {
     /// the handover gate, which keeps a submission from landing between the append
     /// and the claim.
     pub(crate) fn record_applying(&self, offered: &OfferedReply) -> crate::Result<u64> {
-        let id = self.submit_offered(offered)?;
+        // No driver takes this record up, so it carries nothing for one.
+        let id = self.submit_reading(offered, None)?;
         let waiting = self.claimable_commands();
         if waiting.undecodable == 0
             && matches!(waiting.envelopes.as_slice(), [alone] if alone.id == id)

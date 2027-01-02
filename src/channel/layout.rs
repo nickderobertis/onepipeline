@@ -38,6 +38,7 @@
 //!   at [`REPLY_ENVELOPE_VERSION`], and an edit envelope at any other is refused
 //!   as `an edit envelope requires version 4`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod document;
@@ -561,6 +562,56 @@ pub struct QueuedCommands {
     pub provenance: Provenance,
     /// The commands, each an object naming its `op`.
     pub commands: Vec<Map<String, Value>>,
+    /// What a merge requires, as the command that wrote this record just read it. Omitted
+    /// where it read none, and read as absent where this build cannot read it: the run's
+    /// driver then asks for itself.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub required_checks: Option<RequiredChecksRead>,
+}
+
+/// What the host told one reply's command that a merge requires, for the driver that takes
+/// up that reply's record and for nothing else: no other record, journal or cache holds it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RequiredChecksRead {
+    /// When the host answered, in RFC 3339.
+    pub read_at: String,
+    /// By `onevcs` identity key, what a merge into that repository's default branch requires.
+    pub repositories: BTreeMap<String, MergeRequirement>,
+}
+
+/// What a merge into one repository's default branch requires, as `onevcs` answered it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "answer", rename_all = "kebab-case")]
+pub enum MergeRequirement {
+    /// No host this build asks holds the repository.
+    NotHosted,
+    /// The host did not say, and why.
+    Unreadable {
+        /// What refused, in its own words.
+        reason: String,
+    },
+    /// The host answered.
+    Answered {
+        /// The branch the checks were read for.
+        base: String,
+        /// The checks it requires, and each protection source it could not read.
+        #[schemars(with = "Value")]
+        checks: onevcs::RequiredChecks,
+    },
+}
+
+/// A field whose absence costs a question and never an answer: one this build cannot read,
+/// as a later build's may be, is absent.
+pub(crate) fn readable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 impl Message for QueuedCommands {
@@ -1375,6 +1426,7 @@ impl Channel {
             author,
             provenance: Provenance::Manager,
             commands,
+            required_checks: None,
         })?;
         Ok(pushed.id.unwrap_or_default())
     }

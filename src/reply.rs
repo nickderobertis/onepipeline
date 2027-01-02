@@ -477,7 +477,7 @@ pub(crate) fn post(
     disposition: ReplyDisposition,
     term_scope: onevcs::TermScope,
 ) -> Result<onevcs::PostedReply> {
-    crate::boundary::clear_reply(repo, body, &term_scope)?;
+    crate::boundary::current(&[repo]);
     crate::vcs::reply_to_comment(&onevcs::ReplyRequest {
         change: onevcs::ChangeRef::Url(change_url.to_owned()),
         comment: onevcs::CommentId(comment.to_owned()),
