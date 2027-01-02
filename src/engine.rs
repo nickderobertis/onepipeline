@@ -2495,6 +2495,8 @@ fn converge(
         let leaving = superseded_by.as_ref().map(|superseded| !superseded.owed);
         if in_flight.is_empty()
             && !releases.is_relaying()
+            && !closures.is_reading()
+            && !checks.is_looking()
             && leaving.unwrap_or_else(|| watching_merge_paths.is_empty() && deliveries.idle())
         {
             // Nothing is running and nothing became ready, so no further
@@ -2502,8 +2504,10 @@ fn converge(
             // A merge path still being asked about is the exception the second
             // clause above carries, because `blocked` is a *settled* status —
             // and a note still with its conversation is the third, because its
-            // answer is a message and the envelopes behind it are still owed. So is a
-            // read of this run's releases, whose records go before the close-out's.
+            // answer is a message and the envelopes behind it are still owed. So are a
+            // read of this run's releases, whose records go before the close-out's, one of
+            // its landings, whose closures the close-out waits for, and one of its settled
+            // nodes' checks, whose timed-out follows are recorded before the end.
             //
             // A node that is neither settled nor startable is gated by
             // something only an edit or an attestation can clear, and both
@@ -2672,6 +2676,9 @@ fn converge(
                 }
 
                 if releases.take_up_answers() {
+                    return true;
+                }
+                if closures.take_up_answers() {
                     return true;
                 }
                 if reviews.take_up_answers() {

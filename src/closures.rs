@@ -16,6 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::str::FromStr;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use onetaskgraph_core::config::Layer;
@@ -393,6 +394,11 @@ pub(crate) struct Watch {
     /// The settled nodes whose session streams carry a landing the run had not seen, whose
     /// streams the next pass reads whatever was read of them before.
     met: BTreeSet<String>,
+    /// The one catch-up under way, off the loop's thread: the loop answers the replies that
+    /// arrive while another process holds the sessions' repositories.
+    reading: Option<Receiver<Vec<Landing>>>,
+    /// The landings that catch-up found, until a pass hands them over.
+    found: Vec<Landing>,
 }
 
 impl Default for Watch {
@@ -410,6 +416,8 @@ impl Watch {
             catch_up: true,
             scanned: BTreeSet::new(),
             met: BTreeSet::new(),
+            reading: None,
+            found: Vec::new(),
         }
     }
 
@@ -459,6 +467,44 @@ impl Watch {
         for landing in relayed {
             self.owe(landing, writeback);
         }
+        self.take_up_answers();
+        for landing in std::mem::take(&mut self.found) {
+            self.owe(landing, writeback);
+        }
+        self.read_sessions(state);
+    }
+
+    /// Take up a catch-up that has ended, answering whether one has.
+    pub(crate) fn take_up_answers(&mut self) -> bool {
+        let Some(reading) = &self.reading else {
+            return false;
+        };
+        match reading.try_recv() {
+            Ok(found) => self.found.extend(found),
+            Err(TryRecvError::Empty) => return false,
+            // llmlint: ignore[changed_behavior_has_e2e] the read answers unless it panicked,
+            // which no invocation a user can type makes it do.
+            Err(TryRecvError::Disconnected) => eprintln!(
+                "onepipeline: a read of where this run's work landed ended without an answer, \
+                 so the issues those landings close are handed over by the run's next driver"
+            ),
+        }
+        self.reading = None;
+        true
+    }
+
+    /// Whether a catch-up has yet to be handed over. A driver closes its run out after one,
+    /// never beside it, so the close-out waits for the closures it found.
+    pub(crate) fn is_reading(&self) -> bool {
+        self.reading.is_some() || !self.found.is_empty()
+    }
+
+    /// Start the catch-up that is due, unless one is under way: what comes due meanwhile is
+    /// read after it, since a session may have been read before its landing was written.
+    fn read_sessions(&mut self, state: &crate::projection::RunState) {
+        if self.reading.is_some() {
+            return;
+        }
         let mut due = std::mem::take(&mut self.met);
         if std::mem::take(&mut self.catch_up) {
             due.extend(
@@ -467,6 +513,7 @@ impl Watch {
                     .filter(|node| !self.scanned.contains(node)),
             );
         }
+        let mut asked = Vec::new();
         for node in due {
             let Some(session) = state
                 .sessions
@@ -476,12 +523,38 @@ impl Watch {
                 continue;
             };
             self.scanned.insert(node.clone());
-            for envelope in crate::vcs::events(session.token(), None) {
-                if let Some(landing) = Landing::of_unlabelled(&envelope) {
-                    self.owe(landing.of_node(node.clone()), writeback);
-                }
-            }
+            asked.push((node, session.token().clone()));
         }
+        if asked.is_empty() {
+            return;
+        }
+        let (answer, reading) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("landing-read".to_owned())
+            .spawn(move || {
+                let found = crate::spans::within("onevcs:session_events", || {
+                    asked
+                        .iter()
+                        .flat_map(|(node, session)| {
+                            crate::vcs::events(session, None)
+                                .iter()
+                                .filter_map(Landing::of_unlabelled)
+                                .map(|landing| landing.of_node(node.clone()))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect()
+                });
+                let _ = answer.send(found);
+            });
+        // llmlint: ignore-block[changed_behavior_has_e2e] no invocation a user can type
+        // reaches the refusal: it is a host that will not start a thread, as the release
+        // watch records for its own.
+        match spawned {
+            Ok(_) => self.reading = Some(reading),
+            Err(error) => eprintln!(
+                "onepipeline: cannot start a read of where this run's work landed: {error}"
+            ),
+        } // llmlint: ignore-end[changed_behavior_has_e2e]
     }
 
     /// Take one record of the run's: a closure it names, a landing it asks to catch up

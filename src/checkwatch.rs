@@ -36,7 +36,7 @@
 // is read off a record another process wrote rather than built from a typed source.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -352,12 +352,36 @@ impl Followed {
     }
 }
 
+/// A settled node whose session is to be read for its publication's checks, with what the
+/// run's own record says of its change request.
+struct Settled {
+    node: String,
+    token: onevcs::SessionToken,
+    repo: String,
+    // llmlint: ignore-block[invalid_states_unrepresentable] the two values `Followed` carries,
+    // as the run's record holds them, each parsed where the host is asked about it.
+    change: Option<String>,
+    head: Option<String>,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
+}
+
+impl Settled {
+    fn of(state: &RunState, node: &str) -> Option<Self> {
+        Some(Self {
+            node: node.to_owned(),
+            token: state.sessions.get(node)?.token().clone(),
+            repo: state.graph.get(node).and_then(|node| node.repo.clone())?,
+            change: state.known_change_url(node),
+            head: state.heads.get(node).cloned(),
+        })
+    }
+}
+
 /// What a settled node's session says about its publication's checks: the change
-/// request and head, and the latest reading of each check on that head.
-fn followed_of(state: &RunState, node: &str, now: u64) -> Option<Followed> {
-    let session = state.sessions.get(node)?;
-    let repo = state.graph.get(node).and_then(|node| node.repo.clone())?;
-    let read = crate::vcs::events(session.token(), None);
+/// request and head, and the latest reading of each check on that head. It waits for
+/// another process holding the session's repository.
+fn followed_of(settled: &Settled, now: u64) -> Option<Followed> {
+    let read = crate::vcs::events(&settled.token, None);
     let mut context = Context::default();
     let mut stream: Option<String> = None;
     let mut latest: BTreeMap<String, Standing> = BTreeMap::new();
@@ -388,15 +412,15 @@ fn followed_of(state: &RunState, node: &str, now: u64) -> Option<Followed> {
             );
         }
     }
-    let change = state.known_change_url(node).or(context.change)?;
-    let head = state.heads.get(node).cloned().or(context.head)?;
+    let change = settled.change.clone().or(context.change)?;
+    let head = settled.head.clone().or(context.head)?;
     Some(Followed {
-        repo,
+        repo: settled.repo.clone(),
         root: context.base.unwrap_or_else(|| "main".to_owned()),
         change,
         head,
         stream,
-        token: session.token().clone(),
+        token: settled.token.clone(),
         returned_at: returned_at.unwrap_or(now),
         checks: latest,
     })
@@ -427,11 +451,12 @@ fn superseded() -> &'static std::sync::Mutex<BTreeSet<(String, String)>> {
 }
 
 /// One answered follow read: the repository, the nodes it was about in the order
-/// asked, and what the host said or why it did not.
+/// asked, and what the host said — with each node's session stream as the read left it —
+/// or why it did not.
 type Answered = (
     String,
     Vec<String>,
-    std::result::Result<onevcs::FollowedChecks, String>,
+    std::result::Result<(onevcs::FollowedChecks, Vec<Vec<Envelope>>), String>,
 );
 
 /// What a check-visibility pass knows and has said.
@@ -446,6 +471,11 @@ pub(crate) struct CheckWatch {
     contexts: BTreeMap<String, Context>,
     /// The (node, session) pairs whose settlement this driver has looked at.
     considered: BTreeSet<(String, String)>,
+    /// The one read of newly settled nodes' sessions under way, off the loop's thread: the
+    /// loop answers the replies that arrive while another process holds their repositories.
+    looking: Option<Receiver<Vec<(String, Followed)>>>,
+    /// What that read found to follow, until a pass takes it up.
+    found: Vec<(String, Followed)>,
     /// The change requests followed, by node.
     followed: BTreeMap<String, Followed>,
     /// When each repository was last asked, or, once it answered, answered.
@@ -503,6 +533,8 @@ impl CheckWatch {
             unfollowed,
             contexts: BTreeMap::new(),
             considered: BTreeSet::new(),
+            looking: None,
+            found: Vec::new(),
             followed: BTreeMap::new(),
             read_at: BTreeMap::new(),
             reading: BTreeSet::new(),
@@ -598,7 +630,32 @@ impl CheckWatch {
     pub(crate) fn take_up_answers(&mut self) -> bool {
         let before = self.taken.len();
         self.taken.extend(self.answers.try_iter());
-        self.taken.len() > before
+        let looked = match self.looking.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => false,
+            Some(Ok(found)) => {
+                self.found.extend(found);
+                true
+            }
+            // llmlint: ignore[changed_behavior_has_e2e] the read answers unless it panicked,
+            // which no invocation a user can type makes it do.
+            Some(Err(TryRecvError::Disconnected)) => {
+                eprintln!(
+                    "onepipeline: a read of settled nodes' checks ended without an answer, so \
+                     this driver does not follow them"
+                );
+                true
+            }
+        };
+        if looked {
+            self.looking = None;
+        }
+        looked || self.taken.len() > before
+    }
+
+    /// Whether a read of newly settled nodes has yet to be taken up. A driver closes its run
+    /// out after one, never beside it, so a follow that timed out is recorded before the end.
+    pub(crate) fn is_looking(&self) -> bool {
+        self.looking.is_some() || !self.found.is_empty()
     }
 
     /// How long the loop may go before this watch is due again: never while nothing
@@ -646,18 +703,44 @@ impl CheckWatch {
             // The interval runs from the answer, not the ask: a read the host was slow
             // to receive would otherwise sit closer to the next than the interval.
             self.read_at.insert(repo.clone(), Instant::now());
-            self.apply(paths, journal, state, &nodes, answer, filter)?;
+            self.apply(paths, journal, state, &nodes, answer)?;
         }
         let now = crate::sys::now_millis();
         self.consider(state, statuses, now);
         self.expire(paths, journal, now)?;
-        self.start_reads();
+        self.start_reads(filter);
         Ok(())
     }
 
     /// Follow every node whose publication has returned since this driver last
-    /// looked, while a check on the head it pushed is unsettled.
+    /// looked, while a check on the head it pushed is unsettled: what the last read found is
+    /// taken up, and the next is started for what settled since, one at a time.
     fn consider(&mut self, state: &RunState, statuses: &BTreeMap<String, NodeStatus>, now: u64) {
+        for (node, followed) in std::mem::take(&mut self.found) {
+            let current = state
+                .sessions
+                .get(&node)
+                .is_some_and(|session| *session.token() == followed.token);
+            if !current
+                || !returned(statuses.get(&node))
+                || followed.running().is_empty()
+                || self
+                    .unfollowed
+                    .contains(&(followed.change.clone(), followed.head.clone()))
+            {
+                continue;
+            }
+            self.contexts.insert(
+                node.clone(),
+                Context {
+                    change: Some(followed.change.clone()),
+                    head: Some(followed.head.clone()),
+                    base: Some(followed.root.clone()),
+                },
+            );
+            self.followed.insert(node, followed);
+        }
+        let mut asked = Vec::new();
         for (node, session) in &state.sessions {
             let status = statuses.get(node);
             if !returned(status) {
@@ -673,32 +756,41 @@ impl CheckWatch {
                 // llmlint: ignore-end[changed_behavior_has_e2e]
                 continue;
             }
-            if !self
-                .considered
-                .insert((node.clone(), session.token().0.clone()))
+            if self.looking.is_none()
+                && self
+                    .considered
+                    .insert((node.clone(), session.token().0.clone()))
             {
-                continue;
+                asked.extend(Settled::of(state, node));
             }
-            let Some(followed) = followed_of(state, node, now) else {
-                continue;
-            };
-            if followed.running().is_empty()
-                || self
-                    .unfollowed
-                    .contains(&(followed.change.clone(), followed.head.clone()))
-            {
-                continue;
-            }
-            self.contexts.insert(
-                node.clone(),
-                Context {
-                    change: Some(followed.change.clone()),
-                    head: Some(followed.head.clone()),
-                    base: Some(followed.root.clone()),
-                },
-            );
-            self.followed.insert(node.clone(), followed);
         }
+        if asked.is_empty() {
+            return;
+        }
+        let (answer, looking) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("check-look".to_owned())
+            .spawn(move || {
+                let found = crate::spans::within("onevcs:session_events", || {
+                    asked
+                        .into_iter()
+                        .filter_map(|settled| {
+                            let followed = followed_of(&settled, now)?;
+                            Some((settled.node, followed))
+                        })
+                        .collect()
+                });
+                let _ = answer.send(found);
+            });
+        // llmlint: ignore-block[changed_behavior_has_e2e] no invocation a user can type
+        // reaches the refusal: it is a host that will not start a thread, as `start_reads`
+        // records for its own.
+        match spawned {
+            Ok(_) => self.looking = Some(looking),
+            Err(error) => {
+                eprintln!("onepipeline: cannot start a read of settled nodes' checks: {error}");
+            }
+        } // llmlint: ignore-end[changed_behavior_has_e2e]
     }
 
     /// Stop following every change request whose checks timeout has passed since its
@@ -766,7 +858,7 @@ impl CheckWatch {
 
     /// Start one read per repository that is due and has none in flight: every
     /// followed change request of that repository in the one call.
-    fn start_reads(&mut self) {
+    fn start_reads(&mut self, filter: Option<&crate::filter::EventFilter>) {
         let mut by_repo: BTreeMap<String, Vec<(String, Followed)>> = BTreeMap::new();
         for (node, followed) in &self.followed {
             by_repo
@@ -787,6 +879,7 @@ impl CheckWatch {
             }
             let mut changes = Vec::new();
             let mut nodes = Vec::new();
+            let mut tokens = Vec::new();
             let mut unreadable = None;
             for (node, one) in &followed {
                 match one.change.parse::<onevcs::Url>() {
@@ -796,6 +889,7 @@ impl CheckWatch {
                             head: onevcs::Sha(one.head.clone()),
                         });
                         nodes.push(node.clone());
+                        tokens.push(one.token.clone());
                     }
                     Err(error) => unreadable = Some(format!("{}: {error}", one.change)),
                 }
@@ -815,13 +909,22 @@ impl CheckWatch {
             self.reading.insert(repo.clone());
             let send = self.send.clone();
             let asked = repo.clone();
+            let filter = filter.cloned();
             // Off the loop's thread for the release probe's reason: the read is a
-            // host query, and a slow one asked inline would stall every node.
+            // host query, and a slow one asked inline would stall every node. So is the
+            // read of each session it appended to, which waits for the repository.
             let spawned = std::thread::Builder::new()
                 .name("check-follow".to_owned())
                 .spawn(move || {
                     let answer = crate::spans::within("onevcs:follow_checks", || {
                         onevcs::follow_checks(&onevcs::Providers::real(), &request)
+                    })
+                    .map(|answered| {
+                        let streams = tokens
+                            .iter()
+                            .map(|token| crate::vcs::events(token, filter.as_ref()))
+                            .collect();
+                        (answered, streams)
                     })
                     .map_err(|error| error.to_string());
                     let _ = send.send((asked, nodes, answer));
@@ -847,10 +950,9 @@ impl CheckWatch {
         journal: &mut Journal,
         state: &RunState,
         nodes: &[String],
-        answer: std::result::Result<onevcs::FollowedChecks, String>,
-        filter: Option<&crate::filter::EventFilter>,
+        answer: std::result::Result<(onevcs::FollowedChecks, Vec<Vec<Envelope>>), String>,
     ) -> Result<()> {
-        let answered = match answer {
+        let (answered, streams) = match answer {
             Ok(answered) => answered,
             Err(why) => {
                 // A failed read leaves every change request followed: the next one
@@ -862,11 +964,11 @@ impl CheckWatch {
                 return Ok(());
             }
         };
-        for (node, change) in nodes.iter().zip(answered.changes) {
+        for ((node, change), stream) in nodes.iter().zip(answered.changes).zip(streams) {
             if !self.followed.contains_key(node) {
                 continue;
             }
-            self.relay(paths, journal, state, node, filter)?;
+            self.relay(paths, journal, state, node, stream)?;
             let Some(followed) = self.followed.get_mut(node) else {
                 continue;
             };
@@ -901,12 +1003,11 @@ impl CheckWatch {
         journal: &mut Journal,
         state: &RunState,
         node: &str,
-        filter: Option<&crate::filter::EventFilter>,
+        read: Vec<Envelope>,
     ) -> Result<()> {
         let Some(followed) = self.followed.get(node) else {
             return Ok(());
         };
-        let token = followed.token.clone();
         let stream = followed.stream.clone();
         let known = crate::engine::dispatch_labels(
             &paths.run,
@@ -919,7 +1020,7 @@ impl CheckWatch {
         );
         let mut marks =
             crate::vcs::Watermarks::of_streams(crate::checkpoint::streams_reached(paths));
-        for mut envelope in crate::vcs::events(&token, filter) {
+        for mut envelope in read {
             if Reading::of(&envelope).is_none()
                 || stream
                     .as_ref()
@@ -1003,7 +1104,8 @@ pub(crate) fn ending(
         if !returned(statuses.get(node)) {
             continue;
         }
-        let Some(followed) = followed_of(&state, node, now) else {
+        let Some(followed) = Settled::of(&state, node).and_then(|node| followed_of(&node, now))
+        else {
             continue;
         };
         let key = (followed.change.clone(), followed.head.clone());
