@@ -15665,7 +15665,9 @@ this build decided, and where it departs from the contract's text:
   meanwhile is answered.
 - **A launch reads each repository's session holders in a process of its own**, the hidden
   `onepipeline holders-of`, side by side: in one process onevcs's own locks put them one after
-  another. A program that embeds this crate reads them in its own.
+  another. A program that embeds this crate reads them in its own. The very first launch on a host
+  pays once for onevcs to index its event streams — 1.22 seconds in all where a host holds 6,000
+  sessions — and the budget on a launch, whose host has that index, does not cover it.
 - **A driver and a reply's command wake each other through a file watch**, on Linux. Elsewhere, and
   where the host gives no watch, each finds the other at the intervals they always looked at.
 

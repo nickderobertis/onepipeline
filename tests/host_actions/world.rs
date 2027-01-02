@@ -180,7 +180,8 @@ impl World {
             assert_eq!(said.ok().json()["visibility"], "public", "{}", said.said());
         }
         // And the index of its event streams, which the first read of a host's sessions
-        // writes once and every later one reads, whatever has been appended since.
+        // writes once and every later one reads, whatever has been appended since. The launch
+        // that writes it takes longer, once on a host, and no figure here covers that.
         let mut command = self.host.command(onevcs);
         command.args(["session", "holders", &identity(0)]);
         Ran::of(&["session", "holders"], feed(command, None)).ok();
