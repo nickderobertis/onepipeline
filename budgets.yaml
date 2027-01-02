@@ -230,23 +230,25 @@ budgets:
     direction: max
     threshold: 250
     description: >-
-      GitHub quota for following checks and release holds: GraphQL points plus REST requests one
-      realistic run spends on the host's gh token following its published change requests'
-      checks after publication and reading what holds its awaited releases; the reporter's
-      detail breaks it into follow reads and holdup reads, each with its call count and points.
-      Workload: one run of about 4 hours publishing 12 change requests across 3 repositories,
-      6 of which still have 3 non-required checks running for 20 minutes after their required
-      checks settle, and 2 nodes held 3 hours on one automated release whose release change
-      request has a failing required check. Read from the telemetry the e2e tier's
+      GitHub quota for following drafts and releases: GraphQL points plus REST requests one run
+      spends on the host's gh token following its change requests' checks, reading what holds
+      its awaited releases, and keeping its drafts' review comments fresh; the reporter's
+      detail gives the calls and points of the follow, holdup and comment reads apart.
+      Workload: one run of about 4 hours: 12 change requests across 3 repositories, 6 with 3
+      non-required checks running 20 minutes after their required ones settle, 2 nodes held 3
+      hours on one automated release whose change request has a failing required check, and a
+      draft open in each repository throughout. Read from the telemetry the e2e tier's
       check-visibility workload journey records over onevcs-testing's remote double, which
-      answers and charges every follow read, and recorded GitHub responses replayed at onevcs's
-      `ONEVCS_GH` seam, which answer every holdup query and report its `rateLimit.cost`; the
-      journey runs every interval and duration divided by 1000, so the counts are what the
-      engine's own cadence and sharing produce. Basis: arithmetic from onevcs's stated costs — a
+      answers and charges every follow read, recorded GitHub responses replayed at onevcs's
+      `ONEVCS_GH` seam, which answer every holdup query and report its `rateLimit.cost`, and
+      the same seam's own record of the drafts, which answers every comment read; the journey
+      runs every interval and duration divided by 1000, so the counts are what the engine's
+      own cadence and sharing produce. Basis: arithmetic from onevcs's stated costs — a
       batched follow read is 1 GraphQL point for up to 50 change requests and no REST request,
       so 6 changes x 20 one-minute reads with no two overlapping is 120 points; a holdup read is
       at most 2 queries of 1 point, every 10 minutes and shared by both held nodes, 18 x 2 = 36;
-      156 in all, and 250 leaves room for the first reads at publication and at the run's end.
+      a comment read is 1 point for every draft of a repository, every 10 minutes, 3 x 24 = 72;
+      228 in all, within the 250 the budget had before the comment reads.
   - id: human-item-add-github-requests
     measure: reported
     command: [node, scripts/human-item-write-quota-budget.mjs, target/budget-records/human-item-write-quota.json, add]
