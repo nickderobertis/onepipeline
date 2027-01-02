@@ -837,10 +837,15 @@ host-history-profile := env("HOST_HISTORY_PROFILE", "release")
 # what a synthetic host runs beside it: the harness double and the linked `onevcs`.
 # Profile one host command or a driver over a synthetic host or a runs root you name: `just host-history --help`.
 host-history *args:
+    @[ -n "${HOST_HISTORY_BUILT:-}" ] || just _host-history-programs
+    @target/{{ if host-history-profile == "dev" { "debug" } else { host-history-profile } }}/examples/host-history "$@"
+
+# What `host-history` runs. `HOST_HISTORY_BUILT` says it is built already, as the journeys do:
+# even a fresh `cargo build` waits for whichever other target holds cargo's lock on `target`.
+_host-history-programs:
     @RUSTFLAGS="-D warnings" cargo build --locked --quiet --profile "{{host-history-profile}}" --bin onepipeline --example host-history
     @RUSTFLAGS="-D warnings" cargo build --locked --quiet --profile "{{host-history-profile}}" --package onepipeline-testfakes
     @RUSTFLAGS="-D warnings" cargo build --locked --quiet --profile "{{host-history-profile}}" --package onevcs --bin onevcs
-    @target/{{ if host-history-profile == "dev" { "debug" } else { host-history-profile } }}/examples/host-history "$@"
 
 # Say where this host's past time went, from its own transcripts and run journals: `just host-past --help`.
 host-past *args:
@@ -861,7 +866,9 @@ _host-history-lint:
 
 # The `onepipeline-host-history` project's `test` target: what a record says, held to programs
 # that do a stated amount of work, and a small synthetic host, held to the real commands.
+# Every program they run is built here, ahead of them, so no journey compiles inside its own limit.
 _host-history-journeys: _strace-preflight
+    @HOST_HISTORY_PROFILE=dev just _host-history-programs
     @RUSTFLAGS="-D warnings" cargo nextest run --locked --test host_history --no-tests=fail
 
 # Drives the compiled binary — never an in-process `main()`.

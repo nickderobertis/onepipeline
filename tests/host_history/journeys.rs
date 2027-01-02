@@ -34,21 +34,8 @@ fn recipe(name: &str, arguments: &[&str]) -> Command {
         .args(arguments)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env("HOST_HISTORY_PROFILE", "dev")
+        .env("HOST_HISTORY_BUILT", "1") // by `_host-history-journeys`, ahead of every journey
         .stdin(Stdio::null());
-    // What cargo sets for a running test is not what a build runs in: a dependency's build script
-    // tracks some of it, and the recipe's build would recompile from there up, every time.
-    for (name, _) in std::env::vars_os() {
-        let text = name.to_string_lossy();
-        let of_this_test = [
-            "CARGO_PKG_",
-            "CARGO_BIN_",
-            "CARGO_MANIFEST_",
-            "CARGO_CRATE_",
-        ];
-        if of_this_test.iter().any(|prefix| text.starts_with(prefix)) {
-            command.env_remove(&name);
-        }
-    }
     command
 }
 
