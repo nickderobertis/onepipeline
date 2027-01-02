@@ -236,6 +236,7 @@ fn watch() {
 /// The lock file onevcs names itself while a read waits for it, a quarter of a second in:
 /// its own words name the repository, so this crate adds none.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] onevcs keeps this name in its private `checkout_reads` module and exports nothing for it. The held-lock journey of `tests/host_history` is the gate: it holds this file under the linked onevcs and refuses a `status` that waits without the lock's repository on standard error.
+#[cfg(target_os = "linux")]
 const SAID_BY_ONEVCS: &str = "onevcs-reads.lock";
 
 /// The lock files a thread of this process is blocked on now, each with whether onevcs says
