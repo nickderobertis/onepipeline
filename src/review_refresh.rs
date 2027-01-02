@@ -44,8 +44,8 @@ type Answered = (Asked, Result<Vec<onevcs::ReviewRead>, String>);
 
 /// The driver's own schedule of these questions.
 pub(crate) struct Refresh {
-    /// When the repositories were last asked, or a draft was first seen open; `None` while
-    /// none is.
+    /// When the last round of questions was answered, or a draft was first seen open;
+    /// `None` while none is.
     since: Option<Instant>,
     /// How many questions of the last round have not been answered.
     unanswered: usize,
@@ -92,6 +92,9 @@ impl Refresh {
         self.take_up_answers();
         for (asked, answer) in std::mem::take(&mut self.taken) {
             self.unanswered = self.unanswered.saturating_sub(1);
+            // The interval runs from the answer: a question the host was slow to receive
+            // would otherwise sit closer to the next than the interval.
+            self.since = Some(crate::timescale::now());
             match answer {
                 Ok(reads) => Known::record(
                     paths,

@@ -595,6 +595,18 @@ fn slow_host_a_live_driver_keeps_the_comments_its_views_print() {
     let drafts = world.drafts(run);
     let commented = &drafts[0];
     let known = |id| world.known(run, commented, id);
+    // Each round is over, and the next one counted from it, once every draft's answer is on
+    // the record.
+    let heard = |after: Option<&str>| {
+        let document = host.document(run, "review-comments.json");
+        let changes = document.map(|document| document["changes"].clone());
+        drafts.iter().all(|change| {
+            let read_at = changes
+                .as_ref()
+                .and_then(|all| all[change]["read_at"].as_str());
+            read_at > after
+        })
+    };
     let repository = |change: &String| change.rsplit_once("/pull/").expect("a change").0.to_owned();
     let mut repositories: Vec<String> = drafts.iter().map(repository).collect();
     repositories.sort();
@@ -623,9 +635,15 @@ fn slow_host_a_live_driver_keeps_the_comments_its_views_print() {
     clock.advance(TEN_MINUTES);
     until("the first comment is on the record", || known(11).is_some());
     let first = known(11).expect("it is");
-    until("each repository's answer", || {
-        questions(github).len() == asks
-    });
+    until("the whole round is on the record", || heard(None));
+    assert_eq!(questions(github).len(), asks);
+    let document = host
+        .document(run, "review-comments.json")
+        .expect("the record");
+    let last = drafts
+        .iter()
+        .filter_map(|change| document["changes"][change]["read_at"].as_str());
+    let last = last.max().expect("a moment").to_owned();
     world.comment(commented, 12);
     clock.advance(TEN_MINUTES);
     until("the second comment is on it", || known(12).is_some());
@@ -633,9 +651,8 @@ fn slow_host_a_live_driver_keeps_the_comments_its_views_print() {
         known(12).expect("it is") > first,
         "its moment is the new read's"
     );
-    until("each repository's second answer", || {
-        questions(github).len() == 2 * asks
-    });
+    until("the whole second round is", || heard(Some(&last)));
+    assert_eq!(questions(github).len(), 2 * asks);
     for round in questions(github).chunks(asks) {
         let asked: usize = round.iter().map(Vec::len).sum();
         assert_eq!(asked, drafts.len(), "{round:?}");
