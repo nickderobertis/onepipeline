@@ -9,7 +9,8 @@ use crate::generate::DRAFTED;
 use crate::host::HostShape;
 use crate::profile::{once, read_lossy, tail};
 use crate::world::{
-    add, asked, ended, feed, plain, Facts, Request, World, REPOSITORIES, REQUIRED, STEPS,
+    add, asked, ended, feed, plain, while_usable, Facts, Request, World, REPOSITORIES, REQUIRED,
+    STEPS,
 };
 
 /// How late GitHub answers one read, and one question about eight repositories.
@@ -47,39 +48,40 @@ fn counts_the_questions_of_a_check_a_launch_and_a_reply() {
 
     let mut commands = Vec::new();
     for visibility in ["held", "unheld"] {
-        let mut spend = |world: &mut World, command: &str, act: &mut dyn FnMut(&mut World)| {
-            world.quiet(&run);
-            match visibility {
-                "held" => assert!(kept(world), "the last command left every visibility kept"),
-                _ => world.forget_visibility(),
-            }
-            let from = world.requests().len();
-            act(world);
-            let requests: Vec<Value> = world.requests()[from..]
-                .iter()
-                .map(|request| json!(format!("{} ({})", request.path, request.asks)))
-                .collect();
+        let mut spend = |world: &mut World, command: &str, act: &dyn Fn(&mut World, usize)| {
+            let requests: Vec<Value> = while_usable(|round| {
+                match visibility {
+                    "held" => assert!(kept(world), "the last command left every visibility kept"),
+                    _ => world.forget_visibility(&run, "acting"),
+                }
+                let from = world.requests().len();
+                act(world, round);
+                world.requests()[from..]
+                    .iter()
+                    .map(|request| json!(format!("{} ({})", request.path, request.asks)))
+                    .collect()
+            });
             commands.push(json!({
                 "command": command, "visibility": visibility, "requests": requests,
             }));
         };
-        spend(&mut world, "plan check", &mut |world| {
+        spend(&mut world, "plan check", &|world, _| {
             world.run(&["plan", "check", "plans:acting"]).ok();
         });
-        spend(&mut world, "start --detach", &mut |world| {
+        spend(&mut world, "start --detach", &|world, _| {
             // Over once its driver has dispatched the one step there is to start.
             let launched = world.drive("launched");
             world.forget(&launched);
         });
         // Each is answered by the driver, so its effect is in the run as the command ends.
-        spend(&mut world, "reply, a note", &mut |world| {
+        spend(&mut world, "reply, a note", &|world, _| {
             world.reply(&run, &note("held")).ok();
         });
-        spend(&mut world, "reply, an amendment", &mut |world| {
+        spend(&mut world, "reply, an amendment", &|world, _| {
             world.reply(&run, &amend("step-2")).ok();
         });
-        spend(&mut world, "reply, a new node", &mut |world| {
-            let node = add(&format!("added-{visibility}"), 3, REQUIRED);
+        spend(&mut world, "reply, a new node", &|world, round| {
+            let node = add(&format!("added-{visibility}-{round}"), 3, REQUIRED);
             world.reply(&run, &json!([node])).ok();
         });
     }
@@ -297,8 +299,9 @@ fn people(world: &World, scratch: &Path) -> Vec<Value> {
     for (round, (question, design)) in questions.iter().zip(&designs).enumerate() {
         unchecked(world, round);
         let asking = world.root().join("authority.asked");
-        let _ = std::fs::remove_file(&asking);
         let approving = std::thread::scope(|scope| {
+            // It ends no sooner than what it is beside, however long that takes.
+            let held = world.hold_approvals();
             let approval =
                 scope.spawn(|| feed(world.command(&["human-items", "complete", design]), None));
             world.until("the board to be asked for the approval", || asking.exists());
@@ -316,6 +319,7 @@ fn people(world: &World, scratch: &Path) -> Vec<Value> {
                 !approval.is_finished(),
                 "the approval ended before what it was beside"
             );
+            drop(held);
             approval.join().expect("the approval ends")
         });
         assert!(
@@ -386,15 +390,14 @@ fn replies(world: &mut World, scratch: &Path) -> (Vec<Value>, Value) {
     });
     let sweep = world.host.sweeping(&run);
     world.until("its first sweep to end", || !world.host.sweeping(&run));
-    // It has then asked GitHub nothing for over a minute.
-    let quiet = world.requests().len();
-    std::thread::sleep(Duration::from_secs(61));
-    let asked: Vec<Request> = world.requests()[quiet..]
-        .iter()
-        .filter(|request| request.path == "/graphql")
-        .cloned()
-        .collect();
-    assert!(asked.is_empty(), "the driver asked for itself: {asked:?}");
+    // It has then asked GitHub nothing for over a minute, which what it still had to ask as the
+    // sweep ended puts off once, and a driver that asks every minute for ever.
+    world.until("a minute in which the driver asks nothing", || {
+        let quiet = world.requests().len();
+        std::thread::sleep(Duration::from_secs(61));
+        let asked = world.requests().split_off(quiet);
+        asked.iter().all(|request| request.path != "/graphql")
+    });
 
     let standing = json!({
         "journal_bytes": world.journal(&run).len(), "working_nodes": working.len(),

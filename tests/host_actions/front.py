@@ -8,14 +8,15 @@ says by replacing it, and hands a board's requests to `tests/e2e/github_world.py
 
     {"visibility": {"O/N": "public" | "private" | "silent"}, "required": {"O/N": ["check"]},
      "board": "answers" | "refuses" | "refuses-create" | "refuses-fields" | "loses-create",
-     "read_ms": 570, "question_ms": 710}
+     "holds": null | "asked" | "creating", "read_ms": 570, "question_ms": 710}
 
 A repository it does not name is public and requires `test`. "silent" is a GitHub that fails to
 answer about that one. `question_ms` is how late an answer about several repositories is, and
 `read_ms` any other. A board refuses with a 502: every request, a task's create alone, or the
 write of a filed task's fields alone; one that "loses-create" files the task and answers a 502 all
 the same. `asked` appears in DIR as a request to the board arrives, ahead of its delay, and
-`creating` as a create does. Each line of the log is `{"arrived", "ended", "path", "asks"}`, in seconds since the epoch.
+`creating` as a create does; the one `holds` names is answered only once `holds` names it no more.
+Each line of the log is `{"arrived", "ended", "path", "asks"}`, in seconds since the epoch.
 """
 import http.client, json, os, pathlib, re, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -96,6 +97,8 @@ class Front(BaseHTTPRequestHandler):
         for name, met in (("asked", boarded), ("creating", creates)):
             if met:
                 (root / name).touch()
+                while facts().get("holds") == name:
+                    time.sleep(0.01)
         time.sleep(said["question_ms" if len(asked) > 1 else "read_ms"] / 1000)
         if asked:
             status, out = 200, together(query, said)

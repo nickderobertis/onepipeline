@@ -2,7 +2,8 @@
 
 - **`journeys` holds nothing to a time.** A slow board, check or approval is one that waits for
   the journey, so a command that returned is proven not to have waited. Never add a sleep or a
-  bound in its place.
+  bound in its place. What the product itself gives a bounded wait is asked `until` it happens,
+  of something new each time. Nor is quiet a sign that a driver is done: `World::written_back`.
 - **`measured::timed_host_actions` is `host-actions-e2e:timed`'s**, on main alone:
   `just host-actions-journey` runs it by hand. Every invocation is in the figure; never drop
   one, warm one up, or run the set again.

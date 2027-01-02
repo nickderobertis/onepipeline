@@ -5,7 +5,7 @@
 use onepipeline::channel::layout::{self, Channel, MergeRequirement, RequiredChecksRead};
 use serde_json::{json, Map, Value};
 
-use crate::world::{add, asked, identity, reading, until, Facts, World, REQUIRED};
+use crate::world::{add, asked, identity, reading, until, while_usable, Facts, World, REQUIRED};
 
 const REFUSED: i32 = 2;
 
@@ -33,7 +33,7 @@ fn a_check_a_launch_and_a_reply_refuse_what_they_did() {
     let run = world.drive("public");
 
     for visibility in ["private", "silent"] {
-        world.forget_visibility();
+        world.forget_visibility(&run, "public");
         world.github(&Facts::plain().with("visibility", json!({"synthetic/r8": visibility})));
         // Step 3 works in the repository that is not public, and step 4 depends on it.
         let name = format!("mixed-{visibility}");
@@ -190,9 +190,13 @@ fn what_a_reply_read_of_a_merge_is_used_for_that_reply_alone() {
     let run = world.drive("acting");
 
     // One question, the command's, of the one repository the edit is about.
-    let from = world.requests().len();
-    world.reply(&run, &json!([add("first", 1, REQUIRED)])).ok();
-    assert_eq!(questions(&world, from), ["0 visibility, 1 required"]);
+    let asked = while_usable(|round| {
+        let from = world.requests().len();
+        let first = add(&format!("first-{round}"), 1, REQUIRED);
+        world.reply(&run, &json!([first])).ok();
+        questions(&world, from)
+    });
+    assert_eq!(asked, ["0 visibility, 1 required"]);
     let record = world.queue(&run, "commands.jsonl").pop().expect("a record");
     let carried = &record["required_checks"];
     assert!(carried["read_at"].is_string(), "{record}");
@@ -216,10 +220,14 @@ fn what_a_reply_read_of_a_merge_is_used_for_that_reply_alone() {
         }),
     ));
     let not_run = "does not run; it runs `build`";
-    let from = world.requests().len();
-    let taken = queued(&world, &run, &add("carried", 1, REQUIRED), read(0, &[1]));
+    let (taken, asked) = while_usable(|round| {
+        let from = world.requests().len();
+        let carried = add(&format!("carried-{round}"), 1, REQUIRED);
+        let taken = queued(&world, &run, &carried, read(0, &[1]));
+        (taken, questions(&world, from))
+    });
     assert_eq!(taken["applied"], true, "{taken}");
-    assert!(questions(&world, from).is_empty());
+    assert!(asked.is_empty(), "{asked:?}");
     for (id, repository, required) in [
         ("unread", 1, None),
         ("lapsed", 1, read(61_000, &[1])),
@@ -287,10 +295,10 @@ fn a_task_the_board_did_not_take_is_named_until_it_is_delivered_once() {
         ("lost", "loses-create"),
         ("killed", "answers"),
     ] {
-        // A process is killed while its create is with the board, which answers later than that.
-        let late = if key == "killed" { 500 } else { 0 };
+        // A process is killed while its create is with the board, which answers none until then.
+        let held = (key == "killed").then_some("creating");
         let facts = Facts::plain().with("board", json!(board));
-        world.github(&facts.with("read_ms", json!(late)));
+        world.github(&facts.with("holds", json!(held)));
         world.reached("creating");
         let (id, since) = not_taken(&world, key, |left| {
             if key == "killed" {
@@ -299,6 +307,7 @@ fn a_task_the_board_did_not_take_is_named_until_it_is_delivered_once() {
                 });
                 kill(left);
                 // The board files what it was already sent.
+                world.github(&Facts::plain());
                 until("the board to file it", || world.filed("Decide killed") == 1);
             }
         });
@@ -355,13 +364,14 @@ fn a_task_the_store_will_not_create_again_is_given_up_and_said_to_be() {
         ("uncreated", "refuses-create"),
         ("unsent", "answers"),
     ] {
-        let late = if key == "unsent" { 500 } else { 0 };
+        let held = (key == "unsent").then_some("asked");
         let facts = Facts::plain().with("board", json!(board));
-        world.github(&facts.with("read_ms", json!(late)));
+        world.github(&facts.with("holds", json!(held)));
         world.reached("asked");
         let (id, since) = not_taken(&world, key, |left| {
             if key == "unsent" {
-                // Its intent is kept before its first request, which the create follows.
+                // Its intent is kept before its first request, which the create follows and
+                // which the board answers only once the process is gone.
                 until("the board to be asked", || world.reached("asked"));
                 kill(left);
             }
@@ -515,28 +525,28 @@ fn a_report_waits_for_no_slow_check_and_shows_it_next() {
         "quick",
         r#"[ -e over ] && echo '{"expired": true, "reason": "it is over"}' || echo '{"expired": false}'"#,
     );
-    let slow = watched(
-        &world,
-        "slow",
-        &format!(
-            "[ -e slow ] || {{ {not_yet}; exit; }}; touch slow.asked; while [ ! -e go ]; do \
-             sleep 0.05; done; echo '{{\"expired\": true, \"reason\": \"it ended\"}}'"
-        ),
+    let held = format!(
+        "[ -e slow ] || {{ {not_yet}; exit; }}; touch slow.asked; while [ ! -e go ]; do sleep \
+         0.05; done; echo '{{\"expired\": true, \"reason\": \"it ended\"}}'"
     );
+    let slow = watched(&world, "slow", &held);
     let report = || {
         let ran = world.run(&["human-items", "report"]);
         ran.ok();
         ran.stdout
     };
-    let last_run = || {
-        let ran = world.run(&["human-items", "show", &slow, "--json"]);
+    let last_run = |id: &str| {
+        let ran = world.run(&["human-items", "show", id, "--json"]);
         ran.ok();
-        ran.json()["checks"][0]["last_run_at"].clone()
+        ran.json()["checks"][0].clone()
     };
     until("both checks to have answered once", || {
         report();
-        last_run().is_string() && world.item(&quick)["state"] == "open"
+        [&quick, &slow]
+            .iter()
+            .all(|id| last_run(id)["last_run_at"].is_string())
     });
+    assert_eq!(world.item(&quick)["state"], "open");
 
     for name in ["over", "slow"] {
         std::fs::write(world.root().join(name), "").expect("the checks' answer changes");
@@ -548,16 +558,22 @@ fn a_report_waits_for_no_slow_check_and_shows_it_next() {
         shown = report();
         world.root().join("slow.asked").exists()
     });
-    let waiting = "has not answered yet; last ran ";
+    // Where the journey itself outlasts the minute a check may take, the check has failed, which
+    // is then its last result, and is run again and waits again when it is next due.
     until("a report beside the running check", || {
         shown = report();
-        shown.contains(waiting)
+        let last = last_run(&slow);
+        let result = match last["outcome"].as_str() {
+            Some("failed") => "failed",
+            _ => "not yet",
+        };
+        let at = last["last_run_at"].as_str().expect("a moment");
+        shown.contains(&format!(
+            "{held}` has not answered yet; last ran {at}: {result}"
+        ))
     });
     assert!(!world.root().join("go").exists());
     assert!(shown.contains(&slow), "{shown}");
-    let last = last_run();
-    let line = format!("{waiting}{}: not yet", last.as_str().expect("a moment"));
-    assert!(shown.contains(&line), "{shown}");
     // The quick one was not held for it.
     until("the quick check's item to be over", || {
         !report().contains(&quick)
@@ -573,9 +589,19 @@ fn a_report_waits_for_no_slow_check_and_shows_it_next() {
     assert_eq!(item["state"], "expired");
     assert_eq!(item["resolution"]["reason"], "it ended");
 
-    // And one that answers at once shows in the very report it was due in.
-    let prompt = watched(&world, "prompt", r#"echo '{"expired": true}'"#);
-    assert!(!report().contains(&prompt));
+    // And one that answers within the wait shows in the very report that ran it. Whether one
+    // does is the machine's to say, so each round asks it of an item no report has seen, with
+    // nothing an earlier report left still running to have run its check instead.
+    let mut round = 0;
+    until("a report to show what the check it ran answered", || {
+        world.finished(0);
+        round += 1;
+        let ran = format!("prompt-{round}.ran");
+        let script = format!(r#"touch {ran}; echo '{{"expired": true}}'"#);
+        let prompt = watched(&world, &format!("prompt-{round}"), &script);
+        assert!(!world.root().join(&ran).exists(), "a report runs it first");
+        !report().contains(&prompt)
+    });
 }
 
 /// An approval the board is still taking holds nobody else: another session raises and answers
@@ -589,16 +615,15 @@ fn an_approval_waits_on_the_board_alone_and_leaves_none_it_cannot_record() {
     let question = world.raise(&asked("which", "question"));
     let other = [("ONEPIPELINE_LAUNCHER_SESSION", "another")];
     let approving = |id: &str, meanwhile: &mut dyn FnMut()| {
-        let _ = std::fs::remove_file(file("authority.asked"));
-        std::fs::write(file("authority.hold"), "").expect("the authority holds");
         let arguments = ["human-items", "complete", id];
         std::thread::scope(|scope| {
+            let held = world.hold_approvals();
             let approval = scope.spawn(|| world.run(&arguments));
             until("the authority to be asked", || {
                 file("authority.asked").exists()
             });
             meanwhile();
-            std::fs::remove_file(file("authority.hold")).expect("the authority answers");
+            drop(held);
             approval.join().expect("the approval ends")
         })
     };
@@ -683,20 +708,14 @@ fn a_reply_is_answered_while_the_driver_reads_what_landed() {
     let run = world.host.idle.clone();
     let often = [("ONEPIPELINE_RELEASE_POLL_SECONDS", "1")];
     let held = world.hold_reads();
-    let adopted = world.run_with(&["adopt", &run, "--detach"], &often, None);
-    let driver = adopted.ok().json()["pid"].as_u64().expect("a pid") as u32;
-    world.driving(&run);
+    let (_, driver) = world.detached(&["adopt", &run, "--detach"], &often);
 
-    let turn = std::time::Duration::from_secs(1);
-    let (mut read, mut since) = (reading(driver), std::time::Instant::now());
+    let mut read = reading(driver, &held);
     world.until("the driver's read to wait", || {
-        let now = reading(driver);
-        if now != read {
-            (read, since) = (now, std::time::Instant::now());
-        }
-        let (threads, waits) = &read;
-        *waits && !threads.is_empty() && since.elapsed() > turn
+        read = reading(driver, &held);
+        read.1 && !read.0.is_empty()
     });
+    let turn = std::time::Duration::from_secs(1);
     let answered = || world.queue(&run, "command-outcomes.jsonl").len();
     let before = answered();
     for (at, commands) in [
@@ -710,10 +729,17 @@ fn a_reply_is_answered_while_the_driver_reads_what_landed() {
         let receipt = world.reply(&run, commands);
         receipt.ok();
         assert_eq!(answered(), before + at + 1, "{}", receipt.said());
-        // The same read, and no other, though its turn came due again since.
+        // Its turn comes due again meanwhile.
         std::thread::sleep(turn);
-        assert_eq!(reading(driver), read);
     }
+    // The same read, and no other: one thread reads and at most one more waits for its lock,
+    // and each further read would be a thread that cannot end while the lock is held.
+    world.until("the driver to be in the one read", || {
+        let (now, waits) = reading(driver, &held);
+        waits && now.len() <= 2 && !now.is_disjoint(&read.0)
+    });
     drop(held);
-    world.until("the read to end", || reading(driver).0.is_disjoint(&read.0));
+    world.until("the read to end", || {
+        reading(driver, &[]).0.is_disjoint(&read.0)
+    });
 }

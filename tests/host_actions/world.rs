@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -27,8 +28,8 @@ const PEOPLE: &str = "synthetic/people";
 const TOKEN: &str = "HOST_ACTIONS_BOARD_TOKEN";
 /// The threads of the read of what was released of its run's work the driver `pid` has open —
 /// the one it starts, and those that one starts, which the kernel names after it — and whether
-/// the driver is waiting for a file's lock.
-pub fn reading(pid: u32) -> (BTreeSet<std::ffi::OsString>, bool) {
+/// the driver is waiting for the lock of one of `held`.
+pub fn reading(pid: u32, held: &[std::fs::File]) -> (BTreeSet<std::ffi::OsString>, bool) {
     let threads = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the driver's threads");
     let reads = threads
         .filter_map(Result::ok)
@@ -39,17 +40,27 @@ pub fn reading(pid: u32) -> (BTreeSet<std::ffi::OsString>, bool) {
         })
         .map(|thread| thread.file_name())
         .collect();
+    let held: Vec<String> = held
+        .iter()
+        .map(|file| file.metadata().expect("a held lock").ino().to_string())
+        .collect();
     let locks = std::fs::read_to_string("/proc/locks").expect("the kernel's locks");
     // `1: -> FLOCK  ADVISORY  WRITE 4242 08:01:99 0 EOF` is one that waits.
     let waits = locks.lines().any(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        fields.get(1) == Some(&"->") && fields.get(5) == Some(&pid.to_string().as_str())
+        let file = fields.get(6).and_then(|file| file.rsplit(':').next());
+        fields.get(1) == Some(&"->")
+            && fields.get(5) == Some(&pid.to_string().as_str())
+            && file.is_some_and(|inode| held.iter().any(|held| held == inode))
     });
     (reads, waits)
 }
 
 /// How long anything here is waited for before the journey fails, saying what.
 const PATIENCE: Duration = Duration::from_secs(120);
+
+/// How long after GitHub answered a reply's command that run's driver may decide by the answer.
+const USED_FOR: Duration = Duration::from_secs(60);
 
 pub fn identity(repository: usize) -> String {
     format!("github.com/synthetic/r{repository}")
@@ -62,7 +73,8 @@ pub struct Facts(pub Value);
 impl Facts {
     pub fn plain() -> Self {
         Self(json!({
-            "visibility": {}, "required": {}, "board": "answers", "read_ms": 0, "question_ms": 0,
+            "visibility": {}, "required": {}, "board": "answers", "holds": null, "read_ms": 0,
+            "question_ms": 0,
         }))
     }
 
@@ -92,13 +104,19 @@ pub struct World {
     driven: Vec<String>,
 }
 
-/// The directory this build's programs are in: two above this test binary's own.
+/// What a host runs of this build.
+const PROGRAMS: [&str; 3] = ["onepipeline", "onevcs", "fake-claude"];
+
+/// The directory this build's programs are in: two above this test binary's own, or the
+/// checkout's debug tree where that one lacks any. A failed test is run again from an archive of
+/// the test binaries, which carries no dependency's program, beside the tree the first run built.
 fn built() -> PathBuf {
     let own = std::env::current_exe().expect("this test has a path");
-    own.ancestors()
-        .nth(2)
-        .expect("a build directory")
-        .to_owned()
+    let own = own.ancestors().nth(2).expect("a build directory");
+    if PROGRAMS.iter().all(|name| own.join(name).is_file()) {
+        return own.to_owned();
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug")
 }
 
 impl World {
@@ -132,10 +150,11 @@ impl World {
             assert!(path.is_file(), "{} is not built", path.display());
             path
         };
+        let [onepipeline, onevcs, fake_claude] = PROGRAMS.map(named);
         let programs = Programs {
-            onepipeline: named("onepipeline"),
-            onevcs: named("onevcs"),
-            fake_claude: named("fake-claude"),
+            onepipeline,
+            onevcs,
+            fake_claude,
         };
         let mut host = host::write(&dir.join("host"), shape, &programs).expect("a host");
         let (front, endpoint) = serve(&dir, &Facts::plain());
@@ -328,8 +347,10 @@ impl World {
             .count()
     }
 
-    /// Have what is kept of every repository be two days old, so the next command asks.
-    pub fn forget_visibility(&self) {
+    /// Have what is kept of every repository be two days old, so the next command asks, once
+    /// the driver of `run`, a run of the plan `plan`, has nothing left to ask for itself.
+    pub fn forget_visibility(&self, run: &str, plan: &str) {
+        self.written_back(run, plan);
         // llmlint: ignore[tests_mirror_real_usage] the age of a kept answer is the condition, and
         // onevcs takes no clock: the only other way to one two days old is two days.
         let path = self.root().join("vcs/home/registry.json");
@@ -440,10 +461,13 @@ impl World {
         Ran::of(arguments, feed(command, stdin))
     }
 
-    /// Send `commands` to `run` as one envelope.
+    /// Send `commands` to `run` as one envelope, and wait for its driver's answer as long as
+    /// anything here is waited for.
     pub fn reply(&self, run: &str, commands: &Value) -> Ran {
         let envelope = json!({"version": 4, "author": "planner", "commands": commands});
-        self.run_with(&["reply", run], &[], Some(&envelope.to_string()))
+        let patience = PATIENCE.as_secs().to_string();
+        let waits = [("ONEPIPELINE_REPLY_TIMEOUT_SECONDS", patience.as_str())];
+        self.run_with(&["reply", run], &waits, Some(&envelope.to_string()))
     }
 
     /// Launch the plan `name` and wait until its driver holds the run and its held step works.
@@ -463,30 +487,65 @@ impl World {
 
     pub fn launch_with(&mut self, name: &str, flags: &[&str]) -> String {
         let project = format!("plans:{name}");
-        let ran = self.run(&[&["start", &project, "--detach"], flags].concat());
-        ran.ok();
-        let run = ran.json()["run_id"].as_str().expect("a run id").to_owned();
+        let start = [&["start", &project, "--detach"], flags].concat();
+        self.detached(&start, &[]).0
+    }
+
+    /// Start or adopt a run as `arguments` say, and answer it and the driver left driving it. A
+    /// command waits thirty seconds for its driver to claim the run and then refuses, and the
+    /// driver claims it all the same: on a machine that slow, it is waited for here.
+    pub fn detached(&mut self, arguments: &[&str], env: &[(&str, &str)]) -> (String, u32) {
+        let ran = self.run_with(arguments, env, None);
+        let late = ran
+            .stderr
+            .split_once("the driver retained for run '")
+            .and_then(|(_, said)| said.split_once("' did not claim it"));
+        let (run, driver) = if let Some((run, _)) = late {
+            eprintln!("{}", ran.said());
+            let mut driver = 0;
+            self.until("the run's driver to claim it", || {
+                let launch = std::fs::read(self.host.run(run).join("launch.json"));
+                let launch: Value =
+                    serde_json::from_slice(&launch.unwrap_or_default()).unwrap_or_default();
+                driver = launch["pid"].as_u64().unwrap_or_default();
+                // Until then it names whatever the record named before.
+                std::fs::read_to_string(format!("/proc/{driver}/cmdline"))
+                    .is_ok_and(|command| command.contains("drive-run") && command.contains(run))
+            });
+            (run.to_owned(), driver)
+        } else {
+            let said = ran.ok().json();
+            let run = said["run_id"].as_str().expect("a run id").to_owned();
+            (run, said["pid"].as_u64().expect("a pid"))
+        };
         self.driven.push(run.clone());
-        run
+        (run, driver as u32)
     }
 
     pub fn journal(&self, run: &str) -> String {
         std::fs::read_to_string(self.host.run(run).join("events.jsonl")).unwrap_or_default()
     }
 
-    /// Wait until `run`'s driver has nothing left to do of what it was sent: it writes the
-    /// plan's board after it answers, and that is not the next command's.
-    pub fn quiet(&self, run: &str) {
-        let size = |name: &str| {
-            std::fs::metadata(self.host.run(run).join(name)).map_or(0, |file| file.len())
-        };
-        let standing = || ["events.jsonl", "driver.log", "store-operations.jsonl"].map(size);
-        let (mut seen, mut since) = (standing(), Instant::now());
-        self.until("the driver to have nothing left to do", || {
-            if standing() != seen {
-                (seen, since) = (standing(), Instant::now());
-            }
-            since.elapsed() > Duration::from_secs(1)
+    /// Wait until the driver of `run`, a run of the plan `plan`, has written to the plan's store
+    /// everything it was sent, which it does after it answers and may ask GitHub about: an
+    /// amendment nobody sent before is there only once all that came ahead of it is.
+    fn written_back(&self, run: &str, plan: &str) {
+        let text = format!(
+            "Written back after {}.",
+            self.queue(run, "commands.jsonl").len()
+        );
+        self.reply(run, &json!([{"op": "amend", "id": "step-9", "text": text}]))
+            .ok();
+        let step = self.root().join(format!("store/tasks/{plan}/009-step.md"));
+        let operations = self.host.run(run).join("store-operations.jsonl");
+        self.until("the driver to write its run back", || {
+            let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+            let last = read(&operations);
+            read(&step).contains(&text)
+                && last
+                    .lines()
+                    .last()
+                    .is_some_and(|last| last.contains("\"operation\":\"end-command\""))
         });
     }
 
@@ -505,6 +564,15 @@ impl World {
                 lock
             })
             .collect()
+    }
+
+    /// Have the approval authority answer nobody until what this answers is dropped, as it is
+    /// where a journey fails meanwhile: the approval is still waited for then.
+    pub fn hold_approvals(&self) -> HeldApprovals {
+        let _ = std::fs::remove_file(self.root().join("authority.asked"));
+        let hold = self.root().join("authority.hold");
+        std::fs::write(&hold, "").expect("the authority holds");
+        HeldApprovals(hold)
     }
 
     pub fn channel(&self, run: &str) -> PathBuf {
@@ -605,15 +673,27 @@ impl World {
         left.len()
     }
 
-    /// End a driver this world started, and forget its run.
+    /// End a driver this world started, and forget its run. A stop that did not see every
+    /// process end in the five seconds it watches says so, and is asked for again.
     pub fn forget(&mut self, run: &str) {
-        self.run(&["stop", run, "--force"]).ok();
+        self.until("the run to stop", || {
+            self.run(&["stop", run, "--force"]).code == 0
+        });
         self.driven.retain(|driven| driven != run);
         std::fs::remove_dir_all(self.host.run(run)).expect("the run's directory");
     }
 
     pub fn driving(&mut self, run: &str) {
         self.driven.push(run.to_owned());
+    }
+}
+
+/// The file that holds the approval authority, for as long as this lives.
+pub struct HeldApprovals(PathBuf);
+
+impl Drop for HeldApprovals {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -649,6 +729,20 @@ pub fn until(what: &str, mut met: impl FnMut() -> bool) {
         assert!(began.elapsed() < PATIENCE, "waited too long for {what}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// What `act` answers, done inside the minute a driver may decide by what a command read: one
+/// that took longer is done again, told how many times it was before, for the driver was then
+/// right to ask for itself.
+pub fn while_usable<T>(mut act: impl FnMut(usize) -> T) -> T {
+    let (mut round, mut answer) = (0, None);
+    until("a reply to be decided inside a minute", || {
+        let began = Instant::now();
+        answer = Some(act(round));
+        round += 1;
+        began.elapsed() < USED_FOR
+    });
+    answer.expect("it was done")
 }
 
 /// Run `command` to its end, `stdin` written to it.
