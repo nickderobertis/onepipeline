@@ -20,6 +20,7 @@ use onevcs_testing::history::{self, HistoryBranch, HistoryShape};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::command_queue::command_queue;
 use crate::generate::{
     self, stamp, Rng, DRAFTED, HISTORY_ENDS_MS, HISTORY_NODES, LAST, LIVE_NODES, NODES,
     RUN_STARTED_BYTES,
@@ -506,10 +507,10 @@ fn relabel(home: &Path, path: &Path, manager: &str) -> Outcome<()> {
     let record: Value = serde_json::from_slice(&text).map_err(|e| about(e.to_string()))?;
     let of = |field: &str| record[field].as_str().unwrap_or_default().to_owned();
     let seed = onevcs::testing::SessionSeed {
-        token: of("token").try_into().map_err(|e| about(format!("{e}")))?,
+        token: of("token").try_into().map_err(about)?,
         identity: of("identity"),
         alias: of("alias"),
-        branch: of("branch").try_into().map_err(|e| about(format!("{e}")))?,
+        branch: of("branch").try_into().map_err(about)?,
         checkout: of("execution_checkout").into(),
         clone: of("clone").into(),
         worktree: of("worktree").into(),
@@ -1055,7 +1056,13 @@ fn fill_queue(dir: &Path, journal: &mut Journal, rng: &mut Rng, bytes: usize, no
     let read = |name: &str| std::fs::read_to_string(channel.join(name)).expect("a queue");
     let (mut commands, mut outcomes) = (read("commands.jsonl"), read("command-outcomes.jsonl"));
     let wanted = bytes.saturating_sub(commands.len());
-    let more = generate::command_queue(rng, commands.lines().count(), LAST, wanted, notes);
+    let more = command_queue(
+        &mut |bytes| generate::prose(rng, bytes),
+        commands.lines().count(),
+        LAST,
+        wanted,
+        notes,
+    );
     commands += &more.commands;
     outcomes += &more.outcomes;
     for committed in more.committed {

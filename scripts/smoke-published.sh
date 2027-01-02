@@ -96,12 +96,13 @@ for command in human-items scratch start plan adopt label hook channel next repl
   esac
 done
 
-# The two hidden verbs, deliberately absent from the list above: neither is on
-# `--help`, because neither is a surface a user types. `start --detach` spawns
+# The three hidden verbs, deliberately absent from the list above: none is on
+# `--help`, because none is a surface a user types. `start --detach` spawns
 # *this binary* at `drive-run`, which is the process that drives the whole run,
 # and at `drive` when that run was given an observer graph — so a published
-# artifact without either cannot launch a detached run at all, and `--help`
-# gives nothing to notice that in.
+# artifact without either cannot launch a detached run at all. `status` and
+# `results` spawn it at `fetch-review-comments`, which hears GitHub out after they
+# have gone. `--help` gives nothing to notice any of the three missing in.
 #
 # What the binary actually said is carried into the failure rather than
 # discarded: "no such subcommand" is the artifact predating the verb, and
@@ -113,7 +114,7 @@ hidden_action() {
     *"unrecognized subcommand"* | *"unknown subcommand"* | *"not found"*)
       echo "the installed binary predates the verb — reinstall the version under test" ;;
     *)
-      echo "the verb is present and would not run — run 'onepipeline $1 --help' by hand against the $label and fix what it reports; do not publish, because every detached launch spawns it" ;;
+      echo "the verb is present and would not run — run 'onepipeline $1 --help' by hand against the $label and fix what it reports; do not publish, because this binary spawns it of itself" ;;
   esac
 }
 
@@ -124,6 +125,10 @@ fi
 if ! said="$(onepipeline drive --help 2>&1)"; then
   fail "the 'drive' command an observed detached launch retains did not run: ${said}" \
     "$(hidden_action drive "${said}")"
+fi
+if ! said="$(onepipeline fetch-review-comments --help 2>&1)"; then
+  fail "the 'fetch-review-comments' command a view leaves asking GitHub did not run: ${said}" \
+    "$(hidden_action fetch-review-comments "${said}")"
 fi
 
 # Reading a run nobody recorded is the smallest command that reaches the ledger,

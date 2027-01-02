@@ -15628,9 +15628,11 @@ that relink where it did not before. Every emitter on the bus redacts what it wr
 
 ## 204. The commands that read runs fold none of them, and no view waits for GitHub — OPEN
 
-**Proposed; nothing in `docs/contract.md` is edited.** The user asked that every command a
-person supervising runs types answer in under a second. What changed of what a run's directory
-holds, and of what the commands print:
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *The commands
+that read runs answer from what each run's directory keeps beside its journal, and say how old
+what GitHub said is rather than wait for it.* The user asked that every command a person
+supervising runs types answer in under a second. What changed of what a run's directory holds,
+and of what the commands print:
 
 - **A run's directory holds `aim.json`**: `schema` (1), `journal_len` and `journal_mtime_ms` as
   `summary.json` states them, `goal` as `goals` prints it, and `repositories`, the identities of

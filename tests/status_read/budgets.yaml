@@ -13,17 +13,18 @@ budgets:
     description: >-
       Status read of one run. Wall seconds of the slowest single `onepipeline status <run>`,
       default text, release build, among ten reads of each run; detail gives each run's median
-      and slowest, and of the slowest the checkpoint read, the render and how often the command
-      queue was parsed. Workload: a settled run of 124,000 records, 102 MB, 19 nodes, 2,100
-      streams and a 7 MB checkpoint, with 77 notes answered `queued` in a 3.7 MB command queue
-      and one settled consumer's cross-run edge into another run's 30 MB journal; a settled run
-      of 8 records; and a live run of 124,000 records with a 2.6 MB queue and two drafts whose
-      comments GitHub answers after 700 ms; under 850 run directories, beside 6,000 onevcs
-      sessions of 100 MB, with a `claude` stand-in on PATH that takes 20 s and records each
-      start. Target by design: the supervisor's most frequent look at a run. Evidence:
-      spike-host-reads measured at most 0.306 s with GitHub's answers held, landing reads
-      apart. The reporter errors on a checkpoint under 6.5 MB, under 2,000 streams, a smaller
-      command queue, or a stand-in start during the default read.
+      and slowest, and of the slowest the checkpoint read, the render, how often the command
+      queue was parsed and how many processes it started to hear GitHub out. Workload: a settled
+      run of 124,000 records, 102 MB, 19 nodes, 2,100 streams and a 7 MB checkpoint, with 77
+      notes answered `queued` in a 3.7 MB command queue and one settled consumer's cross-run
+      edge into another run's 30 MB journal; a settled run of 8 records; and a live run of
+      124,000 records with a 2.6 MB queue and two drafts whose comments GitHub answers after 700
+      ms; under 850 run directories, beside 6,000 onevcs sessions of 100 MB, with a `claude`
+      stand-in on PATH that takes 20 s and records each start. Target by design: the
+      supervisor's most frequent look at a run. Evidence: spike-host-reads measured at most
+      0.306 s with GitHub's answers held, landing reads apart. The reporter errors on a
+      checkpoint under 6.5 MB, under 2,000 streams, a smaller command queue, a stand-in start
+      during the default read, or a read that started more than one process.
   - id: onepipeline-run-results-read-seconds
     measure: reported
     command: [node, report.mjs, ../../target/budget-records/status-read.json, --metric, results]

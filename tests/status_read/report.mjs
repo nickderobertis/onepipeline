@@ -25,11 +25,12 @@ if (recording.schema !== 2) throw new Error(`schema ${recording.schema} is not 2
 const load = `host load ${recording.host_load}`;
 /** One run's ten reads, its slowest's phases, and how often it parsed the command queue. */
 const reads = (name, run) => {
+  if (run.askers > 1) throw new Error(`one read of the ${name} run started ${run.askers} processes`);
   if (run.reads !== 10) throw new Error(`the ${name} run was read ${run.reads} times, not ten`);
   return (
     `${name} run median ${run.median.toFixed(3)} s, slowest ${run.slowest.toFixed(3)} s (read ` +
     `${phase(run, "read")}, render ${phase(run, "render")}, command queue parsed ` +
-    `${run.queue_reads} times)`
+    `${run.queue_reads} times, ${run.askers} process started)`
   );
 };
 

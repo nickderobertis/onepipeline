@@ -23,7 +23,8 @@ use serde_json::{json, Map, Value};
 
 use onevcs_testing::history::HistoryBranch;
 
-use crate::workload::{command_queue, prose, stamp, Rng};
+use crate::command_queue::command_queue;
+use crate::workload::{prose, stamp, Rng};
 
 pub const LARGE: &str = "large-run";
 pub const LIVE: &str = "live-run";
@@ -464,7 +465,9 @@ fn large_run(file: &mut impl Write, run: &str, drafts: &[HistoryBranch], committ
 /// Write `run`'s command queue, all of it claimed and answered, and hand back what its driver
 /// journalled of the notes in it.
 fn queue_of(root: &Path, run: &str, (bytes, notes): (usize, usize)) -> Vec<Value> {
-    let queue = command_queue(&mut Rng::new(77), 0, &node_id(0), bytes, notes);
+    let mut rng = Rng::new(77);
+    let text = &mut |bytes| prose(&mut rng, bytes);
+    let queue = command_queue(text, 0, &node_id(0), bytes, notes);
     let channel = root.join(run).join("channel");
     std::fs::create_dir_all(&channel).expect("a channel");
     for (name, text) in [
@@ -644,6 +647,8 @@ pub fn corpus(root: &Path, store: &Path, undecided: &[HistoryBranch]) -> Generat
     upstream.flush().expect("flushed");
     for (run, queue, drafts) in [(LARGE, QUEUE, 0), (LIVE, LIVE_QUEUE, DRAFTS)] {
         let mut long = open(run);
+        let plan = plan_doc(run, Vec::new()).to_string();
+        std::fs::write(root.join(run).join("plan.json"), plan).expect("the run's plan");
         let committed = queue_of(root, run, queue);
         large_run(&mut long, run, &undecided[..drafts], &committed);
         long.flush().expect("flushed");

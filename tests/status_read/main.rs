@@ -10,6 +10,8 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "../host_history/command_queue.rs"]
+mod command_queue;
 mod generate;
 #[path = "../journal_workload/generate.rs"]
 #[allow(
@@ -227,12 +229,13 @@ impl World {
                         .and_then(|line| serde_json::from_str(line).ok())
                 })
                 .unwrap_or(Value::Null),
-            queue_reads: self.queue_reads(),
+            queue_reads: self.spans_of("channel:commands"),
+            askers: self.spans_of("child:onepipeline"),
         }
     }
 
-    /// How many times the last command parsed the run's command queue, by its span record.
-    fn queue_reads(&self) -> u64 {
+    /// How many spans of `name` the last command recorded.
+    fn spans_of(&self, name: &str) -> u64 {
         let record = std::fs::read_dir(&self.spans)
             .expect("the spans")
             .next()
@@ -243,15 +246,29 @@ impl World {
                 .expect("a record is JSON");
         let spans = record["spans"].as_array().expect("spans").iter();
         spans
-            .filter(|span| span["name"] == "channel:commands")
+            .filter(|span| span["name"] == name)
             .filter_map(|span| span["count"].as_u64())
             .sum()
     }
 
     /// Read `run` with `verb` [`READS`] times, each held to `holds`.
     fn reads(&self, verb: &str, run: &str, holds: &dyn Fn(&str)) -> Vec<Read> {
+        let record = self.runs.join(run).join("review-comments.json");
         let reads = (0..READS).map(|_| {
             let read = self.read(&[verb, run]);
+            // What the process this read left asking writes would let the next one print it
+            // and wait for nothing: each read here meets a GitHub nobody has heard yet.
+            if read.askers > 0 {
+                let began = Instant::now();
+                // It holds the run's plan for as long as it asks.
+                let plan = std::fs::File::open(self.runs.join(run).join("plan.json"));
+                let plan = plan.expect("the run's plan");
+                while !record.exists() || plan.try_lock().is_err() {
+                    assert!(began.elapsed() < HANG, "nothing heard GitHub out");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::fs::remove_file(&record).expect("the record is removed");
+            }
             holds(&read.stdout);
             read
         });
@@ -273,6 +290,7 @@ fn summed(reads: &[Read]) -> Value {
         "slowest": slowest.seconds,
         "phases": slowest.phases,
         "queue_reads": reads.iter().map(|read| read.queue_reads).max(),
+        "askers": reads.iter().map(|read| read.askers).max(),
     })
 }
 
@@ -302,6 +320,8 @@ struct Read {
     stdout: String,
     phases: Value,
     queue_reads: u64,
+    /// The processes it started to hear GitHub out.
+    askers: u64,
 }
 
 fn file_size(path: &Path) -> u64 {
