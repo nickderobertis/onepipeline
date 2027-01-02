@@ -282,7 +282,10 @@ fn blocked_on() -> Vec<(PathBuf, bool)> {
 /// Each inode `/proc/locks` says process `pid` is blocked on, with whether it waits to share
 /// the lock: a waiter's line is `<n>: -> FLOCK ADVISORY READ <pid> <major>:<minor>:<inode>
 /// <start> <end>`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "its unit test reads a list on every platform")
+)]
 fn waited_inodes(locks: &str, pid: u32) -> Vec<(u64, bool)> {
     locks
         .lines()

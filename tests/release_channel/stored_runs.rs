@@ -23,14 +23,14 @@ use crate::harness::{agent, binary, lifecycle, plan_of, World};
 /// The release this host ran when the work started.
 pub(crate) const INSTALLED: &str = "0.142.0";
 
-/// That release's `onepipeline`, installed once from npm and refused unless it reports
+/// That release's `onepipeline`, installed once from npm, where a later run finds it, and refused unless it reports
 /// [`INSTALLED`].
 pub(crate) fn installed() -> &'static Path {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
     PROGRAM.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target/release-compat")
-            .join(format!("npm-{INSTALLED}-{}", std::process::id()));
+            .join(format!("npm-{INSTALLED}"));
         std::fs::create_dir_all(&root).expect("a directory to install into");
         let package = format!("onepipeline-cli@{INSTALLED}");
         let output = Command::new("npm")
@@ -185,14 +185,14 @@ fn each_build_lists_the_runs_the_other_wrote() {
     world.repository("change-open", &[]);
     std::fs::write(
         world.onevcs_home().join("rules.yml"),
-        "version: 3\ndefault:\n  publication: change-open\n  approvals: required\n",
+        "version: 3\nrules: []\ndefault:\n  publication: change-open\n  approvals: required\n",
     )
     .expect("the rules file is written");
     world.script("gh.checks", "lint completed success required");
     let (release, own) = (installed(), binary());
 
     let expected = |name: &str| {
-        let counts = [(name.to_owned(), "3/3 done, 2 not landed".to_owned())];
+        let counts = [(name.to_owned(), "2/2 done, 2 not landed".to_owned())];
         let plain = [(format!("{name}-plain"), "1/1 done".to_owned())];
         counts.into_iter().chain(plain)
     };
@@ -210,7 +210,7 @@ fn each_build_lists_the_runs_the_other_wrote() {
     drive(&world, release, "theirs");
     // What makes the fold needed: that release counts the node the rework replaced.
     let before = tallies(&list(&world, release, "runs"));
-    assert_eq!(before["theirs"], "3/3 done, 3 not landed");
+    assert_eq!(before["theirs"], "2/2 done, 3 not landed");
     assert!(!world.run_file("theirs", "aim.json").exists());
 
     let first = list(&world, &own, "runs");

@@ -90,8 +90,9 @@ impl Known {
         self.changes.get(url)
     }
 
-    /// Add `answered` to what the run at `paths` knows, a read already held that is the
-    /// later of the two kept: a view and the driver may each come back at once.
+    /// Add `answered` to what the run at `paths` knows, keeping a read already held that is
+    /// the later of the two. Two writers at the same moment are not ordered: the file is
+    /// whole either way, and an answer one of them leaves out is asked for again.
     ///
     /// Best effort, as every derived file here is: one that could not be written is asked
     /// for again at the driver's next refresh.
@@ -116,6 +117,29 @@ impl Known {
 mod tests {
     use super::*;
     use crate::review::State;
+
+    /// An answer that arrives after a later one does not replace it.
+    #[test]
+    fn an_older_answer_does_not_replace_a_later_one() {
+        let root =
+            std::env::temp_dir().join(format!("onepipeline-review-known-{}", std::process::id()));
+        let paths = RunPaths::under(&root, "a-run");
+        std::fs::create_dir_all(&paths.dir).expect("a run's directory");
+        let url = "https://example.test/pull/1";
+        let read = |at: &str| Read {
+            read_at: at.to_owned(),
+            comments: Vec::new(),
+        };
+        let heard = |at: &str| {
+            Known::record(&paths, BTreeMap::from([(url.to_owned(), read(at))]));
+            Known::of(&paths).of_change(url).cloned()
+        };
+        let (earlier, later) = ("2026-01-02T03:04:05Z", "2026-01-02T03:10:05Z");
+        assert_eq!(heard(earlier), Some(read(earlier)));
+        assert_eq!(heard(later), Some(read(later)));
+        assert_eq!(heard(earlier), Some(read(later)));
+        std::fs::remove_dir_all(&root).expect("removed");
+    }
 
     /// Every state a comment prints in comes back out of the document as it went in, so a
     /// view prints a known comment as the read that found it printed it.

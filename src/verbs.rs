@@ -349,7 +349,7 @@ pub fn render_results(results: &Results) -> String {
 pub fn render_results_json(results: &Results) -> Result<String> {
     let view = &results.view;
     let mut said = crate::review::ask(&view.paths, &view.state, || !view.liveness().is_undriven())
-        .said(&view.paths, &view.state)?;
+        .said(&view.paths)?;
     let aged = said
         .values()
         .any(|said| !matches!(said, crate::review::Said::Now(_)));

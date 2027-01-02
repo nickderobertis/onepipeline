@@ -2,8 +2,9 @@
 //! says it put in each run, and how they answer while GitHub or a lock holds them up.
 //!
 //! Each journey runs the debug tree's own binary in the host's own environment, over real
-//! onevcs state and Git repositories; GitHub is the loopback, which a journey tells what
-//! review says and when to hold its answers.
+//! onevcs state and Git repositories. GitHub is the loopback, which a journey tells what
+//! review says and when to hold its answers; where a journey is about something else it is
+//! an address nothing answers at, and never the real one.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -15,6 +16,10 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{json, Value};
 
 use crate::{generate, said, until, Ended, Loopback, Scene};
+
+/// The `gh` of every command here, and the address it has where no journey gives it one.
+const GH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/host_history/gh");
+const NOWHERE: &str = "http://127.0.0.1:9";
 
 /// A generated host, and what `host.json` says of it.
 struct Host {
@@ -70,6 +75,8 @@ impl Host {
         command
             .env_clear()
             .envs(self.env())
+            .env("ONEVCS_GH", GH)
+            .env("HOST_HISTORY_GITHUB", NOWHERE)
             .current_dir(&self.root)
             .stdin(Stdio::null());
         command
@@ -518,10 +525,8 @@ impl Reviewed {
     }
 
     fn command(&self) -> Command {
-        let gh = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/host_history/gh");
         let mut command = self.host.command("onepipeline");
         command
-            .env("ONEVCS_GH", gh)
             .env("HOST_HISTORY_GITHUB", format!("http://{}", self.github.at))
             .env("ONEPIPELINE_TEST_CLOCK", &self.clock.0);
         command
@@ -812,7 +817,7 @@ fn slow_host_one_process_hears_github_out_for_a_run_nobody_drives() {
     assert!(std::fs::read(&record).expect("the record") == held);
     // So does one GitHub refuses: here, by not being there.
     let mut refused = world.command();
-    refused.env("HOST_HISTORY_GITHUB", "http://127.0.0.1:9");
+    refused.env("HOST_HISTORY_GITHUB", NOWHERE);
     refused.args(["status", run]);
     Ran::of(&refused.output().expect("the binary starts")).exited(0);
     until("a refused one ends", || world.asking().is_empty());
@@ -825,6 +830,37 @@ fn slow_host_one_process_hears_github_out_for_a_run_nobody_drives() {
     until("it ends with the run", || world.asking().is_empty());
     assert!(!world.host.root.join("runs").join(run).exists());
     world.hold(false);
+}
+
+/// A program that links this crate, and answers no command line of its own by which a process
+/// could be started, renders the same text: it waits no longer, and what GitHub says later is
+/// on the run's record for its next render.
+#[test]
+fn slow_host_a_program_that_links_the_crate_hears_github_out_itself() {
+    let scene = Scene::new("linked");
+    let world = Reviewed::new(&scene);
+    let run = "synthetic-idle";
+    let drafts = world.drafts(run);
+    world.comment(&drafts[0], 31);
+    world.hold(true);
+    // This process is that program, alone in it: nextest runs each journey in its own.
+    for (name, value) in world.command().get_envs() {
+        std::env::set_var(name, value.expect("a variable that is set"));
+    }
+    let root = world.host.root.join("runs");
+    let rendered = || {
+        let status = onepipeline::verbs::status(&root, Some(run)).expect("the run reads");
+        onepipeline::verbs::render_status(&status)
+    };
+    let first = rendered();
+    assert_eq!(first.matches(FETCHING).count(), drafts.len(), "{first}");
+    assert!(world.asking().is_empty(), "a process was started");
+    world.hold(false);
+    until("what GitHub said is on the record", || {
+        world.known(run, &drafts[0], 31).is_some()
+    });
+    let next = rendered();
+    assert!(next.contains(" review IC_31: pending ("), "{next}");
 }
 
 /// Send `run`'s live driver one envelope of `commands`, and wait for its answer.

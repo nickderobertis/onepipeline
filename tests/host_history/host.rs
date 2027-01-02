@@ -676,6 +676,8 @@ fn environment(root: &Path, onevcs_home: &Path, programs: &Programs) -> BTreeMap
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
         // The addresses are hosted in form: nothing of this host may be asked of a real one.
         ("GIT_ALLOW_PROTOCOL", "file".into()),
+        // No `gh` of this host's may look for a credential in the desktop's keyring.
+        ("DBUS_SESSION_BUS_ADDRESS", "disabled:".into()),
         ("ONEVCS_HOME", text(onevcs_home)),
         ("ONEPIPELINE_RUNS_DIR", under("runs")),
         ("ONEPIPELINE_ONEVCS_BIN", text(&programs.onevcs)),

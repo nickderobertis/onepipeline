@@ -215,17 +215,11 @@ pub(crate) struct Asked {
 enum Asker {
     /// The run's live driver, which keeps the record fresh: nobody asks for this view.
     Driver,
-    /// The process this view started: see [`crate::review_fetch`].
+    /// What this view started, which goes on when it has gone: see [`crate::review_fetch`].
     Started(std::sync::mpsc::Receiver<crate::review_fetch::Heard>),
-    /// One another view started, which is still asking.
+    /// What another view started, which is still asking.
     Another,
-    /// Threads of this process, which is a program this crate is linked into and will see
-    /// them out: it has no command line to start a process by.
-    Threads(std::sync::mpsc::Receiver<Answer>),
 }
-
-/// One draft's answer, by its place among the drafts.
-type Answer = (usize, Result<onevcs::ReviewRead>);
 
 /// What a view has to say of one draft's review comments.
 pub(crate) enum Said {
@@ -253,7 +247,7 @@ pub(crate) fn ask(paths: &RunPaths, state: &RunState, driven: impl FnOnce() -> b
     let asker = if drafts.iter().all(|(_, url)| fresh(url)) && (drafts.is_empty() || driven()) {
         Asker::Driver
     } else {
-        asker(paths, &drafts)
+        asker(paths, state)
     };
     Asked {
         began: std::time::Instant::now(),
@@ -269,28 +263,20 @@ fn lately(read: &Read) -> bool {
     read.age().is_some_and(|age| age <= every)
 }
 
-fn asker(paths: &RunPaths, drafts: &[(String, String)]) -> Asker {
-    if let Some(program) = crate::agentgraph::this_cli() {
-        match crate::review_fetch::asking(paths) {
-            Ok(None) => return Asker::Another,
-            Ok(Some(asking)) => {
-                if let Ok(heard) = crate::review_fetch::start(program, paths, asking) {
-                    return Asker::Started(heard);
-                }
-            }
-            Err(_) => {}
-        }
-    }
-    // Also where the process could not be started, or the run keeps nothing to hold.
-    let (send, answers) = std::sync::mpsc::channel();
-    for (at, (_, url)) in drafts.iter().enumerate() {
-        let (send, url) = (send.clone(), url.clone());
-        // A read no thread would start is one that never answers, which the view says.
-        let _ = std::thread::Builder::new()
-            .name("review-comments".to_owned())
-            .spawn(move || send.send((at, crate::vcs::review_comments(&url))));
-    }
-    Asker::Threads(answers)
+fn asker(paths: &RunPaths, state: &RunState) -> Asker {
+    use crate::review_fetch::{asking, start, start_here};
+    let hold = match asking(paths) {
+        Ok(None) => return Asker::Another,
+        Ok(hold) => hold,
+        // A run that keeps nothing to hold is asked about all the same.
+        Err(_) => None,
+    };
+    let program = crate::agentgraph::this_cli();
+    Asker::Started(match (program, hold) {
+        (Some(program), Some(hold)) => start(program, paths, hold)
+            .unwrap_or_else(|_| start_here(paths, state, asking(paths).ok().flatten())),
+        (_, hold) => start_here(paths, state, hold),
+    })
 }
 
 impl Asked {
@@ -300,19 +286,12 @@ impl Asked {
     /// # Errors
     ///
     /// The refusal of the first draft, in the graph's order, GitHub refused.
-    pub(crate) fn said(self, paths: &RunPaths, state: &RunState) -> Result<BTreeMap<String, Said>> {
+    pub(crate) fn said(self, paths: &RunPaths) -> Result<BTreeMap<String, Said>> {
         let wait = crate::timescale::review_view_wait(VIEW_WAIT);
         let began = self.began;
         let left = || wait.saturating_sub(began.elapsed());
         let asking = match self.asker {
             Asker::Driver => false,
-            Asker::Threads(answers) => {
-                let heard = crate::spans::within("wait:review-comments", || {
-                    heard(&answers, self.drafts.len(), &left)
-                });
-                record(paths, state, &self.drafts, heard)?;
-                false
-            }
             Asker::Started(heard) => {
                 use std::sync::mpsc::RecvTimeoutError;
                 let heard =
@@ -359,8 +338,8 @@ impl Asked {
     }
 
     /// The lines a view prints of [`said`](Self::said).
-    pub(crate) fn lines(self, paths: &RunPaths, state: &RunState) -> String {
-        match self.said(paths, state) {
+    pub(crate) fn lines(self, paths: &RunPaths) -> String {
+        match self.said(paths) {
             Ok(said) => said
                 .iter()
                 .map(|(node, said)| match said {
@@ -730,44 +709,6 @@ fn not_drafted(
         return Ok(());
     };
     record_surface(paths, journal, &surface)
-}
-
-/// What answered of `drafts` questions, by place, while there is time `left`.
-fn heard(
-    answers: &std::sync::mpsc::Receiver<Answer>,
-    drafts: usize,
-    left: &dyn Fn() -> std::time::Duration,
-) -> BTreeMap<usize, Result<onevcs::ReviewRead>> {
-    let mut heard = BTreeMap::new();
-    while heard.len() < drafts {
-        let Ok((at, read)) = answers.recv_timeout(left()) else {
-            break;
-        };
-        heard.insert(at, read);
-    }
-    heard
-}
-
-/// Put what this process's own threads heard on the run's record.
-fn record(
-    paths: &RunPaths,
-    state: &RunState,
-    drafts: &[(String, String)],
-    heard: BTreeMap<usize, Result<onevcs::ReviewRead>>,
-) -> Result<()> {
-    let mut read = BTreeMap::new();
-    let mut refused = None;
-    for (at, answer) in heard {
-        let (node, url) = &drafts[at];
-        match answer {
-            Ok(answer) => {
-                read.insert(url.clone(), Read::now(printed(state, node, &answer)));
-            }
-            Err(error) => refused = refused.or(Some(error)),
-        }
-    }
-    Known::record(paths, read);
-    refused.map_or(Ok(()), Err)
 }
 
 /// One line for each of `comments` on `node`'s change request, each ending in `aged`.

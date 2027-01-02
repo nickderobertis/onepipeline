@@ -27,6 +27,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::ledger::RunPaths;
+use crate::projection::RunState;
 use crate::review_known::{Known, Read};
 
 /// The hidden verb this process is asked by, with the run's id.
@@ -132,8 +133,7 @@ fn taken_over(paths: &RunPaths) -> std::io::Result<Option<File>> {
     asking(paths)
 }
 
-/// The process's own body: ask about every draft of the run at once, write down what was
-/// answered, and tell the view.
+/// The process's own body: hear GitHub out, and tell the view if it is still there.
 pub(crate) fn fetch(paths: &RunPaths) -> crate::Result<()> {
     crate::sys::disown_standard_handles();
     let held = taken_over(paths).map_err(|source| crate::Error::Ledger {
@@ -145,11 +145,18 @@ pub(crate) fn fetch(paths: &RunPaths) -> crate::Result<()> {
     };
     end_in_time(paths);
     let projected = crate::checkpoint::Projected::open_with(paths, crate::checkpoint::Persist::No);
-    let mut state: crate::projection::RunState = (*projected).clone();
+    let mut state: RunState = (*projected).clone();
     crate::views::landings_the_run_re_read(&mut state, paths);
-    let drafts: Vec<(String, String)> = crate::review::drafts(&state)
-        .map(|(node, url)| (node.to_owned(), url))
-        .collect();
+    let heard = hear(paths, &state);
+    let heard = serde_json::to_string(&heard).unwrap_or_default();
+    // A view that has gone is the usual reader of this, and no failure.
+    let _ = writeln!(std::io::stdout(), "{heard}");
+    Ok(())
+}
+
+/// Ask about every draft of `state` at once, and put what was answered on the run's record.
+fn hear(paths: &RunPaths, state: &RunState) -> Heard {
+    let drafts: Vec<(&str, String)> = crate::review::drafts(state).collect();
     let answers = crate::vcs::side_by_side(&drafts, drafts.len().saturating_sub(1), |(_, url)| {
         crate::vcs::review_comments(url)
     });
@@ -158,17 +165,33 @@ pub(crate) fn fetch(paths: &RunPaths) -> crate::Result<()> {
     for ((node, url), answer) in drafts.into_iter().zip(answers) {
         match answer {
             Ok(answer) => {
-                let comments = crate::review::printed(&state, &node, &answer);
+                let comments = crate::review::printed(state, node, &answer);
                 read.insert(url, Read::now(comments));
             }
             Err(error) => refused = refused.or(Some(error.to_string())),
         }
     }
     Known::record(paths, read);
-    let heard = serde_json::to_string(&Heard { refused }).unwrap_or_default();
-    // A view that has gone is the usual reader of this, and no failure.
-    let _ = writeln!(std::io::stdout(), "{heard}");
-    Ok(())
+    Heard { refused }
+}
+
+/// Do what the process does on a thread of this one, for a program this crate is linked into
+/// that answers no command line of this crate's: it will see the thread out.
+pub(crate) fn start_here(
+    paths: &RunPaths,
+    state: &RunState,
+    asking: Option<File>,
+) -> Receiver<Heard> {
+    let (send, heard) = mpsc::channel();
+    let (paths, state) = (paths.clone(), state.clone());
+    // A thread the host would not start hangs up, as a process that ended unheard does.
+    let _ = std::thread::Builder::new()
+        .name("review-comments".to_owned())
+        .spawn(move || {
+            let _asking = asking;
+            let _ = send.send(hear(&paths, &state));
+        });
+    heard
 }
 
 /// End this process, and whatever it started, after [`LIFE`] or once the run's directory is
