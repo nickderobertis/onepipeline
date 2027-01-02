@@ -437,6 +437,14 @@ fn a_record_and_a_summary_from_before_launched_by_read_unchanged() {
     let summary_text = serde_json::to_string_pretty(&summary).expect("it serialises");
     // llmlint: ignore[tests_mirror_real_usage] the state under test is a document an *older* build wrote; it is seeded from that build's checked-in golden, and read through the binary and the public reader.
     std::fs::write(paths.summary(), &summary_text).expect("the older summary");
+    // With what this build leaves beside a summary it has listed once: one with none is folded
+    // and written again, which `tests/release_channel/stored_runs.rs` drives.
+    let aim = json!({
+        "schema": 1, "goal": "Golden", "repositories": [],
+        "journal_len": summary["journal_len"], "journal_mtime_ms": summary["journal_mtime_ms"],
+    });
+    // llmlint: ignore[tests_mirror_real_usage] the same seeded state's other half: no verb writes this file beside a document another build wrote without also rewriting that document.
+    std::fs::write(paths.dir.join("aim.json"), aim.to_string()).expect("the aim");
 
     let served = RunSummary::of(&paths).expect("the older summary reads");
     assert_eq!(served.launched_by, None);

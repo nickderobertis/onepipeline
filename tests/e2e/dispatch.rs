@@ -9516,6 +9516,13 @@ fn summary_goldens_at_every_read_version_are_read_by_runs_and_an_unsupported_one
         current["journal_len"] = json!(journal.len());
         current["journal_mtime_ms"] = json!(mtime_ms);
         let text = serde_json::to_string_pretty(&current).unwrap();
+        // With what the writer leaves beside it, of the same journal: a summary alone is one
+        // an older build wrote, which is folded once.
+        let aim = json!({
+            "schema": 1, "journal_len": journal.len(), "journal_mtime_ms": mtime_ms,
+            "goal": "Golden", "repositories": [],
+        });
+        std::fs::write(dir.join("aim.json"), aim.to_string()).unwrap();
         std::fs::write(&path, &text).unwrap();
         std::fs::File::options()
             .write(true)

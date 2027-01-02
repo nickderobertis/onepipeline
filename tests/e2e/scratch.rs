@@ -581,6 +581,7 @@ fn discard_reports_its_own_walk_and_preserves_everything_else() {
                 "events.jsonl",
                 "events.append.json",
                 "summary.json",
+                "aim.json",
                 "checkpoint.json",
             ]
             .iter()
