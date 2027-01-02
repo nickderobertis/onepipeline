@@ -2555,7 +2555,10 @@ fn worker(
         ) {
             eprintln!("{error}");
         }
-        let landing = landing_lock(&run_dir).and_then(|file| file.lock().map(|()| file));
+        let landing = landing_lock(&run_dir).and_then(|file| {
+            let _waiting = crate::lockwaits::waiting(&run_dir.join(LANDING_LOCK_FILE));
+            file.lock().map(|()| file)
+        });
         // llmlint: ignore-block[changed_behavior_has_e2e] a run directory the driver cannot open a
         // file in is one it cannot write this attempt's record into either, a line below; the
         // arm only says so and lands the attempt as one did before the lock existed, and no

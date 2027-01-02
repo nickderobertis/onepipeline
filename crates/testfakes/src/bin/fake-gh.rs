@@ -4326,6 +4326,21 @@ fn own_standings(
         graphql_points: 1,
         rest_requests: 0,
     };
+    // Every read that carries review feedback, with when it was made and what it was charged:
+    // `gh/comment-reads.jsonl`, as a follow read and a holdup read are written down.
+    if !reads.is_empty() {
+        let line = serde_json::json!({
+            "at_ms": fake::monotonic_ms(), "repo": format!("{owner}/{name}"),
+            "changes": changes.iter().map(|change| &change.0).collect::<Vec<_>>(),
+            "graphql_points": cost.graphql_points, "rest_requests": cost.rest_requests,
+        });
+        if let Err(error) = append_line(
+            &dir.join("gh").join("comment-reads.jsonl"),
+            &line.to_string(),
+        ) {
+            fake::fail(&format!("cannot record a comment read: {error}"));
+        }
+    }
     println!("{}", standings_wire(&standings, &reads, cost, dir));
     ExitCode::SUCCESS
 }

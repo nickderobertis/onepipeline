@@ -61,6 +61,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::aim::Aim;
 use crate::event::Envelope;
 use crate::graph;
 use crate::journal;
@@ -595,7 +596,16 @@ impl RunSummary {
     /// next reader a fold and costs this one nothing. A cache written beside a
     /// live driver may be overtaken by that driver's own next append, which is
     /// the same staleness this document is read through in the first place.
+    ///
+    /// A stored document with no [`aim.json`](crate::aim) of the same journal beside it
+    /// is one a build before that file wrote, whose landings include those of the nodes a
+    /// rework replaced: it is folded once, and both are written.
     pub fn of(paths: &RunPaths) -> crate::Result<Self> {
+        Self::with_aim(paths).map(|(summary, _)| summary)
+    }
+
+    /// [`of`](Self::of), with what the run is for: what `goals` lists a run by.
+    pub(crate) fn with_aim(paths: &RunPaths) -> crate::Result<(Self, Aim)> {
         if !paths.exists() {
             return Err(crate::Error::NoSuchRun {
                 run: paths.run.clone(),
@@ -606,17 +616,21 @@ impl RunSummary {
         if let Some(stored) = ledger::read_json_opt::<Self>(&paths.summary()) {
             if (stored.journal_len, stored.journal_mtime_ms) == stamp && stored.run_id == paths.run
             {
-                return stored
-                    .with_the_report_the_run_left(paths)
-                    .with_labels(paths);
+                if let Some(aim) = Aim::current(paths, stamp) {
+                    return stored
+                        .with_the_report_the_run_left(paths)
+                        .with_labels(paths)
+                        .map(|summary| (summary, aim));
+                }
             }
         }
         // Stamped with what the store held **before** the fold, for the reason
         // [`Stamp`] states: a record appended while this read was folding is one
         // this row may not claim to carry.
-        let folded = Self::folded(paths, stamp)?;
+        let (folded, aim) = Self::folded(paths, stamp)?;
+        aim.write(paths);
         let _ = ledger::write_json(&paths.summary(), &folded);
-        folded.with_labels(paths)
+        Ok((folded.with_labels(paths)?, aim))
     }
 
     fn with_labels(mut self, paths: &RunPaths) -> crate::Result<Self> {
@@ -680,12 +694,15 @@ impl RunSummary {
     /// reads what the checkpoint does not cover and nothing else — the fallback a
     /// listing takes for a stale row is the same bounded read a driver's writer
     /// opens with.
-    fn folded(paths: &RunPaths, stamp: Stamp) -> crate::Result<Self> {
+    fn folded(paths: &RunPaths, stamp: Stamp) -> crate::Result<(Self, Aim)> {
         let launch = ledger::read_json(&paths.launch())?;
         // A reader that folds once, so what it folded is written back: a cold run's
         // next reader resumes from it rather than folding the same history again.
         let (maintainer, _) = Maintainer::opened(paths, crate::checkpoint::Persist::Yes);
-        Ok(maintainer.derived(&launch, stamp))
+        Ok((
+            maintainer.derived(&launch, stamp),
+            Aim::of_state(&maintainer.folded.state, stamp),
+        ))
     }
 
     /// Compose the document out of a run's launch record and its folded state.
@@ -766,9 +783,13 @@ impl RunSummary {
                 })
                 .filter(|id| judged.contains(id))
                 .collect(),
+            // A reworked node's change is its replacement's now — the same branch and the
+            // same change request — so it is under the replacement alone, as the views
+            // that fold the run count it.
             landings: state
                 .landings
                 .iter()
+                .filter(|(node, _)| !state.reworks.contains_key(*node))
                 .map(|(node, landing)| {
                     (
                         node.clone(),
@@ -839,12 +860,26 @@ impl Listing {
     /// directory that claimed to be a run and is not being reported as one — so
     /// they arrive on one list.
     pub fn of(root: &Path) -> Self {
+        Self::with_aims(root).0
+    }
+
+    /// [`of`](Self::of), with what each run it read is for, by run id.
+    pub(crate) fn with_aims(root: &Path) -> (Self, BTreeMap<String, Aim>) {
         let index = ledger::all_runs(root);
         let mut summaries = Vec::new();
+        let mut aims = BTreeMap::new();
         let mut skipped = index.skipped;
-        for paths in index.runs {
-            match RunSummary::of(&paths) {
-                Ok(summary) => summaries.push(summary),
+        let read = crate::vcs::side_by_side(
+            &index.runs,
+            crate::vcs::listing_helpers(index.runs.len()),
+            RunSummary::with_aim,
+        );
+        for (paths, read) in index.runs.into_iter().zip(read) {
+            match read {
+                Ok((summary, aim)) => {
+                    aims.insert(summary.run_id.clone(), aim);
+                    summaries.push(summary);
+                }
                 // The refusal as the folding reader already words it. Nothing is
                 // added to it here — a second wording of one refusal is a second
                 // thing to keep true.
@@ -860,11 +895,14 @@ impl Listing {
                 .then_with(|| a.run_id.cmp(&b.run_id))
         });
         skipped.sort_by(|a, b| a.path.cmp(&b.path));
-        Self {
-            root: root.to_path_buf(),
-            summaries,
-            skipped,
-        }
+        (
+            Self {
+                root: root.to_path_buf(),
+                summaries,
+                skipped,
+            },
+            aims,
+        )
     }
 }
 
@@ -1078,7 +1116,10 @@ impl Maintainer {
         let Some(launch) = self.launch() else {
             return;
         };
-        let summary = self.derived(&launch, (self.accounted, journal_stamp(&self.paths).1));
+        let stamp = (self.accounted, journal_stamp(&self.paths).1);
+        let summary = self.derived(&launch, stamp);
+        // First, so a reader holding the summary of a journal finds the aim of that journal.
+        Aim::of_state(&self.folded.state, stamp).write(&self.paths);
         let _ = ledger::write_json_derived(&self.paths.summary(), &summary);
     }
 
@@ -2123,9 +2164,12 @@ mod tests {
         assert_eq!(sealed.event_count, 6);
         let (served, bytes) = cost_of(&paths);
         assert_eq!(served, sealed);
-        assert!(
-            bytes < sealed.journal_len,
-            "the sealed document was folded rather than served: {bytes} bytes read"
+        let documents = [paths.summary(), paths.aim()]
+            .map(|path| std::fs::metadata(path).expect("a derived document").len());
+        assert_eq!(
+            bytes,
+            documents.iter().sum::<u64>(),
+            "the sealed document was folded rather than served"
         );
         use crate::verbs::{LabelGroup, LabelKey, LabelRequest, LabelValue};
         let labels = BTreeMap::from([(
@@ -2148,8 +2192,8 @@ mod tests {
         let (effective, bytes) = cost_of(&paths);
         assert_eq!(effective.labels["kind"], "spikes");
         assert_eq!(effective.group, None);
-        assert_eq!(bytes, cached.len() as u64 + std::fs::metadata(paths.dir.join("labels.json")).unwrap().len(),
-            "a cache hit must read only summary.json and labels.json, never launch.json or the journal");
+        assert_eq!(bytes, documents.iter().sum::<u64>() + std::fs::metadata(paths.dir.join("labels.json")).unwrap().len(),
+            "a cache hit must read only summary.json, aim.json and labels.json, never launch.json or the journal");
         assert_eq!(
             std::fs::read(paths.summary()).unwrap(),
             cached,

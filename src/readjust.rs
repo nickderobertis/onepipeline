@@ -106,7 +106,7 @@ pub(crate) fn lineage_change(state: &RunState, node: &str) -> Option<String> {
 /// settlement names the stack it was drafted on, and off the head only where that names
 /// none — a replacement in flight has its session's immediate base on the record, which
 /// is a parent's branch rather than the root for a stacked draft.
-fn root_of(state: &RunState, node: &str) -> Option<String> {
+pub(crate) fn root_of(state: &RunState, node: &str) -> Option<String> {
     let mut first = node.to_owned();
     let mut seen = BTreeSet::new();
     while seen.insert(first.clone()) {

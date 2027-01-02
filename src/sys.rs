@@ -2228,6 +2228,11 @@ fn platform_open_locked_append(path: &std::path::Path) -> std::io::Result<std::f
         .append(true)
         .read(true)
         .open(path)?;
+    // SAFETY: as below; this request does not wait.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(file);
+    }
+    let _waiting = crate::lockwaits::waiting(path);
     loop {
         // SAFETY: the descriptor is one this function just opened and still
         // owns, and `flock` borrows no memory.
@@ -2284,6 +2289,7 @@ fn platform_open_locked_append(path: &std::path::Path) -> std::io::Result<std::f
     const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
     let waiting_since = std::time::Instant::now();
+    let mut waiting = None;
     loop {
         let attempt = open_shared_for_append(path).and_then(|file| {
             if try_lock_appender(&file)? {
@@ -2302,6 +2308,7 @@ fn platform_open_locked_append(path: &std::path::Path) -> std::io::Result<std::f
                         || code == ERROR_LOCK_VIOLATION as i32
                 ) && waiting_since.elapsed() < DEADLINE =>
             {
+                waiting.get_or_insert_with(|| crate::lockwaits::waiting(path));
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             other => return other,

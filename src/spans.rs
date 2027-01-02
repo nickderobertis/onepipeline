@@ -20,7 +20,8 @@
 //!
 //! **Waits served elsewhere.** The one exception is [`waiting_elsewhere`]: a wait a
 //! thread the verb started sits out on the verb's behalf — a cancelled dispatch's
-//! grace, a write-back's retry interval — recorded under its `wait:*` name from
+//! grace, a write-back's retry interval, a lock another process holds
+//! (`wait:lock:<lock>`, [`crate::lockwaits`]) — recorded under its `wait:*` name from
 //! whichever thread waited. None of it is the verb thread's own time, so its
 //! `self_wall_ms` and `self_cpu_ms` are zero and its `wall_ms` is every such wait's
 //! wall summed, which may overlap the verb thread's spans and each other.
@@ -263,13 +264,19 @@ pub(crate) fn span(name: &'static str) -> Span {
 }
 
 /// Run `work` as one span of `name`.
+///
+/// A call into onevcs is also where a wait for one of its locks would sit, so it is watched
+/// for one whether or not this process records: see [`crate::lockwaits`].
 pub(crate) fn within<T>(name: &'static str, work: impl FnOnce() -> T) -> T {
+    let _watched = name
+        .starts_with("onevcs:")
+        .then(crate::lockwaits::calling_onevcs);
     let _span = span(name);
     work()
 }
 
 /// Every wait [`waiting_elsewhere`] timed, by name: how many and their wall summed.
-static ELSEWHERE: Mutex<BTreeMap<&'static str, (u64, Duration)>> = Mutex::new(BTreeMap::new());
+static ELSEWHERE: Mutex<BTreeMap<Cow<'static, str>, (u64, Duration)>> = Mutex::new(BTreeMap::new());
 
 /// One wait served on a thread other than the verb's, timed until it is dropped;
 /// nothing at all when this process records no spans.
@@ -292,12 +299,23 @@ pub(crate) fn waiting_elsewhere(name: &'static str) -> Elsewhere {
 impl Drop for Elsewhere {
     fn drop(&mut self) {
         let Some(began) = self.began else { return };
-        let waited = began.elapsed();
-        if let Ok(mut waits) = ELSEWHERE.lock() {
-            let entry = waits.entry(self.name).or_default();
-            entry.0 += 1;
-            entry.1 += waited;
-        }
+        add_elsewhere(Cow::Borrowed(self.name), began.elapsed());
+    }
+}
+
+fn add_elsewhere(name: Cow<'static, str>, waited: Duration) {
+    if let Ok(mut waits) = ELSEWHERE.lock() {
+        let entry = waits.entry(name).or_default();
+        entry.0 += 1;
+        entry.1 += waited;
+    }
+}
+
+/// Count a wait of `waited` that is already over as [`waiting_elsewhere`] counts one:
+/// whichever thread sat it out, and nothing when this process records no spans.
+pub(crate) fn waited_elsewhere(name: String, waited: Duration) {
+    if process().is_some() {
+        add_elsewhere(Cow::Owned(name), waited);
     }
 }
 
@@ -623,7 +641,7 @@ fn elsewhere() -> Vec<SpanRecord> {
     waits
         .iter()
         .map(|(name, (count, wall))| SpanRecord {
-            name: (*name).to_owned(),
+            name: name.to_string(),
             count: *count,
             self_wall_ms: 0.0,
             wall_ms: ms(*wall),

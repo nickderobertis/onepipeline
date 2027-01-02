@@ -995,17 +995,24 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
         Verb::RepoRecover(args) => crate::land::land(crate::land::Verb::Recover, args.args),
         Verb::Integrate(args) => crate::land::land(crate::land::Verb::Integrate, args.args),
         Verb::Results(args) => {
-            let results = {
-                let _read = crate::hostphases::phase("read");
-                verbs::results(&resolve(&args.run)?)?
-            };
-            {
+            let paths = resolve(&args.run)?;
+            if args.json {
+                // The document is rendered from the run's state alone.
+                let results = {
+                    let _read = crate::hostphases::phase("read");
+                    verbs::Results {
+                        view: RunView::open_current(&paths)?,
+                    }
+                };
                 let _render = crate::hostphases::phase("render");
-                if args.json {
-                    println!("{}", verbs::render_results_json(&results)?);
-                } else {
-                    print!("{}", verbs::render_results(&results));
-                }
+                println!("{}", verbs::render_results_json(&results)?);
+            } else {
+                let (view, own_records) = {
+                    let _read = crate::hostphases::phase("read");
+                    views::results_read(&paths)?
+                };
+                let _render = crate::hostphases::phase("render");
+                print!("{}", views::results_over(&view, &own_records));
             }
             crate::hostphases::flush();
             Ok(EXIT_SUCCESS)
@@ -1026,6 +1033,12 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
             }
             eprint!("{}", crate::supersession::render_refusals(&answered));
             Ok(answered.exit_code())
+        }
+        // Every run's goal is on its bounded documents, so the listing folds nothing; one
+        // named run is the detail read it has always been.
+        Verb::Goals(args) if args.run.is_none() => {
+            print!("{}", views::goals_listed(&ledger::runs_root()));
+            Ok(EXIT_SUCCESS)
         }
         Verb::Goals(args) => {
             print!(

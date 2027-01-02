@@ -348,43 +348,63 @@ pub fn render_results(results: &Results) -> String {
 /// A host read or serialization failure.
 pub fn render_results_json(results: &Results) -> Result<String> {
     let view = &results.view;
-    let comments = crate::review::read(&view.state)?;
+    let mut said = crate::review::ask(&view.state).said(&view.paths, &view.state)?;
+    let aged = said
+        .values()
+        .any(|said| !matches!(said, crate::review::Said::Now(_)));
+    let mut comments = |node: &str| match said.remove(node) {
+        None => (Vec::new(), None, false),
+        Some(crate::review::Said::Now(comments)) => (comments, None, false),
+        Some(crate::review::Said::Last(read)) => (read.comments, Some(read.read_at), false),
+        Some(crate::review::Said::Unanswered) => (Vec::new(), None, true),
+    };
     let statuses = view.state.statuses();
     to_json(&crate::review::ResultsDocument {
-        schema_version: crate::review::RESULTS_SCHEMA_VERSION,
+        schema_version: if aged {
+            crate::review::RESULTS_AGED_SCHEMA_VERSION
+        } else {
+            crate::review::RESULTS_SCHEMA_VERSION
+        },
         run: &view.paths.run,
         nodes: view
             .state
             .graph
             .iter()
-            .map(|node| crate::review::ResultNode {
-                id: &node.id,
-                status: statuses
-                    .get(&node.id)
-                    .copied()
-                    .unwrap_or(crate::graph::NodeStatus::Pending),
-                outcome: view.state.outcomes.get(&node.id).map(String::as_str),
-                // The standing settlement's own words, as `status --json` reads them: only
-                // for a node settled, never for one still to run or running again.
-                detail: statuses
-                    .get(&node.id)
-                    .filter(|status| {
-                        !matches!(
-                            status,
-                            crate::graph::NodeStatus::Pending
-                                | crate::graph::NodeStatus::Ready
-                                | crate::graph::NodeStatus::Running
-                        )
-                    })
-                    .and_then(|_| view.state.settled_details.get(&node.id))
-                    .map(String::as_str),
-                comments: comments.get(&node.id).cloned().unwrap_or_default(),
-                provisioning_failures: view
-                    .state
-                    .provisioning_failures
-                    .get(&node.id)
-                    .map_or(&[], Vec::as_slice),
-            })
+            .map(|node| (node, comments(&node.id)))
+            .map(
+                |(node, (comments, comments_read_at, comments_unanswered))| {
+                    crate::review::ResultNode {
+                        id: &node.id,
+                        status: statuses
+                            .get(&node.id)
+                            .copied()
+                            .unwrap_or(crate::graph::NodeStatus::Pending),
+                        outcome: view.state.outcomes.get(&node.id).map(String::as_str),
+                        // The standing settlement's own words, as `status --json` reads them: only
+                        // for a node settled, never for one still to run or running again.
+                        detail: statuses
+                            .get(&node.id)
+                            .filter(|status| {
+                                !matches!(
+                                    status,
+                                    crate::graph::NodeStatus::Pending
+                                        | crate::graph::NodeStatus::Ready
+                                        | crate::graph::NodeStatus::Running
+                                )
+                            })
+                            .and_then(|_| view.state.settled_details.get(&node.id))
+                            .map(String::as_str),
+                        comments,
+                        comments_read_at,
+                        comments_unanswered,
+                        provisioning_failures: view
+                            .state
+                            .provisioning_failures
+                            .get(&node.id)
+                            .map_or(&[], Vec::as_slice),
+                    }
+                },
+            )
             .collect(),
     })
 }

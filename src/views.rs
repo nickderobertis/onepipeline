@@ -588,6 +588,7 @@ fn lane_answered(
 /// the one function the hook and this reading both call — for a run nothing is
 /// driving, and nothing for one that is.
 pub fn reading(view: &RunView) -> RunReading {
+    let _queue = crate::channel::one_command_queue_read();
     let liveness = view.liveness();
     let statuses = view.state.statuses();
     let standing = Standing::of_parts(view, liveness, &statuses);
@@ -1782,7 +1783,9 @@ fn rendering(view: Rendered, run: &str) -> Rendering {
             Renders::AsOneStream => reads.retain(|_, carried| carried.still_carried(now)),
         });
     }
-    let pass = render.outermost().then(crate::vcs::passing);
+    // A row of a listing reads through the listing's own pass, which holds every landing
+    // the whole listing asks about: see [`drawn`].
+    let pass = (render.outermost() && !crate::vcs::listing()).then(crate::vcs::passing);
     Rendering(render, pass)
 }
 
@@ -3327,23 +3330,8 @@ impl<'a> Row<'a> {
     fn outstanding(&self, render: &Rendering) -> Outstanding {
         // Every landing below asked together, so each repository is read once for
         // the whole count — the same nodes [`reported_landing_of`] reads, by the
-        // same rules: a drafted node is not counted, and a node recorded landed or
-        // naming no branch or repository is never read.
-        let asked: Vec<crate::vcs::Question<'_>> = self
-            .summary
-            .landings
-            .iter()
-            .filter(|(_, landing)| {
-                !landing.drafted && Landing::parse(&landing.landing) != Some(Landing::Landed)
-            })
-            .filter_map(|(node, landing)| {
-                Some(crate::vcs::Question {
-                    node,
-                    branch: landing.branch.as_deref()?,
-                    repo: Some(landing.repo.as_deref()?),
-                })
-            })
-            .collect();
+        // same rules.
+        let asked: Vec<crate::vcs::Question<'_>> = landing_questions(self.summary).collect();
         crate::vcs::landings_of(&asked);
         let mut outstanding = Outstanding::default();
         for (node, landing) in &self.summary.landings {
@@ -3374,6 +3362,56 @@ impl<'a> Row<'a> {
     fn unread(&self) -> Unread {
         Unread::of(&crate::channel::ChannelState::new(&self.paths).queue())
     }
+}
+
+/// What a run's row asks about its landings: a drafted node is not counted, and a node
+/// recorded landed or naming no branch or repository is never read.
+fn landing_questions(summary: &RunSummary) -> impl Iterator<Item = crate::vcs::Question<'_>> {
+    summary
+        .landings
+        .iter()
+        .filter(|(_, landing)| {
+            !landing.drafted && Landing::parse(&landing.landing) != Some(Landing::Landed)
+        })
+        .filter_map(|(node, landing)| {
+            Some(crate::vcs::Question {
+                node,
+                branch: landing.branch.as_deref()?,
+                repo: Some(landing.repo.as_deref()?),
+            })
+        })
+}
+
+/// Each of `rows` drawn, in order, every landing any of them reports asked first and each
+/// repository once for all of them.
+fn drawn(rows: &[&RunSummary], draw: impl Fn(&RunSummary) -> String + Sync) -> Vec<String> {
+    let asked: Vec<crate::vcs::Question<'_>> = rows
+        .iter()
+        .flat_map(|summary| landing_questions(summary))
+        .collect();
+    crate::vcs::ListingPass::read(&asked).draw(rows, |summary| draw(summary))
+}
+
+/// A grouped listing's text: each group's header over the rows of its runs. A group
+/// narrowed to nothing — `--mine` over a project every run of which is somebody else's —
+/// has no row to head.
+fn grouped_rows(projects: &Projects, draw: impl Fn(&RunSummary) -> String + Sync) -> String {
+    let all: Vec<&RunSummary> = projects
+        .groups
+        .iter()
+        .flat_map(|group| &group.runs)
+        .collect();
+    let mut rows = drawn(&all, draw).into_iter();
+    let mut out = String::new();
+    for group in projects
+        .groups
+        .iter()
+        .filter(|group| !group.runs.is_empty())
+    {
+        out.push_str(&group.header());
+        out.extend(rows.by_ref().take(group.runs.len()));
+    }
+    out
 }
 
 /// A bounded listing grouped by the project each run was launched from.
@@ -3546,28 +3584,11 @@ pub fn runs(root: &Path, mine_only: bool, session: &str) -> String {
 /// One row renderer behind both layouts, so a run's lines inside a group are
 /// byte for byte the lines the flat listing renders for it.
 pub(crate) fn runs_of(projects: &Projects, grouping: Grouping, session: &str) -> String {
-    let mut out = String::new();
-    match grouping {
-        Grouping::Flat => {
-            for summary in by_id(projects.flat()) {
-                out.push_str(&runs_row(&projects.root, summary, session));
-            }
-        }
-        Grouping::Grouped => {
-            // A group narrowed to nothing — `--mine` over a project every run
-            // of which is somebody else's — has no row to head.
-            for group in projects
-                .groups
-                .iter()
-                .filter(|group| !group.runs.is_empty())
-            {
-                out.push_str(&group.header());
-                for summary in &group.runs {
-                    out.push_str(&runs_row(&projects.root, summary, session));
-                }
-            }
-        }
-    }
+    let row = |summary: &RunSummary| runs_row(&projects.root, summary, session);
+    let mut out = match grouping {
+        Grouping::Flat => drawn(&by_id(projects.flat()), row).concat(),
+        Grouping::Grouped => grouped_rows(projects, row),
+    };
     if projects.is_empty() {
         return nothing_grouped(projects);
     }
@@ -3761,17 +3782,7 @@ fn status_run_lines(
 /// Grouped by project, under a header line each, with the run-level lines
 /// beneath it exactly as the flat listing renders them.
 pub(crate) fn status_listed(projects: &Projects) -> String {
-    let mut out = String::new();
-    for group in projects
-        .groups
-        .iter()
-        .filter(|group| !group.runs.is_empty())
-    {
-        out.push_str(&group.header());
-        for summary in &group.runs {
-            out.push_str(&status_row(&projects.root, summary));
-        }
-    }
+    let mut out = grouped_rows(projects, |summary| status_row(&projects.root, summary));
     if projects.is_empty() {
         return nothing_grouped(projects);
     }
@@ -3847,6 +3858,10 @@ fn migrated_hook_lines(view: &RunView) -> String {
 
 /// [`status_of`], with the provider report said or left out.
 pub(crate) fn status_reporting(view: &RunView, providers: Providers) -> String {
+    let _queue = crate::channel::one_command_queue_read();
+    // Asked before anything else is read, so a host that answers as slowly as the landing
+    // read does holds nothing up.
+    let asked = crate::review::ask(&view.state);
     let mut out = String::new();
     for event in &view.state.recalled {
         if event.source == crate::event::Source::Pipeline
@@ -4201,7 +4216,7 @@ pub(crate) fn status_reporting(view: &RunView, providers: Providers) -> String {
             }
         }
     }
-    out.push_str(&review_lines(view));
+    out.push_str(&review_lines(view, asked));
     out
 }
 
@@ -6205,6 +6220,37 @@ fn provisioning_failures<'state>(
 /// `onepipeline results` — per-node outcomes, with each node's own evidence.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the second source is `docs/contract-divergences.md` entry 33, and the gate reconciling it is `tests/contract.rs`: it refuses an entry that is neither marked resolved with the contract naming what its ruling adopted, nor marked open with the proposal it waits on. Entry 33 is open and states this exact proposal, because the contract is approved verbatim and amending it is the planner's, never this repository's.
 pub fn results(view: &RunView) -> String {
+    results_over(
+        view,
+        &crate::journal_selected::pipeline_records(&view.paths.journal()),
+    )
+}
+
+/// `onepipeline results` as the binary prints it: [`results`]'s text, off the run's
+/// checkpoint and one read of its journal that parses only the records the text is printed
+/// from.
+///
+/// # Errors
+///
+/// A run whose store cannot be read.
+pub(crate) fn results_read(paths: &RunPaths) -> crate::Result<(RunView, Vec<Envelope>)> {
+    let mut view = RunView::open_current(paths)?;
+    let appended = crate::journal_selected::results_records(&paths.journal());
+    let own = appended
+        .iter()
+        .filter(|event| event.source == Source::Pipeline)
+        .cloned()
+        .collect();
+    view.events = appended;
+    crate::journal::merge_order(&mut view.events);
+    Ok((view, own))
+}
+
+/// [`results`], given this crate's own records of the run in the order they were appended.
+pub(crate) fn results_over(view: &RunView, own_records: &[Envelope]) -> String {
+    // One command reads its channel's command queue once, however many notes it asks about.
+    let _queue = crate::channel::one_command_queue_read();
+    let asked = crate::review::ask(&view.state);
     let render = rendering(Rendered::Results, &view.paths.run);
     // Every node has a line here, so every node is asked about at once, and each
     // repository is read once for all of them.
@@ -6225,7 +6271,7 @@ pub fn results(view: &RunView) -> String {
         view.paths.run,
         graph::state_of(&view.state.statuses()).as_str()
     );
-    out.push_str(&review_lines(view));
+    out.push_str(&review_lines(view, asked));
     let shut_down = HostShutdown::of(view);
     let from_the_store = FromTheStore::of(view);
     if let Some(from) = &from_the_store {
@@ -6434,10 +6480,9 @@ pub fn results(view: &RunView) -> String {
     // Under the graph, because a hook is the run's rather than any node's.
     // In the order they were appended, and only this crate's own: no relayed record
     // decides a graph's ending or a home status, and those are nearly all of a long run.
-    let own_records = crate::journal_selected::pipeline_records(&view.paths.journal());
-    out.push_str(&crate::hooks::results_lines(&view.paths, &own_records));
+    out.push_str(&crate::hooks::results_lines(&view.paths, own_records));
     // And what the store answered when the run's home was marked `done`, the run's too.
-    out.push_str(&crate::home::results_line(&own_records));
+    out.push_str(&crate::home::results_line(own_records));
     // And the last maintenance sweep that did something, for the same reason.
     out.push_str(&crate::maintenance::results_lines(view));
     out.push_str(&crate::scratch::lines(view, None));
@@ -7102,42 +7147,59 @@ pub(crate) fn goals_grouped(survey: &Survey, projects: &Projects) -> String {
 
 /// One run's lines of `onepipeline goals`.
 fn goals_of(view: &RunView) -> String {
-    let goal = view
-        .state
-        .plan
-        .as_ref()
-        .and_then(|plan| plan.goal.as_ref())
-        .map(|goal| goal.text.clone())
-        .unwrap_or_else(|| crate::plan::NO_GOAL.to_string());
-    let mut out = format!(
-        "{}  {}\n  {}\n  {}\n",
-        view.paths.run,
+    // The same lines a listing prints off `aim.json`, off this view's own fold; the stamp
+    // is of no journal because nothing stores this one.
+    crate::aim::Aim::of_state(&view.state, (0, 0)).lines(
+        &view.paths.run,
         liveness_word(view),
-        goal,
-        view.summary()
-    );
-    // The repository identities this run holds, so two planners can see
-    // whether they would share a checkout.
-    let mut repos: Vec<&str> = view
-        .state
-        .graph
-        .iter()
-        .filter_map(|node| node.repo.as_deref())
-        .collect();
-    repos.sort_unstable();
-    repos.dedup();
-    if !repos.is_empty() {
-        out.push_str(&format!("  identities: {}\n", repos.join(", ")));
+        &view.summary(),
+    )
+}
+
+/// `onepipeline goals` given **no run**, as the binary prints it: [`goals_grouped`]'s lines
+/// off each run's bounded documents, with no journal opened.
+///
+/// A run is listed where its launch record reads, as the folding survey lists one: a run
+/// whose record does not is named as skipped, whatever its derived documents say.
+pub(crate) fn goals_listed(root: &Path) -> String {
+    let (mut listing, aims) = crate::summary::Listing::with_aims(root);
+    let mut unreadable = Vec::new();
+    listing.summaries.retain(|summary| {
+        let paths = RunPaths::under(root, &summary.run_id);
+        match ledger::read_json::<LaunchRecord>(&paths.launch()) {
+            Ok(_) => true,
+            Err(error) => {
+                unreadable.push(Skipped {
+                    path: paths.dir,
+                    reason: error.to_string(),
+                });
+                false
+            }
+        }
+    });
+    listing.skipped.extend(unreadable);
+    listing.skipped.sort_by(|a, b| a.path.cmp(&b.path));
+    let projects = Projects::of(&listing);
+    if projects.is_empty() {
+        return nothing_grouped(&projects);
     }
+    let mut out = grouped_rows(&projects, |summary| {
+        let row = Row::of(root, summary);
+        aims.get(&summary.run_id).map_or_else(String::new, |aim| {
+            aim.lines(
+                &summary.run_id,
+                summary_standing_word(root, summary),
+                &row.tally(),
+            )
+        })
+    });
+    out.push_str(&skipped_lines(&projects.skipped));
     out
 }
 
 // llmlint: ignore-block[cli_output_contract] The approved status/results SDK renderers return String and existing terminal diagnostics are part of that view. The planner ruled to retain those signatures and show host-read failures in the view; review and results --json carry failures through their separate exit/error paths. The refusal journey drives all three paths.
-fn review_lines(view: &RunView) -> String {
-    match crate::review::read(&view.state) {
-        Ok(comments) => crate::review::lines(&comments),
-        Err(error) => format!("  review state could not be read: {error}\n"),
-    }
+fn review_lines(view: &RunView, asked: crate::review::Asked) -> String {
+    asked.lines(&view.paths, &view.state)
 }
 // llmlint: ignore-end[cli_output_contract]
 

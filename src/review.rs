@@ -36,8 +36,7 @@ pub(crate) enum State {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Comment {
     pub(crate) id: onevcs::CommentId,
     pub(crate) author: String,
@@ -168,7 +167,8 @@ fn answered_by(state: &RunState, node: &str, comment: &str) -> Option<String> {
     found
 }
 
-fn drafts(state: &RunState) -> impl Iterator<Item = (&str, String)> {
+/// Each draft the run holds open, by node, with its change request.
+pub(crate) fn drafts(state: &RunState) -> impl Iterator<Item = (&str, String)> {
     state.graph.iter().filter_map(|node| {
         if state.superseded.contains_key(&node.id)
             || state.landings.get(&node.id) != Some(&crate::graph::Landing::Unlanded)
@@ -181,25 +181,129 @@ fn drafts(state: &RunState) -> impl Iterator<Item = (&str, String)> {
     })
 }
 
-pub(crate) fn read(state: &RunState) -> Result<BTreeMap<String, Vec<Comment>>> {
-    let mut found = BTreeMap::new();
-    for (node, url) in drafts(state) {
-        let read = crate::vcs::review_comments(&url)?;
-        let comments = read
-            .comments
-            .iter()
-            .filter(|comment| !comment.ours)
-            .map(|comment| Comment {
-                id: comment.id.clone(),
-                author: comment.author.clone(),
-                url: comment.url.clone(),
-                updated_at: comment.updated_at.clone(),
-                state: derive(state, node, comment, &read.comments),
-            })
-            .collect();
-        found.insert(node.to_owned(), comments);
+/// What the views print of each comment `read` found on `node`'s change request.
+pub(crate) fn printed(state: &RunState, node: &str, read: &onevcs::ReviewRead) -> Vec<Comment> {
+    read.comments
+        .iter()
+        .filter(|comment| !comment.ours)
+        .map(|comment| Comment {
+            id: comment.id.clone(),
+            author: comment.author.clone(),
+            url: comment.url.clone(),
+            updated_at: comment.updated_at.clone(),
+            state: derive(state, node, comment, &read.comments),
+        })
+        .collect()
+}
+
+/// How long a view waits for GitHub, from when it asked: long enough for most answers,
+/// and little enough that a host answering slowly holds no view up.
+pub(crate) const VIEW_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// A view's question to GitHub about every draft of its run, all at once, out while the
+/// view reads everything else.
+pub(crate) struct Asked {
+    began: std::time::Instant,
+    drafts: Vec<(String, String)>,
+    answers: std::sync::mpsc::Receiver<(usize, Result<onevcs::ReviewRead>)>,
+}
+
+/// What a view has to say of one draft's review comments.
+pub(crate) enum Said {
+    /// GitHub answered this view.
+    Now(Vec<Comment>),
+    /// It has not, and this is the last it is known to have said.
+    Last(crate::review_known::Read),
+    /// It has not, and nothing is known.
+    Unanswered,
+}
+
+/// Ask about each draft of `state`, without waiting for any.
+pub(crate) fn ask(state: &RunState) -> Asked {
+    let drafts: Vec<(String, String)> = drafts(state)
+        .map(|(node, url)| (node.to_owned(), url))
+        .collect();
+    let (send, answers) = std::sync::mpsc::channel();
+    for (at, (_, url)) in drafts.iter().enumerate() {
+        let (send, url) = (send.clone(), url.clone());
+        // A read no thread would start is one that never answers, which the view says.
+        let _ = std::thread::Builder::new()
+            .name("review-comments".to_owned())
+            .spawn(move || send.send((at, crate::vcs::review_comments(&url))));
     }
-    Ok(found)
+    Asked {
+        began: std::time::Instant::now(),
+        drafts,
+        answers,
+    }
+}
+
+impl Asked {
+    /// What is to be said of each draft, by node, waiting out what is left of
+    /// [`VIEW_WAIT`]. What answered is put on the run's record for the next view.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the first draft, in the graph's order, GitHub refused.
+    pub(crate) fn said(self, paths: &RunPaths, state: &RunState) -> Result<BTreeMap<String, Said>> {
+        let mut answered: BTreeMap<usize, Result<onevcs::ReviewRead>> = BTreeMap::new();
+        crate::spans::within("wait:review-comments", || {
+            while answered.len() < self.drafts.len() {
+                let left = VIEW_WAIT.saturating_sub(self.began.elapsed());
+                let Ok((at, read)) = self.answers.recv_timeout(left) else {
+                    break;
+                };
+                answered.insert(at, read);
+            }
+        });
+        let mut said = BTreeMap::new();
+        let mut fresh = BTreeMap::new();
+        let mut refused = None;
+        let mut unanswered = Vec::new();
+        for (at, (node, url)) in self.drafts.into_iter().enumerate() {
+            match answered.remove(&at) {
+                Some(Ok(read)) => {
+                    let comments = printed(state, &node, &read);
+                    fresh.insert(url, crate::review_known::Read::now(comments.clone()));
+                    said.insert(node, Said::Now(comments));
+                }
+                Some(Err(error)) => refused = refused.or(Some(error)),
+                None => unanswered.push((node, url)),
+            }
+        }
+        crate::review_known::Known::record(paths, fresh);
+        if let Some(error) = refused {
+            return Err(error);
+        }
+        if !unanswered.is_empty() {
+            let known = crate::review_known::Known::of(paths);
+            for (node, url) in unanswered {
+                let last = known.of_change(&url).cloned();
+                said.insert(node, last.map_or(Said::Unanswered, Said::Last));
+            }
+        }
+        Ok(said)
+    }
+
+    /// The lines a view prints of [`said`](Self::said).
+    pub(crate) fn lines(self, paths: &RunPaths, state: &RunState) -> String {
+        match self.said(paths, state) {
+            Ok(said) => said
+                .iter()
+                .map(|(node, said)| match said {
+                    Said::Now(comments) => lines(node, comments, ""),
+                    Said::Last(read) if read.comments.is_empty() => {
+                        format!("  {node} review: no comments, {}\n", read.as_of())
+                    }
+                    Said::Last(read) => lines(node, &read.comments, &format!(", {}", read.as_of())),
+                    Said::Unanswered => format!(
+                        "  {node} review: GitHub has not answered yet, and no comments are known\n"
+                    ),
+                })
+                .collect(),
+            Err(error) => format!("  review state could not be read: {error}\n"),
+        }
+    }
 }
 
 fn metadata(comment: &ReviewComment) -> crate::payload::ReviewCommentMetadata {
@@ -545,36 +649,35 @@ fn not_drafted(
     record_surface(paths, journal, &surface)
 }
 
-pub(crate) fn lines(comments: &BTreeMap<String, Vec<Comment>>) -> String {
+/// One line for each of `comments` on `node`'s change request, each ending in `aged`.
+fn lines(node: &str, comments: &[Comment], aged: &str) -> String {
     let mut text = String::new();
-    for (node, comments) in comments {
-        for comment in comments {
-            let state = match &comment.state {
-                State::Pending => "pending".to_owned(),
-                State::BeingReworked { rework } => format!("being reworked by {rework}"),
-                State::Answered {
-                    reply_url,
-                    rework,
-                    commits,
-                } => {
-                    let by = rework
-                        .as_ref()
-                        .map(|rework| format!(" by {rework}"))
-                        .unwrap_or_default();
-                    let linked = if commits.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", commits.join(", "))
-                    };
-                    format!("answered{by}{linked}: {reply_url}")
-                }
-                State::Declined { reply_url } => format!("declined: {reply_url}"),
-            };
-            text.push_str(&format!(
-                "  {node} review {}: {state} ({})\n",
-                comment.id.0, comment.url
-            ));
-        }
+    for comment in comments {
+        let state = match &comment.state {
+            State::Pending => "pending".to_owned(),
+            State::BeingReworked { rework } => format!("being reworked by {rework}"),
+            State::Answered {
+                reply_url,
+                rework,
+                commits,
+            } => {
+                let by = rework
+                    .as_ref()
+                    .map(|rework| format!(" by {rework}"))
+                    .unwrap_or_default();
+                let linked = if commits.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", commits.join(", "))
+                };
+                format!("answered{by}{linked}: {reply_url}")
+            }
+            State::Declined { reply_url } => format!("declined: {reply_url}"),
+        };
+        text.push_str(&format!(
+            "  {node} review {}: {state} ({}){aged}\n",
+            comment.id.0, comment.url
+        ));
     }
     text
 }
@@ -636,6 +739,11 @@ fn record_surface(paths: &RunPaths, journal: &mut Journal, surface: &Surface) ->
 /// document's other fields.
 pub(crate) const RESULTS_SCHEMA_VERSION: u32 = 4;
 
+/// The version of a document in which GitHub had not answered about some node: such a node
+/// says when its comments were read, or that none are known. A document no node of which
+/// does is [`RESULTS_SCHEMA_VERSION`]'s, unchanged.
+pub(crate) const RESULTS_AGED_SCHEMA_VERSION: u32 = 5;
+
 /// The JSON results view; comment lists are absent when empty.
 #[derive(Serialize)]
 pub(crate) struct ResultsDocument<'a> {
@@ -655,6 +763,12 @@ pub(crate) struct ResultNode<'a> {
     pub(crate) detail: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) comments: Vec<Comment>,
+    /// When `comments` was read, where GitHub had not answered this document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) comments_read_at: Option<String>,
+    /// Whether GitHub had not answered and no comments are known.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) comments_unanswered: bool,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub(crate) provisioning_failures: &'a [crate::provisioning::Failure],
 }

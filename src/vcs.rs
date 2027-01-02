@@ -1471,6 +1471,46 @@ impl Drop for Passing {
     }
 }
 
+/// The landings of a whole listing, read before a row of it is drawn: one pass every row
+/// shares, so a repository several runs have work in is read once rather than once a run.
+pub(crate) struct ListingPass(Arc<LandingPass>);
+
+thread_local! {
+    /// Whether this thread is drawing a row of a listing, whose pass is the listing's.
+    static LISTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread is drawing a row of a [`ListingPass`]: a render opened inside one
+/// reads through it rather than opening a pass of its own.
+pub(crate) fn listing() -> bool {
+    LISTING.get()
+}
+
+impl ListingPass {
+    /// Read the landings every row will ask for, each repository once, side by side.
+    pub(crate) fn read(asked: &[Question<'_>]) -> Self {
+        let pass = Arc::<LandingPass>::default();
+        pass.read(asked);
+        Self(pass)
+    }
+
+    /// `draw` of each of `rows`, in order, over a few threads that share this pass.
+    pub(crate) fn draw<T: Sync, R: Send>(
+        &self,
+        rows: &[T],
+        draw: impl Fn(&T) -> R + Sync,
+    ) -> Vec<R> {
+        side_by_side(rows, listing_helpers(rows.len()), |row| {
+            let outer = LISTING.replace(true);
+            PASSES.with_borrow_mut(|passes| passes.push(Arc::clone(&self.0)));
+            let _shared = Passing(());
+            let drawn = draw(row);
+            LISTING.set(outer);
+            drawn
+        })
+    }
+}
+
 /// The pass this thread is in, or a pass of its own for a read asked outside one.
 fn this_pass() -> Arc<LandingPass> {
     PASSES.with_borrow(|passes| passes.last().cloned().unwrap_or_default())
@@ -1814,12 +1854,18 @@ fn helpers_for(reads: usize) -> usize {
         .saturating_sub(1)
 }
 
+/// How many helpers a listing of `runs` runs reads and draws its rows with: a few, since a
+/// row is a handful of small files and more threads than that wait on each other.
+pub(crate) fn listing_helpers(runs: usize) -> usize {
+    helpers_for(runs).min(3)
+}
+
 /// `read` of each of `items`, in order, taken by the calling thread and as many as
 /// `helpers` more, each taking the next item not yet taken until none is left.
 ///
 /// The caller reads too, and a helper the host will not start is one fewer pair
 /// of hands rather than a refusal: every item is read whatever number started.
-fn side_by_side<T: Sync, R: Send>(
+pub(crate) fn side_by_side<T: Sync, R: Send>(
     items: &[T],
     helpers: usize,
     read: impl Fn(&T) -> R + Sync,
