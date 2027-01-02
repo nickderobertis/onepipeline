@@ -92,6 +92,10 @@ pub(crate) fn check() -> Result<()> {
     shadow_create_or_refusal()
         .as_ref()
         .map(|_| ())
+        .map_err(|refusal| Error::Invalid(refusal.clone()))?;
+    review_wait_or_refusal()
+        .as_ref()
+        .map(|_| ())
         .map_err(|refusal| Error::Invalid(refusal.clone()))
 }
 
@@ -192,6 +196,52 @@ fn read_shadow_create() -> std::result::Result<Option<u64>, String> {
 /// was named one.
 pub(crate) fn shadow_create_seconds() -> Option<u64> {
     shadow_create_or_refusal().as_ref().ok().copied().flatten()
+}
+
+/// The variable naming, in milliseconds, how long a view waits for GitHub's answer about review
+/// comments, in place of the shipped [`VIEW_WAIT`](crate::review::VIEW_WAIT): a journey
+/// whose subject is what a view says of an answer may not turn on how fast a loaded machine
+/// starts the double that gives it. A test setting of the debug build like [`TIME_SCALE_ENV`],
+/// read once and never by a build without debug assertions.
+// Only the debug build reads it; a release build reads no test setting at all.
+#[cfg_attr(not(any(debug_assertions, test)), allow(dead_code))]
+pub(crate) const REVIEW_WAIT_ENV: &str = "ONEPIPELINE_TEST_REVIEW_VIEW_WAIT_MS";
+
+/// The wait [`REVIEW_WAIT_ENV`] names, or the refusal of what it was given.
+fn review_wait_or_refusal() -> &'static std::result::Result<Option<u64>, String> {
+    static WAIT: OnceLock<std::result::Result<Option<u64>, String>> = OnceLock::new();
+    WAIT.get_or_init(read_review_wait)
+}
+
+#[cfg(debug_assertions)]
+fn read_review_wait() -> std::result::Result<Option<u64>, String> {
+    let Some(setting) = std::env::var_os(REVIEW_WAIT_ENV) else {
+        return Ok(None);
+    };
+    setting
+        .to_str()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .filter(|wait| (1..=600_000).contains(wait))
+        .map(Some)
+        .ok_or_else(|| {
+            format!("{REVIEW_WAIT_ENV} must be a whole number of milliseconds from 1 to 600000, not {setting:?}")
+        })
+}
+
+/// A release build reads no such setting: a view waits what it ships with.
+#[cfg(not(debug_assertions))]
+fn read_review_wait() -> std::result::Result<Option<u64>, String> {
+    Ok(None)
+}
+
+/// How long a view waits for GitHub: `shipped`, unless a debug build was named another.
+pub(crate) fn review_view_wait(shipped: Duration) -> Duration {
+    review_wait_or_refusal()
+        .as_ref()
+        .ok()
+        .copied()
+        .flatten()
+        .map_or(shipped, Duration::from_millis)
 }
 
 /// The variable naming the **journey's clock**: a directory a journey owns, holding the time

@@ -271,3 +271,19 @@ fn a_shadow_create_lease_that_is_no_whole_number_of_seconds_is_refused_by_the_va
             .err_has("must be a whole number of seconds from 1 to 86400");
     }
 }
+
+/// The debug build's wait for GitHub's review comments is refused, by the variable's name, when
+/// it is not a whole number of milliseconds, before the verb runs as the settings beside it are.
+#[test]
+fn a_review_wait_that_is_no_whole_number_of_milliseconds_is_refused() {
+    let world = World::new("time-scale-review-wait");
+    for invalid in ["soon", "0", "-5", "1.5", "600001"] {
+        let mut command = world.cmd(&["runs"]);
+        command.env(crate::harness::REVIEW_WAIT_ENV, invalid);
+        world
+            .run_on(command, &format!("runs with a review wait of {invalid:?}"))
+            .exited(REFUSED)
+            .err_has(crate::harness::REVIEW_WAIT_ENV)
+            .err_has("must be a whole number of milliseconds from 1 to 600000");
+    }
+}

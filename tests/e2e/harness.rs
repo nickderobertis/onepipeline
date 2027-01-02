@@ -701,6 +701,14 @@ pub const TIME_SCALE_ENV: &str = "ONEPIPELINE_TEST_TIME_SCALE";
 /// default is [`World::scaled`] of the shipped one, so the two can never disagree.
 pub const TIME_SCALE: f64 = 0.25;
 
+/// The variable naming how long a view waits for GitHub's answer about review comments: the
+/// suite's copy of `src/timescale.rs`'s `REVIEW_WAIT_ENV`, for the reason [`TIME_SCALE_ENV`]
+/// is one. A world names one no answer of the double outlasts, so what a journey reads of a
+/// view never turns on how busy the machine is; `tests/host_history` drives the shipped wait.
+/// `time_scale::a_review_wait_that_is_no_whole_number_of_milliseconds_is_refused` is what fails
+/// if the crate renames it.
+pub const REVIEW_WAIT_ENV: &str = "ONEPIPELINE_TEST_REVIEW_VIEW_WAIT_MS";
+
 /// The variable naming the directory a debug binary reads a journey's clock from: the
 /// suite's copy of `src/timescale.rs`'s `CLOCK_ENV`, for the reason [`TIME_SCALE_ENV`] is
 /// one. `time_scale::a_wait_scheduled_on_the_journeys_clock_passes_when_the_journey_moves_it`
@@ -1740,6 +1748,7 @@ impl World {
             // [`TIME_SCALE`]. Before `self.environment`, so a world that says otherwise —
             // [`World::at_shipped_time`] — is the one that holds.
             .env(TIME_SCALE_ENV, TIME_SCALE_SETTING)
+            .env(REVIEW_WAIT_ENV, "120000")
             // The asker *this* suite's own dispatch was given. This suite runs
             // inside a dispatch of the very system it is a library for, and a
             // leaked value would make every `onemessagebus serve` a journey starts one

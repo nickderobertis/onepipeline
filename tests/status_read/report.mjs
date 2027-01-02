@@ -21,7 +21,17 @@ const phase = (read, name) => {
   if (typeof wall !== "number") throw new Error(`the recording holds no ${name} phase`);
   return `${wall.toFixed(1)} ms`;
 };
+if (recording.schema !== 2) throw new Error(`schema ${recording.schema} is not 2`);
 const load = `host load ${recording.host_load}`;
+/** One run's ten reads, its slowest's phases, and how often it parsed the command queue. */
+const reads = (name, run) => {
+  if (run.reads !== 10) throw new Error(`the ${name} run was read ${run.reads} times, not ten`);
+  return (
+    `${name} run median ${run.median.toFixed(3)} s, slowest ${run.slowest.toFixed(3)} s (read ` +
+    `${phase(run, "read")}, render ${phase(run, "render")}, command queue parsed ` +
+    `${run.queue_reads} times)`
+  );
+};
 
 const reporters = {
   status({ status: s }) {
@@ -33,14 +43,16 @@ const reporters = {
     if (s.stand_in_starts !== 0) {
       missing.push(`the stand-in provider CLI started ${s.stand_in_starts} times in the default read`);
     }
+    if (s.queue_bytes.large < 3_650_000 || s.queue_bytes.live < 2_550_000) {
+      missing.push(`the command queues hold ${s.queue_bytes.large} and ${s.queue_bytes.live} bytes`);
+    }
     if (missing.length > 0) throw new Error(`the corpus lacks its drivers: ${missing.join("; ")}`);
     report(
       s.seconds,
-      `${load}; large run ${s.large.seconds.toFixed(3)} s (checkpoint read ` +
-        `${phase(s.large, "read")}, render ${phase(s.large, "render")}), small run ` +
-        `${s.small.seconds.toFixed(3)} s (checkpoint read ${phase(s.small, "read")}, render ` +
-        `${phase(s.small, "render")}); checkpoint ${s.checkpoint_bytes} bytes, ` +
-        `${s.records} records, ${s.streams} streams, ${s.run_directories} run directories, ` +
+      `${load}; ${reads("large", s.large)}; ${reads("small", s.small)}; ` +
+        `${reads("live", s.live)}, GitHub answering after ${recording.github_seconds} s; ` +
+        `checkpoint ${s.checkpoint_bytes} bytes, ${s.records} records, ${s.streams} streams, ` +
+        `${s.run_directories} run directories, ${s.onevcs_sessions} onevcs sessions, ` +
         `stand-in provider CLI started ${s.stand_in_starts} times`,
     );
   },
@@ -48,7 +60,7 @@ const reporters = {
     if (r.streams < 2_000) throw new Error(`the run holds ${r.streams} streams, under 2,000`);
     report(
       r.seconds,
-      `${load}; journal read and fold ${phase(r, "read")}, render ${phase(r, "render")}; ` +
+      `${load}; ${reads("large", r.large)}; ${reads("live", r.live)}; ` +
         `${r.records} records, ${r.streams} streams`,
     );
   },

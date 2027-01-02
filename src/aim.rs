@@ -39,20 +39,36 @@ pub(crate) struct Aim {
 
 impl Aim {
     /// What a run at `state` is for, folded from the journal `stamp` describes.
-    pub(crate) fn of_state(state: &RunState, (journal_len, journal_mtime_ms): (u64, u64)) -> Self {
-        let goal = state
-            .plan
-            .as_ref()
-            .and_then(|plan| plan.goal.as_ref())
-            .map_or_else(
-                || crate::plan::NO_GOAL.to_string(),
-                |goal| goal.text.clone(),
-            );
-        let repositories: std::collections::BTreeSet<&str> = state
-            .graph
-            .iter()
-            .filter_map(|node| node.repo.as_deref())
-            .collect();
+    pub(crate) fn of_state(state: &RunState, stamp: (u64, u64)) -> Self {
+        Self::of(
+            state.plan.as_ref(),
+            state.graph.iter().filter_map(|node| node.repo.as_deref()),
+            stamp,
+        )
+    }
+
+    /// What a run was launched for, by its own `plan.json`: all there is to say of one whose
+    /// journal cannot be read.
+    pub(crate) fn of_plan(paths: &RunPaths, stamp: (u64, u64)) -> Self {
+        let plan = crate::views::plan_of(paths).ok();
+        let nodes = plan.iter().flat_map(|plan| &plan.tasks);
+        Self::of(
+            plan.as_ref(),
+            nodes.filter_map(|node| node.repo.as_deref()),
+            stamp,
+        )
+    }
+
+    fn of<'a>(
+        plan: Option<&crate::plan::Plan>,
+        repositories: impl Iterator<Item = &'a str>,
+        (journal_len, journal_mtime_ms): (u64, u64),
+    ) -> Self {
+        let goal = plan.and_then(|plan| plan.goal.as_ref()).map_or_else(
+            || crate::plan::NO_GOAL.to_string(),
+            |goal| goal.text.clone(),
+        );
+        let repositories: std::collections::BTreeSet<&str> = repositories.collect();
         Self {
             schema: AIM_SCHEMA_VERSION,
             journal_len,

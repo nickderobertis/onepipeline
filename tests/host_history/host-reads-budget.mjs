@@ -62,6 +62,12 @@ const reporters = {
   growth({ few, many }) {
     holds(few, { runs: 100, journal_bytes: 5e7, settled_history_bytes: 0, sessions: 600 });
     holds(many, { runs: 100, journal_bytes: 5e7, settled_history_bytes: 4.5e8, sessions: 6000 });
+    // What is added is other managers' sessions: the asked one's own history stands still.
+    const own = [few.own, many.own];
+    const bytes = own.map((of) => of.stream_bytes);
+    if (own[0].sessions !== own[1].sessions || Math.abs(bytes[1] - bytes[0]) > 0.1 * bytes[0]) {
+      throw new Error(`the asked session's own history differs: ${JSON.stringify(own)}`);
+    }
     const each = Object.keys(few.commands).map((name) => {
       const [[small], [large]] = [few.commands[name], many.commands[name]];
       return { name, small, large, grew: (large.read_bytes - small.read_bytes) / 1e6 };
@@ -73,7 +79,11 @@ const reporters = {
         `${large.opens}`,
     );
     // A command may read a little less beside more history; that is no growth.
-    report(Math.max(0, worst.grew), `most: ${worst.name}; ${detail.join("; ")}`);
+    report(
+      Math.max(0, worst.grew),
+      `most: ${worst.name}; ${detail.join("; ")}; the asked session's own ${own[1].sessions} ` +
+        `recorded sessions, ${mb(bytes[0])} and ${mb(bytes[1])}`,
+    );
   },
 };
 reporters[figure](recording);

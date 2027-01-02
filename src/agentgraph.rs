@@ -1368,6 +1368,11 @@ pub fn speaks_this_cli(exe: PathBuf) {
     let _ = SPEAKS_THIS_CLI.set(exe);
 }
 
+/// This process's executable, where it is known to answer this crate's command line.
+pub(crate) fn this_cli() -> Option<&'static Path> {
+    SPEAKS_THIS_CLI.get().map(PathBuf::as_path)
+}
+
 /// Whether a launch can be given a process of its own, and with what.
 ///
 /// Two ways and no third: an installed sibling the operator named at

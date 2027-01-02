@@ -1,0 +1,27 @@
+{
+  "schema_version": 5,
+  "run": "slow",
+  "nodes": [
+    {
+      "id": "known",
+      "status": "done",
+      "outcome": "change-open",
+      "comments": [
+        {
+          "id": "101",
+          "author": "reviewer",
+          "url": "https://github.com/owner/service/pull/1#issuecomment-101",
+          "updated_at": "2026-10-10T18:34:13Z",
+          "state": "pending"
+        }
+      ],
+      "comments_read_at": "2026-10-10T18:40:13.000Z"
+    },
+    {
+      "id": "unknown",
+      "status": "done",
+      "outcome": "change-open",
+      "comments_unanswered": true
+    }
+  ]
+}

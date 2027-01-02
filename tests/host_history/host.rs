@@ -37,6 +37,11 @@ const BODY: f64 = 400_000.0;
 /// The bytes of the largest settled run's command queue, and of a live run's.
 const LARGE_QUEUE: usize = 3_680_000;
 const LIVE_QUEUE: usize = 2_600_000;
+/// What each session's stream is asked to be, which comes to 16,700 bytes a session on disk with
+/// what the history writes beside them: 100 MB for 6,000.
+const BYTES_PER_SESSION: usize = 15_450;
+/// The text of one record of the history a settled run holds beside what its size gives it.
+const PADDING_TEXT: usize = 8_000;
 /// When each run reached the state it is in: after every record the generator relays, which in a
 /// small journal run some minutes past the end of its history.
 const CLOSED_MS: i64 = HISTORY_ENDS_MS + 3_600_000;
@@ -53,6 +58,13 @@ pub struct HostShape {
     /// Notes the largest settled run's queue holds answered `queued`; a live run's holds a
     /// quarter as many.
     pub queued_notes: usize,
+    /// How many of the sessions that still have a record [`SESSION`] launched, its streams at
+    /// the history's own mean; the rest are other managers' sessions. Zero is all of them.
+    #[serde(default)]
+    pub own_sessions: usize,
+    /// What the history is drawn from.
+    #[serde(default = "seed")]
+    pub seed: u64,
     /// Open human items, five tasks to two questions.
     pub human_items: usize,
     /// Journal bytes the largest settled runs hold beside `journal_bytes`: history no answer
@@ -65,6 +77,11 @@ pub struct HostShape {
     pub every_state: bool,
     /// Multiplies the settled runs and the sessions that no answer names, and nothing else.
     pub unrelated: usize,
+}
+
+/// The seed of a host nobody names one for.
+pub fn seed() -> u64 {
+    20_261_231
 }
 
 /// What a later command needs of the host: `host.json`.
@@ -89,6 +106,8 @@ pub struct Host {
     pub branch: String,
     /// What was put in each run, by run, for a journey to hold the commands' answers to.
     pub facts: BTreeMap<String, Facts>,
+    /// The sessions with a record that [`SESSION`] launched, and the bytes of their streams.
+    pub own: (usize, u64),
     pub journal_bytes: u64,
     pub generation_seconds: f64,
 }
@@ -312,6 +331,8 @@ struct Planned {
     run: String,
     kind: Kind,
     bytes: u64,
+    /// Bytes of one node's activity its journal holds beside those.
+    padding: u64,
     /// Branches no record settles, one to a node.
     owed: Vec<HistoryBranch>,
     /// The bytes of its command queue, and the notes in it answered `queued`.
@@ -339,12 +360,13 @@ pub fn write(root: &Path, shape: &HostShape, programs: &Programs) -> Outcome<Hos
         &HistoryShape {
             repositories: shape.repositories,
             sessions: shape.sessions * shape.unrelated,
-            bytes_per_session: 17_000,
+            bytes_per_session: BYTES_PER_SESSION,
             undecided_branches: shape.undecided_branches,
-            seed: 20_261_231,
+            seed: shape.seed,
         },
     )
     .map_err(|e| format!("onevcs's history was not written: {e}"))?;
+    let own = disown(&made.home, shape.own_sessions)?;
     for dir in [
         "runs",
         "store/projects",
@@ -386,6 +408,7 @@ pub fn write(root: &Path, shape: &HostShape, programs: &Programs) -> Outcome<Hos
         idle: named(Kind::Idle).next().expect("an idle run").run.clone(),
         branch: made.undecided[0].branch.clone(),
         facts,
+        own,
         journal_bytes: bytes,
         generation_seconds: 0.0,
         shape: shape.clone(),
@@ -403,6 +426,99 @@ pub fn write(root: &Path, shape: &HostShape, programs: &Programs) -> Outcome<Hos
     Ok(host)
 }
 
+/// How far the streams of the sessions the host's own manager launched may be from the
+/// history's mean, as a part of it.
+const OWN_WITHIN: f64 = 0.01;
+
+/// Leave `own` of the history's recorded sessions to [`SESSION`], which launched every one of
+/// them as the history writes it, and give the rest to other managers. Answers how many it
+/// keeps and their streams' bytes.
+///
+/// What a command about one manager's sessions reads is that manager's own history, so a
+/// budget about unrelated history holds this part still. The sessions kept are those whose
+/// streams together come closest to the history's mean: sizes are heavy-tailed, and one stream
+/// of megabytes among them, which is a matter of the seed, would be most of what is read.
+fn disown(home: &Path, own: usize) -> Outcome<(usize, u64)> {
+    let size = |path: &Path| std::fs::metadata(path).map_or(0, |about| about.len());
+    let listed = |dir: &str| -> Outcome<Vec<PathBuf>> {
+        let dir = home.join(dir);
+        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        Ok(paths)
+    };
+    let streams = listed("streams")?;
+    let streams = streams.iter().filter(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("s-")
+    });
+    let sizes: Vec<u64> = streams.map(|path| size(path)).collect();
+    let mean = sizes.iter().sum::<u64>() as f64 / sizes.len() as f64;
+    let mut others: Vec<(u64, PathBuf)> = listed("sessions")?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
+        .map(|path| {
+            let token = path.file_stem().expect("a token").to_string_lossy();
+            (size(&home.join(format!("streams/{token}.ndjson"))), path)
+        })
+        .collect();
+    if own == 0 {
+        return Ok((others.len(), others.iter().map(|(bytes, _)| bytes).sum()));
+    }
+    if own > others.len() {
+        return Err(format!("{own} sessions of {} recorded", others.len()));
+    }
+    // Any `own` of them, then the one exchange that brings the whole nearest, until it is near.
+    let wanted = (mean * own as f64) as i64;
+    let mut mine: Vec<(u64, PathBuf)> = others.split_off(others.len() - own);
+    let kept = loop {
+        let kept: u64 = mine.iter().map(|(bytes, _)| bytes).sum();
+        let off = kept as i64 - wanted;
+        let exchange = |(at, with): (usize, usize)| {
+            (off - mine[at].0 as i64 + others[with].0 as i64).unsigned_abs()
+        };
+        let best = (0..mine.len())
+            .flat_map(|at| (0..others.len()).map(move |with| (at, with)))
+            .min_by_key(|pair| exchange(*pair));
+        match best {
+            Some((at, with)) if exchange((at, with)) < off.unsigned_abs() => {
+                std::mem::swap(&mut mine[at], &mut others[with]);
+            }
+            _ => break kept,
+        }
+    };
+    if (kept as i64 - wanted).unsigned_abs() as f64 > OWN_WITHIN * wanted as f64 {
+        return Err(format!(
+            "the {own} sessions kept hold {kept} bytes, where as many of the history's mean \
+             size hold {wanted}"
+        ));
+    }
+    for (at, (_, path)) in others.iter().enumerate() {
+        relabel(home, path, &format!("another-manager-{}", at % 40))?;
+    }
+    Ok((own, kept))
+}
+
+/// Write the session record at `path` again, by onevcs's own writer, as launched by `manager`.
+fn relabel(home: &Path, path: &Path, manager: &str) -> Outcome<()> {
+    let about = |e: String| format!("{}: {e}", path.display());
+    let text = std::fs::read(path).map_err(|e| about(e.to_string()))?;
+    let record: Value = serde_json::from_slice(&text).map_err(|e| about(e.to_string()))?;
+    let of = |field: &str| record[field].as_str().unwrap_or_default().to_owned();
+    let seed = onevcs::testing::SessionSeed {
+        token: of("token").try_into().map_err(|e| about(format!("{e}")))?,
+        identity: of("identity"),
+        alias: of("alias"),
+        branch: of("branch").try_into().map_err(|e| about(format!("{e}")))?,
+        checkout: of("execution_checkout").into(),
+        clone: of("clone").into(),
+        worktree: of("worktree").into(),
+        state: onevcs::Lifecycle::Closed,
+        labels: BTreeMap::from([("launcher".to_owned(), manager.to_owned())]),
+    };
+    onevcs::testing::write_session(home, &seed).map_err(|e| about(e.to_string()))
+}
+
 /// Every run, and the name of the largest settled one.
 fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>, String)> {
     let settled = shape.runs - LIVE - 1;
@@ -411,10 +527,11 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
         .collect();
     let live_bytes = shape.journal_bytes as f64 / 25.0;
     let (body, tail): (Vec<f64>, Vec<f64>) = sizes.iter().partition(|size| **size <= BODY);
-    let left = (shape.journal_bytes + shape.settled_history_bytes) as f64
-        - body.iter().sum::<f64>()
-        - live_bytes * (LIVE + 1) as f64;
+    let left =
+        shape.journal_bytes as f64 - body.iter().sum::<f64>() - live_bytes * (LIVE + 1) as f64;
+    let padding = shape.settled_history_bytes / (tail.len() * shape.unrelated).max(1) as u64;
     let scale = (left / tail.iter().sum::<f64>()).max(0.05);
+    let largest: Vec<bool> = sizes.iter().map(|size| *size > BODY).collect();
     for size in sizes.iter_mut().filter(|size| **size > BODY) {
         *size *= scale;
     }
@@ -427,6 +544,7 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
                 run: format!("synthetic-run-{copy}-{at:04}"),
                 kind: Kind::Settled,
                 bytes: *size as u64,
+                padding: if largest[at] { padding } else { 0 },
                 owed: owing
                     .get(&at)
                     .filter(|_| first)
@@ -442,6 +560,7 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
             run: format!("synthetic-live-{at}"),
             kind: Kind::Live,
             bytes: live_bytes as u64,
+            padding: 0,
             owed: vec![owed.clone()],
             queue: (at == 0).then_some((LIVE_QUEUE, shape.queued_notes.div_ceil(4))),
         });
@@ -451,6 +570,7 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
         run: "synthetic-idle".into(),
         kind: Kind::Idle,
         bytes: live_bytes as u64,
+        padding: 0,
         owed: undecided.iter().take(idle_nodes().len()).cloned().collect(),
         queue: None,
     });
@@ -465,6 +585,7 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
                 run: format!("synthetic-{name}"),
                 kind,
                 bytes: SMALLEST_JOURNAL as u64,
+                padding: 0,
                 owed: undecided.iter().take(owed).cloned().collect(),
                 queue: None,
             });
@@ -759,6 +880,7 @@ fn write_run(root: &Path, hostname: &str, one: &Planned, seed: u64) -> (u64, Fac
         });
     }
     let mut journal = Journal::append_to(&made.dir, &one.run, format!("{hostname}-close"));
+    journal.pad(&generate::prose(&mut rng, PADDING_TEXT), one.padding);
     close(&mut journal, root, one, &plan);
     if let Some((bytes, notes)) = one.queue {
         fill_queue(&made.dir, &mut journal, &mut rng, bytes, notes);
@@ -810,6 +932,24 @@ impl Journal {
             "v": 2, "ts": null, "stream": self.stream, "seq": self.seq, "source": "pipeline",
             "kind": kind, "labels": labels, "payload": payload, "artifacts": [],
         }));
+    }
+
+    /// `bytes` of one node's activity as its dispatch relayed it, each record the same `text`.
+    fn pad(&mut self, text: &str, bytes: u64) {
+        let record = json!({
+            "v": 1, "ts": stamp(HISTORY_ENDS_MS), "stream": "graph-padding", "seq": 0,
+            "source": "agentgraph", "kind": "turn-activity",
+            "labels": {"run_id": self.run, "node": generate::node_id(0), "member": "worker"},
+            "payload": {"kind": "tool_result", "name": null, "detail": "ran it", "output": text},
+            "artifacts": [],
+        })
+        .to_string();
+        let (before, after) = record.split_once("\"seq\":0").expect("its seq");
+        let mut out = std::io::BufWriter::new(&self.file);
+        for seq in 0..bytes / record.len() as u64 {
+            writeln!(out, "{before}\"seq\":{seq}{after}").expect("a record");
+        }
+        out.flush().expect("the records");
     }
 
     /// A node dispatched, and then the session it worked in, as onevcs's own record relayed: a

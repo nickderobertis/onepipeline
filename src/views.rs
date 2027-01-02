@@ -3382,26 +3382,42 @@ fn landing_questions(summary: &RunSummary) -> impl Iterator<Item = crate::vcs::Q
         })
 }
 
+/// What a listing's own landing reads are recorded against: they are every row's at once.
+const WHOLE_LISTING: &str = "(listing)";
+
 /// Each of `rows` drawn, in order, every landing any of them reports asked first and each
-/// repository once for all of them.
-fn drawn(rows: &[&RunSummary], draw: impl Fn(&RunSummary) -> String + Sync) -> Vec<String> {
+/// repository once for all of them. `view` is the render the rows are, which those reads are
+/// counted against.
+fn drawn(
+    rows: &[&RunSummary],
+    view: Rendered,
+    draw: impl Fn(&RunSummary) -> String + Sync,
+) -> Vec<String> {
     let asked: Vec<crate::vcs::Question<'_>> = rows
         .iter()
         .flat_map(|summary| landing_questions(summary))
         .collect();
-    crate::vcs::ListingPass::read(&asked).draw(rows, |summary| draw(summary))
+    let pass = {
+        let _asking = crate::rendercost::rendering(view, WHOLE_LISTING);
+        crate::vcs::ListingPass::read(&asked)
+    };
+    pass.draw(rows, |summary| draw(summary))
 }
 
 /// A grouped listing's text: each group's header over the rows of its runs. A group
 /// narrowed to nothing — `--mine` over a project every run of which is somebody else's —
 /// has no row to head.
-fn grouped_rows(projects: &Projects, draw: impl Fn(&RunSummary) -> String + Sync) -> String {
+fn grouped_rows(
+    projects: &Projects,
+    view: Rendered,
+    draw: impl Fn(&RunSummary) -> String + Sync,
+) -> String {
     let all: Vec<&RunSummary> = projects
         .groups
         .iter()
         .flat_map(|group| &group.runs)
         .collect();
-    let mut rows = drawn(&all, draw).into_iter();
+    let mut rows = drawn(&all, view, draw).into_iter();
     let mut out = String::new();
     for group in projects
         .groups
@@ -3586,8 +3602,8 @@ pub fn runs(root: &Path, mine_only: bool, session: &str) -> String {
 pub(crate) fn runs_of(projects: &Projects, grouping: Grouping, session: &str) -> String {
     let row = |summary: &RunSummary| runs_row(&projects.root, summary, session);
     let mut out = match grouping {
-        Grouping::Flat => drawn(&by_id(projects.flat()), row).concat(),
-        Grouping::Grouped => grouped_rows(projects, row),
+        Grouping::Flat => drawn(&by_id(projects.flat()), Rendered::Summary, row).concat(),
+        Grouping::Grouped => grouped_rows(projects, Rendered::Summary, row),
     };
     if projects.is_empty() {
         return nothing_grouped(projects);
@@ -3782,7 +3798,9 @@ fn status_run_lines(
 /// Grouped by project, under a header line each, with the run-level lines
 /// beneath it exactly as the flat listing renders them.
 pub(crate) fn status_listed(projects: &Projects) -> String {
-    let mut out = grouped_rows(projects, |summary| status_row(&projects.root, summary));
+    let mut out = grouped_rows(projects, Rendered::Status, |summary| {
+        status_row(&projects.root, summary)
+    });
     if projects.is_empty() {
         return nothing_grouped(projects);
     }
@@ -3861,7 +3879,7 @@ pub(crate) fn status_reporting(view: &RunView, providers: Providers) -> String {
     let _queue = crate::channel::one_command_queue_read();
     // Asked before anything else is read, so a host that answers as slowly as the landing
     // read does holds nothing up.
-    let asked = crate::review::ask(&view.state);
+    let asked = crate::review::ask(&view.paths, &view.state, || !view.liveness().is_undriven());
     let mut out = String::new();
     for event in &view.state.recalled {
         if event.source == crate::event::Source::Pipeline
@@ -6250,7 +6268,7 @@ pub(crate) fn results_read(paths: &RunPaths) -> crate::Result<(RunView, Vec<Enve
 pub(crate) fn results_over(view: &RunView, own_records: &[Envelope]) -> String {
     // One command reads its channel's command queue once, however many notes it asks about.
     let _queue = crate::channel::one_command_queue_read();
-    let asked = crate::review::ask(&view.state);
+    let asked = crate::review::ask(&view.paths, &view.state, || !view.liveness().is_undriven());
     let render = rendering(Rendered::Results, &view.paths.run);
     // Every node has a line here, so every node is asked about at once, and each
     // repository is read once for all of them.
@@ -7183,7 +7201,7 @@ pub(crate) fn goals_listed(root: &Path) -> String {
     if projects.is_empty() {
         return nothing_grouped(&projects);
     }
-    let mut out = grouped_rows(&projects, |summary| {
+    let mut out = grouped_rows(&projects, Rendered::Summary, |summary| {
         let row = Row::of(root, summary);
         aims.get(&summary.run_id).map_or_else(String::new, |aim| {
             aim.lines(

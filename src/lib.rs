@@ -138,6 +138,7 @@ mod release;
 mod rendercost;
 mod reply;
 mod review;
+mod review_fetch;
 mod review_known;
 mod review_refresh;
 mod ruling;

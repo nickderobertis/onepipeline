@@ -25,6 +25,11 @@ pub(crate) const REFRESH_ENV: &str = "ONEPIPELINE_REVIEW_REFRESH_SECONDS";
 /// How often a repository is asked when nothing overrides it: ten minutes.
 pub(crate) const DEFAULT_REFRESH_SECONDS: f64 = 600.0;
 
+/// How often a driver asks, in this environment.
+pub(crate) fn every() -> Duration {
+    crate::checkwatch::seconds_env(REFRESH_ENV, DEFAULT_REFRESH_SECONDS)
+}
+
 /// One repository's drafts: each change request and the nodes it is the change of.
 // llmlint: ignore[invalid_states_unrepresentable] a repository, a root branch, a node id and a change request's address are the plain strings `RunState` holds and `onevcs`'s request types take, for the reason `src/readjust.rs`'s `Draft` records.
 #[derive(Debug, Clone)]
@@ -59,7 +64,7 @@ impl Refresh {
             send,
             answers,
             taken: Vec::new(),
-            every: crate::checkwatch::seconds_env(REFRESH_ENV, DEFAULT_REFRESH_SECONDS),
+            every: every(),
         }
     }
 

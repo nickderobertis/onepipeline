@@ -2417,6 +2417,40 @@ pub fn in_own_process_group(command: &mut std::process::Command) {
     platform_in_own_process_group(command);
 }
 
+/// Have `command` lead a session of its own: no terminal is its, and no signal to this
+/// process's group reaches it. Elsewhere than Unix, a process group of its own, which is as
+/// far apart as that platform sets a child.
+#[cfg(unix)]
+pub fn in_own_session(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `setsid` is a system call that allocates nothing, so it may run between the
+    // fork and the exec; a child just forked leads no group, so it is not refused.
+    unsafe {
+        command.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+}
+
+#[cfg(not(unix))]
+pub fn in_own_session(command: &mut std::process::Command) {
+    in_own_process_group(command);
+}
+
+/// End this process, which [`in_own_session`] set apart, and every process it started.
+pub fn end_own_session() -> ! {
+    #[cfg(unix)]
+    // SAFETY: `getpid`, `getpgrp` and `kill` take and touch no memory. The signal goes to the
+    // group this process leads, and to nothing where it leads none.
+    unsafe {
+        if libc::getpgrp() == libc::getpid() {
+            libc::kill(0, libc::SIGKILL);
+        }
+    }
+    std::process::exit(0)
+}
+
 #[cfg(unix)]
 fn platform_in_own_process_group(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;

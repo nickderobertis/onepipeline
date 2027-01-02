@@ -81,6 +81,7 @@
           "runtime": "node scripts/nx-recipe-input.mjs host-history"
         },
         "{workspaceRoot}/tests/e2e/github_loopback.py",
+        "{workspaceRoot}/tests/golden/review-results-v5.json",
         {
           "runtime": "python3 --version"
         },

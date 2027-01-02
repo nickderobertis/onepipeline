@@ -34,6 +34,13 @@ budgets:
       unrelated onevcs sessions and settled runs' journals are added to the same number of
       runs; detail gives each command's bytes and opens at both sizes. Workload: 100 runs with
       50 MB of journals beside 600 onevcs sessions of 10 MB, against the same runs with 500 MB
-      beside 6,000 sessions of 100 MB, each listed once before. Arithmetic: landing reads add
-      1.1 MB, `unpublished` about 12 MB and summaries nothing, by spike-host-reads and
-      spike-history-reads.
+      beside 6,000 sessions of 100 MB, each listed once before. The asked manager launched 30
+      recorded sessions at both sizes, whose streams hold the history's mean; every other one
+      is another manager's, and the reporter refuses a host where that differs. That is a
+      correction: the history first gave the asked manager every recorded session, so 450 of
+      its own were added with the rest, and `unpublished` read 15.5 MB more of them, where over
+      4,000 simulated draws of the sizes they would have come to between 6.6 and 14.5 MB by the
+      seed alone. Now three seeds give 2.8, 2.5 and 2.6 MB. The target is the arithmetic made
+      before that, from spike-host-reads and spike-history-reads. It still fails what it is
+      for: release 0.142.0, whose onevcs read every stream to answer a landing, reads 3,649 MB
+      more over the same two hosts.

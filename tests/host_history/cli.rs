@@ -63,6 +63,12 @@ struct Generate {
 #[derive(Args)]
 struct Budget {
     figure: Figure,
+    /// The program measured; this checkout's `onepipeline` if left out.
+    #[arg(long)]
+    binary: Option<PathBuf>,
+    /// What the synthetic history is drawn from.
+    #[arg(long, default_value_t = host::seed())]
+    seed: u64,
     /// Where the record goes.
     out: PathBuf,
 }
@@ -74,6 +80,9 @@ enum Figure {
     /// What each command reads when the same runs stand beside ten times the history.
     Growth,
 }
+
+/// The recorded sessions the asked manager launched, at both sizes of the growth budget.
+const OWN_SESSIONS: usize = 30;
 
 /// The synthetic host's repositories and undecided branches, unless a caller says otherwise.
 const REPOSITORIES: usize = 20;
@@ -228,6 +237,8 @@ fn generate(asked: &Generate) -> Outcome<ExitCode> {
         queued_notes: asked.queued_notes,
         human_items: asked.human_items,
         settled_history_bytes: 0,
+        own_sessions: 0,
+        seed: host::seed(),
         every_state: asked.every_state,
         unrelated: asked.unrelated as usize,
     };
@@ -589,6 +600,12 @@ const TIMES: usize = 10;
 
 fn budget(asked: &Budget) -> Outcome<ExitCode> {
     let scratch = Scratch::new()?;
+    let program = asked.binary.clone().unwrap_or(programs().onepipeline);
+    let program =
+        std::fs::canonicalize(&program).map_err(|e| format!("{}: {e}", program.display()))?;
+    let measured_host = |shape: &HostShape, commands: &[(&str, &[&str])], count: Count| {
+        measured_host(&scratch.0, &program, shape, commands, count)
+    };
     let full = HostShape {
         runs: 1_000,
         journal_bytes: 500_000_000,
@@ -598,6 +615,8 @@ fn budget(asked: &Budget) -> Outcome<ExitCode> {
         queued_notes: 77,
         human_items: 105,
         settled_history_bytes: 0,
+        own_sessions: 0,
+        seed: asked.seed,
         every_state: false,
         unrelated: 1,
     };
@@ -606,7 +625,7 @@ fn budget(asked: &Budget) -> Outcome<ExitCode> {
             let commands = HOST_READS.as_slice();
             serde_json::json!({
                 "schema": 1, "times": TIMES,
-                "host": measured_host(&scratch.0, &full, commands, Count::Times(TIMES))?,
+                "host": measured_host(&full, commands, Count::Times(TIMES))?,
             })
         }
         Figure::Growth => {
@@ -614,6 +633,7 @@ fn budget(asked: &Budget) -> Outcome<ExitCode> {
                 runs: 100,
                 journal_bytes: 50_000_000,
                 sessions: 600,
+                own_sessions: OWN_SESSIONS,
                 human_items: 0,
                 ..full
             };
@@ -625,8 +645,8 @@ fn budget(asked: &Budget) -> Outcome<ExitCode> {
             let commands = [HOST_READS.as_slice(), &[RUN_READ]].concat();
             serde_json::json!({
                 "schema": 1,
-                "few": measured_host(&scratch.0, &few, &commands, Count::Calls)?,
-                "many": measured_host(&scratch.0, &many, &commands, Count::Calls)?,
+                "few": measured_host(&few, &commands, Count::Calls)?,
+                "many": measured_host(&many, &commands, Count::Calls)?,
             })
         }
     };
@@ -648,20 +668,20 @@ enum Count {
 /// Write a host of `shape`, measure `commands` over it, and remove it.
 fn measured_host(
     scratch: &Path,
+    program: &Path,
     shape: &HostShape,
     commands: &[(&str, &[&str])],
     count: Count,
 ) -> Outcome<serde_json::Value> {
     let root = Scratch(scratch.join("host"));
     let host = host::write(&root.0, shape, &programs())?;
-    let program = programs().onepipeline;
     let _standing = Standing::behind(&host)?;
     let apart = Scratch(scratch.join("measured"));
     std::fs::create_dir_all(&apart.0).map_err(|e| e.to_string())?;
     let loopback = Loopback::start(&apart.0, 0)?;
     let measure = |arguments: &[&str], count: Count| -> Outcome<Record> {
         let build = || {
-            let mut command = host.command(&program);
+            let mut command = host.command(program);
             command.args(arguments.iter().map(|word| host.named(word)));
             loopback.serve(&mut command);
             command
@@ -708,6 +728,7 @@ fn measured_host(
     Ok(serde_json::json!({
         "shape": host.shape, "journal_bytes": host.journal_bytes,
         "generation_seconds": host.generation_seconds,
+        "own": {"sessions": host.own.0, "stream_bytes": host.own.1},
         "first_goals_seconds": first.wall_seconds,
         "load": profile::read_lossy(Path::new("/proc/loadavg")).split(' ').next(),
         "commands": measured,

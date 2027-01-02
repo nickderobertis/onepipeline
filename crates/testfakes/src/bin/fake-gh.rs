@@ -3843,7 +3843,8 @@ fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
         .create(true)
         .append(true)
         .open(path)?;
-    writeln!(file, "{line}")
+    // One write of the whole line, so two calls at once never land inside each other's.
+    file.write_all(format!("{line}\n").as_bytes())
 }
 
 /// Translate sibling-owned standings and verdicts into GitHub's response fields.

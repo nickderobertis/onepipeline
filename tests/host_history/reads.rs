@@ -147,7 +147,7 @@ fn block<'a>(text: &'a str, run: &str, lines: usize) -> Vec<&'a str> {
 /// put there, and names the one nothing can read; what changes between two commands shows in
 /// the second.
 #[test]
-fn each_command_states_what_the_host_holds() {
+fn answers_state_what_the_host_holds() {
     let scene = Scene::new("answers");
     let host = Host::generate(&scene, &["--every-state", "--undecided", "45"]);
     // The live runs' drivers are stand-ins the recipe holds open for one command.
@@ -208,7 +208,7 @@ fn each_command_states_what_the_host_holds() {
             assert!(status.stdout.contains(&said), "{}", status.stdout);
         }
         for (node, change) in &unlanded {
-            let row = results.line(&format!("  {node} "));
+            let row = results.line(&format!("  {node} done"));
             for holding in ["done (change-open)", "NOT landed", change] {
                 assert!(row.contains(holding), "{row}: {holding}");
             }
@@ -216,7 +216,7 @@ fn each_command_states_what_the_host_holds() {
         let nodes = results
             .stdout
             .lines()
-            .filter(|line| line.starts_with("  t"))
+            .filter(|line| line.starts_with("  t") && !line.contains(" review: "))
             .count();
         assert_eq!(nodes, 23, "{}", results.stdout);
     }
@@ -331,13 +331,15 @@ fn a_change_shows_in_the_next_command(host: &Host) {
     let unlanded = Facts(&facts).held("unlanded");
     let node = unlanded.keys().next().expect("a node");
     let results = host.run(&["results", run]).exited(0);
-    assert!(results.line(&format!("  {node} ")).contains("NOT landed"));
+    assert!(results
+        .line(&format!("  {node} done"))
+        .contains("NOT landed"));
     let (repository, branch) = held_by(&text, node);
     let change = unlanded[node].rsplit('/').next().expect("a number");
     land(host, &repository, &branch, change);
     assert!(count().contains(" 19/23 done  "), "{}", count());
     let results = host.run(&["results", run]).exited(0);
-    let row = results.line(&format!("  {node} "));
+    let row = results.line(&format!("  {node} done"));
     assert!(
         row.contains("landed") && !row.contains("NOT landed"),
         "{row}"
@@ -392,7 +394,7 @@ fn land(host: &Host, repository: &str, branch: &str, change: &str) {
 /// A node a rework replaced is in no command's count of what has not landed, and neither is a
 /// draft or a landed node; what has not landed is counted alike by all three.
 #[test]
-fn a_reworked_run_has_one_count_of_what_has_not_landed() {
+fn landed_count_is_one_in_every_command() {
     let scene = Scene::new("landed-count");
     let host = Host::generate(&scene, &["--every-state"]);
     let run = "synthetic-reworked";
@@ -485,58 +487,120 @@ fn tell(github: &Loopback, path: &str, body: &Value) {
     assert!(!answer.contains("errors"), "{answer}");
 }
 
-/// While no view runs, the driver puts each new comment on the run's record ten minutes on,
-/// with one question a repository, and asks nothing once no draft is open. While GitHub holds
-/// its answers a view prints what is known with its age, or that nothing is, and ends; once it
-/// answers, the next view and the driver's record hold what is new.
-#[test]
-fn review_comments_are_kept_and_no_view_waits_for_github() {
-    let scene = Scene::new("slow-host");
-    // Few enough repositories that the run's five drafts share two of them.
-    let host = Host::generate(&scene, &["--repositories", "4"]);
-    let (run, other) = ("synthetic-idle", "synthetic-live-1");
-    let github = Loopback::start(&scene.dir.join("github"), &[]);
-    let clock = Clock::new(&scene);
-    let over = || {
+/// How many reads of one change request's comments, which is what a view asks, came in.
+fn single_reads(github: &Loopback) -> usize {
+    let (state, _) = github.ask("GET /state HTTP/1.0\r\n\r\n");
+    let state: Value = serde_json::from_str(&state).expect("the loopback's state");
+    let log = state["log"].as_array().expect("its log").iter();
+    log.filter_map(|entry| entry["query"].as_str())
+        .filter(|query| query.contains("reviewThreads(") && query.contains("$number: Int!"))
+        .count()
+}
+
+/// A host whose GitHub is the loopback, on a clock the journey moves.
+struct Reviewed {
+    host: Host,
+    github: Loopback,
+    clock: Clock,
+    /// What review has said of the change request every comment here is on.
+    said: std::cell::RefCell<Vec<Value>>,
+}
+
+impl Reviewed {
+    fn new(scene: &Scene) -> Self {
+        Self {
+            // Few enough repositories that one run's five drafts share two of them.
+            host: Host::generate(scene, &["--repositories", "4"]),
+            github: Loopback::start(&scene.dir.join("github"), &[]),
+            clock: Clock::new(scene),
+            said: std::cell::RefCell::default(),
+        }
+    }
+
+    fn command(&self) -> Command {
         let gh = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/host_history/gh");
-        let mut command = host.command("onepipeline");
+        let mut command = self.host.command("onepipeline");
         command
             .env("ONEVCS_GH", gh)
-            .env("HOST_HISTORY_GITHUB", format!("http://{}", github.at))
-            .env("ONEPIPELINE_TEST_CLOCK", &clock.0);
+            .env("HOST_HISTORY_GITHUB", format!("http://{}", self.github.at))
+            .env("ONEPIPELINE_TEST_CLOCK", &self.clock.0);
         command
-    };
-    let view = |arguments: &[&str]| {
-        let output = over().args(arguments).output();
+    }
+
+    fn view(&self, arguments: &[&str]) -> Ran {
+        let output = self.command().args(arguments).output();
         Ran::of(&output.expect("the binary starts")).exited(0)
-    };
-    let changes = host.told["facts"][run].clone();
-    let mut drafts: Vec<String> = Facts(&changes).held("unlanded").into_values().collect();
-    drafts.extend(Facts(&changes).held("drafted").into_values());
+    }
+
+    /// The change requests of `run`'s drafts.
+    fn drafts(&self, run: &str) -> Vec<String> {
+        let facts = Facts(&self.host.told["facts"][run]);
+        let held = [facts.held("unlanded"), facts.held("drafted")];
+        held.into_iter().flat_map(BTreeMap::into_values).collect()
+    }
+
+    /// Review says something more, as comment `id` on `change`.
+    fn comment(&self, change: &str, id: u64) {
+        let mut said = self.said.borrow_mut();
+        said.push(json!({"id": id, "body": "Please change this", "at": "2026-10-02T00:00:00Z"}));
+        tell(&self.github, "/review", &json!({ change: *said }));
+    }
+
+    fn hold(&self, held: bool) {
+        tell(&self.github, "/hold", &json!({ "held": held }));
+    }
+
+    /// When the record of `run` last heard of `change`, where it holds comment `id` on it.
+    fn known(&self, run: &str, change: &str, id: u64) -> Option<String> {
+        let document = self.host.document(run, "review-comments.json")?;
+        assert_eq!(document["schema"], 1);
+        let read = &document["changes"][change];
+        let mut comments = read["comments"].as_array()?.iter();
+        comments
+            .any(|one| one["id"] == format!("IC_{id}"))
+            .then(|| read["read_at"].as_str().expect("a moment").to_owned())
+    }
+
+    /// The processes still asking GitHub for a view of this host.
+    fn asking(&self) -> Vec<u32> {
+        let root = self.host.root.display().to_string();
+        let processes = std::fs::read_dir("/proc").expect("/proc");
+        let ours = processes.filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let words = std::fs::read(path.join("cmdline")).ok()?;
+            let environment = std::fs::read(path.join("environ")).ok()?;
+            let named = String::from_utf8_lossy(&words).contains("fetch-review-comments");
+            let here = String::from_utf8_lossy(&environment).contains(&root);
+            let pid = path.file_name()?.to_str()?.parse().ok()?;
+            (named && here).then_some(pid)
+        });
+        ours.collect()
+    }
+}
+
+/// While no view runs, the driver puts each new comment on the run's record ten minutes on,
+/// with one question a repository, and asks nothing once no draft is open. A view of its run
+/// prints that record with its age, and asks and waits for nothing.
+#[test]
+fn slow_host_a_live_driver_keeps_the_comments_its_views_print() {
+    let scene = Scene::new("slow-host");
+    let world = Reviewed::new(&scene);
+    let (host, github, clock) = (&world.host, &world.github, &world.clock);
+    let run = "synthetic-idle";
+    let drafts = world.drafts(run);
+    let commented = &drafts[0];
+    let known = |id| world.known(run, commented, id);
     let repository = |change: &String| change.rsplit_once("/pull/").expect("a change").0.to_owned();
     let mut repositories: Vec<String> = drafts.iter().map(repository).collect();
     repositories.sort();
     repositories.dedup();
     let asks = repositories.len();
     assert!(asks >= 2 && drafts.len() > asks, "{drafts:?}");
-    let commented = &drafts[0];
-    let mut said: Vec<Value> = Vec::new();
-    let mut comment = |id: u64| {
-        said.push(json!({"id": id, "body": "Please change this", "at": "2026-10-02T00:00:00Z"}));
-        tell(&github, "/review", &json!({ commented.as_str(): said }));
-    };
-    let known = |run: &str, id: u64| {
-        let document = host.document(run, "review-comments.json")?;
-        let read = document["changes"][commented].clone();
-        let all = read["comments"].as_array()?;
-        let found = all.iter().any(|one| one["id"] == format!("IC_{id}"));
-        assert_eq!(document["schema"], 1);
-        found.then(|| read["read_at"].as_str().expect("a moment").to_owned())
-    };
 
     let routed = host.told["routed"].as_str().expect("the routed settings");
     let log = std::fs::File::create(scene.dir.join("driver.log")).expect("a log");
-    let driver = over()
+    let driver = world
+        .command()
         .env("GIT_CONFIG_GLOBAL", routed)
         .args(["adopt", run])
         .stdout(Stdio::null())
@@ -548,117 +612,219 @@ fn review_comments_are_kept_and_no_view_waits_for_github() {
     until("the driver has made a pass", || {
         clock.scheduled("wait:release-poll")
     });
-    assert!(questions(&github).is_empty(), "asked before ten minutes");
+    assert!(questions(github).is_empty(), "asked before ten minutes");
 
-    comment(11);
+    world.comment(commented, 11);
     clock.advance(TEN_MINUTES);
-    until("the first comment is on the run's record", || {
-        known(run, 11).is_some()
+    until("the first comment is on the record", || known(11).is_some());
+    let first = known(11).expect("it is");
+    until("each repository's answer", || {
+        questions(github).len() == asks
     });
-    let first = known(run, 11).expect("it is");
-    until("each repository's answer is taken up", || {
-        questions(&github).len() == asks
-    });
-    comment(12);
+    world.comment(commented, 12);
     clock.advance(TEN_MINUTES);
-    until("the second comment is on it", || known(run, 12).is_some());
+    until("the second comment is on it", || known(12).is_some());
     assert!(
-        known(run, 12).expect("it is") > first,
+        known(12).expect("it is") > first,
         "its moment is the new read's"
     );
     until("each repository's second answer", || {
-        questions(&github).len() == 2 * asks
+        questions(github).len() == 2 * asks
     });
-    for round in questions(&github).chunks(asks) {
+    for round in questions(github).chunks(asks) {
         let asked: usize = round.iter().map(Vec::len).sum();
         assert_eq!(asked, drafts.len(), "{round:?}");
     }
 
     // GitHub holds every answer from here, and six minutes pass.
-    tell(&github, "/hold", &json!({"held": true}));
+    world.hold(true);
     clock.advance(6 * 60_000);
     for verb in ["status", "results"] {
-        let seen = view(&[verb, run]);
+        let seen = world.view(&[verb, run]);
         for id in [11, 12] {
             let line = seen.line(&format!(" review IC_{id}: pending ("));
             assert!(line.ends_with("), as of 6 minutes ago"), "{line}");
         }
-        let unknown = view(&[verb, other]);
-        let said = unknown.line(" review: ");
-        assert!(
-            said.ends_with("GitHub has not answered yet, and no comments are known"),
-            "{said}"
-        );
     }
-    let aged: Value =
-        serde_json::from_str(&view(&["results", run, "--json"]).stdout).expect("JSON");
+    let aged = world.view(&["results", run, "--json"]);
+    let aged: Value = serde_json::from_str(&aged.stdout).expect("JSON");
     let nodes = aged["nodes"].as_array().expect("nodes");
     let node = nodes.iter().find(|node| node["comments"].is_array());
     let node = node.expect("the commented node");
-    assert_eq!(
-        (
-            &aged["schema_version"],
-            node["comments"].as_array().map(Vec::len)
-        ),
-        (&json!(5), Some(2))
-    );
-    assert_eq!(node["comments_read_at"].as_str(), known(run, 12).as_deref());
+    assert_eq!(node["comments_read_at"].as_str(), known(12).as_deref());
+    as_the_golden_has_it(&aged, node, 0);
+    assert!(world.asking().is_empty(), "asked beside a driver that had");
 
-    comment(13);
-    tell(&github, "/hold", &json!({"held": false}));
-    // A view waits 0.3 s, which a busy machine may pass before even a prompt answer: the one
-    // that hears it says so with no age.
-    until("a view hears GitHub", || {
-        let seen = view(&["status", run]);
-        let line = seen
-            .stdout
-            .lines()
-            .find(|line| line.contains(" review IC_13: "));
-        line.is_some_and(|line| line.ends_with(')'))
-    });
-    assert!(
-        known(run, 13).is_some(),
-        "the view that heard it wrote it down"
+    world.comment(commented, 13);
+    world.hold(false);
+    assert_eq!(
+        single_reads(github),
+        0,
+        "a view asked what the driver keeps"
     );
-    comment(14);
     clock.advance(TEN_MINUTES);
-    until("the driver's own record holds the newest", || {
-        known(run, 14).is_some()
+    until("the driver's record holds the newest", || {
+        known(13).is_some()
     });
+    let seen = world.view(&["status", run]);
+    assert!(seen.line(" review IC_13: ").contains("), as of "));
 
     // A person says where each change landed, which leaves the run's last node to run, and no
     // draft open.
     until("the last round is answered", || {
-        questions(&github).len().is_multiple_of(asks)
+        questions(github).len().is_multiple_of(asks)
     });
-    let asked = questions(&github).len();
-    let mut open = Facts(&changes).held("unlanded");
-    open.extend(Facts(&changes).held("drafted"));
+    let asked = questions(github).len();
+    let facts = Facts(&host.told["facts"][run]);
+    let open = facts.held("unlanded").into_iter();
     let landed: Vec<Value> = open
-        .iter()
+        .chain(facts.held("drafted"))
         .map(|(node, change)| {
             json!({"op": "settle", "id": node, "outcome": "done", "landing": change,
                 "evidence": "the change was merged on the host"})
         })
         .collect();
-    let holding = host.root.join("fakes/turn.hold");
-    std::fs::write(holding, "hold").expect("the double's script");
-    reply(over(), &scene, run, &json!(landed));
+    std::fs::write(host.root.join("fakes/turn.hold"), "hold").expect("the double's script");
+    reply(world.command(), &scene, run, &json!(landed));
     clock.advance(2 * TEN_MINUTES);
     // Each answer is a pass of the driver's, which is where it would ask.
     for round in 0..2 {
         let text = format!("## What\nRound {round}.\n\n## Acceptance criteria\n- It is done.");
         let amend = json!([{"op": "amend", "id": "t23-synthesized-workload-node", "text": text}]);
-        reply(over(), &scene, run, &amend);
+        reply(world.command(), &scene, run, &amend);
     }
-    assert_eq!(questions(&github).len(), asked, "asked with no draft open");
+    assert_eq!(questions(github).len(), asked, "asked with no draft open");
 
     // `stop` ends the turns and the observers with the driver, and looks until each is gone:
     // the driver is this journey's own child, which is gone once it is reaped.
     std::fs::write(host.root.join("fakes/observer.go"), "").expect("the double's script");
     let reaped = std::thread::spawn(move || driver.0.wait().expect("the driver"));
-    view(&["stop", run, "--force"]);
+    world.view(&["stop", run, "--force"]);
     reaped.join().expect("the driver ends");
+}
+
+/// Hold `document`, and its `node`, to the shape of the checked-in one's node at `at`.
+fn as_the_golden_has_it(document: &Value, node: &Value, at: usize) {
+    let golden = include_str!("../golden/review-results-v5.json");
+    let golden: Value = serde_json::from_str(golden).expect("the golden");
+    let fields = |node: &Value| -> Vec<String> {
+        let fields = node.as_object().expect("an object").keys();
+        fields.cloned().collect()
+    };
+    assert_eq!(document["schema_version"], golden["schema_version"]);
+    let expected = &golden["nodes"][at];
+    assert_eq!(fields(node), fields(expected));
+    if let Some(comments) = expected["comments"].as_array() {
+        assert_eq!(fields(&node["comments"][0]), fields(&comments[0]));
+    }
+}
+
+const FETCHING: &str = "GitHub has not answered yet, and no comments are known: they are being \
+                        fetched, and the next view will show them";
+
+/// A run nothing drives any more, its drafts in review and GitHub slow: a view says that the
+/// comments are being fetched and ends, whoever reads its output; one process a run hears
+/// GitHub out, however many views ask; the next view prints what it heard; and it ends by
+/// itself, at its bound, or with the run's directory.
+#[test]
+fn slow_host_one_process_hears_github_out_for_a_run_nobody_drives() {
+    let scene = Scene::new("ended-run");
+    let world = Reviewed::new(&scene);
+    let run = "synthetic-idle";
+    let drafts = world.drafts(run);
+    world.comment(&drafts[0], 21);
+    world.hold(true);
+
+    // Each returns while GitHub still holds its answer, its output captured to its end.
+    std::thread::scope(|scope| {
+        let views: Vec<_> = ["status", "results"]
+            .iter()
+            .cycle()
+            .take(8)
+            .map(|verb| {
+                let mut view = world.command();
+                view.args([verb, run]);
+                scope.spawn(move || Ran::of(&view.output().expect("the binary starts")).exited(0))
+            })
+            .collect();
+        for view in views {
+            let seen = view.join().expect("a view");
+            assert_eq!(
+                seen.stdout.matches(FETCHING).count(),
+                drafts.len(),
+                "{}",
+                seen.stdout
+            );
+        }
+    });
+    let asking = world.asking();
+    assert_eq!(asking.len(), 1, "{asking:?}");
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", asking[0])).expect("its state");
+    let fields = stat.rsplit_once(") ").expect("a name").1;
+    let fields: Vec<&str> = fields.split(' ').collect();
+    assert_eq!(
+        fields[3],
+        asking[0].to_string(),
+        "it leads no session of its own"
+    );
+    assert_eq!(fields[4], "0", "it has a terminal");
+    // And so does a view whose output goes on to another program.
+    let piped = world
+        .command()
+        .args(["status", run])
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut piped = piped.expect("the binary starts");
+    let head = Command::new("head")
+        .args(["-n", "1"])
+        .stdin(piped.stdout.take().expect("its output"))
+        .output();
+    assert!(said(&head.expect("head starts")).0.starts_with(run));
+    piped.wait().expect("the view");
+    let document = world.view(&["results", run, "--json"]);
+    let document: Value = serde_json::from_str(&document.stdout).expect("JSON");
+    let nodes = document["nodes"].as_array().expect("nodes");
+    let node = nodes
+        .iter()
+        .find(|node| node["comments_unanswered"] == true);
+    as_the_golden_has_it(&document, node.expect("one"), 1);
+    assert_eq!(world.asking(), asking);
+
+    world.hold(false);
+    until("what GitHub said is on the record", || {
+        world.known(run, &drafts[0], 21).is_some()
+    });
+    until("the process ends", || world.asking().is_empty());
+    // Ten views, and each draft was asked about once.
+    assert_eq!(single_reads(&world.github), drafts.len());
+    world.hold(true);
+    world.clock.advance(6 * 60_000);
+    let seen = world.view(&["status", run]);
+    let line = seen.line(" review IC_21: pending (");
+    assert!(line.ends_with("), as of 6 minutes ago"), "{line}");
+
+    // That view left a process asking too, which its bound ends, and the record stands.
+    assert_eq!(world.asking().len(), 1);
+    let record = world.host.file(run, "review-comments.json");
+    let held = std::fs::read(&record).expect("the record");
+    world.clock.advance(60_000);
+    until("its bound ends it", || world.asking().is_empty());
+    assert!(std::fs::read(&record).expect("the record") == held);
+    // So does one GitHub refuses: here, by not being there.
+    let mut refused = world.command();
+    refused.env("HOST_HISTORY_GITHUB", "http://127.0.0.1:9");
+    refused.args(["status", run]);
+    Ran::of(&refused.output().expect("the binary starts")).exited(0);
+    until("a refused one ends", || world.asking().is_empty());
+    assert!(std::fs::read(&record).expect("the record") == held);
+
+    // And one whose run is gone ends with it, leaving nothing there.
+    world.view(&["status", run]);
+    assert_eq!(world.asking().len(), 1);
+    std::fs::remove_dir_all(world.host.root.join("runs").join(run)).expect("the run is removed");
+    until("it ends with the run", || world.asking().is_empty());
+    assert!(!world.host.root.join("runs").join(run).exists());
+    world.hold(false);
 }
 
 /// Send `run`'s live driver one envelope of `commands`, and wait for its answer.
@@ -731,7 +897,7 @@ fn waiting(scene: &Scene, host: &Host, arguments: &[&str], locks: &[PathBuf], sa
 /// A `next` and a `status` that meet a lock another process holds say which while they wait,
 /// and leave the wait in their span records.
 #[test]
-fn a_wait_for_a_lock_names_it_and_is_recorded() {
+fn held_lock_is_named_and_the_wait_recorded() {
     let scene = Scene::new("held-lock");
     let host = Host::generate(&scene, &[]);
     let run = "synthetic-live-0";

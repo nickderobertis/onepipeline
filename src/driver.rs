@@ -311,6 +311,10 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Verb::DriveRun(args) => drive_run_verb(&args),
+        Verb::FetchReviewComments(args) => {
+            crate::review_fetch::fetch(&resolve(&args.run)?)?;
+            Ok(EXIT_SUCCESS)
+        }
         Verb::Next(args) => {
             let next = match (&args.run, &args.flow) {
                 (_, Some(flow)) => {

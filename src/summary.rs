@@ -479,6 +479,8 @@ pub struct RunSummary {
     /// re-asks; a node whose settlement already recorded `landed` is the one that
     /// is never asked again, because a base does not stop carrying what it
     /// carries.
+    ///
+    /// A node a rework replaced is not here: its change is its replacement's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub landings: BTreeMap<String, NodeLanding>,
     /// Every node that settled `preserved`, by node, with where its work was
@@ -616,7 +618,13 @@ impl RunSummary {
         if let Some(stored) = ledger::read_json_opt::<Self>(&paths.summary()) {
             if (stored.journal_len, stored.journal_mtime_ms) == stamp && stored.run_id == paths.run
             {
-                if let Some(aim) = Aim::current(paths, stamp) {
+                // A journal nothing can read has no fold to correct the document with, and
+                // what the document says is then all there is of the run.
+                let readable =
+                    || paths.journal().is_file() && std::fs::File::open(paths.journal()).is_ok();
+                let aim = Aim::current(paths, stamp)
+                    .or_else(|| (!readable()).then(|| Aim::of_plan(paths, stamp)));
+                if let Some(aim) = aim {
                     return stored
                         .with_the_report_the_run_left(paths)
                         .with_labels(paths)

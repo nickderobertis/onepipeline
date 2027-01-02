@@ -1,5 +1,7 @@
 //! The status, results and transcript read budgets: three commands, timed as subprocesses of
 //! the release-built binary over [`generate`]'s corpus, with what each spent recorded beside it.
+//! `status` and `results` read each run ten times, the live one's drafts beside 6,000 onevcs
+//! sessions and a GitHub that takes 0.7 s to answer.
 //!
 //! Its own binary and its own Nx project (`tests/status_read/project.json`,
 //! `onepipeline-status-read`, a budget tier), run only by that project's `test` target. The
@@ -20,11 +22,28 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use onevcs_testing::history::{self, HistoryShape};
 use serde_json::{json, Value};
 
 /// How long the stand-in provider CLI takes: what one sweep of an authenticated
 /// `claude` cost on this host, so a read that starts it cannot pass.
 const STAND_IN_SECONDS: u64 = 20;
+
+/// How many times each command reads each run: every one of them is in the figure.
+const READS: usize = 10;
+
+/// How long GitHub takes to answer about a draft's comments.
+const GITHUB_SECONDS: &str = "0.7";
+
+/// The onevcs history the live run's drafts are of, beside the runs: 100 MB of streams on disk,
+/// at what each session's own is asked to be.
+const HISTORY: HistoryShape = HistoryShape {
+    repositories: 20,
+    sessions: 6_000,
+    bytes_per_session: 15_450,
+    undecided_branches: 20,
+    seed: 20_261_231,
+};
 
 /// What guards the journey against a hang, and is no bound on any budget.
 const HANG: Duration = Duration::from_secs(600);
@@ -43,6 +62,49 @@ struct World {
     runs: PathBuf,
     starts: PathBuf,
     phases: PathBuf,
+    spans: PathBuf,
+    history: history::History,
+    github: Github,
+}
+
+/// The loopback GitHub, answering as slowly as the real one, ended with this.
+struct Github {
+    child: std::process::Child,
+    endpoint: String,
+}
+
+impl Github {
+    fn start(dir: &Path) -> Self {
+        std::fs::create_dir_all(dir).expect("a directory");
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/e2e/github_loopback.py");
+        let child = Command::new("python3")
+            .arg(source)
+            .arg(dir)
+            .env("GITHUB_LOOPBACK_DELAY_SECONDS", GITHUB_SECONDS)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("python3 starts");
+        let mut github = Self {
+            child,
+            endpoint: String::new(),
+        };
+        let began = Instant::now();
+        while github.endpoint.is_empty() {
+            let ended = github.child.try_wait().expect("the loopback");
+            assert!(ended.is_none(), "the loopback GitHub ended with {ended:?}");
+            assert!(began.elapsed() < HANG, "the loopback GitHub never answered");
+            std::thread::sleep(Duration::from_millis(20));
+            github.endpoint = std::fs::read_to_string(dir.join("endpoint")).unwrap_or_default();
+        }
+        github
+    }
+}
+
+impl Drop for Github {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl World {
@@ -67,9 +129,18 @@ impl World {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .expect("executable");
+        let history = history::write(&dir.join("vcs"), &HISTORY).expect("onevcs's history");
+        std::fs::write(
+            dir.join("gitconfig"),
+            "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n",
+        )
+        .expect("git's settings");
         Self {
             runs: dir.join("runs"),
             phases: dir.join("phases"),
+            spans: dir.join("spans"),
+            github: Github::start(&dir.join("github")),
+            history,
             starts,
             dir,
         }
@@ -83,7 +154,18 @@ impl World {
             .env_clear()
             .env("ONEPIPELINE_RUNS_DIR", &self.runs)
             .env("ONEPIPELINE_HOST_PHASES", &self.phases)
+            .env("ONEPIPELINE_PROFILE_SPANS", &self.spans)
             .env("HOME", self.dir.join("home"))
+            .env("ONEVCS_HOME", &self.history.home)
+            .env("GIT_CONFIG_GLOBAL", self.dir.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            // The addresses are hosted in form: nothing here may be asked of a real one.
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env(
+                "ONEVCS_GH",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/host_history/gh"),
+            )
+            .env("HOST_HISTORY_GITHUB", &self.github.endpoint)
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.dir.join("bin").display()),
@@ -98,6 +180,8 @@ impl World {
     /// One read, timed, with the phases it recorded.
     fn read(&self, args: &[&str]) -> Read {
         let _ = std::fs::remove_file(&self.phases);
+        let _ = std::fs::remove_dir_all(&self.spans);
+        std::fs::create_dir_all(&self.spans).expect("a directory");
         let mut child = self
             .command(args)
             .stdout(std::process::Stdio::piped())
@@ -143,8 +227,68 @@ impl World {
                         .and_then(|line| serde_json::from_str(line).ok())
                 })
                 .unwrap_or(Value::Null),
+            queue_reads: self.queue_reads(),
         }
     }
+
+    /// How many times the last command parsed the run's command queue, by its span record.
+    fn queue_reads(&self) -> u64 {
+        let record = std::fs::read_dir(&self.spans)
+            .expect("the spans")
+            .next()
+            .expect("the command's record")
+            .expect("an entry");
+        let record: Value =
+            serde_json::from_slice(&std::fs::read(record.path()).expect("a record"))
+                .expect("a record is JSON");
+        let spans = record["spans"].as_array().expect("spans").iter();
+        spans
+            .filter(|span| span["name"] == "channel:commands")
+            .filter_map(|span| span["count"].as_u64())
+            .sum()
+    }
+
+    /// Read `run` with `verb` [`READS`] times, each held to `holds`.
+    fn reads(&self, verb: &str, run: &str, holds: &dyn Fn(&str)) -> Vec<Read> {
+        let reads = (0..READS).map(|_| {
+            let read = self.read(&[verb, run]);
+            holds(&read.stdout);
+            read
+        });
+        reads.collect()
+    }
+}
+
+/// What a set of reads of one run came to.
+fn summed(reads: &[Read]) -> Value {
+    let mut seconds: Vec<f64> = reads.iter().map(|read| read.seconds).collect();
+    seconds.sort_by(f64::total_cmp);
+    let slowest = reads
+        .iter()
+        .max_by(|a, b| a.seconds.total_cmp(&b.seconds))
+        .expect("a read");
+    json!({
+        "reads": reads.len(),
+        "median": (seconds[(reads.len() - 1) / 2] + seconds[reads.len() / 2]) / 2.0,
+        "slowest": slowest.seconds,
+        "phases": slowest.phases,
+        "queue_reads": reads.iter().map(|read| read.queue_reads).max(),
+    })
+}
+
+/// Have `run`'s launch record name this process as its driver, so it reads as being driven.
+fn driven(run: &Path) {
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("this process's state");
+    let started = stat.rsplit_once(") ").expect("a name").1;
+    let started = started.split_whitespace().nth(19).expect("a start time");
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").expect("a host name");
+    let path = run.join("launch.json");
+    let mut launch: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("a launch record")).expect("JSON");
+    launch["pid"] = json!(std::process::id());
+    launch["started"] = json!(format!("linux-proc-stat:{started}"));
+    launch["host"] = json!(host.trim());
+    std::fs::write(&path, launch.to_string()).expect("a launch record");
 }
 
 impl Drop for World {
@@ -157,6 +301,7 @@ struct Read {
     seconds: f64,
     stdout: String,
     phases: Value,
+    queue_reads: u64,
 }
 
 fn file_size(path: &Path) -> u64 {
@@ -192,7 +337,8 @@ fn journal_shape(path: &Path) -> (u64, usize) {
 fn status_results_and_transcript_read_a_long_run_and_record_what_each_spent() {
     let world = World::new();
     let store = world.dir.join("store");
-    let generated = generate::corpus(&world.runs, &store);
+    let generated = generate::corpus(&world.runs, &store, &world.history.undecided);
+    driven(&world.runs.join(generate::LIVE));
 
     let large_dir = world.runs.join(generate::LARGE);
     let (records, streams) = journal_shape(&large_dir.join("events.jsonl"));
@@ -224,27 +370,38 @@ fn status_results_and_transcript_read_a_long_run_and_record_what_each_spent() {
         fields
     };
 
-    let large = world.read(&["status", generate::LARGE]);
-    assert!(
-        large.stdout.contains("19/19 done"),
-        "the run's summary: {}",
-        large.stdout
-    );
-    assert!(!large.stdout.contains("providers:"), "{}", large.stdout);
-    let small = world.read(&["status", generate::SMALL]);
-    assert!(
-        small.stdout.contains("1/1 done"),
-        "the run's summary: {}",
-        small.stdout
-    );
-    assert!(!small.stdout.contains("providers:"), "{}", small.stdout);
-    let default_starts = world.starts();
+    // And a live run's, whose driver keeps its checkpoint.
+    world.read(&["status", generate::LIVE, "--json"]);
 
-    let results = world.read(&["results", generate::LARGE]);
-    assert!(
-        results.stdout.contains(generate::LARGE),
-        "{}",
-        results.stdout
+    fn holding(expected: &[&'static str]) -> impl Fn(&str) + use<> {
+        let expected = expected.to_vec();
+        move |said: &str| {
+            let expected = &expected;
+            for one in expected {
+                assert!(said.contains(one), "no {one:?} in: {said}");
+            }
+            assert!(!said.contains("providers:"), "{said}");
+        }
+    }
+    let large = world.reads(
+        "status",
+        generate::LARGE,
+        &holding(&["19/19 done", "earlier note(s) answered queued"]),
+    );
+    let small = world.reads("status", generate::SMALL, &holding(&["1/1 done"]));
+    // GitHub answers after the view has stopped waiting for it, which the view says.
+    let waiting = "GitHub has not answered yet, and no comments are known";
+    let live = world.reads(
+        "status",
+        generate::LIVE,
+        &holding(&["18/19 done, 2 not landed", waiting]),
+    );
+    let default_starts = world.starts();
+    let results = world.reads("results", generate::LARGE, &holding(&[generate::LARGE]));
+    let live_results = world.reads(
+        "results",
+        generate::LIVE,
+        &holding(&["NOT landed", waiting]),
     );
 
     let transcript = world.read(&["transcript", generate::DISPATCH, generate::DISPATCH_NODE]);
@@ -263,13 +420,22 @@ fn status_results_and_transcript_read_a_long_run_and_record_what_each_spent() {
         })
         .count();
 
-    let slowest = large.seconds.max(small.seconds);
+    let slowest = |sets: &[&[Read]]| {
+        let all = sets.iter().flat_map(|reads| reads.iter());
+        all.map(|read| read.seconds).fold(0.0, f64::max)
+    };
+    let queue = |run: &str| file_size(&world.runs.join(run).join("channel/commands.jsonl"));
     let record = json!({
+        "schema": 2,
         "host_load": load(),
+        "github_seconds": GITHUB_SECONDS,
         "status": {
-            "seconds": slowest,
-            "large": {"seconds": large.seconds, "phases": large.phases},
-            "small": {"seconds": small.seconds, "phases": small.phases},
+            "seconds": slowest(&[&large, &small, &live]),
+            "large": summed(&large),
+            "small": summed(&small),
+            "live": summed(&live),
+            "queue_bytes": {"large": queue(generate::LARGE), "live": queue(generate::LIVE)},
+            "onevcs_sessions": HISTORY.sessions,
             "checkpoint_bytes": file_size(&checkpoint),
             "checkpoint_largest_fields": checkpoint_fields,
             "journal_bytes": file_size(&large_dir.join("events.jsonl")),
@@ -280,8 +446,9 @@ fn status_results_and_transcript_read_a_long_run_and_record_what_each_spent() {
             "stand_in_starts": default_starts,
         },
         "results": {
-            "seconds": results.seconds,
-            "phases": results.phases,
+            "seconds": slowest(&[&results, &live_results]),
+            "large": summed(&results),
+            "live": summed(&live_results),
             "records": records,
             "streams": streams,
         },

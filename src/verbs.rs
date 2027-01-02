@@ -348,7 +348,8 @@ pub fn render_results(results: &Results) -> String {
 /// A host read or serialization failure.
 pub fn render_results_json(results: &Results) -> Result<String> {
     let view = &results.view;
-    let mut said = crate::review::ask(&view.state).said(&view.paths, &view.state)?;
+    let mut said = crate::review::ask(&view.paths, &view.state, || !view.liveness().is_undriven())
+        .said(&view.paths, &view.state)?;
     let aged = said
         .values()
         .any(|said| !matches!(said, crate::review::Said::Now(_)));
@@ -356,7 +357,9 @@ pub fn render_results_json(results: &Results) -> Result<String> {
         None => (Vec::new(), None, false),
         Some(crate::review::Said::Now(comments)) => (comments, None, false),
         Some(crate::review::Said::Last(read)) => (read.comments, Some(read.read_at), false),
-        Some(crate::review::Said::Unanswered) => (Vec::new(), None, true),
+        Some(crate::review::Said::Fetching | crate::review::Said::Unanswered) => {
+            (Vec::new(), None, true)
+        }
     };
     let statuses = view.state.statuses();
     to_json(&crate::review::ResultsDocument {
