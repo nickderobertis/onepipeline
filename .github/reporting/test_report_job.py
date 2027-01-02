@@ -68,8 +68,8 @@ OMITTED = ('onepipeline-cd-job-time', 'onepipeline-release-cycle-time', 'onepipe
            'stop-guard-unpublished-latency', 'stop-guard-unpublished-latency-cold',
            'stop-guard-unpublished-latency-host', 'unpublished-host-latency',
            'unpublished-acknowledge-latency',
-           # The human-items read budget, timed on a push to main by the same job.
-           'human-items-read-seconds')
+           # The host-wide and human-items read budgets, timed on a push to main by the same job.
+           'onepipeline-host-reads-seconds', 'human-items-read-seconds')
 OWN_RUN_FIGURES = {'onepipeline-ci-check-time': 6549.0, 'onepipeline-ci-job-count': 5.0}
 HEADROOM_BUDGET = 'onepipeline-cache-headroom'
 NO_SAVED_RESULT = 'no saved result was found on this run'
@@ -659,11 +659,14 @@ class SavedResults(Journey):
         records.mkdir()
         (records / 'stacked-spikes-stage.json').write_text('{"wall_ms": 1234, "run_id": "run"}')
         def read(seconds):
-            return {'seconds': seconds, 'phases': {'phases': {'read': {'wall_ms': 1}, 'render': {'wall_ms': 1}}}}
+            return {'reads': 10, 'median': seconds, 'slowest': seconds, 'queue_reads': 1, 'askers': 0,
+                    'phases': {'phases': {'read': {'wall_ms': 1}, 'render': {'wall_ms': 1}}}}
 
         (records / 'status-read.json').write_text(json.dumps({
-            'host_load': '0.5', 'status': {'seconds': 0.25, 'large': read(0.25), 'small': read(0.01), 'checkpoint_bytes': 7_000_000,
-                                           'records': 1, 'streams': 2_100, 'run_directories': 1, 'stand_in_starts': 0}}))
+            'schema': 2, 'host_load': '0.5', 'github_seconds': '0.7',
+            'status': {'seconds': 0.25, 'large': read(0.25), 'small': read(0.01), 'live': read(0.2), 'checkpoint_bytes': 7_000_000,
+                       'queue_bytes': {'large': 3_700_000, 'live': 2_600_000}, 'records': 1, 'streams': 2_100, 'run_directories': 1,
+                       'onevcs_sessions': 1, 'stand_in_starts': 0}}))
 
     def checker(self, *arguments, cwd=None):
         """The pinned checker with the flag a saving target passes, leaving exactly what that target leaves."""
