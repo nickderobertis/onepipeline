@@ -75,6 +75,8 @@ pub fn holders(plan: &Plan) -> Result<Holdings> {
     // Side by side: each is a read of that repository's own records, and a plan over several
     // would otherwise wait for the sum of them. And apart, in a process of this same
     // executable each: in one process the sibling's own locks put them one behind another.
+    // Until `onevcs` answers several repositories' holders in one call, which replaces these
+    // processes: each walks the host's process table for itself, so a busy host stretches them.
     let apart = if repos.len() > 1 {
         crate::agentgraph::this_cli()
     } else {
@@ -112,7 +114,9 @@ pub fn holders(plan: &Plan) -> Result<Holdings> {
     })
 }
 
-/// The hidden verb a process reading one repository's holders is started at.
+/// The hidden verb a process reading one repository's holders is started at. It goes, with
+/// [`holders_of`] and [`print_holders`], once `onevcs` answers several repositories' holders
+/// in one call.
 pub(crate) const HOLDERS_VERB: &str = "holders-of";
 
 /// One repository's holders, read by a process of `apart` where there is one. Anything but
