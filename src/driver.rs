@@ -315,7 +315,6 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Verb::DriveRun(args) => drive_run_verb(&args),
-        Verb::HoldersOf(args) => crate::concurrency::print_holders(&args.repo),
         Verb::FinishHumanItems(args) => crate::human_items::finishing::run(&args),
         Verb::FetchReviewComments(args) => {
             crate::review_fetch::fetch(&resolve(&args.run)?)?;
@@ -1132,12 +1131,9 @@ fn drive_run_verb(args: &crate::cli::DriveRunArgs) -> Result<i32> {
 fn adopt(args: &crate::cli::AdoptArgs) -> Result<i32> {
     use crate::verbs;
     let paths = resolve(&args.run)?;
+    // Before anything is started, attached or not: see `start`.
+    sys::disown_standard_handles();
     let how = if args.detach {
-        // Before the driver exists, and only on this path: a detaching
-        // launcher is about to exit, and the driver it is about to
-        // start must not hold this process's streams open behind it.
-        // See [`sys::disown_standard_handles`] for what inherits what.
-        sys::disown_standard_handles();
         verbs::Adopt::Detached(retain_this_executable(&paths, Retained::Adopting)?)
     } else {
         verbs::Adopt::Attached
@@ -2710,13 +2706,11 @@ fn start(args: &StartArgs) -> Result<i32> {
         );
     }
 
-    if args.detach {
-        // Before the driver exists, and only on this path: a detaching launcher
-        // is about to exit, and the driver it is about to start must not hold
-        // this process's streams open behind it. See
-        // [`sys::disown_standard_handles`] for what inherits what.
-        sys::disown_standard_handles();
-    }
+    // Before anything is started: a detaching launcher is about to exit, and the driver it
+    // starts must not hold this process's streams open behind it. An attached one starts a
+    // whole run's processes, and one of them outliving it must not either. See
+    // [`sys::disown_standard_handles`] for what inherits what.
+    sys::disown_standard_handles();
 
     if args.detach {
         // A retained process, because the loop that drives a run cannot outlive

@@ -3279,14 +3279,25 @@ impl World {
         args: &str,
         patience: std::time::Duration,
     ) -> Run {
-        use std::io::Read;
         let mut command = command;
-        let mut child = command
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("the binary runs");
+        self.answered_within(child, args, patience)
+    }
+
+    /// The same bound on a command already started, with both its outputs piped: what a
+    /// journey that acts while it runs waits for its answer with.
+    pub fn answered_within(
+        &self,
+        mut child: std::process::Child,
+        args: &str,
+        patience: std::time::Duration,
+    ) -> Run {
+        use std::io::Read;
         let collect = |mut stream: Box<dyn Read + Send>| {
             let read = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let into = std::sync::Arc::clone(&read);

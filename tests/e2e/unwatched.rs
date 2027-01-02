@@ -2492,9 +2492,9 @@ fn a_run_settled_under_an_observer_mid_turn_leaves_a_current_document_and_is_exc
     });
     world.release("turn.go");
     world.release("turn.settle");
-    driver
-        .wait_with_output()
-        .expect("the driver exits at settlement");
+    // And its output ends with it, whatever it started: nothing it leaves running holds
+    // the pipe its caller reads.
+    world.answered_within(driver, "start --attach", crate::harness::ONE_STEP);
 
     // The document the driver left, off the files before any view touches the run.
     let paths = paths_of(&world, run);
