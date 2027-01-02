@@ -72,14 +72,28 @@ pub fn holders(plan: &Plan) -> Result<Holdings> {
         .collect();
     let mut by_identity_and_token = BTreeMap::new();
     let mut identities = BTreeMap::new();
-    for repo in repos {
-        let found =
-            crate::spans::within("onevcs:session_holders", || onevcs::session_holders(repo))
-                .map_err(|error| {
-                    sibling(format!(
-                        "cannot read the session holders of {repo}: {error}"
-                    ))
-                })?;
+    // Side by side: each is a read of that repository's own records, and a plan over several
+    // would otherwise wait for the sum of them.
+    let asked = crate::spans::within("onevcs:session_holders", || {
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = repos
+                .iter()
+                .map(|repo| (*repo, scope.spawn(move || onevcs::session_holders(repo))))
+                .collect();
+            asked
+                .into_iter()
+                .map(|(repo, found)| (repo, found.join()))
+                .collect::<Vec<_>>()
+        })
+    });
+    for (repo, found) in asked {
+        let found = found
+            .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))
+            .map_err(|error| {
+                sibling(format!(
+                    "cannot read the session holders of {repo}: {error}"
+                ))
+            })?;
         let on: &mut BTreeSet<String> = identities.entry(repo.to_string()).or_default();
         for holder in found {
             on.insert(holder.identity.clone());
