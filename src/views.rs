@@ -7217,7 +7217,10 @@ pub(crate) fn goals_listed(root: &Path) -> String {
 
 // llmlint: ignore-block[cli_output_contract] The approved status/results SDK renderers return String and existing terminal diagnostics are part of that view. The planner ruled to retain those signatures and show host-read failures in the view; review and results --json carry failures through their separate exit/error paths. The refusal journey drives all three paths.
 fn review_lines(view: &RunView, asked: crate::review::Asked) -> String {
-    asked.lines(&view.paths)
+    match asked.lines(&view.paths) {
+        Ok(lines) => lines,
+        Err(error) => format!("  review state could not be read: {error}\n"),
+    }
 }
 // llmlint: ignore-end[cli_output_contract]
 

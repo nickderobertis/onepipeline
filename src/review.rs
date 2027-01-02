@@ -338,30 +338,32 @@ impl Asked {
     }
 
     /// The lines a view prints of [`said`](Self::said).
-    pub(crate) fn lines(self, paths: &RunPaths) -> String {
-        match self.said(paths) {
-            Ok(said) => said
-                .iter()
-                .map(|(node, said)| match said {
-                    Said::Now(comments) => lines(node, comments, ""),
-                    // What a view has always printed of a draft nobody has commented on, for
-                    // as long as a driver would let an answer stand.
-                    Said::Last(read) if read.comments.is_empty() && lately(read) => String::new(),
-                    Said::Last(read) if read.comments.is_empty() => {
-                        format!("  {node} review: no comments, {}\n", read.as_of())
-                    }
-                    Said::Last(read) => lines(node, &read.comments, &format!(", {}", read.as_of())),
-                    Said::Fetching => format!(
-                        "  {node} review: GitHub has not answered yet, and no comments are \
+    ///
+    /// # Errors
+    ///
+    /// As [`said`](Self::said).
+    pub(crate) fn lines(self, paths: &RunPaths) -> Result<String> {
+        Ok(self
+            .said(paths)?
+            .iter()
+            .map(|(node, said)| match said {
+                Said::Now(comments) => lines(node, comments, ""),
+                // What a view has always printed of a draft nobody has commented on, for
+                // as long as a driver would let an answer stand.
+                Said::Last(read) if read.comments.is_empty() && lately(read) => String::new(),
+                Said::Last(read) if read.comments.is_empty() => {
+                    format!("  {node} review: no comments, {}\n", read.as_of())
+                }
+                Said::Last(read) => lines(node, &read.comments, &format!(", {}", read.as_of())),
+                Said::Fetching => format!(
+                    "  {node} review: GitHub has not answered yet, and no comments are \
                          known: they are being fetched, and the next view will show them\n"
-                    ),
-                    Said::Unanswered => format!(
-                        "  {node} review: GitHub has not answered yet, and no comments are known\n"
-                    ),
-                })
-                .collect(),
-            Err(error) => format!("  review state could not be read: {error}\n"),
-        }
+                ),
+                Said::Unanswered => format!(
+                    "  {node} review: GitHub has not answered yet, and no comments are known\n"
+                ),
+            })
+            .collect())
     }
 }
 
