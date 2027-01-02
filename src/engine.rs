@@ -1868,6 +1868,8 @@ fn converge(
     // checks still running after a publication returned, followed until they settle.
     // Seeded from the run's own record, so an adopting driver raises nothing twice.
     let mut checks = crate::checkwatch::CheckWatch::of_run(paths);
+    // What review says on each draft left open, asked on a clock so a view finds it.
+    let mut reviews = crate::review_refresh::Refresh::new();
     // What each lifecycle node's identity admits, read before the node comes
     // forward, and the nodes held on that reading. Nothing is seeded from the
     // journal: a workspace hold is decided by a read this driver makes, so a
@@ -2144,6 +2146,7 @@ fn converge(
             &statuses,
             launch.filters.vcs.as_ref(),
         )?;
+        reviews.pass(paths, state);
         // Every landing the journal relayed, a readjustment found, or a catch-up reads off the
         // run's sessions, handed to the write-back's closure thread: none of it waits here.
         if let Some(writeback) = &writeback {
@@ -2597,6 +2600,8 @@ fn converge(
             (next_quiet(&in_flight, stall_after), "wait:stall"),
             // A followed change request's next read, or its timeout.
             (checks.next_due(), "wait:check-follow"),
+            // And the next question about the review comments on the drafts left open.
+            (reviews.next_due(), "wait:review-refresh"),
             (
                 if watching_merge_paths.is_empty() {
                     Duration::MAX
@@ -2667,6 +2672,9 @@ fn converge(
                 }
 
                 if releases.take_up_answers() {
+                    return true;
+                }
+                if reviews.take_up_answers() {
                     return true;
                 }
                 if checks.take_up_answers() {

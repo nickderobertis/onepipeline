@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::generate::DRAFTED;
 use crate::host::HostShape;
-use crate::profile::{read_lossy, tail, timed};
+use crate::profile::{once, read_lossy, tail};
 use crate::world::{
     add, asked, ended, feed, plain, Facts, Request, World, REPOSITORIES, REQUIRED, STEPS,
 };
@@ -129,7 +129,7 @@ impl Timing<'_> {
         let before = self.world.requests().len();
         let mut spelled = self.world.command(arguments);
         spelled.envs(env.iter().copied());
-        let cost = timed(spelled, Some(&input), &self.scratch).expect("the command is timed");
+        let cost = once(spelled, Some(&input), &self.scratch).expect("the command is timed");
         let (stdout, stderr) = (
             read_lossy(&self.scratch.join("timed.stdout")),
             read_lossy(&self.scratch.join("timed.stderr")),
@@ -153,14 +153,18 @@ impl Timing<'_> {
             spans
                 .into_iter()
                 .flatten()
-                .filter(|span| span["name"] == name)
+                .filter(|span| {
+                    span["name"]
+                        .as_str()
+                        .is_some_and(|said| said.starts_with(name))
+                })
                 .filter_map(|span| span["wall_ms"].as_f64())
                 .sum::<f64>()
                 / 1e3
         };
         let (github, locks, driver) = (
             together(&asked, cost.within),
-            waited("wait:lock"),
+            waited("wait:lock:"),
             waited("wait:driver"),
         );
         self.samples.push(json!({
@@ -220,6 +224,10 @@ fn timed_host_actions() {
         undecided_branches: 45,
         queued_notes: 77,
         human_items: 105,
+        settled_history_bytes: 0,
+        own_sessions: 0,
+        seed: crate::host::seed(),
+        every_state: false,
         unrelated: 1,
         idle_bytes: 160_000_000,
     };

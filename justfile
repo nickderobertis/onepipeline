@@ -869,9 +869,20 @@ _host-history-lint:
 # The `onepipeline-host-history` project's `test` target: what a record says, held to programs
 # that do a stated amount of work, and a small synthetic host, held to the real commands.
 # Every program they run is built here, ahead of them, so no journey compiles inside its own limit.
+# The journeys, then what unrelated history adds to each command's reading, counted over two
+# hosts and checked from that record: bytes, which the debug tree reads as the release does.
 _host-history-journeys: _strace-preflight
     @HOST_HISTORY_PROFILE=dev just _host-history-programs
     @RUSTFLAGS="-D warnings" cargo nextest run --locked --test host_history --no-tests=fail
+    @target/debug/examples/host-history budget growth target/budget-records/host-read-growth.json
+    @cd tests/host_history && ../../node_modules/.bin/onebudgetspec check budgets.yaml --id onepipeline-unrelated-history-read-growth --save-results ../../target/budget-results/host-history.json
+
+# The `onepipeline-host-history` project's `timed` target, which ci.yml's push-to-main `timed` job
+# runs: the release build's commands over the full-size host, each timed ten times and once only.
+_host-history-timed: _strace-preflight
+    @HOST_HISTORY_PROFILE=release just _host-history-programs
+    @target/release/examples/host-history budget seconds target/budget-records/host-reads.json
+    @cd tests/host_history && ../../node_modules/.bin/onebudgetspec check budgets.yaml --id onepipeline-host-reads-seconds --save-results ../../target/budget-results/onepipeline-host-history.json
 
 _host-actions-build:
     @RUSTFLAGS="-D warnings" cargo build --locked --quiet --test host_actions

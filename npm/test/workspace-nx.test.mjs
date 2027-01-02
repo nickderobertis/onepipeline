@@ -200,7 +200,8 @@ const BUDGET_READERS = {
 
 // The profiler's tier (`tier:profiler`: `onepipeline-host-history`). Its journeys hold an
 // uninstrumented program's figures to known work through counters only Linux keeps, so it writes
-// no coverage profiles, has no cross-platform `test-quick`, and records no budget of its own.
+// no coverage profiles and has no cross-platform `test-quick`. It holds two budgets of its own:
+// one counts bytes, in `test`, and one times a release build, in `timed`.
 const PROFILER = projects.filter((declared) => declared.tags?.includes("tier:profiler"));
 
 // The Rust projects that run a share of the offline suite, each declaring
@@ -446,7 +447,7 @@ describe("the offline tier split", () => {
     }
   });
 
-  it("runs the profiler's journeys in its own `test`, and times or budgets nothing there", () => {
+  it("runs the profiler's journeys in its own `test`, and times only in its `timed`", () => {
     assert.deepEqual(
       PROFILER.map((declared) => declared.name),
       ["onepipeline-host-history"],
@@ -454,8 +455,20 @@ describe("the offline tier split", () => {
     const { targets } = PROFILER[0];
     assert.match(targets.test.command, /just _host-history-journeys$/);
     assert.ok(targets.check.dependsOn.includes("test"), JSON.stringify(targets.check));
-    for (const target of ["timed", "test-quick", "budgets"])
-      assert.equal(targets[target], undefined);
+    for (const target of ["test-quick", "budgets"]) assert.equal(targets[target], undefined);
+    const recipe = (name) =>
+      execFileSync("just", ["--show", name], { cwd: root, encoding: "utf8" });
+    const [counted, timed] = [recipe("_host-history-journeys"), recipe("_host-history-timed")];
+    assert.match(targets.timed.command, /just _host-history-timed$/);
+    assert.match(counted, /--id onepipeline-unrelated-history-read-growth /);
+    assert.match(timed, /--id onepipeline-host-reads-seconds /);
+    assert.doesNotMatch(counted, /budget seconds|--profile release|HOST_HISTORY_PROFILE=release/);
+    // A cached `test` replays the record and the verdict it saved.
+    for (const saved of [
+      "budget-records/host-read-growth.json",
+      "budget-results/host-history.json",
+    ])
+      assert.ok(targets.test.outputs.includes(`{workspaceRoot}/target/${saved}`), saved);
   });
 
   it("keeps the e2e and contract binaries out of the crate's own tier", () => {

@@ -11,6 +11,8 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "../host_history/command_queue.rs"]
+mod command_queue;
 #[path = "../journal_workload/generate.rs"]
 #[allow(dead_code)] // what the journal workload reads of a generated run, and this does not
 mod generate;

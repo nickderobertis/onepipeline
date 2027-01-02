@@ -43,9 +43,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use onemessagebus::{
     Allowlist, AskOffered, AskOptions, Bus, BusError, Config, ConsumerName, Correlation,
-    Fingerprint, HookRef, Hooked, HookedOutcome, Layouts, Lifetime, LocalTransport, Message,
-    OpWord, Pending, QueueError, QueueName, QueueSpec, RawQueue, RawRecord, Read, Registry,
-    SchemaId, Transport, TransportConfig, TransportKinds,
+    Fingerprint, HookRef, Hooked, HookedOutcome, Layouts, Lifetime, Message, OpWord, Pending,
+    QueueError, QueueName, QueueSpec, RawQueue, RawRecord, Read, Registry, SchemaId, Transport,
+    TransportConfig, TransportKinds,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1137,6 +1137,45 @@ pub const DEFAULT_REPLY_TIMEOUT_SECONDS: u64 = 30;
 /// crate refused them with, named by where the value came from.
 pub(crate) use onemessagebus::Asker;
 
+/// A command queue's log: each record, and the position after it.
+type CommandLog = Vec<(Value, onemessagebus::Position)>;
+
+thread_local! {
+    /// The command queues this thread has read inside the [`OneQueueRead`] open on it, by
+    /// channel directory; `None` while none is.
+    static COMMAND_LOGS: std::cell::RefCell<Option<BTreeMap<std::path::PathBuf, Arc<CommandLog>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A scope in which a channel's command queue is read once, however many of its envelopes
+/// are asked about.
+pub(crate) struct OneQueueRead {
+    outermost: bool,
+}
+
+/// Read each command queue at most once on this thread until the scope is dropped.
+///
+/// For one rendering of one view, which asks about the envelope behind every note answered
+/// `queued`: reading the whole queue for each was nearly all a long run's `status` read.
+/// Never held by a driver across what it waits for, since an envelope sent meanwhile would
+/// not be in it.
+pub(crate) fn one_command_queue_read() -> OneQueueRead {
+    let outermost = COMMAND_LOGS.with_borrow_mut(|logs| {
+        let opens = logs.is_none();
+        logs.get_or_insert_with(BTreeMap::new);
+        opens
+    });
+    OneQueueRead { outermost }
+}
+
+impl Drop for OneQueueRead {
+    fn drop(&mut self) {
+        if self.outermost {
+            COMMAND_LOGS.set(None);
+        }
+    }
+}
+
 /// The durable channel state for one run.
 ///
 /// Transport state lives beside the journal rather than in memory, so both
@@ -1781,8 +1820,7 @@ impl ChannelState {
     fn transport(&self) -> crate::Result<Arc<dyn Transport>> {
         self.transport
             .get_or_init(|| {
-                LocalTransport::open(self.paths.channel_dir())
-                    .map(|local| Arc::new(local) as Arc<dyn Transport>)
+                crate::lockwaits::NamingWaits::open(self.paths.channel_dir())
                     .map_err(|failure| failure.to_string())
             })
             .clone()
@@ -1857,8 +1895,23 @@ impl ChannelState {
         if !judging {
             config.hooks.clear();
         }
+        // The local transport, opened as [`transport`](Self::transport) opens it.
+        let mut kinds = TransportKinds::builtin();
+        if config.transport.kind.as_str() == "local" && config.transport.options.is_empty() {
+            config.transport.kind = crate::lockwaits::NAMING_WAITS
+                .parse()
+                .map_err(|failure: onemessagebus::NameError| failure.to_string())?;
+            kinds
+                .register(
+                    crate::lockwaits::NAMING_WAITS,
+                    Arc::new(|config| {
+                        crate::lockwaits::NamingWaits::open(config.dir.clone().unwrap_or_default())
+                    }),
+                )
+                .map_err(|failure| failure.to_string())?;
+        }
         config
-            .resolve(&planner_channel(), &TransportKinds::builtin())
+            .resolve(&planner_channel(), &kinds)
             .map_err(|failure| failure.to_string())
     }
 
@@ -2899,13 +2952,28 @@ impl ChannelState {
     /// The commands envelope `id` was sent with, as the command queue holds it,
     /// or `None` for an id it holds no envelope under.
     pub(crate) fn commands_of(&self, id: u64) -> Option<QueuedCommands> {
-        self.plain(COMMANDS)
-            .ok()?
-            .log(None)
-            .ok()?
-            .into_iter()
+        self.command_log()?
+            .iter()
             .filter(|(record, _)| record.get("id").and_then(Value::as_u64) == Some(id))
-            .find_map(|(record, _)| serde_json::from_value(record).ok())
+            .find_map(|(record, _)| QueuedCommands::deserialize(record).ok())
+    }
+
+    /// The command queue's whole log: read now, or, inside an
+    /// [`one_command_queue_read`], the one reading that scope has taken of it.
+    fn command_log(&self) -> Option<Arc<CommandLog>> {
+        let dir = self.paths.channel_dir();
+        if let Some(read) = COMMAND_LOGS.with_borrow(|logs| logs.as_ref()?.get(&dir).cloned()) {
+            return Some(read);
+        }
+        let read = crate::spans::within("channel:commands", || {
+            self.plain(COMMANDS).ok()?.log(None).ok().map(Arc::new)
+        })?;
+        COMMAND_LOGS.with_borrow_mut(|logs| {
+            if let Some(logs) = logs {
+                logs.insert(dir, Arc::clone(&read));
+            }
+        });
+        Some(read)
     }
 
     /// How many outcome lines the reconciler has written so far: the mark a
@@ -2971,12 +3039,13 @@ impl ChannelState {
         else {
             return Vec::new();
         };
+        let log = self.command_log().unwrap_or_default();
         let mut claimed = Vec::new();
-        for (record, after) in commands.log(None).unwrap_or_default() {
+        for (record, after) in log.iter() {
             if record.get("id").and_then(Value::as_u64).is_some() {
                 claimed.push(record);
             }
-            if after == cursor {
+            if *after == cursor {
                 break;
             }
         }
@@ -2993,7 +3062,7 @@ impl ChannelState {
                 .and_then(Value::as_u64)
                 .is_some_and(|id| !answered.contains(&id))
         });
-        claimed
+        claimed.into_iter().cloned().collect()
     }
 
     /// Every outcome line, raw — none for a run with no channel yet — or `None`

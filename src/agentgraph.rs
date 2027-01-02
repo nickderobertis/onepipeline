@@ -1368,7 +1368,7 @@ pub fn speaks_this_cli(exe: PathBuf) {
     let _ = SPEAKS_THIS_CLI.set(exe);
 }
 
-/// The executable that answers this crate's command line, where this process is one.
+/// This process's executable, where it is known to answer this crate's command line.
 pub(crate) fn this_cli() -> Option<&'static Path> {
     SPEAKS_THIS_CLI.get().map(PathBuf::as_path)
 }

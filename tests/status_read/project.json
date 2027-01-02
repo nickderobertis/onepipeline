@@ -21,6 +21,7 @@
         "rustBuild",
         "{workspaceRoot}/tests/status_read/**/*",
         "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/tests/host_history/command_queue.rs",
         "{workspaceRoot}/clippy.toml",
         "{workspaceRoot}/rustfmt.toml",
         {
@@ -54,6 +55,7 @@
         "rustBuild",
         "{workspaceRoot}/tests/status_read/**/*",
         "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/tests/host_history/command_queue.rs",
         "{workspaceRoot}/clippy.toml",
         "{workspaceRoot}/rustfmt.toml",
         {
@@ -78,6 +80,12 @@
         "rustBuild",
         "{workspaceRoot}/tests/status_read/**/*",
         "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/tests/host_history/command_queue.rs",
+        "{workspaceRoot}/tests/e2e/github_loopback.py",
+        "{workspaceRoot}/tests/host_history/gh",
+        {
+          "runtime": "python3 --version"
+        },
         "{workspaceRoot}/clippy.toml",
         "{workspaceRoot}/rustfmt.toml",
         {

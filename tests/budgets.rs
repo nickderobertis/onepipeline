@@ -2075,10 +2075,11 @@ fn check_visibility_report(
 #[cfg(unix)]
 fn check_visibility_record() -> serde_json::Value {
     serde_json::json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "workload": {"changes": 12, "repositories": 3, "followed_changes": 6,
                      "running_checks_per_followed_change": 3, "running_minutes": 20,
-                     "held_nodes": 2, "held_hours": 3, "scale": 1000.0},
+                     "held_nodes": 2, "held_hours": 3, "drafted_repositories": 3,
+                     "scale": 1000.0},
         "phases": [
             {"phase": "follow", "calls": [
                 {"at_ms": 10, "repo": "owner/service", "changes": ["1", "2"],
@@ -2090,12 +2091,16 @@ fn check_visibility_record() -> serde_json::Value {
                 {"at_ms": 20, "query": "listing", "graphql_points": 1, "rest_requests": 0},
                 {"at_ms": 30, "query": "standings", "graphql_points": 1, "rest_requests": 0},
             ]},
+            {"phase": "comments", "calls": [
+                {"at_ms": 40, "repo": "owner/service", "changes": ["1", "2"],
+                 "graphql_points": 1, "rest_requests": 0},
+            ]},
         ],
     })
 }
 
-/// The check-visibility reporter charges the record it is handed and reports the follow and
-/// holdup reads apart; it refuses a missing record, one that is not the stated workload, a
+/// The check-visibility reporter charges the record it is handed and reports the follow,
+/// holdup and comment reads apart; it refuses a missing record, one that is not the stated workload, a
 /// call with no charge, and a run outside the checker.
 #[cfg(unix)]
 #[test]
@@ -2123,11 +2128,12 @@ fn the_check_visibility_reporter_charges_its_record_and_refuses_what_it_cannot_v
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&result).expect("the result is written"))
             .expect("the result is JSON");
-    assert_eq!(written["value"].as_f64(), Some(4.0), "{written}");
+    assert_eq!(written["value"].as_f64(), Some(5.0), "{written}");
     let detail = written["detail"].as_str().expect("a detail");
     assert!(
         detail.contains("follow reads: 2 calls, 2 GraphQL points, 0 REST requests")
-            && detail.contains("holdup reads: 1 reads in 2 queries, 2 GraphQL points"),
+            && detail.contains("holdup reads: 1 reads in 2 queries, 2 GraphQL points")
+            && detail.contains("comment reads: 1 calls, 1 GraphQL points, 0 REST requests"),
         "{detail}"
     );
 
@@ -2141,7 +2147,7 @@ fn the_check_visibility_reporter_charges_its_record_and_refuses_what_it_cannot_v
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&result).expect("the result is written"))
             .expect("the result is JSON");
-    assert_eq!(written["value"].as_f64(), Some(9.0), "{written}");
+    assert_eq!(written["value"].as_f64(), Some(10.0), "{written}");
     let detail = written["detail"].as_str().expect("a detail");
     assert!(
         detail.contains("follow reads: 2 calls, 2 GraphQL points, 2 REST requests")
@@ -2184,8 +2190,8 @@ fn the_check_visibility_reporter_charges_its_record_and_refuses_what_it_cannot_v
     for (text, said) in [
         ("{not json".to_owned(), "unreadable"),
         (
-            staged(&|held| held["schema_version"] = serde_json::json!(2)),
-            "schema_version must be 1",
+            staged(&|held| held["schema_version"] = serde_json::json!(1)),
+            "schema_version must be 2",
         ),
         (
             staged(&|held| held["workload"]["extra"] = serde_json::json!(1)),
@@ -2196,7 +2202,7 @@ fn the_check_visibility_reporter_charges_its_record_and_refuses_what_it_cannot_v
                 let phases = held["phases"].as_array_mut().expect("phases");
                 phases.reverse();
             }),
-            "phases must be follow, holdup",
+            "phases must be follow, holdup, comments",
         ),
         (
             staged(&|held| held["phases"][1]["calls"] = serde_json::json!([])),

@@ -88,6 +88,18 @@ fn put_back(paths: &RunPaths, document: &Value) {
     std::fs::write(paths.summary(), document.to_string()).expect("the document");
 }
 
+/// Stamp both documents this build's writer leaves beside a journal, the summary and
+/// `aim.json`, as current for a journal of `len` bytes last written at `modified`.
+fn stamp(paths: &RunPaths, (len, modified): (u64, u64)) {
+    for path in [paths.summary(), paths.dir.join("aim.json")] {
+        let text = std::fs::read_to_string(&path).expect("the document");
+        let mut held: Value = serde_json::from_str(&text).expect("a document");
+        held["journal_len"] = json!(len);
+        held["journal_mtime_ms"] = json!(modified);
+        std::fs::write(&path, held.to_string()).expect("the document");
+    }
+}
+
 /// A journal's length and modification time, in the millisecond the crate stamps
 /// a summary document with.
 fn stamp_of(paths: &RunPaths) -> (u64, u64) {
@@ -116,11 +128,7 @@ fn stamp_of(paths: &RunPaths) -> (u64, u64) {
 fn store_unreadable(paths: &RunPaths) {
     std::fs::remove_file(paths.journal()).expect("the run's merged store");
     std::fs::create_dir(paths.journal()).expect("something unreadable at the store's path");
-    let (len, modified) = stamp_of(paths);
-    let mut summary = document(paths);
-    summary["journal_len"] = json!(len);
-    summary["journal_mtime_ms"] = json!(modified);
-    put_back(paths, &summary);
+    stamp(paths, stamp_of(paths));
 }
 
 /// Take the run's merged event store away, and stamp its document for a store
@@ -132,10 +140,7 @@ fn store_unreadable(paths: &RunPaths) {
 /// journey is the sharpest possible statement of the rule: the store is gone, and
 /// anything still rendering read something else.
 fn store_taken_away(paths: &RunPaths) {
-    let mut summary = document(paths);
-    summary["journal_len"] = json!(0);
-    summary["journal_mtime_ms"] = json!(0);
-    put_back(paths, &summary);
+    stamp(paths, (0, 0));
     std::fs::remove_file(paths.journal()).expect("the run's merged store");
 }
 // llmlint: ignore-end[tests_mirror_real_usage]
@@ -814,11 +819,7 @@ fn journal_of(paths: &RunPaths, filler: &[u8], bytes: u64) {
     file.get_ref().sync_all().expect("journal records on disk");
     drop(file);
 
-    let (len, modified) = stamp_of(paths);
-    let mut summary = document(paths);
-    summary["journal_len"] = json!(len);
-    summary["journal_mtime_ms"] = json!(modified);
-    put_back(paths, &summary);
+    stamp(paths, stamp_of(paths));
 }
 // llmlint: ignore-end[tests_mirror_real_usage]
 

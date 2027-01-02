@@ -112,6 +112,10 @@ impl World {
             undecided_branches: 5,
             queued_notes: 4,
             human_items: 0,
+            settled_history_bytes: 0,
+            own_sessions: 0,
+            seed: crate::host::seed(),
+            every_state: false,
             unrelated: 1,
             idle_bytes: 0,
         };

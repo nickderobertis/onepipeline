@@ -67,6 +67,7 @@ mod recorded_support;
 mod extended_checkpoint;
 #[cfg(unix)]
 mod preceding;
+mod stored_runs;
 
 /// The pinned wheel's `onepipeline`, resolved once through `uv tool run` and
 /// refused unless it reports [`RELEASE`].

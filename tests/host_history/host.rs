@@ -20,6 +20,7 @@ use onevcs_testing::history::{self, HistoryBranch, HistoryShape};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::command_queue::command_queue;
 use crate::generate::{
     self, stamp, Rng, DRAFTED, HISTORY_ENDS_MS, HISTORY_NODES, LAST, LIVE_NODES, NODES,
     RUN_STARTED_BYTES,
@@ -37,6 +38,11 @@ const BODY: f64 = 400_000.0;
 /// The bytes of the largest settled run's command queue, and of a live run's.
 const LARGE_QUEUE: usize = 3_680_000;
 const LIVE_QUEUE: usize = 2_600_000;
+/// What each session's stream is asked to be, which comes to 16,700 bytes a session on disk with
+/// what the history writes beside them: 100 MB for 6,000.
+const BYTES_PER_SESSION: usize = 15_450;
+/// The text of one record of the history a settled run holds beside what its size gives it.
+const PADDING_TEXT: usize = 8_000;
 /// When each run reached the state it is in: after every record the generator relays, which in a
 /// small journal run some minutes past the end of its history.
 const CLOSED_MS: i64 = HISTORY_ENDS_MS + 3_600_000;
@@ -53,13 +59,33 @@ pub struct HostShape {
     /// Notes the largest settled run's queue holds answered `queued`; a live run's holds a
     /// quarter as many.
     pub queued_notes: usize,
+    /// How many of the sessions that still have a record [`SESSION`] launched, its streams at
+    /// the history's own mean; the rest are other managers' sessions. Zero is all of them.
+    #[serde(default)]
+    pub own_sessions: usize,
+    /// What the history is drawn from.
+    #[serde(default = "seed")]
+    pub seed: u64,
     /// Open human items, five tasks to two questions.
     pub human_items: usize,
+    /// Journal bytes the largest settled runs hold beside `journal_bytes`: history no answer
+    /// about another run needs.
+    #[serde(default)]
+    pub settled_history_bytes: u64,
+    /// Also hold one run of each state the rest of the host has none of: paused on a person,
+    /// with a driver that died, with a reworked node, and unreadable.
+    #[serde(default)]
+    pub every_state: bool,
     /// Multiplies the settled runs and the sessions that no answer names, and nothing else.
     pub unrelated: usize,
     /// The bytes of the idle run's journal, beside `journal_bytes`; `0` for a live run's.
     #[serde(default)]
     pub idle_bytes: u64,
+}
+
+/// The seed of a host nobody names one for.
+pub fn seed() -> u64 {
+    20_261_231
 }
 
 /// What a later command needs of the host: `host.json`.
@@ -82,8 +108,32 @@ pub struct Host {
     pub idle: String,
     /// One undecided branch.
     pub branch: String,
+    /// What was put in each run, by run, for a journey to hold the commands' answers to.
+    pub facts: BTreeMap<String, Facts>,
+    /// The sessions with a record that [`SESSION`] launched, and the bytes of their streams.
+    pub own: (usize, u64),
     pub journal_bytes: u64,
     pub generation_seconds: f64,
+}
+
+/// What one generated run is.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Facts {
+    /// The word its state reads as, or none for a run nothing can read.
+    pub word: Option<String>,
+    pub goal: String,
+    pub repositories: Vec<String>,
+    /// Its nodes by status.
+    pub statuses: BTreeMap<String, usize>,
+    /// Each node holding a change that has not landed and that nobody replaced, with the
+    /// change request.
+    pub unlanded: BTreeMap<String, String>,
+    /// Each node whose change is held as a draft, the same.
+    pub drafted: BTreeMap<String, String>,
+    /// The nodes whose change landed.
+    pub landed: Vec<String>,
+    /// The nodes a rework replaced.
+    pub replaced: Vec<String>,
 }
 
 /// The programs of this build the host runs.
@@ -264,13 +314,29 @@ enum Kind {
     Settled,
     Live,
     Idle,
+    /// Waiting on a person, and let go of by its driver.
+    Paused,
+    /// Its driver died with nodes at work.
+    Dead,
+    /// A node landed, one reworked, one not landed and one held as a draft.
+    Reworked,
+    /// A settled run whose launch record was cut short.
+    Unreadable,
 }
+
+/// The node a [`Kind::Reworked`] run's landed change is of, the one reworked, and the one that
+/// replaced it.
+const LANDED: &str = LIVE_NODES[0];
+const REPLACED: &str = LIVE_NODES[1];
+const REPLACEMENT: &str = "synthesized-rework-1";
 
 /// One run to write.
 struct Planned {
     run: String,
     kind: Kind,
     bytes: u64,
+    /// Bytes of one node's activity its journal holds beside those.
+    padding: u64,
     /// Branches no record settles, one to a node.
     owed: Vec<HistoryBranch>,
     /// The bytes of its command queue, and the notes in it answered `queued`.
@@ -298,12 +364,13 @@ pub fn write(root: &Path, shape: &HostShape, programs: &Programs) -> Outcome<Hos
         &HistoryShape {
             repositories: shape.repositories,
             sessions: shape.sessions * shape.unrelated,
-            bytes_per_session: 17_000,
+            bytes_per_session: BYTES_PER_SESSION,
             undecided_branches: shape.undecided_branches,
-            seed: 20_261_231,
+            seed: shape.seed,
         },
     )
     .map_err(|e| format!("onevcs's history was not written: {e}"))?;
+    let own = disown(&made.home, shape.own_sessions)?;
     for dir in [
         "runs",
         "store/projects",
@@ -319,11 +386,15 @@ pub fn write(root: &Path, shape: &HostShape, programs: &Programs) -> Outcome<Hos
     graphs(&root);
     let (planned, large) = plan(shape, &made.undecided)?;
     let hostname = read_lossy(Path::new("/proc/sys/kernel/hostname"));
-    let bytes: u64 = side_by_side(planned.len(), |at| {
+    let written = side_by_side(planned.len(), |at| {
         write_run(&root, hostname.trim(), &planned[at], at as u64)
-    })
-    .into_iter()
-    .sum();
+    });
+    let bytes: u64 = written.iter().map(|(bytes, _)| bytes).sum();
+    let facts = planned
+        .iter()
+        .zip(written)
+        .map(|(one, (_, facts))| (one.run.clone(), facts))
+        .collect();
 
     let named = |kind: Kind| planned.iter().filter(move |one| one.kind == kind);
     let plain = "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[maintenance]\n\t\
@@ -340,6 +411,8 @@ pub fn write(root: &Path, shape: &HostShape, programs: &Programs) -> Outcome<Hos
         large,
         idle: named(Kind::Idle).next().expect("an idle run").run.clone(),
         branch: made.undecided[0].branch.clone(),
+        facts,
+        own,
         journal_bytes: bytes,
         generation_seconds: 0.0,
         shape: shape.clone(),
@@ -357,6 +430,99 @@ pub fn write(root: &Path, shape: &HostShape, programs: &Programs) -> Outcome<Hos
     Ok(host)
 }
 
+/// How far the streams of the sessions the host's own manager launched may be from the
+/// history's mean, as a part of it.
+const OWN_WITHIN: f64 = 0.01;
+
+/// Leave `own` of the history's recorded sessions to [`SESSION`], which launched every one of
+/// them as the history writes it, and give the rest to other managers. Answers how many it
+/// keeps and their streams' bytes.
+///
+/// What a command about one manager's sessions reads is that manager's own history, so a
+/// budget about unrelated history holds this part still. The sessions kept are those whose
+/// streams together come closest to the history's mean: sizes are heavy-tailed, and one stream
+/// of megabytes among them, which is a matter of the seed, would be most of what is read.
+fn disown(home: &Path, own: usize) -> Outcome<(usize, u64)> {
+    let size = |path: &Path| std::fs::metadata(path).map_or(0, |about| about.len());
+    let listed = |dir: &str| -> Outcome<Vec<PathBuf>> {
+        let dir = home.join(dir);
+        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        Ok(paths)
+    };
+    let streams = listed("streams")?;
+    let streams = streams.iter().filter(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("s-")
+    });
+    let sizes: Vec<u64> = streams.map(|path| size(path)).collect();
+    let mean = sizes.iter().sum::<u64>() as f64 / sizes.len() as f64;
+    let mut others: Vec<(u64, PathBuf)> = listed("sessions")?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
+        .map(|path| {
+            let token = path.file_stem().expect("a token").to_string_lossy();
+            (size(&home.join(format!("streams/{token}.ndjson"))), path)
+        })
+        .collect();
+    if own == 0 {
+        return Ok((others.len(), others.iter().map(|(bytes, _)| bytes).sum()));
+    }
+    if own > others.len() {
+        return Err(format!("{own} sessions of {} recorded", others.len()));
+    }
+    // Any `own` of them, then the one exchange that brings the whole nearest, until it is near.
+    let wanted = (mean * own as f64) as i64;
+    let mut mine: Vec<(u64, PathBuf)> = others.split_off(others.len() - own);
+    let kept = loop {
+        let kept: u64 = mine.iter().map(|(bytes, _)| bytes).sum();
+        let off = kept as i64 - wanted;
+        let exchange = |(at, with): (usize, usize)| {
+            (off - mine[at].0 as i64 + others[with].0 as i64).unsigned_abs()
+        };
+        let best = (0..mine.len())
+            .flat_map(|at| (0..others.len()).map(move |with| (at, with)))
+            .min_by_key(|pair| exchange(*pair));
+        match best {
+            Some((at, with)) if exchange((at, with)) < off.unsigned_abs() => {
+                std::mem::swap(&mut mine[at], &mut others[with]);
+            }
+            _ => break kept,
+        }
+    };
+    if (kept as i64 - wanted).unsigned_abs() as f64 > OWN_WITHIN * wanted as f64 {
+        return Err(format!(
+            "the {own} sessions kept hold {kept} bytes, where as many of the history's mean \
+             size hold {wanted}"
+        ));
+    }
+    for (at, (_, path)) in others.iter().enumerate() {
+        relabel(home, path, &format!("another-manager-{}", at % 40))?;
+    }
+    Ok((own, kept))
+}
+
+/// Write the session record at `path` again, by onevcs's own writer, as launched by `manager`.
+fn relabel(home: &Path, path: &Path, manager: &str) -> Outcome<()> {
+    let about = |e: String| format!("{}: {e}", path.display());
+    let text = std::fs::read(path).map_err(|e| about(e.to_string()))?;
+    let record: Value = serde_json::from_slice(&text).map_err(|e| about(e.to_string()))?;
+    let of = |field: &str| record[field].as_str().unwrap_or_default().to_owned();
+    let seed = onevcs::testing::SessionSeed {
+        token: of("token").try_into().map_err(about)?,
+        identity: of("identity"),
+        alias: of("alias"),
+        branch: of("branch").try_into().map_err(about)?,
+        checkout: of("execution_checkout").into(),
+        clone: of("clone").into(),
+        worktree: of("worktree").into(),
+        state: onevcs::Lifecycle::Closed,
+        labels: BTreeMap::from([("launcher".to_owned(), manager.to_owned())]),
+    };
+    onevcs::testing::write_session(home, &seed).map_err(|e| about(e.to_string()))
+}
+
 /// Every run, and the name of the largest settled one.
 fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>, String)> {
     let settled = shape.runs - LIVE - 1;
@@ -367,7 +533,9 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
     let (body, tail): (Vec<f64>, Vec<f64>) = sizes.iter().partition(|size| **size <= BODY);
     let left =
         shape.journal_bytes as f64 - body.iter().sum::<f64>() - live_bytes * (LIVE + 1) as f64;
+    let padding = shape.settled_history_bytes / (tail.len() * shape.unrelated).max(1) as u64;
     let scale = (left / tail.iter().sum::<f64>()).max(0.05);
+    let largest: Vec<bool> = sizes.iter().map(|size| *size > BODY).collect();
     for size in sizes.iter_mut().filter(|size| **size > BODY) {
         *size *= scale;
     }
@@ -380,6 +548,7 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
                 run: format!("synthetic-run-{copy}-{at:04}"),
                 kind: Kind::Settled,
                 bytes: *size as u64,
+                padding: if largest[at] { padding } else { 0 },
                 owed: owing
                     .get(&at)
                     .filter(|_| first)
@@ -395,6 +564,7 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
             run: format!("synthetic-live-{at}"),
             kind: Kind::Live,
             bytes: live_bytes as u64,
+            padding: 0,
             owed: vec![owed.clone()],
             queue: (at == 0).then_some((LIVE_QUEUE, shape.queued_notes.div_ceil(4))),
         });
@@ -407,9 +577,27 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
             0 => live_bytes as u64,
             bytes => bytes,
         },
+        padding: 0,
         owed: undecided.iter().take(idle_nodes().len()).cloned().collect(),
         queue: None,
     });
+    if shape.every_state {
+        for (kind, name, owed) in [
+            (Kind::Paused, "paused", 0),
+            (Kind::Dead, "dead", 1),
+            (Kind::Reworked, "reworked", 3),
+            (Kind::Unreadable, "unreadable", 0),
+        ] {
+            planned.push(Planned {
+                run: format!("synthetic-{name}"),
+                kind,
+                bytes: SMALLEST_JOURNAL as u64,
+                padding: 0,
+                owed: undecided.iter().take(owed).cloned().collect(),
+                queue: None,
+            });
+        }
+    }
     Ok((planned, large))
 }
 
@@ -494,6 +682,8 @@ fn environment(root: &Path, onevcs_home: &Path, programs: &Programs) -> BTreeMap
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
         // The addresses are hosted in form: nothing of this host may be asked of a real one.
         ("GIT_ALLOW_PROTOCOL", "file".into()),
+        // No `gh` of this host's may look for a credential in the desktop's keyring.
+        ("DBUS_SESSION_BUS_ADDRESS", "disabled:".into()),
         ("ONEVCS_HOME", text(onevcs_home)),
         ("ONEPIPELINE_RUNS_DIR", under("runs")),
         ("ONEPIPELINE_ONEVCS_BIN", text(&programs.onevcs)),
@@ -517,7 +707,7 @@ fn environment(root: &Path, onevcs_home: &Path, programs: &Programs) -> BTreeMap
     .collect()
 }
 
-const SESSION: &str = "synthetic";
+pub const SESSION: &str = "synthetic";
 
 /// Raise `count` items through the engine, over an empty runs root so that no raise folds the
 /// host's runs, and put them beside the runs.
@@ -574,9 +764,78 @@ impl Planned {
     fn owes(&self, node: &str) -> Option<&HistoryBranch> {
         let nodes = match self.kind {
             Kind::Idle => idle_nodes(),
+            Kind::Reworked => vec![REPLACED, LIVE_NODES[2], DRAFTED],
             _ => LIVE_NODES.to_vec(),
         };
+        let node = if node == REPLACEMENT { REPLACED } else { node };
         self.owed.get(nodes.iter().position(|id| *id == node)?)
+    }
+}
+
+impl Planned {
+    /// What [`close`] leaves this run as, over `plan`.
+    fn facts(&self, plan: &Value) -> Facts {
+        let (word, rest) = match self.kind {
+            Kind::Settled => (Some("SETTLED"), vec![("done", 6)]),
+            // Nothing has been written to a live run's journal for months.
+            Kind::Live => (
+                Some("PARKED"),
+                vec![("done", 1), ("running", 3), ("ready", 1), ("pending", 1)],
+            ),
+            Kind::Dead => (
+                Some("DRIVER DEAD"),
+                vec![("done", 1), ("running", 3), ("ready", 1), ("pending", 1)],
+            ),
+            Kind::Idle => (
+                Some("DRIVER DEAD"),
+                vec![("done", 4), ("complete-but-draft", 1), ("pending", 1)],
+            ),
+            Kind::Paused => (Some("PAUSED"), vec![("done", 5), ("waiting", 1)]),
+            // The replacement is a node more than the plan has.
+            Kind::Reworked => (
+                Some("DRIVER DEAD"),
+                vec![("done", 6), ("complete-but-draft", 1)],
+            ),
+            Kind::Unreadable => (None, vec![]),
+        };
+        let mut statuses: BTreeMap<String, usize> = BTreeMap::new();
+        for (status, count) in rest.into_iter().chain([("done", HISTORY_NODES)]) {
+            *statuses.entry(status.to_owned()).or_default() += count;
+        }
+        let holding = |nodes: &[&str]| {
+            let held = nodes.iter().filter_map(|node| {
+                let owed = self.owes(node)?;
+                Some(((*node).to_owned(), owed.change_url.to_string()))
+            });
+            held.collect::<BTreeMap<String, String>>()
+        };
+        let mut unlanded = match self.kind {
+            Kind::Reworked => holding(&[REPLACEMENT, LIVE_NODES[2]]),
+            Kind::Live | Kind::Dead => holding(&LIVE_NODES[..1]),
+            _ => holding(&LIVE_NODES),
+        };
+        if self.kind == Kind::Unreadable {
+            unlanded.clear();
+        }
+        let tasks = plan["tasks"].as_array().expect("tasks");
+        let repositories: std::collections::BTreeSet<String> = tasks
+            .iter()
+            .filter_map(|task| Some(task["repo"].as_str()?.to_owned()))
+            .collect();
+        let reworked = |node: &str| match self.kind {
+            Kind::Reworked => vec![node.to_owned()],
+            _ => Vec::new(),
+        };
+        Facts {
+            word: word.map(str::to_owned),
+            goal: plan["goal"]["text"].as_str().expect("a goal").to_owned(),
+            repositories: repositories.into_iter().collect(),
+            statuses,
+            unlanded,
+            drafted: holding(&[DRAFTED]),
+            landed: reworked(LANDED),
+            replaced: reworked(REPLACED),
+        }
     }
 }
 
@@ -593,17 +852,21 @@ fn small_plan(rng: &mut Rng, one: &Planned) -> Value {
         if let Some(owed) = one.owes(&id) {
             task["repo"] = json!(owed.repository);
         }
+        if one.kind == Kind::Paused && id == LAST {
+            task["kind"] = json!("human");
+            task.as_object_mut().expect("a task").remove("persona");
+        }
     }
     plan
 }
 
-/// Write one run, and answer its journal's bytes.
-fn write_run(root: &Path, hostname: &str, one: &Planned, seed: u64) -> u64 {
+/// Write one run, and answer its journal's bytes and what is in it.
+fn write_run(root: &Path, hostname: &str, one: &Planned, seed: u64) -> (u64, Facts) {
     let mut rng = Rng::new(seed + 7);
     let plan = small_plan(&mut rng, one);
     let store_project = match one.kind {
-        Kind::Settled => format!("plans:board-{:04}", seed / 3),
-        _ => store(root, &one.run, &plan),
+        Kind::Live | Kind::Idle => store(root, &one.run, &plan),
+        _ => format!("plans:board-{:04}", seed / 3),
     };
     let paths = generate::Paths {
         runs: root.join("runs"),
@@ -618,7 +881,7 @@ fn write_run(root: &Path, hostname: &str, one: &Planned, seed: u64) -> u64 {
     let weight = plan.to_string().len() as u64;
     let bytes = (one.bytes + RUN_STARTED_BYTES).saturating_sub(weight);
     let made = generate::generate(&paths, &one.run, &plan, bytes, seed);
-    if one.kind != Kind::Settled {
+    if matches!(one.kind, Kind::Live | Kind::Idle) {
         // `stop` refuses a run whose dispatch registry it cannot list.
         std::fs::create_dir_all(made.dir.join("dispatches")).expect("a registry");
         edit_launch(&made.dir, |launch| {
@@ -626,13 +889,19 @@ fn write_run(root: &Path, hostname: &str, one: &Planned, seed: u64) -> u64 {
         });
     }
     let mut journal = Journal::append_to(&made.dir, &one.run, format!("{hostname}-close"));
-    close(&mut journal, root, one);
+    journal.pad(&generate::prose(&mut rng, PADDING_TEXT), one.padding);
+    close(&mut journal, root, one, &plan);
     if let Some((bytes, notes)) = one.queue {
         fill_queue(&made.dir, &mut journal, &mut rng, bytes, notes);
     }
     drop(journal);
+    if one.kind == Kind::Unreadable {
+        let launch = made.dir.join("launch.json");
+        let text = std::fs::read_to_string(&launch).expect("a launch record");
+        std::fs::write(&launch, &text[..text.len() / 2]).expect("a launch record");
+    }
     let written = std::fs::metadata(made.dir.join("events.jsonl"));
-    written.expect("a journal").len()
+    (written.expect("a journal").len(), one.facts(&plan))
 }
 
 /// The end of a generated journal, which these records follow.
@@ -674,6 +943,24 @@ impl Journal {
         }));
     }
 
+    /// `bytes` of one node's activity as its dispatch relayed it, each record the same `text`.
+    fn pad(&mut self, text: &str, bytes: u64) {
+        let record = json!({
+            "v": 1, "ts": stamp(HISTORY_ENDS_MS), "stream": "graph-padding", "seq": 0,
+            "source": "agentgraph", "kind": "turn-activity",
+            "labels": {"run_id": self.run, "node": generate::node_id(0), "member": "worker"},
+            "payload": {"kind": "tool_result", "name": null, "detail": "ran it", "output": text},
+            "artifacts": [],
+        })
+        .to_string();
+        let (before, after) = record.split_once("\"seq\":0").expect("its seq");
+        let mut out = std::io::BufWriter::new(&self.file);
+        for seq in 0..bytes / record.len() as u64 {
+            writeln!(out, "{before}\"seq\":{seq}{after}").expect("a record");
+        }
+        out.flush().expect("the records");
+    }
+
     /// A node dispatched, and then the session it worked in, as onevcs's own record relayed: a
     /// driver keeps reading the streams for a landing of a settled node it has a session of.
     fn dispatch(&mut self, root: &Path, node: &str, owed: Option<&HistoryBranch>) {
@@ -711,7 +998,7 @@ impl Journal {
 
 /// Take a generated run from where the generator leaves it, four nodes yet to dispatch, to the
 /// state its kind is in.
-fn close(journal: &mut Journal, root: &Path, one: &Planned) {
+fn close(journal: &mut Journal, root: &Path, one: &Planned, plan: &Value) {
     // A small journal's last relayed records follow their node's settlement, which reads as that
     // node at work again.
     for index in 0..HISTORY_NODES {
@@ -719,14 +1006,18 @@ fn close(journal: &mut Journal, root: &Path, one: &Planned) {
     }
     for (at, node) in LIVE_NODES.iter().enumerate() {
         journal.dispatch(root, node, one.owes(node));
-        if one.kind != Kind::Live || at == 0 {
+        if one.kind == Kind::Reworked && *node == LANDED {
+            let landed = json!({"status": "done", "outcome": "merged", "landing": "landed"});
+            journal.say("node-settled", Some(node), landed);
+        } else if !matches!(one.kind, Kind::Live | Kind::Dead) || at == 0 {
             journal.settle(node, one.owes(node));
         }
     }
     match one.kind {
-        Kind::Settled => {
-            for node in [DRAFTED, LAST] {
-                journal.settle(node, None);
+        Kind::Settled | Kind::Unreadable | Kind::Paused => {
+            journal.settle(DRAFTED, None);
+            if one.kind != Kind::Paused {
+                journal.settle(LAST, None);
             }
             let end = json!({"pid": 4_194_000, "settlement": "complete", "reason": null,
                 "last_answered_command": 0});
@@ -736,7 +1027,33 @@ fn close(journal: &mut Journal, root: &Path, one: &Planned) {
             journal.dispatch(root, DRAFTED, one.owes(DRAFTED));
             journal.settle(DRAFTED, one.owes(DRAFTED));
         }
-        Kind::Live => {}
+        Kind::Reworked => {
+            let tasks = plan["tasks"].as_array().expect("tasks");
+            let mut node = tasks
+                .iter()
+                .find(|task| task["id"] == REPLACED)
+                .expect("the reworked node")
+                .clone();
+            node["id"] = json!(REPLACEMENT);
+            let rework = json!({"op": "rework", "id": REPLACED, "reason": "review asked",
+                "instruction": "say what review asked", "comments": []});
+            let operations = json!([
+                {"kind": "node-added", "node": node, "retry_of": REPLACED},
+                {"kind": "rework-requested", "node": REPLACED, "replacement": REPLACEMENT,
+                    "reason": "review asked", "instruction": "say what review asked",
+                    "comments": []},
+            ]);
+            let committed = json!({"author": "planner", "command": rework,
+                "operations": operations,
+                "operation_kinds": ["node-added", "rework-requested"]});
+            journal.say("edit-committed", None, committed);
+            journal.dispatch(root, REPLACEMENT, one.owes(REPLACEMENT));
+            journal.settle(REPLACEMENT, one.owes(REPLACEMENT));
+            journal.dispatch(root, DRAFTED, one.owes(DRAFTED));
+            journal.settle(DRAFTED, one.owes(DRAFTED));
+            journal.settle(LAST, None);
+        }
+        Kind::Live | Kind::Dead => {}
     }
 }
 
@@ -746,39 +1063,18 @@ fn fill_queue(dir: &Path, journal: &mut Journal, rng: &mut Rng, bytes: usize, no
     let channel = dir.join("channel");
     let read = |name: &str| std::fs::read_to_string(channel.join(name)).expect("a queue");
     let (mut commands, mut outcomes) = (read("commands.jsonl"), read("command-outcomes.jsonl"));
-    let mut id = commands.lines().count();
-    let mut put = |commands: &mut String, command: &Value, outcome: &str| {
-        let envelope = json!({"id": id, "author": "planner", "commands": [command]});
-        let result = json!({"index": 0, "op": command["op"], "outcome": outcome});
-        *commands += &format!("{envelope}\n");
-        outcomes += &format!(
-            "{}\n",
-            json!({"id": id, "applied": true, "results": [result]})
-        );
-        id += 1;
-        id - 1
-    };
-    for _ in 0..notes {
-        let text = generate::prose(rng, 500);
-        let command = json!({"op": "note", "id": LAST, "addressee": "worker", "text": text,
-            "deliver": "next"});
-        let envelope = put(&mut commands, &command, "queued");
-        // The driver's record of where the note got to, by which a view reads it back.
-        let committed = json!({
-            "author": "planner", "command": command, "envelope": envelope,
-            "operations": [{"kind": "note-delivered", "node": LAST, "addressee": "worker",
-                "text": text, "reached": "carried", "envelope": envelope, "index": 0}],
-            "operation_kinds": ["note-delivered"],
-        });
+    let wanted = bytes.saturating_sub(commands.len());
+    let more = command_queue(
+        &mut |bytes| generate::prose(rng, bytes),
+        commands.lines().count(),
+        LAST,
+        wanted,
+        notes,
+    );
+    commands += &more.commands;
+    outcomes += &more.outcomes;
+    for committed in more.committed {
         journal.say("edit-committed", None, committed);
-    }
-    while commands.len() < bytes {
-        let text = format!(
-            "## What\nDo {LAST}.\n{}\n\n## Acceptance criteria\n- {LAST} is done.",
-            generate::prose(rng, 12_000)
-        );
-        let amend = json!({"op": "amend", "id": LAST, "text": text});
-        put(&mut commands, &amend, "applied");
     }
     let surfaces: String = (0..200)
         .map(|id| {
@@ -793,7 +1089,7 @@ fn fill_queue(dir: &Path, journal: &mut Journal, rng: &mut Rng, bytes: usize, no
     for (name, text) in [
         ("commands.jsonl", commands),
         ("command-outcomes.jsonl", outcomes),
-        ("commands-cursor.json", id.to_string()),
+        ("commands-cursor.json", more.next.to_string()),
         ("surfaces.jsonl", surfaces),
     ] {
         std::fs::write(channel.join(name), text).expect("a queue");
@@ -858,8 +1154,13 @@ fn graphs(root: &Path) {
         "dag-scope.yaml",
         format!("version: {version}\nname: dag-scope\nmembers:\n{members}env:\n  ONEPIPELINE_RUN_ID: ${{ONEPIPELINE_RUN_ID}}\n  ONEPIPELINE_RUNS_DIR: ${{ONEPIPELINE_RUNS_DIR}}\n"),
     );
+    // A worker's turn is its own, and not one of the observers' held open.
+    put(
+        "oneharness-worker.toml",
+        "run_mode = \"fallback\"\nharnesses = [\"claude-code\"]\n".into(),
+    );
     put(
         "node-scope.yaml",
-        "version: 1\nname: node-scope\nmembers:\n  worker:\n    kind: oneharness\n    oneharness_config: ./oneharness-monitor.toml\n".into(),
+        "version: 1\nname: node-scope\nmembers:\n  worker:\n    kind: oneharness\n    oneharness_config: ./oneharness-worker.toml\n".into(),
     );
 }

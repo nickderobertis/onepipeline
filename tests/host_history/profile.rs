@@ -94,7 +94,7 @@ pub struct Timed {
 }
 
 /// Run `command` once, its output under `scratch` as `timed.stdout` and `timed.stderr`.
-pub fn timed(mut command: Command, stdin: Option<&Path>, scratch: &Path) -> Outcome<Timed> {
+pub fn once(mut command: Command, stdin: Option<&Path>, scratch: &Path) -> Outcome<Timed> {
     let spans = scratch.join("spans");
     std::fs::create_dir_all(&spans).map_err(|e| format!("{}: {e}", spans.display()))?;
     wire(&mut command, stdin, &scratch.join("timed"))?;
@@ -112,14 +112,32 @@ pub fn timed(mut command: Command, stdin: Option<&Path>, scratch: &Path) -> Outc
     })
 }
 
+/// Run the command once, untraced, and answer what it spent, with no count of its calls, and
+/// what it wrote to stderr.
+pub fn timed(subject: &Subject<'_>, stdin: Option<&Path>) -> Outcome<(Record, String)> {
+    (subject.before)()?;
+    let ended = once((subject.command)(), stdin, &subject.scratch)?;
+    let (began, over) = ended.within;
+    let record = Record {
+        schema: SCHEMA,
+        command: subject.label.clone(),
+        exit_status: ended.exit_status,
+        wall_seconds: ended.wall_seconds,
+        cpu_seconds: ended.cpu_seconds,
+        peak_rss_bytes: ended.peak_rss_bytes,
+        read_bytes: ended.read_bytes,
+        opens: 0,
+        repeat_opens: 0,
+        processes: 0,
+        host_requests: requests_between(subject.requests.as_deref(), began, over),
+        spans: ended.spans,
+    };
+    Ok((record, read_lossy(&subject.scratch.join("timed.stderr"))))
+}
+
 /// Run the command twice and answer what it did, and what its first execution wrote to stderr.
 pub fn command(subject: &Subject<'_>, stdin: Option<&Path>) -> Outcome<(Record, String)> {
-    (subject.before)()?;
-    let ended = timed((subject.command)(), stdin, &subject.scratch)?;
-    let (began, over) = ended.within;
-    let host_requests = requests_between(subject.requests.as_deref(), began, over);
-    let said = read_lossy(&subject.scratch.join("timed.stderr"));
-
+    let (timed, said) = timed(subject, stdin)?;
     (subject.before)()?;
     let inner = (subject.command)();
     let into = subject.scratch.join("trace");
@@ -130,28 +148,20 @@ pub fn command(subject: &Subject<'_>, stdin: Option<&Path>) -> Outcome<(Record, 
         .status()
         .map_err(|e| format!("strace did not start: {e}"))?;
     let again = status_of(again);
-    if again != ended.exit_status {
+    if again != timed.exit_status {
         return Err(format!(
             "the command ended with {} and, run again to be counted, with {again}: {}\nACTION: \
              give --before a script that puts back what the command changes",
-            ended.exit_status,
+            timed.exit_status,
             tail(&read_lossy(&output.with_extension("stderr")))
         ));
     }
     let counts = Counts::of(&into, &inner, &subject.roots, (0.0, f64::INFINITY));
     let record = Record {
-        schema: SCHEMA,
-        command: subject.label.clone(),
-        exit_status: ended.exit_status,
-        wall_seconds: ended.wall_seconds,
-        cpu_seconds: ended.cpu_seconds,
-        peak_rss_bytes: ended.peak_rss_bytes,
-        read_bytes: ended.read_bytes,
         opens: counts.opens,
         repeat_opens: counts.repeats,
         processes: counts.processes,
-        host_requests,
-        spans: ended.spans,
+        ..timed
     };
     Ok((record, said))
 }
