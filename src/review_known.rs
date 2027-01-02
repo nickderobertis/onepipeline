@@ -55,9 +55,14 @@ impl Read {
         }
     }
 
+    /// The moment GitHub answered, in milliseconds since the epoch.
+    fn at(&self) -> Option<u64> {
+        crate::human_items::rfc3339_millis(&self.read_at)
+    }
+
     /// How many milliseconds ago GitHub answered, where `read_at` is a moment.
     pub(crate) fn age(&self) -> Option<u64> {
-        crate::projection::millis_of(&self.read_at)
+        self.at()
             .map(|at| crate::timescale::wall_millis().saturating_sub(at))
     }
 
@@ -102,10 +107,7 @@ impl Known {
         }
         let mut known = Self::of(paths);
         for (url, read) in answered {
-            let held = known
-                .of_change(&url)
-                .and_then(|held| crate::projection::millis_of(&held.read_at));
-            if held <= crate::projection::millis_of(&read.read_at) {
+            if known.of_change(&url).and_then(Read::at) <= read.at() {
                 known.changes.insert(url, read);
             }
         }

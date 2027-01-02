@@ -614,6 +614,22 @@ fn slow_host_a_live_driver_keeps_the_comments_its_views_print() {
     let asks = repositories.len();
     assert!(asks >= 2 && drafts.len() > asks, "{drafts:?}");
 
+    // A view nobody drives the run beside leaves a record, which is nine minutes old when a
+    // driver takes the run up.
+    world.view(&["status", run]);
+    until("the view's own answer is on the record", || heard(None));
+    until("what it left asking ends", || world.asking().is_empty());
+    let latest = || {
+        let document = host
+            .document(run, "review-comments.json")
+            .expect("the record");
+        let moments = document["changes"].as_object().expect("changes").values();
+        let moments = moments.filter_map(|read| read["read_at"].as_str());
+        moments.max().expect("a moment").to_owned()
+    };
+    let viewed = latest();
+    clock.advance(9 * 60_000);
+
     let routed = host.told["routed"].as_str().expect("the routed settings");
     let log = std::fs::File::create(scene.dir.join("driver.log")).expect("a log");
     let driver = world
@@ -630,29 +646,27 @@ fn slow_host_a_live_driver_keeps_the_comments_its_views_print() {
         clock.scheduled("wait:release-poll")
     });
     assert!(questions(github).is_empty(), "asked before ten minutes");
+    // It asks when a driver that had been there all along would have.
+    clock.advance(90_000);
+    until("the record is ten minutes old", || heard(Some(&viewed)));
+    assert_eq!(questions(github).len(), asks);
 
+    let first = latest();
     world.comment(commented, 11);
     clock.advance(TEN_MINUTES);
     until("the first comment is on the record", || known(11).is_some());
-    let first = known(11).expect("it is");
-    until("the whole round is on the record", || heard(None));
-    assert_eq!(questions(github).len(), asks);
-    let document = host
-        .document(run, "review-comments.json")
-        .expect("the record");
-    let last = drafts
-        .iter()
-        .filter_map(|change| document["changes"][change]["read_at"].as_str());
-    let last = last.max().expect("a moment").to_owned();
+    until("the whole round is on the record", || heard(Some(&first)));
+    assert_eq!(questions(github).len(), 2 * asks);
+    let last = latest();
     world.comment(commented, 12);
     clock.advance(TEN_MINUTES);
     until("the second comment is on it", || known(12).is_some());
     assert!(
-        known(12).expect("it is") > first,
+        known(12).expect("it is") > last,
         "its moment is the new read's"
     );
     until("the whole second round is", || heard(Some(&last)));
-    assert_eq!(questions(github).len(), 2 * asks);
+    assert_eq!(questions(github).len(), 3 * asks);
     for round in questions(github).chunks(asks) {
         let asked: usize = round.iter().map(Vec::len).sum();
         assert_eq!(asked, drafts.len(), "{round:?}");
@@ -681,7 +695,7 @@ fn slow_host_a_live_driver_keeps_the_comments_its_views_print() {
     world.hold(false);
     assert_eq!(
         single_reads(github),
-        0,
+        drafts.len(),
         "a view asked what the driver keeps"
     );
     clock.advance(TEN_MINUTES);
