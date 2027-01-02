@@ -455,14 +455,18 @@ describe("the offline tier split", () => {
     assert.match(targets.test.command, /just _host-history-journeys$/);
     assert.ok(targets.check.dependsOn.includes("test"), JSON.stringify(targets.check));
     for (const target of ["test-quick", "budgets"]) assert.equal(targets[target], undefined);
-    const recipe = (name) => execFileSync("just", ["--show", name], { cwd: root, encoding: "utf8" });
+    const recipe = (name) =>
+      execFileSync("just", ["--show", name], { cwd: root, encoding: "utf8" });
     const [counted, timed] = [recipe("_host-history-journeys"), recipe("_host-history-timed")];
     assert.match(targets.timed.command, /just _host-history-timed$/);
     assert.match(counted, /--id onepipeline-unrelated-history-read-growth /);
     assert.match(timed, /--id onepipeline-host-reads-seconds /);
     assert.doesNotMatch(counted, /budget seconds|--profile release|HOST_HISTORY_PROFILE=release/);
     // A cached `test` replays the record and the verdict it saved.
-    for (const saved of ["budget-records/host-read-growth.json", "budget-results/host-history.json"])
+    for (const saved of [
+      "budget-records/host-read-growth.json",
+      "budget-results/host-history.json",
+    ])
       assert.ok(targets.test.outputs.includes(`{workspaceRoot}/target/${saved}`), saved);
   });
 
