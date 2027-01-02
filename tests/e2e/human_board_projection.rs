@@ -25,6 +25,7 @@ use crate::harness::World;
 use crate::linear_loopback::Linear;
 use crate::linear_writeback::{from_the_launch_directory, KEY_ENV, STATES, STATUSES};
 use crate::private_github_home::{described, metadata_of, GitHub};
+use crate::review_reply::hours_ago;
 
 const TOKEN_ENV: &str = "ONEPIPELINE_LOOPBACK_BOARD_TOKEN";
 /// The host the store's projection authority names, and the one this journey runs as.
@@ -1286,6 +1287,26 @@ impl Host {
         read
     }
 
+    /// Have the answer GitHub gave `onevcs` about each `owner/<alias>`, which must be
+    /// `visibility`, be one given `hours` ago.
+    fn age_visibility(&self, aliases: &[&str], visibility: &str, hours: u64) {
+        // llmlint: ignore-block[tests_mirror_real_usage] the age of a kept answer is the condition
+        // under test, and `onevcs` takes no clock: the only other way to one hours old is hours.
+        let path = self.world.onevcs_home().join("registry.json");
+        let mut registry: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("the registry")).expect("JSON");
+        for alias in aliases {
+            let identity = &mut registry["identities"][format!("github.com/owner/{alias}")];
+            assert_eq!(identity["visibility"], visibility, "{identity}");
+            assert_eq!(identity["observation"], "host", "{identity}");
+            // A field `onevcs` renamed would be missing, and the age set here would be nobody's.
+            assert!(identity["observed_at"].is_string(), "{identity}");
+            identity["observed_at"] = json!(hours_ago(hours));
+        }
+        std::fs::write(&path, registry.to_string()).expect("the registry is written");
+        // llmlint: ignore-end[tests_mirror_real_usage]
+    }
+
     fn spawned(&self) -> Vec<String> {
         std::fs::read_to_string(&self.spawned)
             .unwrap_or_default()
@@ -1716,6 +1737,74 @@ fn an_undeclared_public_repository_is_read_once_by_every_process_and_never_by_a_
     let mut read = host.visibility_reads();
     read.sort();
     assert_eq!(read, ["owner/u0", "owner/u1"]);
+    assert!(host.spawned().is_empty(), "{:?}", host.spawned());
+}
+
+/// Repositories no rule declares and GitHub answers are private are asked about once. For the
+/// day that answer is kept, a task naming them, written by another process, is filed on the
+/// private board with no request for their visibility, even where they were made public since.
+/// Past the day GitHub is asked again, and what it says then decides.
+///
+/// The task names two: of a task that names one, the store's `github-projects` plugin asks
+/// GitHub itself, past `onevcs`, to choose the repository a private board's issue is filed in.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] one launch and three writes through the compiled CLI, the linked store and onevcs against the loopback, behind the same edge as this file's other journeys for the same reason.
+#[test]
+fn a_kept_private_answer_decides_a_later_write_for_a_day_and_is_not_asked_again() {
+    let host = Host::new(
+        "hbp-kept-private",
+        &rules_declaring(&[("r0", "public")]),
+        &[("open-plan", &["r0"])],
+        &[("closed-plan", &["u0", "u1"])],
+    );
+    // Raise a task of the plan naming both, and answer which visibilities `onevcs` and the
+    // store asked GitHub for, once the task is filed on `board` alone.
+    let filed_on = |dedup: &str, board: u64| {
+        let mark = host.mark();
+        let from = host.world.finishing();
+        host.raise(&host.unheld_task("open-plan", "closed-plan", dedup), &[])
+            .exited(0)
+            .err_lacks("its projection into");
+        assert_eq!(host.world.finished_since(from).0.len(), 1, "{dedup}");
+        let filed = host.issues_titled(&format!("Decide {dedup}"));
+        assert_eq!(filed.len(), 1, "{dedup}: {filed:#?}");
+        assert_eq!(
+            repositories_of(&filed[0]),
+            json!(["github.com/owner/u0", "github.com/owner/u1"])
+        );
+        let id = filed[0]["id"].as_str().expect("its id").to_owned();
+        let state = host.github.state();
+        for one in [PUBLIC_BOARD, PRIVATE_BOARD] {
+            assert_eq!(
+                on_board(&state, one).contains(&id),
+                one == board,
+                "{dedup} on board {one}: {:#}",
+                state["items"]
+            );
+        }
+        let spent = host.since(&mark);
+        let mut asked = spent.visibility.clone();
+        // The store asks about the repository it files in, which the task does not name.
+        asked.extend(
+            spent
+                .rest_reads()
+                .iter()
+                .map(|path| path.trim_start_matches("/repos/").to_owned())
+                .filter(|repository| repository != PRIVATE_REPOSITORY),
+        );
+        asked.sort();
+        asked
+    };
+    let both = ["owner/u0", "owner/u1"];
+
+    host.world.script("gh.visibility", "private");
+    assert_eq!(filed_on("first", PRIVATE_BOARD), both);
+
+    host.world.script("gh.visibility", "public");
+    host.age_visibility(&["u0", "u1"], "private", 23);
+    assert_eq!(filed_on("kept", PRIVATE_BOARD), [""; 0]);
+
+    host.age_visibility(&["u0", "u1"], "private", 25);
+    assert_eq!(filed_on("expired", PUBLIC_BOARD), both);
     assert!(host.spawned().is_empty(), "{:?}", host.spawned());
 }
 

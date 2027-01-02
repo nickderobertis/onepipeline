@@ -599,7 +599,7 @@ fn a_command_asks_a_repositorys_visibility_once_and_again_only_where_the_host_di
 const PRIVATE_TERM: &str = "velvetquasar";
 
 /// The moment `hours` ago, as the registry spells one.
-fn hours_ago(hours: u64) -> String {
+pub(crate) fn hours_ago(hours: u64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is after the epoch");
