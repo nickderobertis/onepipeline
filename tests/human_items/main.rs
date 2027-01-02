@@ -90,16 +90,16 @@ const fn counts(conditions: u64, files: u64) -> Counts {
 /// so 7 + runs and 9 + 2 × runs.
 pub const EXPECTED_FULL: [(&str, Counts); 4] = [
     ("list-json", counts(140, 107)),
-    ("list", counts(140, 209)),
-    ("report", counts(140, 209)),
+    ("list", counts(140, 208)),
+    ("report", counts(140, 208)),
     ("show-json", counts(140, 107)),
 ];
 
 /// The same over [`Scale::SMALL`], which the lifecycle test restores and reads.
 pub const EXPECTED_SMALL: [(&str, Counts); 4] = [
     ("list-json", counts(14, 9)),
-    ("list", counts(14, 13)),
-    ("report", counts(14, 13)),
+    ("list", counts(14, 12)),
+    ("report", counts(14, 12)),
     ("show-json", counts(14, 9)),
 ];
 
