@@ -297,9 +297,10 @@ pub fn generate(world: &World, scale: Scale) -> Vec<String> {
             scale.events,
         );
     }
-    // One read runs every check once, so each is fresh, and none due, for the reads the
-    // budget times.
+    // One read has every check run once, so each is fresh, and none due, for the reads the
+    // budget times. It leaves them to a process of their own, which is waited for.
     act(world, "manager-00", &["list", "--json"]);
+    world.checked_since(0);
     runs
 }
 

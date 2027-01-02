@@ -194,6 +194,7 @@ const BUDGET = projects.filter((declared) => declared.tags?.includes("tier:budge
 const BUDGET_READERS = {
   "onepipeline-stop-verdict": "timed",
   "human-items-e2e": "timed",
+  "host-actions-e2e": "timed",
   "onepipeline-status-read": "test",
 };
 
@@ -475,6 +476,7 @@ describe("the offline tier split", () => {
       "human_items_workload",
       "status_read_workload",
       "host_history",
+      "host_actions",
     ]) {
       assert.ok(
         rest.includes(`not binary(${binary})`),

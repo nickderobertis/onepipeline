@@ -14,7 +14,7 @@ function list(filter) {
 }
 // Tiers added after the pinned justfile, each excluded from `rest-tier` by name and run
 // by its own project, so the pinned filters would otherwise still claim them.
-const ownTiersSincePin = "binary(status_read_workload) or binary(host_history)";
+const ownTiersSincePin = "binary(status_read_workload) or binary(host_history) or binary(host_actions)";
 const withoutOwnTier = (filter) => `(${filter}) and not (${ownTiersSincePin})`;
 // A binary given its own tier after the base justfile was written leaves `rest` with it. Its `harness::` tests are the
 // e2e binary's own module compiled in again, so its tier leaves them to `e2e`'s; every other test it lists stays selected.

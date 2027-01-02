@@ -2240,6 +2240,12 @@ path = "tests/host_history/main.rs"
 name = "host_history"
 path = "tests/host_history/journeys.rs"
 
+# What the commands that act for a person ask, wait for and leave behind, over that synthetic
+# host: counted by the `host-actions-e2e` project's `test` and timed by its `timed`.
+[[test]]
+name = "host_actions"
+path = "tests/host_actions/main.rs"
+
 # A CLI binary: optimize for a small, fast-starting artifact.
 #
 # `codegen-units` stays at Cargo's release default of 16 for every crate,

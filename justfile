@@ -400,7 +400,9 @@ _crate-lint:
 # `_stop-verdict-timed`, and `human_items_workload` is the same kind of budget tier, run by `human-items-e2e`'s
 # `test` through `_human-items-counts` and its `timed` through `_human-items-timed`, and `status_read_workload` the same under
 # `onepipeline-status-read` through `just status-read-budget`. `host_history` is offline too, and its
-# project (`onepipeline-host-history`) runs it through `_host-history-journeys`. Nor
+# project (`onepipeline-host-history`) runs it through `_host-history-journeys`, as
+# `host_actions` is, by `host-actions-e2e`'s `test` through `_host-actions-journeys` and its
+# `timed` through `_host-actions-timed`. Nor
 # are `pool_workload`, `scratch_workload` and `journal_workload`: each measures a
 # whole host-shaped workload, so its project (`onepipeline-pool-workload`,
 # `onepipeline-scratch-workload`, `onepipeline-journal-workload`) runs it only
@@ -423,7 +425,7 @@ _crate-lint:
 # The budgets `_stop-verdict-budgets` checks: every one whose command reads the timed
 # stop-verdict record (`scripts/stop-guard-unpublished-budget.test.mjs` holds the two equal).
 stop-verdict-budgets := "--id stop-guard-unpublished-latency --id stop-guard-unpublished-latency-cold --id stop-guard-unpublished-latency-host --id unpublished-host-latency --id unpublished-acknowledge-latency"
-rest-tier := "not (binary(package_bundle) and test(=the_packaged_crate_carries_the_committed_events_bundle)) and not binary(pooled_slot) and not binary(narrow_write) and not binary(plan_output_reads) and not binary(codex_server) and not binary(smoke) and not binary(release_channel) and not binary(note) and not binary(e2e) and not binary(contract) and not binary(stop_verdict) and not binary(pool_workload) and not binary(scratch_workload) and not binary(journal_workload) and not binary(human_items_workload) and not binary(status_read_workload) and not binary(host_history)"
+rest-tier := "not (binary(package_bundle) and test(=the_packaged_crate_carries_the_committed_events_bundle)) and not binary(pooled_slot) and not binary(narrow_write) and not binary(plan_output_reads) and not binary(codex_server) and not binary(smoke) and not binary(release_channel) and not binary(note) and not binary(e2e) and not binary(contract) and not binary(stop_verdict) and not binary(pool_workload) and not binary(scratch_workload) and not binary(journal_workload) and not binary(human_items_workload) and not binary(status_read_workload) and not binary(host_history) and not binary(host_actions)"
 codex-server-tier := "binary(codex_server)"
 e2e-tier := "binary(e2e) and not test(=surface::version_reports_the_crate_version)"
 contract-tier := "binary(contract) and not test(=the_contract_names_the_retention_path_and_the_release_it_ships_in) and not test(/^harness::/)"
@@ -870,6 +872,43 @@ _host-history-lint:
 _host-history-journeys: _strace-preflight
     @HOST_HISTORY_PROFILE=dev just _host-history-programs
     @RUSTFLAGS="-D warnings" cargo nextest run --locked --test host_history --no-tests=fail
+
+_host-actions-build:
+    @RUSTFLAGS="-D warnings" cargo build --locked --quiet --test host_actions
+
+_host-actions-format:
+    @rustfmt tests/host_actions/main.rs
+
+_host-actions-fmt-check:
+    @rustfmt --check tests/host_actions/main.rs \
+      || { echo "formatting drift above — run 'just format'" >&2; exit 1; }
+
+_host-actions-lint:
+    @cargo clippy --locked --quiet --test host_actions -- -D warnings
+
+# The `host-actions-e2e` project's `test` target, which a pull request runs: what the commands
+# that act for a person refuse, leave behind and wait for, and the GitHub questions each asks,
+# checked from the record that journey wrote. Every program they run is built ahead of them.
+_host-actions-journeys:
+    @HOST_HISTORY_PROFILE=dev just _host-history-programs
+    @RUSTFLAGS="-D warnings" cargo nextest run --locked --test host_actions -E 'binary(host_actions) and not test(=measured::timed_host_actions)' --no-tests=fail
+    @cd tests/host_actions && ../../node_modules/.bin/onebudgetspec check budgets.yaml --exclude-label not-measured-on-pr --save-results ../../target/budget-results/host-actions-e2e.json
+
+# The `host-actions-e2e` project's `timed` target, which ci.yml's push-to-main `timed` job runs:
+# the journey, then its budget checked from the record it wrote and saved for that job's artifact.
+_host-actions-timed: host-actions-journey _host-actions-budgets
+
+# Time the commands that act for a person by hand, writing `target/budget-records/host-actions.json`:
+# eighty invocations of the release build over a synthetic host of this one's size. Through libtest
+# rather than nextest, whose per-test bound is under one generation and one run of the set.
+host-actions-journey:
+    @HOST_HISTORY_PROFILE=release just _host-history-programs
+    @HOST_ACTIONS_PROGRAMS="$PWD/target/release" RUSTFLAGS="-D warnings" cargo test --locked --test host_actions -- --exact measured::timed_host_actions --test-threads 1 --nocapture
+
+# `onepipeline-host-actions-seconds`, checked from the record `host-actions-journey` wrote. It
+# times nothing, and is labelled `not-measured-on-pr`.
+_host-actions-budgets:
+    @cd tests/host_actions && ../../node_modules/.bin/onebudgetspec check budgets.yaml --label not-measured-on-pr --save-results ../../target/budget-results/host-actions-e2e.json
 
 # Drives the compiled binary — never an in-process `main()`.
 # The end-to-end binary journeys in isolation (also run by `test`/`check`),

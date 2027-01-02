@@ -190,6 +190,7 @@ fn generate(asked: &Generate) -> Outcome<ExitCode> {
         queued_notes: asked.queued_notes,
         human_items: asked.human_items,
         unrelated: asked.unrelated as usize,
+        idle_bytes: 0,
     };
     let built = built();
     let programs = Programs {

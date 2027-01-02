@@ -115,7 +115,8 @@ const HUMAN_ITEMS = (seconds) => ({
   ],
   workload: {
     runs: 1,
-    run_records: 1,
+    journal_bytes: 1,
+    onevcs_sessions: 1,
     open_items: 1,
     managers: 1,
     plans: 1,
@@ -141,6 +142,64 @@ test("`just _human-items-budgets` saves what it checked, for a figure within and
       [result.id, result.actual, result.verdict],
       ["human-items-read-seconds", seconds, verdict],
     );
+  }
+});
+
+/** What the host-actions journeys record: eighty invocations, the slowest of them `slowest`. */
+const HOST_ACTIONS = (slowest) => {
+  const commands = ["raise", "answer", "report", "plan check", "start --detach", "reply, a note", "reply, an amendment", "reply, a new node"];
+  const one = (command, wall_seconds) => ({
+    command, wall_seconds, requests: 1, github_seconds: 0, lock_seconds: 0, driver_seconds: 0, local_seconds: wall_seconds, load: 1,
+  });
+  const samples = commands.flatMap((command) => Array.from({ length: 10 }, () => one(command, slowest / 2)));
+  // The last of them, so a figure taken of any part of the set would miss it.
+  samples[samples.length - 1].wall_seconds = slowest;
+  return {
+    host: "scratch", samples,
+    workload: { times: 10, runs: 1, journal_bytes: 1, sessions: 1, open_items: 1, driver: { journal_bytes: 1 } },
+  };
+};
+
+test("the host-actions budgets take the slowest invocation and the most requests, of a whole record alone", () => {
+  const files = ["tests/host_actions/budgets.yaml", "tests/host_actions/host-actions-budget.mjs"];
+  const limit = threshold("tests/host_actions/budgets.yaml", "onepipeline-host-actions-seconds");
+  for (const [seconds, verdict, code] of [
+    [limit / 2, "within", 0],
+    [limit * 2, "over", 1],
+  ]) {
+    const dir = tree(files);
+    record(dir, "host-actions.json", HOST_ACTIONS(seconds));
+    const ran = just(dir, "_host-actions-budgets");
+    assert.equal(ran.status === 0 ? 0 : 1, code, ran.out);
+    const [result] = saved(dir, "host-actions-e2e.json").results;
+    assert.deepEqual([result.id, result.actual, result.verdict], ["onepipeline-host-actions-seconds", seconds, verdict]);
+  }
+  // A record one invocation short is no figure, whatever it holds.
+  const dir = tree(files);
+  const short = HOST_ACTIONS(limit / 2);
+  short.samples.pop();
+  record(dir, "host-actions.json", short);
+  const ran = just(dir, "_host-actions-budgets");
+  assert.notEqual(ran.status, 0);
+  assert.match(ran.out, /a new node was run 9 times, not 10/);
+
+  const counted = (most) => ({
+    workload: { steps: 20, repositories: 8 },
+    commands: ["plan check", "start --detach", "reply, a note", "reply, an amendment", "reply, a new node"].flatMap((command, at) =>
+      ["held", "unheld"].map((visibility) => ({ command, visibility, requests: at === 4 && visibility === "unheld" ? Array(most).fill("/graphql") : [] })),
+    ),
+  });
+  for (const [most, verdict] of [
+    [1, "within"],
+    [2, "over"],
+  ]) {
+    const counts = tree(files);
+    record(counts, "host-action-requests.json", counted(most));
+    run(join(counts, "tests/host_actions"), join(counts, "node_modules/.bin/onebudgetspec"), [
+      "check", "budgets.yaml", "--exclude-label", LABEL, "--save-results", "../../target/budget-results/host-actions-e2e.json",
+    ]);
+    const [result] = saved(counts, "host-actions-e2e.json").results;
+    assert.deepEqual([result.id, result.actual, result.verdict], ["onepipeline-action-github-requests", most, verdict]);
   }
 });
 
@@ -227,6 +286,7 @@ test("each target saving results is uncached, or names the file in its outputs",
     "github-workflows": { budgets: "github-workflows.json" },
     "report-job": { budgets: "report-job.json" },
     "human-items-e2e": { timed: "human-items-e2e.json" },
+    "host-actions-e2e": { test: "host-actions-e2e.json", timed: "host-actions-e2e.json" },
   };
   const nx = join(root, "node_modules", ".bin", "nx");
   for (const [project, saving] of Object.entries(targets)) {
@@ -275,6 +335,7 @@ const LABELLED = {
   "tests/pool_workload/budgets.yaml": ["pool-maintenance-engine-seconds"],
   "tests/scratch_workload/budgets.yaml": ["run-ending-scratch-seconds", "scratch-discard-seconds"],
   "tests/human_items/budgets.yaml": ["human-items-read-seconds"],
+  "tests/host_actions/budgets.yaml": ["onepipeline-host-actions-seconds"],
 };
 
 test("the label is on exactly those budgets, none of which a pull-request job's Nx target list reaches", () => {
@@ -287,7 +348,7 @@ test("the label is on exactly those budgets, none of which a pull-request job's 
       [...ids].sort(),
       file,
     );
-  assert.equal(Object.values(LABELLED).flat().length, 22);
+  assert.equal(Object.values(LABELLED).flat().length, 23);
   // The checks a pull request's jobs run: no `workload`, `budgets-host` or `timed` target, which
   // hold these.
   const script = read("scripts/ci-job.sh");

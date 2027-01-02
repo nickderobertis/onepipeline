@@ -34,7 +34,8 @@ report(
   `host ${recording.host}, load ${recording.load}; ${recording.warm.length} warm samples, max ` +
     `${recording.warm_max_elapsed_s.toFixed(4)} s (${slowest.phase}: ${phases(slowest)}); ` +
     `slowest form ${slowest.phase}; the shown item's history holds ${w.shown_history} events; ` +
-    `workload ${w.runs} runs, ${w.run_records} run records, ${w.open_items} open items, ` +
+    `workload ${w.runs} runs, ${(w.journal_bytes / 1e6).toFixed(0)} MB of journals, ` +
+    `${w.onevcs_sessions} onevcs sessions, ${w.open_items} open items, ` +
     `${w.managers} managers, ${w.plans} plans, ${w.steps} steps, ${w.conditions} conditions; ` +
     `fixture ${recording.fixture.key} ${recording.fixture.provenance.toLowerCase()}; per form — ${forms}`,
 );

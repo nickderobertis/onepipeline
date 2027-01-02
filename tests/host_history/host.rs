@@ -57,6 +57,9 @@ pub struct HostShape {
     pub human_items: usize,
     /// Multiplies the settled runs and the sessions that no answer names, and nothing else.
     pub unrelated: usize,
+    /// The bytes of the idle run's journal, beside `journal_bytes`; `0` for a live run's.
+    #[serde(default)]
+    pub idle_bytes: u64,
 }
 
 /// What a later command needs of the host: `host.json`.
@@ -400,7 +403,10 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
     planned.push(Planned {
         run: "synthetic-idle".into(),
         kind: Kind::Idle,
-        bytes: live_bytes as u64,
+        bytes: match shape.idle_bytes {
+            0 => live_bytes as u64,
+            bytes => bytes,
+        },
         owed: undecided.iter().take(idle_nodes().len()).cloned().collect(),
         queue: None,
     });
