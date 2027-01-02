@@ -178,7 +178,7 @@ impl<'a> Journey<'a> {
         self
     }
 
-    fn command(&self, words: &[&str]) -> Command {
+    fn command(&self, words: &[&str]) -> onepipeline_testfakes::profile::process::Command {
         let mut command = self.world.cmd_on(&self.binary, words);
         if let Some(home) = &self.onevcs {
             command.env("ONEVCS_HOME", home);
