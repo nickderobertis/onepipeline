@@ -73,12 +73,18 @@ pub fn holders(plan: &Plan) -> Result<Holdings> {
     let mut by_identity_and_token = BTreeMap::new();
     let mut identities = BTreeMap::new();
     // Side by side: each is a read of that repository's own records, and a plan over several
-    // would otherwise wait for the sum of them.
+    // would otherwise wait for the sum of them. And apart, in a process of this same
+    // executable each: in one process the sibling's own locks put them one behind another.
+    let apart = if repos.len() > 1 {
+        crate::agentgraph::this_cli()
+    } else {
+        None
+    };
     let asked = crate::spans::within("onevcs:session_holders", || {
         std::thread::scope(|scope| {
             let asked: Vec<_> = repos
                 .iter()
-                .map(|repo| (*repo, scope.spawn(move || onevcs::session_holders(repo))))
+                .map(|repo| (*repo, scope.spawn(move || holders_of(apart, repo))))
                 .collect();
             asked
                 .into_iter()
@@ -104,6 +110,34 @@ pub fn holders(plan: &Plan) -> Result<Holdings> {
         holders: by_identity_and_token.into_values().collect(),
         identities,
     })
+}
+
+/// The hidden verb a process reading one repository's holders is started at.
+pub(crate) const HOLDERS_VERB: &str = "holders-of";
+
+/// One repository's holders, read by a process of `apart` where there is one. Anything but
+/// its whole answer is read here instead, so a refusal is the sibling's own.
+fn holders_of(apart: Option<&std::path::Path>, repo: &str) -> onevcs::Result<Vec<Holder>> {
+    let answered = apart.and_then(|program| {
+        let output = std::process::Command::new(program)
+            .args([HOLDERS_VERB, "--", repo])
+            // It is part of this process's work, which this process records.
+            .env_remove(crate::spans::PROFILE_SPANS_ENV)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let read = output.status.success();
+        serde_json::from_slice(&output.stdout).ok().filter(|_| read)
+    });
+    answered.map_or_else(|| onevcs::session_holders(repo), Ok)
+}
+
+/// `onepipeline holders-of REPO`.
+pub(crate) fn print_holders(repo: &str) -> Result<i32> {
+    let held = onevcs::session_holders(repo).map_err(|error| sibling(error.to_string()))?;
+    let held = serde_json::to_string(&held).map_err(|error| sibling(error.to_string()))?;
+    println!("{held}");
+    Ok(crate::error::EXIT_SUCCESS)
 }
 
 /// The run and node a holder's session was opened for, read off the labels

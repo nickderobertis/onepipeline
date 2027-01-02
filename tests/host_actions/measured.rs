@@ -168,10 +168,20 @@ impl Timing<'_> {
             "github_seconds": github, "lock_seconds": locks, "driver_seconds": driver,
             "local_seconds": (cost.wall_seconds - github - locks - driver).max(0.0),
             "cpu_seconds": cost.cpu_seconds, "peak_rss_bytes": cost.peak_rss_bytes,
-            "read_bytes": cost.read_bytes, "load": load(),
+            "read_bytes": cost.read_bytes, "load": load(), "spans": spent(&cost.spans),
         }));
         serde_json::from_str(stdout.trim()).unwrap_or_default()
     }
+}
+
+/// Each span's own milliseconds, for a person asking where a slow invocation went.
+fn spent(spans: &serde_json::Map<String, Value>) -> Value {
+    let spans = spans.get("spans").and_then(Value::as_array);
+    let own = spans.into_iter().flatten().filter_map(|span| {
+        let own = span["self_wall_ms"].as_f64().filter(|own| *own >= 1.0)?;
+        Some((span["name"].as_str()?.to_owned(), json!(own.round())))
+    });
+    Value::Object(own.collect())
 }
 
 /// The part of `within` in which at least one of `asked` was waited for.

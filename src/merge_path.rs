@@ -161,8 +161,13 @@ pub(crate) fn stated(node: &Node, scope: Scope) -> Vec<Stated> {
 /// criteria were stated: empty is every criterion accepted.
 ///
 /// `held` is what this command already asked of what a merge requires, for the same
-/// criteria. The host is asked only about a repository it does not answer for.
-pub(crate) fn check(stated: &[Stated], held: Option<&RequiredChecksRead>) -> Vec<Finding> {
+/// criteria. The host is asked only about a repository it does not answer for. `listed` is
+/// this host's own listing, where the command already read it beside that question.
+pub(crate) fn check(
+    stated: &[Stated],
+    held: Option<&RequiredChecksRead>,
+    listed: Option<Listing>,
+) -> Vec<Finding> {
     if stated.is_empty() {
         return Vec::new();
     }
@@ -173,7 +178,7 @@ pub(crate) fn check(stated: &[Stated], held: Option<&RequiredChecksRead>) -> Vec
     let answers = if repos.is_empty() {
         BTreeMap::new()
     } else {
-        crate::spans::within("onevcs:repositories", || runs(&repos, held))
+        crate::spans::within("onevcs:repositories", || runs(&repos, held, listed))
     };
     stated
         .iter()
@@ -257,6 +262,18 @@ fn judge(criterion: &Stated, answers: &Answers) -> Option<Finding> {
     }
 }
 
+/// Every repository this host registers, with what covers each one's merge path here, or why
+/// that could not be read.
+pub(crate) type Listing = Result<Vec<onevcs::RegisteredRepository>, String>;
+
+pub(crate) fn listing() -> Listing {
+    let providers = onevcs::Providers {
+        vcs: onevcs::Providers::real().vcs,
+        hosting: &Unasked,
+    };
+    onevcs::repositories(&providers, onevcs::GateAudit::Asked).map_err(|error| error.to_string())
+}
+
 /// A host nobody is asked through: what this reads of a listing is this host's own.
 struct Unasked;
 
@@ -268,7 +285,11 @@ impl onevcs::Hosting for Unasked {
     }
 }
 
-fn runs(repos: &BTreeSet<&str>, held: Option<&RequiredChecksRead>) -> Answers {
+fn runs(
+    repos: &BTreeSet<&str>,
+    held: Option<&RequiredChecksRead>,
+    listed: Option<Listing>,
+) -> Answers {
     let real = onevcs::Providers::real();
     let mut answers = Answers::new();
     let mut resolved: BTreeMap<&str, onevcs::ResolvedRepository> = BTreeMap::new();
@@ -294,12 +315,8 @@ fn runs(repos: &BTreeSet<&str>, held: Option<&RequiredChecksRead>) -> Answers {
         .collect();
     let spelled: Vec<&str> = unheld.iter().map(String::as_str).collect();
     let asked = crate::repofacts::ask(&spelled, &unheld);
-    let providers = onevcs::Providers {
-        vcs: real.vcs,
-        hosting: &Unasked,
-    };
-    let listed = onevcs::repositories(&providers, onevcs::GateAudit::Asked)
-        .map_err(|error| error.to_string())
+    let listed = listed
+        .unwrap_or_else(listing)
         .and_then(|listed| Ok((listed, asked?)));
     let (listed, asked) = match listed {
         Ok(read) => read,
@@ -377,7 +394,7 @@ pub(crate) fn refuse_edit(
     prefix: &str,
     held: Option<&RequiredChecksRead>,
 ) -> crate::error::Result<()> {
-    let Some(finding) = check(stated, held).into_iter().next() else {
+    let Some(finding) = check(stated, held, None).into_iter().next() else {
         return Ok(());
     };
     let resend = match finding.verdict {

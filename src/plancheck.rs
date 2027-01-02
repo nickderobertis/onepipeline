@@ -381,6 +381,7 @@ fn load_and_check(args: &PlanCheckArgs) -> Result<Answered> {
         },
         verb: Verb::Check,
         required_checks: repositories.required(),
+        listed: repositories.listed(),
     })?;
     evaluated.notify();
     let Preflight {
@@ -424,6 +425,8 @@ pub(crate) struct Inputs<'a> {
     pub(crate) verb: Verb,
     /// What the host said a merge requires as the plan was loaded, where it was asked.
     pub(crate) required_checks: Option<&'a crate::channel::layout::RequiredChecksRead>,
+    /// What this host registers, where it was read beside that question.
+    pub(crate) listed: Option<crate::merge_path::Listing>,
 }
 
 /// Every defect a launch of one plan would be refused for, gathered in one pass.
@@ -529,7 +532,9 @@ pub(crate) fn preflight(inputs: &Inputs<'_>) -> Result<Preflight> {
             .iter()
             .flat_map(|node| crate::merge_path::stated(node, crate::merge_path::Scope::Whole))
             .collect();
-        for finding in crate::merge_path::check(&stated, inputs.required_checks) {
+        for finding in
+            crate::merge_path::check(&stated, inputs.required_checks, inputs.listed.clone())
+        {
             if finding.verdict == crate::merge_path::Verdict::Refused {
                 found.refusals.push(Reported {
                     source: Source::Engine,

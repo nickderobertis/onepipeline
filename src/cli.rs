@@ -332,6 +332,12 @@ pub enum Command {
     /// starts it.
     #[command(hide = true, name = crate::human_items::finishing::VERB)]
     FinishHumanItems(FinishHumanItemsArgs),
+    /// Print one repository's session holders, for a launch that reads several at once.
+    ///
+    /// Not part of the documented surface and hidden from `--help`: nothing but this crate
+    /// starts it, and `onevcs session holders` is the command a person asks.
+    #[command(hide = true, name = crate::concurrency::HOLDERS_VERB)]
+    HoldersOf(HoldersOfArgs),
 }
 
 /// What a plan may be asked, short of running it.
@@ -1046,6 +1052,13 @@ pub struct DriveRunArgs {
     /// under the lock this process is the one to hold.
     #[arg(long = ADOPT_FLAG)]
     pub adopt: bool,
+}
+
+/// `onepipeline holders-of` — one repository's session holders.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct HoldersOfArgs {
+    /// The repository, as the plan spells it.
+    pub repo: String,
 }
 
 /// `onepipeline finish-human-items` — what a command left for after it.

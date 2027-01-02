@@ -311,6 +311,7 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Verb::DriveRun(args) => drive_run_verb(&args),
+        Verb::HoldersOf(args) => crate::concurrency::print_holders(&args.repo),
         Verb::FinishHumanItems(args) => crate::human_items::finishing::run(&args),
         Verb::Next(args) => {
             let next = match (&args.run, &args.flow) {
@@ -2044,6 +2045,7 @@ fn start(args: &StartArgs) -> Result<i32> {
         user_words: crate::user_words::Claims::Shaped,
         verb: crate::plancheck::Verb::Start,
         required_checks: None,
+        listed: None,
     })?;
     preflight.notify();
     if !preflight.accepted() {

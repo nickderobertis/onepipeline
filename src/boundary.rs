@@ -119,6 +119,8 @@ pub(crate) struct Onevcs {
     known: BTreeMap<String, Repository>,
     merging: Merging,
     required: Option<crate::channel::layout::RequiredChecksRead>,
+    /// What this host registers, read while the host was asked about a whole plan.
+    listed: Option<crate::merge_path::Listing>,
 }
 
 impl Onevcs {
@@ -138,6 +140,11 @@ impl Onevcs {
     /// What the host said a merge requires, where this asked.
     pub(crate) fn required(&self) -> Option<&crate::channel::layout::RequiredChecksRead> {
         self.required.as_ref()
+    }
+
+    /// This host's own listing, where a whole plan's question was asked beside reading it.
+    pub(crate) fn listed(&self) -> Option<crate::merge_path::Listing> {
+        self.listed.clone()
     }
 
     /// Ask about `repos`, those already known left out.
@@ -201,7 +208,8 @@ impl Onevcs {
 
 impl Oracle for Onevcs {
     fn learn(&mut self, plan: &Plan) {
-        if matches!(self.merging, Merging::WholePlan) {
+        let whole = matches!(self.merging, Merging::WholePlan);
+        if whole {
             self.merging = Merging::Of(
                 plan.tasks
                     .iter()
@@ -213,7 +221,21 @@ impl Oracle for Onevcs {
             );
         }
         let named: Vec<&str> = plan.tasks.iter().flat_map(repositories_of).collect();
-        self.ask(&named);
+        let states = matches!(&self.merging, Merging::Of(merging) if !merging.is_empty());
+        if !(whole && states) {
+            return self.ask(&named);
+        }
+        // The one question is most of the wait, and the rest of what its criteria are held
+        // to is on this host: read meanwhile.
+        self.listed = std::thread::scope(|scope| {
+            let listed = scope.spawn(crate::merge_path::listing);
+            self.ask(&named);
+            Some(
+                listed
+                    .join()
+                    .unwrap_or_else(|why| std::panic::resume_unwind(why)),
+            )
+        });
     }
 
     fn repository(&mut self, repo: &str) -> Repository {
