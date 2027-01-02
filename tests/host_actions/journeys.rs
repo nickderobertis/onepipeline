@@ -707,8 +707,9 @@ fn a_reply_is_answered_while_the_driver_reads_what_landed() {
     .iter()
     .enumerate()
     {
-        world.reply(&run, commands).ok();
-        assert_eq!(answered(), before + at + 1);
+        let receipt = world.reply(&run, commands);
+        receipt.ok();
+        assert_eq!(answered(), before + at + 1, "{}", receipt.said());
         // The same read, and no other, though its turn came due again since.
         std::thread::sleep(turn);
         assert_eq!(reading(driver), read);
