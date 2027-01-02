@@ -323,9 +323,13 @@ fn a_task_the_store_will_not_create_again_is_given_up_and_said_to_be() {
         passes(&world, 3);
         assert_named(&world, key, &id, &since, GIVEN_UP);
         assert_eq!(world.filed(&format!("Decide {key}")), 0, "{key}");
-        let sent = world.requests().len();
+        // By when each arrived: a request is logged as it ends, the killed process's among them.
+        let epoch = std::time::UNIX_EPOCH;
+        let given_up = epoch.elapsed().expect("a moment").as_secs_f64();
         passes(&world, 1);
-        assert_eq!(world.requests().len(), sent, "{key} was tried again");
+        let again = world.requests().into_iter();
+        let again: Vec<_> = again.filter(|sent| sent.arrived > given_up).collect();
+        assert!(again.is_empty(), "{key} was tried again: {again:?}");
         // It is a person's to dismiss here, and is then named no more.
         let from = world.finishing();
         world.run(&["human-items", "dismiss", &id]).ok();
