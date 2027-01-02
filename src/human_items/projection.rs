@@ -365,10 +365,17 @@ pub(crate) fn unheld<'a>(
 
 /// Hold this host's one board write at a time, for `write`. Processes left running finish
 /// side by side, and two of them at one task would otherwise send its states out of order.
-/// Where the lock cannot be taken, `write` runs all the same: the store's own intent is what
-/// keeps a task from being created twice.
+/// Where the lock cannot be taken that is said and `write` runs all the same: the store's own
+/// intent is what keeps a task from being created twice.
 pub(crate) fn one_at_a_time<T>(journal: &Path, write: impl FnOnce() -> T) -> T {
-    let _held = crate::sys::open_locked_append(&journal.with_file_name("projecting.lock"));
+    let lock = journal.with_file_name("projecting.lock");
+    let _held = crate::sys::open_locked_append(&lock).map_err(|why| {
+        eprintln!(
+            "onepipeline: {} could not be locked ({why}); the board is written without waiting \
+             for another process writing to it",
+            lock.display()
+        );
+    });
     write()
 }
 

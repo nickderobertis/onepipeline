@@ -317,6 +317,19 @@ fn a_task_the_board_did_not_take_is_named_until_it_is_delivered_once() {
         );
     }
 
+    // Where nothing can hold one process's writes apart from another's, the log says so, and
+    // the board is written still.
+    let beside = world.root().join("runs/human-items");
+    std::fs::remove_file(beside.join("projecting.lock")).expect("the lock");
+    std::fs::create_dir(beside.join("projecting.lock")).expect("no lock");
+    let from = world.finishing();
+    world.raised(&asked("unlocked", "task"), &[]).ok();
+    world.finished(from);
+    assert_eq!(world.filed("Decide unlocked"), 1);
+    let log = std::fs::read_to_string(beside.join("finish.log")).expect("the log");
+    let said = "projecting.lock could not be locked";
+    assert!(log[from..].contains(said), "{}", &log[from..]);
+
     // An answer is in the store when its command ends, and no board is asked about it.
     let sent = world.requests().len();
     let id = world.raise(&asked("which", "question"));
