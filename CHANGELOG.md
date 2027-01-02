@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.146.0](https://github.com/nickderobertis/onepipeline/compare/v0.145.1...v0.146.0) - 2027-01-02
+
+### Performance
+
+- *(views)* answer every command that reads runs in under a second on a host with a long history ([#2195](https://github.com/nickderobertis/onepipeline/pull/2195))
+
 ## [0.145.1](https://github.com/nickderobertis/onepipeline/compare/v0.145.0...v0.145.1) - 2027-01-02
 
 ### Performance
