@@ -3,8 +3,8 @@
 //
 // `scripts/check-visibility-quota-budget.sh` runs this. The record is the e2e journey's: every
 // `follow_checks` read the engine made (answered and charged by onevcs-testing's remote double)
-// and every `release_holdup` query (answered by recorded GitHub responses, charged their own
-// `rateLimit.cost`), each with the GraphQL points and REST requests it cost. The figure is their
+// every `release_holdup` query (answered by recorded GitHub responses, charged their own
+// `rateLimit.cost`) and every batched read of the open drafts' review comments, each with the GraphQL points and REST requests it cost. The figure is their
 // sum on the host's gh token.
 import { readFileSync } from "node:fs";
 import { report } from "@onebudgetspec/sdk";
@@ -19,10 +19,11 @@ const WORKLOAD = {
   running_minutes: 20,
   held_nodes: 2,
   held_hours: 3,
+  drafted_repositories: 3,
   scale: 1000,
 };
-/** Its two kinds of read, in the order the record holds them. */
-const PHASES = ["follow", "holdup"];
+/** Its three kinds of read, in the order the record holds them. */
+const PHASES = ["follow", "holdup", "comments"];
 let next =
   "run just test-e2e 'test(=check_visibility::the_check_visibility_workload_reads_at_its_cadence_and_records_what_it_spent)' " +
   "to record the workload, then run 'onebudgetspec check budgets.yaml --id check-visibility-github-quota'";
@@ -49,8 +50,8 @@ function readRecord() {
   } catch (error) {
     fail(error.message);
   }
-  if (held === null || typeof held !== "object" || held.schema_version !== 1) {
-    fail("schema_version must be 1");
+  if (held === null || typeof held !== "object" || held.schema_version !== 2) {
+    fail("schema_version must be 2");
   }
   for (const [key, wanted] of Object.entries(WORKLOAD)) {
     if (held.workload?.[key] !== wanted) {
@@ -68,8 +69,8 @@ function readRecord() {
   }
   held.phases.forEach((phase, n) => {
     if (!Array.isArray(phase.calls)) fail(`phases[${n}].calls must be a list`);
-    // The workload follows six changes and holds two nodes on a release, so a record with
-    // no read of either kind is not a recording of it.
+    // The workload follows six changes, holds two nodes on a release and leaves a draft open
+    // in every repository, so a record with no read of one kind is not a recording of it.
     if (phase.calls.length === 0)
       fail(`phases[${n}].calls must not be empty: the workload makes ${phase.phase} reads`);
     phase.calls.forEach((call, m) => {
@@ -78,7 +79,7 @@ function readRecord() {
       count(call.at_ms, `${at}.at_ms`);
       count(call.graphql_points, `${at}.graphql_points`);
       count(call.rest_requests, `${at}.rest_requests`);
-      if (phase.phase === "follow" && (typeof call.repo !== "string" || call.repo === "")) {
+      if (phase.phase !== "holdup" && (typeof call.repo !== "string" || call.repo === "")) {
         fail(`${at}.repo must name the repository read`);
       }
       if (phase.phase === "holdup" && !["listing", "standings"].includes(call.query)) {
@@ -93,8 +94,8 @@ function measure(held) {
   const spent = (calls) =>
     calls.reduce((sum, call) => sum + call.graphql_points + call.rest_requests, 0);
   const points = (calls) => calls.reduce((sum, call) => sum + call.graphql_points, 0);
-  const [follow, holdup] = held.phases.map((phase) => phase.calls);
-  const value = spent(follow) + spent(holdup);
+  const [follow, holdup, comments] = held.phases.map((phase) => phase.calls);
+  const value = spent(follow) + spent(holdup) + spent(comments);
   const listings = holdup.filter((call) => call.query === "listing").length;
   const detail = [
     `${value} quota units for one run of 12 change requests across 3 repositories at scale 1/1000`,
@@ -102,6 +103,8 @@ function measure(held) {
       `${spent(follow) - points(follow)} REST requests`,
     `holdup reads: ${listings} reads in ${holdup.length} queries, ${points(holdup)} GraphQL ` +
       `points, ${spent(holdup) - points(holdup)} REST requests`,
+    `comment reads: ${comments.length} calls, ${points(comments)} GraphQL points, ` +
+      `${spent(comments) - points(comments)} REST requests`,
   ].join(". ");
   return { value, detail };
 }

@@ -1,5 +1,5 @@
-//! The status-read corpus: one long run, a settled upstream its consumer names, one small
-//! settled run, one run of a long dispatch's references, and a root of 850 runs.
+//! The status-read corpus: one long run, a live one beside it with two drafts open, a settled
+//! upstream the long run's consumer names, one small settled run, one run of a long dispatch's references, and a root of 850 runs.
 //!
 //! Every figure shaping it is an **aggregate** of this host's largest run, read for its
 //! record mix and for what fills its checkpoint, and no record, text, identifier or path of
@@ -21,9 +21,18 @@ use oneharness_core::domain::history::HistoryLabels;
 use oneharness_core::io::history::HistoryWriter;
 use serde_json::{json, Map, Value};
 
+use onevcs_testing::history::HistoryBranch;
+
+use crate::command_queue::command_queue;
 use crate::workload::{prose, stamp, Rng};
 
 pub const LARGE: &str = "large-run";
+pub const LIVE: &str = "live-run";
+/// The bytes of the long run's command queue and the notes in it answered `queued`, and the
+/// live run's.
+pub const QUEUE: (usize, usize) = (3_700_000, 77);
+pub const LIVE_QUEUE: (usize, usize) = (2_600_000, 20);
+pub const DRAFTS: usize = 2;
 pub const SMALL: &str = "small-settled";
 pub const UPSTREAM: &str = "upstream-run";
 pub const DISPATCH: &str = "long-dispatch";
@@ -214,9 +223,9 @@ fn upstream_run(file: &mut impl Write, run: &str, node: &str, size: u64) {
 }
 
 /// The long run: 19 nodes settled, the last naming [`UPSTREAM`] across runs, over 2,100
-/// streams, in this host's largest run's record mix and with a checkpoint its size.
-fn large_run(file: &mut impl Write) {
-    let run = LARGE;
+/// streams, in this host's largest run's record mix and with a checkpoint its size. With
+/// `drafts`, the live one: its first nodes each hold one, and its last has yet to run.
+fn large_run(file: &mut impl Write, run: &str, drafts: &[HistoryBranch], committed: &[Value]) {
     let pipeline_labels = json!({"run_id": run});
     let mut rng = Rng::new(20_261_106);
     let mut pipeline_seq = 0_u64;
@@ -235,7 +244,10 @@ fn large_run(file: &mut impl Write) {
         let id = node_id(index);
         let task = task_text(&mut rng, &id, 35_000);
         let mut node = json!({"id": id, "task": task, "persona": "engineer"});
-        if index == LARGE_NODES - 1 {
+        if let Some(draft) = drafts.get(index) {
+            node["repo"] = json!(draft.repository);
+        }
+        if index == LARGE_NODES - 1 && drafts.is_empty() {
             node["deps"] = json!([format!("run:{UPSTREAM}#t01-upstream-node")]);
         }
         tasks.push(node);
@@ -409,10 +421,18 @@ fn large_run(file: &mut impl Write) {
 
     // Each node settled, after what its record mix says it did.
     let end = at(LARGE_RECORDS) + 1000;
-    for index in 0..LARGE_NODES {
+    for index in 0..LARGE_NODES - usize::from(!drafts.is_empty()) {
         let node = json!({"run_id": run, "node": node_id(index)});
         let seq = pipeline_seq;
         pipeline_seq += 1;
+        let settlement = match drafts.get(index) {
+            None => json!({"status": "done", "outcome": "complete", "landing": "landed"}),
+            Some(draft) => json!({
+                "status": "done", "outcome": "change-review-draft", "landing": "unlanded",
+                "branch": draft.branch, "head": draft.head, "base": "main",
+                "change_url": draft.change_url,
+            }),
+        };
         let settled = line(
             end + index as i64,
             "host-100",
@@ -420,10 +440,44 @@ fn large_run(file: &mut impl Write) {
             "pipeline",
             "node-settled",
             &node,
-            &json!({"status": "done", "outcome": "complete", "landing": "landed"}),
+            &settlement,
         );
         file.write_all(settled.as_bytes()).expect("a record");
     }
+    // Where each note answered `queued` got to, by which a view reads it back.
+    for (at, committed) in committed.iter().enumerate() {
+        let seq = pipeline_seq + at as u64;
+        let ts = end + 100 + at as i64;
+        let kind = "edit-committed";
+        let text = line(
+            ts,
+            "host-100",
+            seq,
+            "pipeline",
+            kind,
+            &pipeline_labels,
+            committed,
+        );
+        file.write_all(text.as_bytes()).expect("a record");
+    }
+}
+
+/// Write `run`'s command queue, all of it claimed and answered, and hand back what its driver
+/// journalled of the notes in it.
+fn queue_of(root: &Path, run: &str, (bytes, notes): (usize, usize)) -> Vec<Value> {
+    let mut rng = Rng::new(77);
+    let text = &mut |bytes| prose(&mut rng, bytes);
+    let queue = command_queue(text, 0, &node_id(0), bytes, notes);
+    let channel = root.join(run).join("channel");
+    std::fs::create_dir_all(&channel).expect("a channel");
+    for (name, text) in [
+        ("commands.jsonl", queue.commands),
+        ("command-outcomes.jsonl", queue.outcomes),
+        ("commands-cursor.json", queue.next.to_string()),
+    ] {
+        std::fs::write(channel.join(name), text).expect("a queue");
+    }
+    queue.committed
 }
 
 /// A store of three session files, written by oneharness's own writer, and the journal of
@@ -575,10 +629,10 @@ fn dispatch_run(root: &Path, store: &Path) -> (Vec<u8>, Generated) {
     )
 }
 
-/// Write the whole corpus under `root`.
-pub fn corpus(root: &Path, store: &Path) -> Generated {
+/// Write the whole corpus under `root`, the live run's drafts being of `undecided`.
+pub fn corpus(root: &Path, store: &Path, undecided: &[HistoryBranch]) -> Generated {
     std::fs::create_dir_all(root).expect("a runs root");
-    for index in 0..RUNS - 4 {
+    for index in 0..RUNS - 5 {
         let run = format!("history-{index:03}");
         write_run_files(root, &run, &small_run(&run));
     }
@@ -591,9 +645,14 @@ pub fn corpus(root: &Path, store: &Path) -> Generated {
     let mut upstream = open(UPSTREAM);
     upstream_run(&mut upstream, UPSTREAM, "t01-upstream-node", UPSTREAM_BYTES);
     upstream.flush().expect("flushed");
-    let mut large = open(LARGE);
-    large_run(&mut large);
-    large.flush().expect("flushed");
+    for (run, queue, drafts) in [(LARGE, QUEUE, 0), (LIVE, LIVE_QUEUE, DRAFTS)] {
+        let mut long = open(run);
+        let plan = plan_doc(run, Vec::new()).to_string();
+        std::fs::write(root.join(run).join("plan.json"), plan).expect("the run's plan");
+        let committed = queue_of(root, run, queue);
+        large_run(&mut long, run, &undecided[..drafts], &committed);
+        long.flush().expect("flushed");
+    }
 
     let (journal, generated) = dispatch_run(root, store);
     write_run_files(root, DISPATCH, &journal);

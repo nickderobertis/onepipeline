@@ -28,6 +28,9 @@ enum Verb {
     Driver(OneDriver),
     /// Run one command over a synthetic host and hand back what it says.
     Exec(Exec),
+    /// Measure the host-wide commands over hosts of a budget's own sizes, and write the
+    /// record `tests/host_history/budgets.yaml` reads.
+    Budget(Budget),
 }
 
 #[derive(Args)]
@@ -40,8 +43,11 @@ struct Generate {
     /// Hold this many times the settled runs and the sessions that no answer names.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=20))]
     unrelated: u32,
+    /// Repositories the history and the runs work in.
+    #[arg(long, default_value_t = REPOSITORIES)]
+    repositories: usize,
     /// Branches whose landing no record settles.
-    #[arg(long, default_value_t = 45)]
+    #[arg(long, default_value_t = UNDECIDED)]
     undecided: usize,
     /// Notes answered `queued` in the largest settled run's command queue.
     #[arg(long, default_value_t = 77)]
@@ -49,7 +55,38 @@ struct Generate {
     /// Open human items.
     #[arg(long, default_value_t = 105)]
     human_items: usize,
+    /// Also write one run of each state the rest of the host has none of.
+    #[arg(long)]
+    every_state: bool,
 }
+
+#[derive(Args)]
+struct Budget {
+    figure: Figure,
+    /// The program measured; this checkout's `onepipeline` if left out.
+    #[arg(long)]
+    binary: Option<PathBuf>,
+    /// What the synthetic history is drawn from.
+    #[arg(long, default_value_t = host::seed())]
+    seed: u64,
+    /// Where the record goes.
+    out: PathBuf,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Figure {
+    /// How long each command takes over a host of a real one's size, ten times.
+    Seconds,
+    /// What each command reads when the same runs stand beside ten times the history.
+    Growth,
+}
+
+/// The recorded sessions the asked manager launched, at both sizes of the growth budget.
+const OWN_SESSIONS: usize = 30;
+
+/// The synthetic host's repositories and undecided branches, unless a caller says otherwise.
+const REPOSITORIES: usize = 20;
+const UNDECIDED: usize = 45;
 
 /// What a measured program is run with.
 #[derive(Args)]
@@ -165,6 +202,7 @@ pub fn main() -> ExitCode {
         Verb::Command(asked) => command(&asked),
         Verb::Driver(asked) => driver(&asked),
         Verb::Exec(asked) => exec(&asked),
+        Verb::Budget(asked) => budget(&asked),
     };
     done.unwrap_or_else(|reason| {
         eprintln!("host-history: {reason}");
@@ -179,25 +217,32 @@ fn built() -> PathBuf {
     build.to_owned()
 }
 
+fn programs() -> Programs {
+    let built = built();
+    Programs {
+        onepipeline: built.join("onepipeline"),
+        onevcs: built.join("onevcs"),
+        fake_claude: built.join("fake-claude"),
+    }
+}
+
 fn generate(asked: &Generate) -> Outcome<ExitCode> {
     let part = |whole: u64| (whole * u64::from(asked.scale) / 100) as usize;
     let shape = HostShape {
         runs: part(1_000).max(40),
         journal_bytes: part(500_000_000) as u64,
-        repositories: 20,
+        repositories: asked.repositories,
         sessions: part(6_000).max(60).max(asked.undecided),
         undecided_branches: asked.undecided,
         queued_notes: asked.queued_notes,
         human_items: asked.human_items,
+        settled_history_bytes: 0,
+        own_sessions: 0,
+        seed: host::seed(),
+        every_state: asked.every_state,
         unrelated: asked.unrelated as usize,
     };
-    let built = built();
-    let programs = Programs {
-        onepipeline: built.join("onepipeline"),
-        onevcs: built.join("onevcs"),
-        fake_claude: built.join("fake-claude"),
-    };
-    let made = host::write(&asked.root, &shape, &programs)?;
+    let made = host::write(&asked.root, &shape, &programs())?;
     let said = serde_json::json!({
         "shape": made.shape, "journal_bytes": made.journal_bytes,
         "generation_seconds": made.generation_seconds,
@@ -535,4 +580,157 @@ fn exec(asked: &Exec) -> Outcome<ExitCode> {
         .status()
         .map_err(|e| e.to_string())?;
     Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+}
+
+/// The commands a person asks the whole host with, and the one each budget also asks of a run.
+const HOST_READS: [(&str, &[&str]); 5] = [
+    ("runs", &["runs"]),
+    ("goals", &["goals"]),
+    ("unwatched", &["unwatched", "--session", host::SESSION]),
+    ("unpublished", &["unpublished", "--session", host::SESSION]),
+    ("next", &["next", "@queued"]),
+];
+const RUN_READ: (&str, &[&str]) = ("status", &["status", "@live"]);
+
+/// What `unwatched` ends with where the session it is asked about owes work.
+const UNWATCHED_OWED: i32 = 6;
+
+/// How many times each command is timed for the seconds budget.
+const TIMES: usize = 10;
+
+fn budget(asked: &Budget) -> Outcome<ExitCode> {
+    let scratch = Scratch::new()?;
+    let program = asked.binary.clone().unwrap_or(programs().onepipeline);
+    let program =
+        std::fs::canonicalize(&program).map_err(|e| format!("{}: {e}", program.display()))?;
+    let measured_host = |shape: &HostShape, commands: &[(&str, &[&str])], count: Count| {
+        measured_host(&scratch.0, &program, shape, commands, count)
+    };
+    let full = HostShape {
+        runs: 1_000,
+        journal_bytes: 500_000_000,
+        repositories: REPOSITORIES,
+        sessions: 6_000,
+        undecided_branches: UNDECIDED,
+        queued_notes: 77,
+        human_items: 105,
+        settled_history_bytes: 0,
+        own_sessions: 0,
+        seed: asked.seed,
+        every_state: false,
+        unrelated: 1,
+    };
+    let record = match asked.figure {
+        Figure::Seconds => {
+            let commands = HOST_READS.as_slice();
+            serde_json::json!({
+                "schema": 1, "times": TIMES,
+                "host": measured_host(&full, commands, Count::Times(TIMES))?,
+            })
+        }
+        Figure::Growth => {
+            let few = HostShape {
+                runs: 100,
+                journal_bytes: 50_000_000,
+                sessions: 600,
+                own_sessions: OWN_SESSIONS,
+                human_items: 0,
+                ..full
+            };
+            let many = HostShape {
+                sessions: 6_000,
+                settled_history_bytes: 450_000_000,
+                ..few.clone()
+            };
+            let commands = [HOST_READS.as_slice(), &[RUN_READ]].concat();
+            serde_json::json!({
+                "schema": 1,
+                "few": measured_host(&few, &commands, Count::Calls)?,
+                "many": measured_host(&many, &commands, Count::Calls)?,
+            })
+        }
+    };
+    if let Some(dir) = asked.out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&asked.out, format!("{record}\n"))
+        .map_err(|e| format!("{}: {e}", asked.out.display()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What is wanted of each command: so many timings, or one execution's bytes and opens.
+#[derive(Clone, Copy)]
+enum Count {
+    Times(usize),
+    Calls,
+}
+
+/// Write a host of `shape`, measure `commands` over it, and remove it.
+fn measured_host(
+    scratch: &Path,
+    program: &Path,
+    shape: &HostShape,
+    commands: &[(&str, &[&str])],
+    count: Count,
+) -> Outcome<serde_json::Value> {
+    let root = Scratch(scratch.join("host"));
+    let host = host::write(&root.0, shape, &programs())?;
+    let _standing = Standing::behind(&host)?;
+    let apart = Scratch(scratch.join("measured"));
+    std::fs::create_dir_all(&apart.0).map_err(|e| e.to_string())?;
+    let loopback = Loopback::start(&apart.0, 0)?;
+    let measure = |arguments: &[&str], count: Count| -> Outcome<Record> {
+        let build = || {
+            let mut command = host.command(program);
+            command.args(arguments.iter().map(|word| host.named(word)));
+            loopback.serve(&mut command);
+            command
+        };
+        let subject = Subject {
+            label: arguments.join(" "),
+            command: &build,
+            before: &|| Ok(()),
+            roots: vec![host.root.clone()],
+            scratch: apart.0.clone(),
+            requests: None,
+        };
+        let (record, said) = match count {
+            Count::Times(_) => profile::timed(&subject, None)?,
+            Count::Calls => profile::command(&subject, None)?,
+        };
+        // `unwatched` ends with its own code where a session owes work, as this one does.
+        let owing = arguments[0] == "unwatched" && record.exit_status == UNWATCHED_OWED;
+        if record.exit_status != 0 && !owing {
+            return Err(format!(
+                "{} failed: {}",
+                subject.label,
+                profile::tail(&said)
+            ));
+        }
+        Ok(record)
+    };
+    // A host in use has listed its runs before: the first listing folds each of them once.
+    let first = measure(&["goals"], Count::Times(1))?;
+    for (_, arguments) in commands {
+        measure(arguments, Count::Times(1))?;
+    }
+    let mut measured = serde_json::Map::new();
+    for (name, arguments) in commands {
+        let times = match count {
+            Count::Times(times) => times,
+            Count::Calls => 1,
+        };
+        let records = (0..times)
+            .map(|_| measure(arguments, count))
+            .collect::<Outcome<Vec<Record>>>()?;
+        measured.insert((*name).to_owned(), serde_json::json!(records));
+    }
+    Ok(serde_json::json!({
+        "shape": host.shape, "journal_bytes": host.journal_bytes,
+        "generation_seconds": host.generation_seconds,
+        "own": {"sessions": host.own.0, "stream_bytes": host.own.1},
+        "first_goals_seconds": first.wall_seconds,
+        "load": profile::read_lossy(Path::new("/proc/loadavg")).split(' ').next(),
+        "commands": measured,
+    }))
 }

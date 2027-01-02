@@ -248,6 +248,19 @@ impl RunPaths {
         self.dir.join("summary.json")
     }
 
+    /// What the run is for and the repositories it works in, beside
+    /// [`summary`](Self::summary) and written by whoever writes that. See
+    /// [`aim::Aim`](crate::aim::Aim).
+    pub(crate) fn aim(&self) -> PathBuf {
+        self.dir.join("aim.json")
+    }
+
+    /// The last review comments this host knows of the run's open change requests. See
+    /// [`review_known::Known`](crate::review_known::Known).
+    pub(crate) fn review_comments(&self) -> PathBuf {
+        self.dir.join("review-comments.json")
+    }
+
     /// The marker a driver keeps while its pool-maintenance sweep is running.
     ///
     /// Written when the sweep's thread starts and taken back when it is joined,

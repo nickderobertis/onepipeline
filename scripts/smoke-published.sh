@@ -96,12 +96,13 @@ for command in human-items scratch start plan adopt label hook channel next repl
   esac
 done
 
-# The two hidden verbs, deliberately absent from the list above: neither is on
-# `--help`, because neither is a surface a user types. `start --detach` spawns
+# The three hidden verbs, deliberately absent from the list above: none is on
+# `--help`, because none is a surface a user types. `start --detach` spawns
 # *this binary* at `drive-run`, which is the process that drives the whole run,
 # and at `drive` when that run was given an observer graph — so a published
-# artifact without either cannot launch a detached run at all, and `--help`
-# gives nothing to notice that in.
+# artifact without either cannot launch a detached run at all. `status` and
+# `results` spawn it at `fetch-review-comments`, which hears GitHub out after they
+# have gone. `--help` gives nothing to notice any of the three missing in.
 #
 # What the binary actually said is carried into the failure rather than
 # discarded: "no such subcommand" is the artifact predating the verb, and
@@ -113,7 +114,7 @@ hidden_action() {
     *"unrecognized subcommand"* | *"unknown subcommand"* | *"not found"*)
       echo "the installed binary predates the verb — reinstall the version under test" ;;
     *)
-      echo "the verb is present and would not run — run 'onepipeline $1 --help' by hand against the $label and fix what it reports; do not publish, because every detached launch spawns it" ;;
+      echo "the verb is present and would not run — run 'onepipeline $1 --help' by hand against the $label and fix what it reports; do not publish, because this binary spawns it of itself" ;;
   esac
 }
 
@@ -124,6 +125,10 @@ fi
 if ! said="$(onepipeline drive --help 2>&1)"; then
   fail "the 'drive' command an observed detached launch retains did not run: ${said}" \
     "$(hidden_action drive "${said}")"
+fi
+if ! said="$(onepipeline fetch-review-comments --help 2>&1)"; then
+  fail "the 'fetch-review-comments' command a view leaves asking GitHub did not run: ${said}" \
+    "$(hidden_action fetch-review-comments "${said}")"
 fi
 
 # Reading a run nobody recorded is the smallest command that reaches the ledger,
@@ -194,14 +199,16 @@ for scale in 0.25 not-a-number; do
   esac
 done
 # Nor does a release build read the debug build's journey clock (`ONEPIPELINE_TEST_CLOCK`,
-# beside the scale in `src/timescale.rs`) or its shadow source's create lease
-# (`ONEPIPELINE_TEST_SHADOW_CREATE_SECONDS`): handed a clock that names nothing and a lease that
-# is no number, it is not refused and still applies the shipped wait, where the debug build
+# beside the scale in `src/timescale.rs`), its shadow source's create lease
+# (`ONEPIPELINE_TEST_SHADOW_CREATE_SECONDS`) or its views' wait for GitHub
+# (`ONEPIPELINE_TEST_REVIEW_VIEW_WAIT_MS`): handed a clock that names nothing and a lease and a
+# wait that are no numbers, it is not refused and still applies the shipped wait, where the debug build
 # refuses them by name before the verb runs — so no published binary can be put on a clock a
 # test moves.
 code=0
 said="$(ONEPIPELINE_RUNS_DIR="$scale_root" ONEPIPELINE_TEST_CLOCK="$scale_root/no-clock-here" \
   ONEPIPELINE_TEST_SHADOW_CREATE_SECONDS=not-a-number \
+  ONEPIPELINE_TEST_REVIEW_VIEW_WAIT_MS=not-a-number \
   onepipeline adopt nothing-recorded --writeback-item-budget 0 2>&1 >/dev/null | tr -d '\r')" || code=$?
 case "$build:$code:$said" in
   "release:"*"take $shipped_item_budget seconds per item"*) ;;

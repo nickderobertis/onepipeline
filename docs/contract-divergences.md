@@ -15625,3 +15625,50 @@ that relink where it did not before. Every emitter on the bus redacts what it wr
 `a4`, correlation `c-09233781f89d983520405e66dfc20173`), and ruled the same for the link of
 `oneharness-core` 0.48.0 and `oneagentgraph` 0.23.0, which require 0.11.3 too (ruling reference
 `a10`, correlation `c-5c759c5662ee2cd523274d496d146faf`).
+
+## 204. The commands that read runs fold none of them, and no view waits for GitHub — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`, recording the amendment** *The commands
+that read runs answer from what each run's directory keeps beside its journal, and say how old
+what GitHub said is rather than wait for it.* The user asked that every command a person
+supervising runs types answer in under a second. What changed of what a run's directory holds,
+and of what the commands print:
+
+- **A run's directory holds `aim.json`**: `schema` (1), `journal_len` and `journal_mtime_ms` as
+  `summary.json` states them, `goal` as `goals` prints it, and `repositories`, the identities of
+  the run's nodes, sorted, each once. Whoever writes `summary.json` writes it. `goals` given no
+  run is drawn from the two and opens no journal. A file that is missing, unreadable or of
+  another journal than the summary beside it means the run is folded once, and both are written.
+- **`summary.json` keeps its shape and its versions**, and its `landings` no longer holds a node
+  a rework replaced: that node's change is its replacement's. `runs`, `goals` and `status` so
+  give one count of what has not landed, where `runs` gave a larger one. An `aim.json` is what
+  tells a summary so counted from one an older release wrote.
+- **A run's directory holds `review-comments.json`**: `schema` (1) and `changes`, by change
+  request address, each a `read_at` and the `comments` as the views print them. The run's driver
+  writes it, asking one batched question of each repository the run has an open draft in every
+  `ONEPIPELINE_REVIEW_REFRESH_SECONDS` (default 600, fractions accepted), and so does a view
+  whose own read came back.
+- **`status` and `results` wait at most 0.3 s for GitHub's answer about review comments.** Past
+  it a comment's line ends with the age of what is known (`, as of 6 minutes ago`), a draft
+  read with no comment longer ago than the interval above says so with its age, and a draft nothing is known of says that GitHub has
+  not answered yet. An answer in time, and a refusal, print what they printed. A view of a run
+  whose live driver has read every draft within the interval above prints that record with its
+  age and asks nothing.
+- **The question is put by a process of its own**, the same binary under the hidden verb
+  `fetch-review-comments <RUN>`, which goes on when the view has gone and writes the run's
+  `review-comments.json` when GitHub answers. At most one a run asks at once; it leads its own
+  session, holds nothing a caller waits on, and ends after 60 s at most or with the run's
+  directory. A program that links this crate and runs none of its command line asks on threads
+  of its own instead. Without the process a run whose driver has ended, which is when its drafts
+  are read, would never show a comment, because GitHub takes longer than the view waits.
+- **`results --json` is at `schema_version` 5 only where GitHub had not answered about a node**:
+  that node carries `comments_read_at`, or `comments_unanswered: true` where nothing is known.
+  Every other document is at 4, unchanged. This amends the sentence of entry 152 that puts the
+  document at 4.
+- **A wait for a lock is named.** Once it has lasted half a second the command says on standard
+  error which lock it waits for, and its length is a `wait:lock:<lock>` span. It is still waited
+  out: no limit is guessed. onevcs's own locks are seen through Linux's `/proc/locks`, so on
+  another system a wait for one is named by onevcs alone and is no span.
+
+An engine that knows neither file never opens it, and lists a run this build wrote without
+folding it.

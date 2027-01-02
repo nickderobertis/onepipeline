@@ -1186,6 +1186,15 @@ fn holdup_reads(world: &World) -> Vec<Value> {
         .collect()
 }
 
+/// Every batched read of review comments the host answered, in order.
+fn comment_reads(world: &World) -> Vec<Value> {
+    std::fs::read_to_string(world.fakes.join("gh").join("comment-reads.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a comment read record"))
+        .collect()
+}
+
 /// A held release whose own change request has a failing required check, a failing
 /// check that blocks nothing and a pending required check names all three on the
 /// `release-wait` surface and in that dependency's `holdup`, each with its label.
@@ -1436,13 +1445,14 @@ fn closer_than(reads: &[Value], key: &str, every_ms: u64) -> Vec<(u64, u64)> {
 /// The budget's workload, scaled by [`SCALE`]: one run publishing 12 change requests
 /// across 3 repositories — 6 of them with 3 checks that block nothing still running for
 /// 20 minutes after their required check settles — and 2 nodes held 3 hours on one
-/// automated release whose own change request has a failing required check. It asserts
-/// the engine's cadence and sharing, and records every follow and holdup read with what
-/// it cost for `scripts/check-visibility-quota-budget.sh`; it asserts no quota figure.
+/// automated release whose own change request has a failing required check, a draft left
+/// open in each repository throughout. It asserts the engine's cadence and sharing, and
+/// records every follow, holdup and comment read with what it cost for `scripts/check-visibility-quota-budget.sh`; it asserts no quota figure.
 #[test]
 fn the_check_visibility_workload_reads_at_its_cadence_and_records_what_it_spent() {
     let follow = 60.0 / SCALE;
     let holdup = 600.0 / SCALE;
+    let comments = 600.0 / SCALE;
     let timeout = 3600.0 / SCALE;
     let running_ms = (20.0 * 60.0 * 1000.0 / SCALE) as u64;
     let hold = std::time::Duration::from_secs_f64(3.0 * 3600.0 / SCALE);
@@ -1454,6 +1464,7 @@ fn the_check_visibility_workload_reads_at_its_cadence_and_records_what_it_spent(
         .on_journey_clock()
         .with_env("ONEPIPELINE_CHECK_FOLLOW_SECONDS", &follow.to_string())
         .with_env("ONEPIPELINE_RELEASE_HOLDUP_SECONDS", &holdup.to_string())
+        .with_env("ONEPIPELINE_REVIEW_REFRESH_SECONDS", &comments.to_string())
         .with_env("ONEVCS_CHECKS_TIMEOUT_SECONDS", &timeout.to_string());
     world.write_graphs();
     // Every change request watched for its checks and kept for review; the release
@@ -1677,14 +1688,37 @@ fn the_check_visibility_workload_reads_at_its_cadence_and_records_what_it_spent(
         listings.len()
     );
 
+    // Review comments: one question a repository for every draft open in it, never closer
+    // than the interval, in each of the three.
+    let commented = comment_reads(&world);
+    assert!(
+        closer_than(&commented, "repo", (comments * 1000.0) as u64).is_empty(),
+        "{commented:?}"
+    );
+    for drafted in ["owner/service", "owner/tools", "owner/app"] {
+        let asked: Vec<&Value> = commented
+            .iter()
+            .filter(|read| read["repo"] == drafted)
+            .collect();
+        assert!(asked.len() >= 2, "{drafted} was not kept fresh: {asked:?}");
+        assert!(
+            asked
+                .iter()
+                .any(|read| read["changes"].as_array().is_some_and(|all| all.len() >= 3)),
+            "{drafted}'s drafts were not asked about together: {asked:?}"
+        );
+    }
+
     let record = serde_json::json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "workload": {"changes": 12, "repositories": 3, "followed_changes": 6,
                      "running_checks_per_followed_change": 3, "running_minutes": 20,
-                     "held_nodes": 2, "held_hours": 3, "scale": SCALE},
+                     "held_nodes": 2, "held_hours": 3, "drafted_repositories": 3,
+                     "scale": SCALE},
         "phases": [
             {"phase": "follow", "calls": follows},
             {"phase": "holdup", "calls": holdups},
+            {"phase": "comments", "calls": commented},
         ],
     });
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/budget-records");

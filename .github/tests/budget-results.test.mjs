@@ -227,6 +227,10 @@ test("each target saving results is uncached, or names the file in its outputs",
     "github-workflows": { budgets: "github-workflows.json" },
     "report-job": { budgets: "report-job.json" },
     "human-items-e2e": { timed: "human-items-e2e.json" },
+    "onepipeline-host-history": {
+      test: "host-history.json",
+      timed: "onepipeline-host-history.json",
+    },
   };
   const nx = join(root, "node_modules", ".bin", "nx");
   for (const [project, saving] of Object.entries(targets)) {
@@ -275,6 +279,7 @@ const LABELLED = {
   "tests/pool_workload/budgets.yaml": ["pool-maintenance-engine-seconds"],
   "tests/scratch_workload/budgets.yaml": ["run-ending-scratch-seconds", "scratch-discard-seconds"],
   "tests/human_items/budgets.yaml": ["human-items-read-seconds"],
+  "tests/host_history/budgets.yaml": ["onepipeline-host-reads-seconds"],
 };
 
 test("the label is on exactly those budgets, none of which a pull-request job's Nx target list reaches", () => {
@@ -287,7 +292,7 @@ test("the label is on exactly those budgets, none of which a pull-request job's 
       [...ids].sort(),
       file,
     );
-  assert.equal(Object.values(LABELLED).flat().length, 22);
+  assert.equal(Object.values(LABELLED).flat().length, 23);
   // The checks a pull request's jobs run: no `workload`, `budgets-host` or `timed` target, which
   // hold these.
   const script = read("scripts/ci-job.sh");

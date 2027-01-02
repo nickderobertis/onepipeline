@@ -316,6 +316,13 @@ pub enum Command {
     /// crate's own launcher spells it.
     #[command(hide = true, name = crate::engine::DRIVE_VERB)]
     DriveRun(DriveRunArgs),
+    /// Hear GitHub out about one run's review comments, in this process.
+    ///
+    /// Not part of the documented surface and hidden from `--help`: it is the process a
+    /// view leaves asking, because GitHub answers slower than a view waits. Nothing but
+    /// this crate's own views spells it.
+    #[command(hide = true, name = crate::review_fetch::FETCH_VERB)]
+    FetchReviewComments(FetchReviewCommentsArgs),
     /// Drive one agent graph in this process, relaying its envelopes as NDJSON.
     ///
     /// Not part of the documented surface and hidden from `--help`: it is how
@@ -1039,6 +1046,13 @@ pub struct DriveRunArgs {
     /// under the lock this process is the one to hold.
     #[arg(long = ADOPT_FLAG)]
     pub adopt: bool,
+}
+
+/// `onepipeline fetch-review-comments` — see `src/review_fetch.rs`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FetchReviewCommentsArgs {
+    /// The run id.
+    pub run: String,
 }
 
 /// A read verb that shapes its event view through a filter profile.

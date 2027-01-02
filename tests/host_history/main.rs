@@ -14,6 +14,8 @@ mod attribute;
 #[cfg(target_os = "linux")]
 mod cli;
 #[cfg(target_os = "linux")]
+mod command_queue;
+#[cfg(target_os = "linux")]
 #[path = "../journal_workload/generate.rs"]
 #[allow(dead_code)] // what the journal workload reads of a generated run, and this does not
 mod generate;

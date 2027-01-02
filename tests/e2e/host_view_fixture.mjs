@@ -39,6 +39,7 @@ import {
   closeSync,
   constants,
   copyFileSync,
+  existsSync,
   chmodSync,
   linkSync,
   mkdirSync,
@@ -532,6 +533,8 @@ export function grow(runs, manifest, total) {
     for (const document of ["summary.json", "checkpoint.json"]) {
       writeJson(join(to, document), { ...readJson(join(from, document)), run_id: run });
     }
+    // What the summary's writer leaves beside it, of the same journal; it names no run.
+    if (existsSync(join(from, "aim.json"))) copyFileSync(join(from, "aim.json"), join(to, "aim.json"));
     manifest.ended.push(run);
   }
   return manifest;
@@ -545,7 +548,7 @@ export function readable(runs, names, yes) {
 /** The cold state: no derived document beside any ended journal, every ended journal readable but the sparse one, which no state makes readable. */
 export function cold(runs, manifest) {
   for (const run of manifest.ended) {
-    for (const document of ["summary.json", "checkpoint.json"]) rmSync(join(runs, run, document), { force: true });
+    for (const document of ["summary.json", "aim.json", "checkpoint.json"]) rmSync(join(runs, run, document), { force: true });
   }
   readable(
     runs,
@@ -572,12 +575,15 @@ export function stampSparse(runs, manifest, binary) {
   truncateSync(journalPath, SPARSE_BYTES);
   readable(runs, [manifest.sparse_run], false);
   const about = statSync(journalPath);
-  const summaryPath = join(runs, manifest.sparse_run, "summary.json");
-  writeJson(summaryPath, {
-    ...readJson(summaryPath),
-    journal_len: about.size,
-    journal_mtime_ms: Math.floor(about.mtimeMs),
-  });
+  for (const document of ["summary.json", "aim.json"]) {
+    const path = join(runs, manifest.sparse_run, document);
+    if (!existsSync(path)) continue;
+    writeJson(path, {
+      ...readJson(path),
+      journal_len: about.size,
+      journal_mtime_ms: Math.floor(about.mtimeMs),
+    });
+  }
 }
 
 const lastMillis = (text) => millis(JSON.parse(text.trimEnd().split("\n").pop()).ts);

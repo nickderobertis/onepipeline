@@ -188,8 +188,10 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
     // which came to 170 KB, and a drive reaching a GitHub Projects board under a rewriting
     // write policy then overflowed Windows' 1 MB main-thread stack. The Windows job's run of
     // `tests/narrow_write`'s settlement journey is what holds it; under Linux's 8 MB it would
-    // take `ulimit -s 1024` to see.
+    // take `ulimit -s 1024` to see. `human-items` projects an item onto the same board on
+    // this thread, and `tests/e2e/human_items.rs`'s stale design review holds that one.
     match cli.command {
+        Verb::HumanItems(args) => crate::human_items::dispatch(args),
         Verb::Start(args) => start(&args),
         Verb::Adopt(args) => adopt(&args),
         Verb::DriveRun(args) => drive_run_verb(&args),
@@ -311,6 +313,10 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Verb::DriveRun(args) => drive_run_verb(&args),
+        Verb::FetchReviewComments(args) => {
+            crate::review_fetch::fetch(&resolve(&args.run)?)?;
+            Ok(EXIT_SUCCESS)
+        }
         Verb::Next(args) => {
             let next = match (&args.run, &args.flow) {
                 (_, Some(flow)) => {
@@ -994,22 +1000,7 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
         Verb::PublishBranch(args) => crate::land::land(crate::land::Verb::PublishBranch, args.args),
         Verb::RepoRecover(args) => crate::land::land(crate::land::Verb::Recover, args.args),
         Verb::Integrate(args) => crate::land::land(crate::land::Verb::Integrate, args.args),
-        Verb::Results(args) => {
-            let results = {
-                let _read = crate::hostphases::phase("read");
-                verbs::results(&resolve(&args.run)?)?
-            };
-            {
-                let _render = crate::hostphases::phase("render");
-                if args.json {
-                    println!("{}", verbs::render_results_json(&results)?);
-                } else {
-                    print!("{}", verbs::render_results(&results));
-                }
-            }
-            crate::hostphases::flush();
-            Ok(EXIT_SUCCESS)
-        }
+        Verb::Results(args) => results_verb(&args),
         Verb::Supersessions(args) => {
             // The binary's alone until the contract names it: see
             // `docs/contract-divergences.md` entry 92.
@@ -1026,6 +1017,12 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
             }
             eprint!("{}", crate::supersession::render_refusals(&answered));
             Ok(answered.exit_code())
+        }
+        // Every run's goal is on its bounded documents, so the listing folds nothing; one
+        // named run is the detail read it has always been.
+        Verb::Goals(args) if args.run.is_none() => {
+            print!("{}", views::goals_listed(&ledger::runs_root()));
+            Ok(EXIT_SUCCESS)
         }
         Verb::Goals(args) => {
             print!(
@@ -1083,6 +1080,34 @@ fn dispatch_verb(command: crate::cli::Command) -> Result<i32> {
     }
     // llmlint: ignore-end[no_panics_on_recoverable_errors]
 }
+
+/// `results`: one run's outcomes, as text or as the versioned document.
+// llmlint: ignore-block[no_panics_on_recoverable_errors] written the way every arm of
+// `dispatch_verb` writes its answer, for the reason the block over that match gives.
+fn results_verb(args: &crate::cli::ResultsArgs) -> Result<i32> {
+    let paths = resolve(&args.run)?;
+    if args.json {
+        // The document is rendered from the run's state alone.
+        let results = {
+            let _read = crate::hostphases::phase("read");
+            crate::verbs::Results {
+                view: RunView::open_current(&paths)?,
+            }
+        };
+        let _render = crate::hostphases::phase("render");
+        println!("{}", crate::verbs::render_results_json(&results)?);
+    } else {
+        let (view, own_records) = {
+            let _read = crate::hostphases::phase("read");
+            views::results_read(&paths)?
+        };
+        let _render = crate::hostphases::phase("render");
+        print!("{}", views::results_over(&view, &own_records));
+    }
+    crate::hostphases::flush();
+    Ok(EXIT_SUCCESS)
+}
+// llmlint: ignore-end[no_panics_on_recoverable_errors]
 
 /// `drive-run`: drive the named run on this process, or adopt it.
 fn drive_run_verb(args: &crate::cli::DriveRunArgs) -> Result<i32> {

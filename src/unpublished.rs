@@ -402,9 +402,11 @@ fn listing(
     let mut unresolved = Vec::new();
     let read = {
         let _read = crate::hostphases::phase("onevcs-read");
-        onevcs::Providers::real()
-            .vcs
-            .recoverable_matching(Scope::All, selection)
+        crate::spans::within("onevcs:recoverable", || {
+            onevcs::Providers::real()
+                .vcs
+                .recoverable_matching(Scope::All, selection)
+        })
     };
     let recoverable = match read {
         Ok(rows) => rows,
@@ -1300,9 +1302,8 @@ pub fn acknowledge(request: &AcknowledgeRequest, graph: Option<PathBuf>) -> Resu
     // is one of them, and a branch on none, or on several identities, is refused
     // from them exactly as it is from the whole host's.
     let branch_read = crate::hostphases::phase("branch-read");
-    let rows = providers
-        .vcs
-        .recoverable_matching(
+    let rows = crate::spans::within("onevcs:recoverable", || {
+        providers.vcs.recoverable_matching(
             Scope::All,
             &Selection {
                 detail: Detail::Decision,
@@ -1310,12 +1311,13 @@ pub fn acknowledge(request: &AcknowledgeRequest, graph: Option<PathBuf>) -> Resu
                 ..Selection::default()
             },
         )
-        .map_err(|error| {
-            Error::Invalid(format!(
-                "the host's preserved branches could not be read, so nothing was acknowledged: \
+    })
+    .map_err(|error| {
+        Error::Invalid(format!(
+            "the host's preserved branches could not be read, so nothing was acknowledged: \
                  {error}"
-            ))
-        })?;
+        ))
+    })?;
     drop(branch_read);
     let identity = match &request.repo {
         Some(repo) if rows.iter().any(|row| row.identity == *repo) => Some(repo.clone()),

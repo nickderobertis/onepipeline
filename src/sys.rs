@@ -2228,6 +2228,11 @@ fn platform_open_locked_append(path: &std::path::Path) -> std::io::Result<std::f
         .append(true)
         .read(true)
         .open(path)?;
+    // SAFETY: as below; this request does not wait.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(file);
+    }
+    let _waiting = crate::lockwaits::waiting(path);
     loop {
         // SAFETY: the descriptor is one this function just opened and still
         // owns, and `flock` borrows no memory.
@@ -2284,6 +2289,7 @@ fn platform_open_locked_append(path: &std::path::Path) -> std::io::Result<std::f
     const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
     let waiting_since = std::time::Instant::now();
+    let mut waiting = None;
     loop {
         let attempt = open_shared_for_append(path).and_then(|file| {
             if try_lock_appender(&file)? {
@@ -2302,6 +2308,7 @@ fn platform_open_locked_append(path: &std::path::Path) -> std::io::Result<std::f
                         || code == ERROR_LOCK_VIOLATION as i32
                 ) && waiting_since.elapsed() < DEADLINE =>
             {
+                waiting.get_or_insert_with(|| crate::lockwaits::waiting(path));
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             other => return other,
@@ -2408,6 +2415,40 @@ pub fn disown_standard_handles() {
 /// [`CommandExt::process_group`]: std::os::unix::process::CommandExt::process_group
 pub fn in_own_process_group(command: &mut std::process::Command) {
     platform_in_own_process_group(command);
+}
+
+/// Have `command` lead a session of its own: no terminal is its, and no signal to this
+/// process's group reaches it. Elsewhere than Unix, a process group of its own, which is as
+/// far apart as that platform sets a child.
+#[cfg(unix)]
+pub fn in_own_session(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `setsid` is a system call that allocates nothing, so it may run between the
+    // fork and the exec; a child just forked leads no group, so it is not refused.
+    unsafe {
+        command.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+}
+
+#[cfg(not(unix))]
+pub fn in_own_session(command: &mut std::process::Command) {
+    in_own_process_group(command);
+}
+
+/// End this process, which [`in_own_session`] set apart, and every process it started.
+pub fn end_own_session() -> ! {
+    #[cfg(unix)]
+    // SAFETY: `getpid`, `getpgrp` and `kill` take and touch no memory. The signal goes to the
+    // group this process leads, and to nothing where it leads none.
+    unsafe {
+        if libc::getpgrp() == libc::getpid() {
+            libc::kill(0, libc::SIGKILL);
+        }
+    }
+    std::process::exit(0)
 }
 
 #[cfg(unix)]

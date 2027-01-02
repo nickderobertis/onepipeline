@@ -670,6 +670,7 @@ fn canaries_refused(world: &World, run: &str, correlation: &str, route: Route) {
                     "events.jsonl",
                     "events.append.json",
                     "summary.json",
+                    "aim.json",
                     "checkpoint.json",
                 ]
                 .iter()

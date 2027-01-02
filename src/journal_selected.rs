@@ -846,6 +846,32 @@ pub fn read_selected(journal: &Path, selection: &Selection<'_>) -> SelectedRecor
 /// appended, with no other record parsed: what a reader whose answer no relayed record
 /// decides reads, since on a long run those are nearly all of its bytes.
 pub(crate) fn pipeline_records(journal: &Path) -> Vec<Envelope> {
+    appended_records(
+        journal,
+        |source, _| *source == Source::Pipeline,
+        |event| event.source == Source::Pipeline,
+    )
+}
+
+/// The records `results` prints from, in the order they were appended: this crate's own,
+/// and each member's settlement, whose verdicts say why a judge failed a node.
+pub(crate) fn results_records(journal: &Path) -> Vec<Envelope> {
+    let printed = |source: &Source, kind: &str| {
+        *source == Source::Pipeline
+            || (*source == Source::Agentgraph && kind == crate::report::MEMBER_SETTLED)
+    };
+    appended_records(journal, printed, |event| {
+        printed(&event.source, &event.kind.0)
+    })
+}
+
+/// The records of a journal `keeps` admits, in the order they were appended, parsing no
+/// line whose opening `wants` turns down.
+fn appended_records(
+    journal: &Path,
+    wants: impl Fn(&Source, &str) -> bool,
+    keeps: impl Fn(&Envelope) -> bool,
+) -> Vec<Envelope> {
     let _span = crate::spans::reading(journal);
     let Ok(bytes) = std::fs::read(journal) else {
         return Vec::new();
@@ -854,12 +880,12 @@ pub(crate) fn pipeline_records(journal: &Path) -> Vec<Envelope> {
     finished_lines(&bytes)
         .filter(|line| {
             // A relayed fragment glued to a later append opens as the fragment and reads
-            // as the record after it, which may be this crate's own.
-            opening_of(line).is_none_or(|opening| opening.source == Source::Pipeline)
-                || memchr::memmem::find(&line[1..], b"{\"v\":").is_some()
+            // as the record after it, which may be one this read wants.
+            opening_of(line).is_none_or(|opening| wants(&opening.source, opening.kind))
+                || memchr::memmem::find(&line[1..], OPENING).is_some()
         })
         .filter_map(|line| parsed_line(line)?.parsed.map(|event| *event))
-        .filter(|event| event.source == Source::Pipeline)
+        .filter(|event| keeps(event))
         .collect()
 }
 
