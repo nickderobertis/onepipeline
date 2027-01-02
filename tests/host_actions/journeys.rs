@@ -5,7 +5,7 @@
 use onepipeline::channel::layout::{self, Channel, MergeRequirement, RequiredChecksRead};
 use serde_json::{json, Map, Value};
 
-use crate::world::{add, asked, identity, until, Facts, World, REQUIRED};
+use crate::world::{add, asked, identity, kept_waiting, until, Facts, World, REQUIRED};
 
 const REFUSED: i32 = 2;
 
@@ -608,4 +608,39 @@ fn an_approval_waits_on_the_board_alone_and_leaves_none_it_cannot_record() {
         "{}",
         approvals()
     );
+}
+
+/// A driver reads where the work of its settled steps landed once a minute, and a reply that
+/// arrives meanwhile is answered: here that read is held open by another process reading the
+/// same repositories, and every reply is applied while it still is, with no second one begun.
+#[test]
+fn a_reply_is_answered_while_the_driver_reads_what_landed() {
+    let mut world = World::small("landing-read");
+    let run = world.host.idle.clone();
+    let often = [("ONEPIPELINE_RELEASE_POLL_SECONDS", "1")];
+    let adopted = world.run_with(&["adopt", &run, "--detach"], &often, None);
+    let driver = adopted.ok().json()["pid"].as_u64().expect("a pid") as u32;
+    world.driving(&run);
+    world.quiet(&run);
+
+    let held = world.hold_reads();
+    world.until("the driver's read to wait", || kept_waiting(driver) == 1);
+    let answered = || world.queue(&run, "command-outcomes.jsonl").len();
+    let before = answered();
+    for (at, commands) in [
+        json!([add("first", 1, REQUIRED)]),
+        json!([{"op": "amend", "id": "first", "text": "Mind the edge."}]),
+        json!([add("second", 2, REQUIRED)]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        world.reply(&run, commands).ok();
+        assert_eq!(answered(), before + at + 1);
+        // One read, whose turn came due again since.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(kept_waiting(driver), 1);
+    }
+    drop(held);
+    world.until("the read to end", || kept_waiting(driver) == 0);
 }

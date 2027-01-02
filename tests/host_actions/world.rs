@@ -24,6 +24,17 @@ pub const REQUIRED: &str = "test";
 const BOARD: u64 = 1;
 const PEOPLE: &str = "synthetic/people";
 const TOKEN: &str = "HOST_ACTIONS_BOARD_TOKEN";
+/// How many of the process `pid`'s threads the kernel has waiting for a file's lock.
+pub fn kept_waiting(pid: u32) -> usize {
+    let locks = std::fs::read_to_string("/proc/locks").expect("the kernel's locks");
+    // `1: -> FLOCK  ADVISORY  WRITE 4242 08:01:99 0 EOF` is one that waits.
+    let waits = |line: &&str| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        fields.get(1) == Some(&"->") && fields.get(5) == Some(&pid.to_string().as_str())
+    };
+    locks.lines().filter(waits).count()
+}
+
 /// How long anything here is waited for before the journey fails, saying what.
 const PATIENCE: Duration = Duration::from_secs(120);
 
@@ -145,7 +156,7 @@ impl World {
         world
     }
 
-    /// Have the host keep that each of its repositories is public, as one in use does: one
+    /// Have the host keep what one in use does: that each of its repositories is public, for one
     /// nobody has asked about is private, and its owner's name then a private term.
     fn know(&self, onevcs: &Path, repositories: usize) {
         for repository in 0..repositories {
@@ -155,6 +166,13 @@ impl World {
             let said = Ran::of(&["boundary", "inspect"], feed(command, Some(&asked)));
             assert_eq!(said.ok().json()["visibility"], "public", "{}", said.said());
         }
+        // And the index of its event streams, which the first read of a host's sessions
+        // writes once and every later one reads, whatever has been appended since.
+        let mut command = self.host.command(onevcs);
+        command.args(["session", "holders", &identity(0)]);
+        Ran::of(&["session", "holders"], feed(command, None)).ok();
+        let index = "vcs/home/cache/recoverable/v1/streams-stamps.json";
+        assert!(self.root().join(index).is_file(), "no {index}");
     }
 
     pub fn root(&self) -> &Path {
@@ -447,6 +465,23 @@ impl World {
             }
             since.elapsed() > Duration::from_secs(1)
         });
+    }
+
+    /// Hold every repository's own read lock, as another process reading where its work landed
+    /// does, until what this answers is dropped.
+    pub fn hold_reads(&self) -> Vec<std::fs::File> {
+        let workspaces = self.root().join("vcs/home/workspaces");
+        std::fs::read_dir(workspaces)
+            .expect("the repositories' directories")
+            .map(|repository| {
+                let path = repository.expect("one").path().join("onevcs-reads.lock");
+                let mut options = std::fs::OpenOptions::new();
+                let lock = options.create(true).truncate(false).write(true).open(path);
+                let lock = lock.expect("a repository's lock");
+                lock.lock().expect("the lock");
+                lock
+            })
+            .collect()
     }
 
     pub fn channel(&self, run: &str) -> PathBuf {

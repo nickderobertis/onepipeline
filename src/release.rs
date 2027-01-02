@@ -746,6 +746,17 @@ fn ask_until_dropped(asked: &Receiver<Vec<Question>>, answered: &Sender<Answered
     }
 }
 
+/// One settled node's session to read for what the sibling recorded since, and what the read
+/// answered.
+struct SessionRead {
+    node: String,
+    session: onevcs::SessionToken,
+    /// Whether the node's repository declares no release target, so its stream is read for a
+    /// late landing alone.
+    releases_nothing: bool,
+    envelopes: Vec<crate::event::Envelope>,
+}
+
 /// The releases this run is waiting on, and what it has already said about them.
 pub(crate) struct Watch {
     repositories: Repositories,
@@ -779,6 +790,11 @@ pub(crate) struct Watch {
     /// When the release records were last read. `None` before the first read,
     /// which is due immediately.
     relayed: Option<Instant>,
+    /// The one read of those records under way, off the loop's thread: the loop answers the
+    /// replies that arrive while the sibling is asked where each landing stands.
+    relaying: Option<Receiver<Vec<SessionRead>>>,
+    /// What that read answered, until a pass relays it.
+    relay_read: Option<Vec<SessionRead>>,
     /// Where each node's work landed, as an operator settling it from evidence
     /// stated it, keyed by the run whose journal it was read from.
     ///
@@ -884,6 +900,8 @@ impl Watch {
             unresolved: BTreeMap::new(),
             relay_every: Duration::from_secs(poll_seconds()),
             relayed: None,
+            relaying: None,
+            relay_read: None,
             stated: BTreeMap::new(),
             read_landings: None,
             asker: Asker::start(Duration::from_secs(poll_seconds())),
@@ -988,6 +1006,18 @@ impl Watch {
                 Err(why) => eprintln!(
                     "onepipeline: could not read what holds the release of {identity}: {why}"
                 ),
+            }
+        }
+        if let Some(relaying) = &self.relaying {
+            match relaying.try_recv() {
+                Ok(read) => {
+                    self.relay_read = Some(read);
+                    self.relaying = None;
+                    arrived = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                // A read that died answered nothing: the next is due on the interval.
+                Err(mpsc::TryRecvError::Disconnected) => self.relaying = None,
             }
         }
         arrived
@@ -1380,56 +1410,45 @@ impl Watch {
         // them — a merge found after its publication ended — which the closures owe a catch-up
         // (entry 132). Not relayed: the session's own records were the follow's.
         let mut met_landings = BTreeSet::new();
-        if !self
-            .relayed
-            .is_none_or(|last| crate::timescale::since(last) >= self.relay_every)
-        {
+        self.take_up_answers();
+        let Some(read) = self.relay_read.take() else {
+            self.read_sessions(state, statuses, filter);
             return Ok(met_landings);
-        }
-        self.relayed = Some(crate::timescale::now());
+        };
         // How far each stream has been relayed, off the run's checkpoint and what
         // was appended past it rather than off a read of its whole history.
-        // Read only once a session's stream is about to be: a pass with no session
+        // Read only once a session's stream has been: a pass with no session
         // to relay reads nothing of the run at all.
         let mut marks: Option<crate::vcs::Watermarks> = None;
-        for (node, session) in &state.sessions {
-            // A dispatch still in flight has a follow of its own reading that
-            // session as it is written, and two readers of one stream deciding
-            // separately what the store already holds is how a record arrives
-            // twice. Its releases are read once it has settled, which is the
-            // earliest its work can have landed anyway.
-            if statuses.get(node) == Some(&NodeStatus::Running) {
-                continue;
-            }
-            let releases_nothing = state
-                .graph
-                .get(node)
-                .and_then(|node| node.repo.clone())
-                .and_then(|repo| self.repositories.of(&repo).ok())
-                .is_none_or(|releases| releases.targets.is_empty());
-            // A repository that declares no release targets releases nothing, so
-            // there is no release recorded about it to relay — which is every host
-            // that has configured none, and is what keeps such a run's store
-            // exactly the store it held before there was a release record at all.
-            // Its stream is still read for a draft that may yet land, for the
-            // landing alone.
-            let awaits_landing = awaits_late_landing(state, node);
-            if releases_nothing && !awaits_landing {
+        for SessionRead {
+            node,
+            session,
+            releases_nothing,
+            envelopes,
+        } in read
+        {
+            // Dispatched again since it was read: the follow that dispatch has relays it.
+            if statuses.get(&node) == Some(&NodeStatus::Running)
+                || state
+                    .sessions
+                    .get(&node)
+                    .is_none_or(|now| *now.token() != session)
+            {
                 continue;
             }
             let known = crate::engine::dispatch_labels(
                 &paths.run,
-                node,
+                &node,
                 None,
                 state
                     .graph
-                    .get(node)
+                    .get(&node)
                     .and_then(|node| node.persona.as_deref()),
             );
             let relayed = marks.get_or_insert_with(|| {
                 crate::vcs::Watermarks::of_streams(crate::checkpoint::streams_reached(paths))
             });
-            for mut envelope in crate::vcs::events(session.token(), filter) {
+            for mut envelope in envelopes {
                 if releases_nothing
                     || envelope.dimensions.phase != Some(crate::event::Phase::Release)
                 {
@@ -1454,6 +1473,87 @@ impl Watch {
         }
         Ok(met_landings)
     } // llmlint: ignore-end[changed_behavior_has_e2e]
+
+    /// Whether a read for [`relay_releases`](Self::relay_releases) has yet to be relayed. A
+    /// driver closes its run out after one, never beside it, so what it read precedes the
+    /// close-out's own records.
+    pub(crate) fn is_relaying(&self) -> bool {
+        self.relaying.is_some() || self.relay_read.is_some()
+    }
+
+    /// Start the read a later pass relays, where the interval has come due and none is under
+    /// way, one session after another on one thread.
+    fn read_sessions(
+        &mut self,
+        state: &RunState,
+        statuses: &BTreeMap<String, NodeStatus>,
+        filter: Option<&crate::filter::EventFilter>,
+    ) {
+        if self.relaying.is_some()
+            || self
+                .relayed
+                .is_some_and(|last| crate::timescale::since(last) < self.relay_every)
+        {
+            return;
+        }
+        self.relayed = Some(crate::timescale::now());
+        let mut asked = Vec::new();
+        for (node, session) in &state.sessions {
+            // A dispatch still in flight has a follow of its own reading that
+            // session as it is written, and two readers of one stream deciding
+            // separately what the store already holds is how a record arrives
+            // twice. Its releases are read once it has settled, which is the
+            // earliest its work can have landed anyway.
+            if statuses.get(node) == Some(&NodeStatus::Running) {
+                continue;
+            }
+            let releases_nothing = state
+                .graph
+                .get(node)
+                .and_then(|node| node.repo.clone())
+                .and_then(|repo| self.repositories.of(&repo).ok())
+                .is_none_or(|releases| releases.targets.is_empty());
+            // A repository that declares no release targets releases nothing, so
+            // there is no release recorded about it to relay — which is every host
+            // that has configured none, and is what keeps such a run's store
+            // exactly the store it held before there was a release record at all.
+            // Its stream is still read for a draft that may yet land, for the
+            // landing alone.
+            if releases_nothing && !awaits_late_landing(state, node) {
+                continue;
+            }
+            asked.push(SessionRead {
+                node: node.clone(),
+                session: session.token().clone(),
+                releases_nothing,
+                envelopes: Vec::new(),
+            });
+        }
+        if asked.is_empty() {
+            return;
+        }
+        let filter = filter.cloned();
+        let (answer, relaying) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("release-relay".to_owned())
+            .spawn(move || {
+                crate::spans::within("onevcs:session_events", || {
+                    for read in &mut asked {
+                        read.envelopes = crate::vcs::events(&read.session, filter.as_ref());
+                    }
+                });
+                let _ = answer.send(asked);
+            });
+        // llmlint: ignore-block[changed_behavior_has_e2e] no invocation a user can type
+        // reaches this arm: it is a host that will not start a thread, as `Asker::start`
+        // records for its own. It leaves the records due again on the interval.
+        match spawned {
+            Ok(_) => self.relaying = Some(relaying),
+            Err(error) => {
+                eprintln!("onepipeline: cannot start a read of this run's releases: {error}");
+            }
+        } // llmlint: ignore-end[changed_behavior_has_e2e]
+    }
 
     /// The word a payload and a surface name one awaited release's last answer
     /// by.
