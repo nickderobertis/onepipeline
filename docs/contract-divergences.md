@@ -15706,18 +15706,15 @@ this build decided, and where it departs from the contract's text:
   approvals and reopenings take. Where the item changed meanwhile, the recorded approval is undone
   through its adapter's `undo` and the person is told, or told that the board keeps it where the
   adapter declares none or refuses.
-- **A driver reads what was released of its run's landed work beside its loop**, one read at a time
-  on one thread, and relays what it answers on a later pass, by the same rules. It closes a run out
-  after such a read and never during one, so its records keep their order. A reply that arrives
-  meanwhile is answered.
-- **A launch reads each repository's session holders in a process of its own**, the hidden
-  `onepipeline holders-of`, side by side: in one process onevcs's own locks put them one after
-  another. A program that embeds this crate reads them in its own. The very first launch on a host
-  pays once for onevcs to index its event streams — 1.22 seconds in all where a host holds 6,000
-  sessions — and the budget on a launch, whose host has that index, does not cover it. Each of
-  those processes walks the host's process table for itself, so on a busy host one launch in 80
-  took 1.04 seconds against a limit of 1. One `onevcs` call for several repositories replaces the
-  processes and the command.
+- **A driver reads its run's settled sessions beside its loop** — what was released of their landed
+  work, the landings whose issues are to be closed, and the checks still running — each of the three
+  one read at a time on a thread of its own, and acts on what it answers on a later pass, by the
+  same rules. It closes a run out after such a read and never during one, so its records keep their
+  order. A reply that arrives meanwhile is answered.
+- **A launch reads its repositories' session holders in one `onevcs` call**, which reads the host's
+  processes once however many repositories the plan names. The very first launch on a host pays once
+  for onevcs to index its event streams — 1.22 seconds in all where a host holds 6,000 sessions —
+  and the budget on a launch, whose host has that index, does not cover it.
 - **A driver and a reply's command wake each other through a file watch**, on Linux. Elsewhere, and
   where the host gives no watch, each finds the other at the intervals they always looked at.
 

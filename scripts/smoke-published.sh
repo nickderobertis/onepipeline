@@ -96,15 +96,14 @@ for command in human-items scratch start plan adopt label hook channel next repl
   esac
 done
 
-# The five hidden verbs, deliberately absent from the list above: none is on
+# The four hidden verbs, deliberately absent from the list above: none is on
 # `--help`, because none is a surface a user types. `start --detach` spawns
 # *this binary* at `drive-run`, which is the process that drives the whole run,
 # and at `drive` when that run was given an observer graph — so a published
-# artifact without either cannot launch a detached run at all. A launch reads its
-# repositories' sessions through `holders-of`, a human-items command leaves the
+# artifact without either cannot launch a detached run at all. A human-items command leaves the
 # board's copy of what it wrote to `finish-human-items`, and `status` and `results`
 # spawn `fetch-review-comments`, which hears GitHub out after they have gone.
-# `--help` gives nothing to notice any of the five missing in.
+# `--help` gives nothing to notice any of the four missing in.
 #
 # What the binary actually said is carried into the failure rather than
 # discarded: "no such subcommand" is the artifact predating the verb, and
@@ -127,10 +126,6 @@ fi
 if ! said="$(onepipeline drive --help 2>&1)"; then
   fail "the 'drive' command an observed detached launch retains did not run: ${said}" \
     "$(hidden_action drive "${said}")"
-fi
-if ! said="$(onepipeline holders-of --help 2>&1)"; then
-  fail "the 'holders-of' command a launch reads sessions through did not run: ${said}" \
-    "$(hidden_action holders-of "${said}")"
 fi
 if ! said="$(onepipeline finish-human-items --help 2>&1)"; then
   fail "the 'finish-human-items' command that writes the board did not run: ${said}" \
