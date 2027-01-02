@@ -7201,12 +7201,18 @@ fn validate_envelope(
                 validate_command(
                     paths,
                     &staged_state,
-                    author.clone(),
-                    crate::ruling::Origin::of_command(envelope.provenance, envelope.id, index),
+                    Sent {
+                        author: author.clone(),
+                        origin: crate::ruling::Origin::of_command(
+                            envelope.provenance,
+                            envelope.id,
+                            index,
+                        ),
+                        required: required.as_ref(),
+                    },
                     command,
                     launch,
                     in_flight,
-                    required.as_ref(),
                 )
             });
         if let Ok(step) = &ruling {
@@ -8554,6 +8560,14 @@ impl Unapplied for Delivery {
     }
 }
 
+/// What a command's envelope says of it, beside the command itself.
+struct Sent<'a> {
+    author: crate::channel::Author,
+    origin: crate::ruling::Origin,
+    /// What a merge requires, as the command that sent the envelope read it.
+    required: Option<&'a RequiredChecksRead>,
+}
+
 /// Validate one command against the staged state, without acting on it.
 ///
 /// The half of the old compile-and-deliver that decides whether the ask is one
@@ -8563,13 +8577,16 @@ impl Unapplied for Delivery {
 fn validate_command(
     paths: &RunPaths,
     state: &RunState,
-    author: crate::channel::Author,
-    origin: crate::ruling::Origin,
+    sent: Sent<'_>,
     command: &Command,
     launch: &LaunchRecord,
     in_flight: &BTreeMap<String, Dispatch>,
-    required: Option<&RequiredChecksRead>,
 ) -> Result<Staged> {
+    let Sent {
+        author,
+        origin,
+        required,
+    } = sent;
     // The loop's own frontier, which is the ledger's plus what only this process
     // knows: which dispatches are still running. A node the journal records as
     // parked can still have one, and an edit judged without that is the edit

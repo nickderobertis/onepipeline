@@ -147,16 +147,42 @@ test("`just _human-items-budgets` saves what it checked, for a figure within and
 
 /** What the host-actions journeys record: eighty invocations, the slowest of them `slowest`. */
 const HOST_ACTIONS = (slowest) => {
-  const commands = ["raise", "answer", "report", "plan check", "start --detach", "reply, a note", "reply, an amendment", "reply, a new node"];
+  const commands = [
+    "raise",
+    "answer",
+    "report",
+    "plan check",
+    "start --detach",
+    "reply, a note",
+    "reply, an amendment",
+    "reply, a new node",
+  ];
   const one = (command, wall_seconds) => ({
-    command, wall_seconds, requests: 1, github_seconds: 0, lock_seconds: 0, driver_seconds: 0, local_seconds: wall_seconds, load: 1,
+    command,
+    wall_seconds,
+    requests: 1,
+    github_seconds: 0,
+    lock_seconds: 0,
+    driver_seconds: 0,
+    local_seconds: wall_seconds,
+    load: 1,
   });
-  const samples = commands.flatMap((command) => Array.from({ length: 10 }, () => one(command, slowest / 2)));
+  const samples = commands.flatMap((command) =>
+    Array.from({ length: 10 }, () => one(command, slowest / 2)),
+  );
   // The last of them, so a figure taken of any part of the set would miss it.
   samples[samples.length - 1].wall_seconds = slowest;
   return {
-    host: "scratch", samples,
-    workload: { times: 10, runs: 1, journal_bytes: 1, sessions: 1, open_items: 1, driver: { journal_bytes: 1 } },
+    host: "scratch",
+    samples,
+    workload: {
+      times: 10,
+      runs: 1,
+      journal_bytes: 1,
+      sessions: 1,
+      open_items: 1,
+      driver: { journal_bytes: 1 },
+    },
   };
 };
 
@@ -172,7 +198,10 @@ test("the host-actions budgets take the slowest invocation and the most requests
     const ran = just(dir, "_host-actions-budgets");
     assert.equal(ran.status === 0 ? 0 : 1, code, ran.out);
     const [result] = saved(dir, "host-actions-e2e.json").results;
-    assert.deepEqual([result.id, result.actual, result.verdict], ["onepipeline-host-actions-seconds", seconds, verdict]);
+    assert.deepEqual(
+      [result.id, result.actual, result.verdict],
+      ["onepipeline-host-actions-seconds", seconds, verdict],
+    );
   }
   // A record one invocation short is no figure, whatever it holds.
   const dir = tree(files);
@@ -185,8 +214,18 @@ test("the host-actions budgets take the slowest invocation and the most requests
 
   const counted = (most) => ({
     workload: { steps: 20, repositories: 8 },
-    commands: ["plan check", "start --detach", "reply, a note", "reply, an amendment", "reply, a new node"].flatMap((command, at) =>
-      ["held", "unheld"].map((visibility) => ({ command, visibility, requests: at === 4 && visibility === "unheld" ? Array(most).fill("/graphql") : [] })),
+    commands: [
+      "plan check",
+      "start --detach",
+      "reply, a note",
+      "reply, an amendment",
+      "reply, a new node",
+    ].flatMap((command, at) =>
+      ["held", "unheld"].map((visibility) => ({
+        command,
+        visibility,
+        requests: at === 4 && visibility === "unheld" ? Array(most).fill("/graphql") : [],
+      })),
     ),
   });
   for (const [most, verdict] of [
@@ -196,10 +235,18 @@ test("the host-actions budgets take the slowest invocation and the most requests
     const counts = tree(files);
     record(counts, "host-action-requests.json", counted(most));
     run(join(counts, "tests/host_actions"), join(counts, "node_modules/.bin/onebudgetspec"), [
-      "check", "budgets.yaml", "--exclude-label", LABEL, "--save-results", "../../target/budget-results/host-actions-e2e.json",
+      "check",
+      "budgets.yaml",
+      "--exclude-label",
+      LABEL,
+      "--save-results",
+      "../../target/budget-results/host-actions-e2e.json",
     ]);
     const [result] = saved(counts, "host-actions-e2e.json").results;
-    assert.deepEqual([result.id, result.actual, result.verdict], ["onepipeline-action-github-requests", most, verdict]);
+    assert.deepEqual(
+      [result.id, result.actual, result.verdict],
+      ["onepipeline-action-github-requests", most, verdict],
+    );
   }
 });
 
