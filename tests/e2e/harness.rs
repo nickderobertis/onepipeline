@@ -3293,7 +3293,7 @@ impl World {
     /// journey that acts while it runs waits for its answer with.
     pub fn answered_within(
         &self,
-        mut child: std::process::Child,
+        mut child: profile::process::Child,
         args: &str,
         patience: std::time::Duration,
     ) -> Run {
