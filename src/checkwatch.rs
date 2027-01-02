@@ -358,11 +358,8 @@ struct Settled {
     node: String,
     token: onevcs::SessionToken,
     repo: String,
-    // llmlint: ignore-block[invalid_states_unrepresentable] the two values `Followed` carries,
-    // as the run's record holds them, each parsed where the host is asked about it.
     change: Option<String>,
     head: Option<String>,
-    // llmlint: ignore-end[invalid_states_unrepresentable]
 }
 
 impl Settled {
