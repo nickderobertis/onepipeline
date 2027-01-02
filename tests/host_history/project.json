@@ -98,6 +98,34 @@
           ],
           "target": "build"
         }
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/budget-records/host-read-growth.json",
+        "{workspaceRoot}/target/budget-results/host-history.json"
+      ]
+    },
+    "timed": {
+      "command": "just _host-history-timed",
+      "//": "The timing budget, which only `scripts/ci-job.sh timed` selects, on a push to main: it builds the release binary, times each host-wide command ten times over the full-size synthetic host, writes `target/budget-records/host-reads.json` and checks the budget from that record. Uncached, because its record requires the producing executable, and alone, because it times.",
+      "cache": false,
+      "parallelism": false,
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-history-timed"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/tests/e2e/github_loopback.py",
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        },
+        {
+          "runtime": "node scripts/nx-version-free-inputs.mjs --ecosystem cargo --keep-version"
+        }
       ]
     },
     "check": {

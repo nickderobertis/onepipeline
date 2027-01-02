@@ -55,6 +55,14 @@ pub struct HostShape {
     pub queued_notes: usize,
     /// Open human items, five tasks to two questions.
     pub human_items: usize,
+    /// Journal bytes the largest settled runs hold beside `journal_bytes`: history no answer
+    /// about another run needs.
+    #[serde(default)]
+    pub settled_history_bytes: u64,
+    /// Also hold one run of each state the rest of the host has none of: paused on a person,
+    /// with a driver that died, with a reworked node, and unreadable.
+    #[serde(default)]
+    pub every_state: bool,
     /// Multiplies the settled runs and the sessions that no answer names, and nothing else.
     pub unrelated: usize,
 }
@@ -79,8 +87,30 @@ pub struct Host {
     pub idle: String,
     /// One undecided branch.
     pub branch: String,
+    /// What was put in each run, by run, for a journey to hold the commands' answers to.
+    pub facts: BTreeMap<String, Facts>,
     pub journal_bytes: u64,
     pub generation_seconds: f64,
+}
+
+/// What one generated run is.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Facts {
+    /// The word its state reads as, or none for a run nothing can read.
+    pub word: Option<String>,
+    pub goal: String,
+    pub repositories: Vec<String>,
+    /// Its nodes by status.
+    pub statuses: BTreeMap<String, usize>,
+    /// Each node holding a change that has not landed and that nobody replaced, with the
+    /// change request.
+    pub unlanded: BTreeMap<String, String>,
+    /// Each node whose change is held as a draft, the same.
+    pub drafted: BTreeMap<String, String>,
+    /// The nodes whose change landed.
+    pub landed: Vec<String>,
+    /// The nodes a rework replaced.
+    pub replaced: Vec<String>,
 }
 
 /// The programs of this build the host runs.
@@ -261,7 +291,21 @@ enum Kind {
     Settled,
     Live,
     Idle,
+    /// Waiting on a person, and let go of by its driver.
+    Paused,
+    /// Its driver died with nodes at work.
+    Dead,
+    /// A node landed, one reworked, one not landed and one held as a draft.
+    Reworked,
+    /// A settled run whose launch record was cut short.
+    Unreadable,
 }
+
+/// The node a [`Kind::Reworked`] run's landed change is of, the one reworked, and the one that
+/// replaced it.
+const LANDED: &str = LIVE_NODES[0];
+const REPLACED: &str = LIVE_NODES[1];
+const REPLACEMENT: &str = "synthesized-rework-1";
 
 /// One run to write.
 struct Planned {
@@ -316,11 +360,15 @@ pub fn write(root: &Path, shape: &HostShape, programs: &Programs) -> Outcome<Hos
     graphs(&root);
     let (planned, large) = plan(shape, &made.undecided)?;
     let hostname = read_lossy(Path::new("/proc/sys/kernel/hostname"));
-    let bytes: u64 = side_by_side(planned.len(), |at| {
+    let written = side_by_side(planned.len(), |at| {
         write_run(&root, hostname.trim(), &planned[at], at as u64)
-    })
-    .into_iter()
-    .sum();
+    });
+    let bytes: u64 = written.iter().map(|(bytes, _)| bytes).sum();
+    let facts = planned
+        .iter()
+        .zip(written)
+        .map(|(one, (_, facts))| (one.run.clone(), facts))
+        .collect();
 
     let named = |kind: Kind| planned.iter().filter(move |one| one.kind == kind);
     let plain = "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[maintenance]\n\t\
@@ -337,6 +385,7 @@ pub fn write(root: &Path, shape: &HostShape, programs: &Programs) -> Outcome<Hos
         large,
         idle: named(Kind::Idle).next().expect("an idle run").run.clone(),
         branch: made.undecided[0].branch.clone(),
+        facts,
         journal_bytes: bytes,
         generation_seconds: 0.0,
         shape: shape.clone(),
@@ -362,8 +411,9 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
         .collect();
     let live_bytes = shape.journal_bytes as f64 / 25.0;
     let (body, tail): (Vec<f64>, Vec<f64>) = sizes.iter().partition(|size| **size <= BODY);
-    let left =
-        shape.journal_bytes as f64 - body.iter().sum::<f64>() - live_bytes * (LIVE + 1) as f64;
+    let left = (shape.journal_bytes + shape.settled_history_bytes) as f64
+        - body.iter().sum::<f64>()
+        - live_bytes * (LIVE + 1) as f64;
     let scale = (left / tail.iter().sum::<f64>()).max(0.05);
     for size in sizes.iter_mut().filter(|size| **size > BODY) {
         *size *= scale;
@@ -404,6 +454,22 @@ fn plan(shape: &HostShape, undecided: &[HistoryBranch]) -> Outcome<(Vec<Planned>
         owed: undecided.iter().take(idle_nodes().len()).cloned().collect(),
         queue: None,
     });
+    if shape.every_state {
+        for (kind, name, owed) in [
+            (Kind::Paused, "paused", 0),
+            (Kind::Dead, "dead", 1),
+            (Kind::Reworked, "reworked", 3),
+            (Kind::Unreadable, "unreadable", 0),
+        ] {
+            planned.push(Planned {
+                run: format!("synthetic-{name}"),
+                kind,
+                bytes: SMALLEST_JOURNAL as u64,
+                owed: undecided.iter().take(owed).cloned().collect(),
+                queue: None,
+            });
+        }
+    }
     Ok((planned, large))
 }
 
@@ -511,7 +577,7 @@ fn environment(root: &Path, onevcs_home: &Path, programs: &Programs) -> BTreeMap
     .collect()
 }
 
-const SESSION: &str = "synthetic";
+pub const SESSION: &str = "synthetic";
 
 /// Raise `count` items through the engine, over an empty runs root so that no raise folds the
 /// host's runs, and put them beside the runs.
@@ -568,9 +634,78 @@ impl Planned {
     fn owes(&self, node: &str) -> Option<&HistoryBranch> {
         let nodes = match self.kind {
             Kind::Idle => idle_nodes(),
+            Kind::Reworked => vec![REPLACED, LIVE_NODES[2], DRAFTED],
             _ => LIVE_NODES.to_vec(),
         };
+        let node = if node == REPLACEMENT { REPLACED } else { node };
         self.owed.get(nodes.iter().position(|id| *id == node)?)
+    }
+}
+
+impl Planned {
+    /// What [`close`] leaves this run as, over `plan`.
+    fn facts(&self, plan: &Value) -> Facts {
+        let (word, rest) = match self.kind {
+            Kind::Settled => (Some("SETTLED"), vec![("done", 6)]),
+            // Nothing has been written to a live run's journal for months.
+            Kind::Live => (
+                Some("PARKED"),
+                vec![("done", 1), ("running", 3), ("ready", 1), ("pending", 1)],
+            ),
+            Kind::Dead => (
+                Some("DRIVER DEAD"),
+                vec![("done", 1), ("running", 3), ("ready", 1), ("pending", 1)],
+            ),
+            Kind::Idle => (
+                Some("DRIVER DEAD"),
+                vec![("done", 4), ("complete-but-draft", 1), ("pending", 1)],
+            ),
+            Kind::Paused => (Some("PAUSED"), vec![("done", 5), ("waiting", 1)]),
+            // The replacement is a node more than the plan has.
+            Kind::Reworked => (
+                Some("DRIVER DEAD"),
+                vec![("done", 6), ("complete-but-draft", 1)],
+            ),
+            Kind::Unreadable => (None, vec![]),
+        };
+        let mut statuses: BTreeMap<String, usize> = BTreeMap::new();
+        for (status, count) in rest.into_iter().chain([("done", HISTORY_NODES)]) {
+            *statuses.entry(status.to_owned()).or_default() += count;
+        }
+        let holding = |nodes: &[&str]| {
+            let held = nodes.iter().filter_map(|node| {
+                let owed = self.owes(node)?;
+                Some(((*node).to_owned(), owed.change_url.to_string()))
+            });
+            held.collect::<BTreeMap<String, String>>()
+        };
+        let mut unlanded = match self.kind {
+            Kind::Reworked => holding(&[REPLACEMENT, LIVE_NODES[2]]),
+            Kind::Live | Kind::Dead => holding(&LIVE_NODES[..1]),
+            _ => holding(&LIVE_NODES),
+        };
+        if self.kind == Kind::Unreadable {
+            unlanded.clear();
+        }
+        let tasks = plan["tasks"].as_array().expect("tasks");
+        let repositories: std::collections::BTreeSet<String> = tasks
+            .iter()
+            .filter_map(|task| Some(task["repo"].as_str()?.to_owned()))
+            .collect();
+        let reworked = |node: &str| match self.kind {
+            Kind::Reworked => vec![node.to_owned()],
+            _ => Vec::new(),
+        };
+        Facts {
+            word: word.map(str::to_owned),
+            goal: plan["goal"]["text"].as_str().expect("a goal").to_owned(),
+            repositories: repositories.into_iter().collect(),
+            statuses,
+            unlanded,
+            drafted: holding(&[DRAFTED]),
+            landed: reworked(LANDED),
+            replaced: reworked(REPLACED),
+        }
     }
 }
 
@@ -587,17 +722,21 @@ fn small_plan(rng: &mut Rng, one: &Planned) -> Value {
         if let Some(owed) = one.owes(&id) {
             task["repo"] = json!(owed.repository);
         }
+        if one.kind == Kind::Paused && id == LAST {
+            task["kind"] = json!("human");
+            task.as_object_mut().expect("a task").remove("persona");
+        }
     }
     plan
 }
 
-/// Write one run, and answer its journal's bytes.
-fn write_run(root: &Path, hostname: &str, one: &Planned, seed: u64) -> u64 {
+/// Write one run, and answer its journal's bytes and what is in it.
+fn write_run(root: &Path, hostname: &str, one: &Planned, seed: u64) -> (u64, Facts) {
     let mut rng = Rng::new(seed + 7);
     let plan = small_plan(&mut rng, one);
     let store_project = match one.kind {
-        Kind::Settled => format!("plans:board-{:04}", seed / 3),
-        _ => store(root, &one.run, &plan),
+        Kind::Live | Kind::Idle => store(root, &one.run, &plan),
+        _ => format!("plans:board-{:04}", seed / 3),
     };
     let paths = generate::Paths {
         runs: root.join("runs"),
@@ -612,7 +751,7 @@ fn write_run(root: &Path, hostname: &str, one: &Planned, seed: u64) -> u64 {
     let weight = plan.to_string().len() as u64;
     let bytes = (one.bytes + RUN_STARTED_BYTES).saturating_sub(weight);
     let made = generate::generate(&paths, &one.run, &plan, bytes, seed);
-    if one.kind != Kind::Settled {
+    if matches!(one.kind, Kind::Live | Kind::Idle) {
         // `stop` refuses a run whose dispatch registry it cannot list.
         std::fs::create_dir_all(made.dir.join("dispatches")).expect("a registry");
         edit_launch(&made.dir, |launch| {
@@ -620,13 +759,18 @@ fn write_run(root: &Path, hostname: &str, one: &Planned, seed: u64) -> u64 {
         });
     }
     let mut journal = Journal::append_to(&made.dir, &one.run, format!("{hostname}-close"));
-    close(&mut journal, root, one);
+    close(&mut journal, root, one, &plan);
     if let Some((bytes, notes)) = one.queue {
         fill_queue(&made.dir, &mut journal, &mut rng, bytes, notes);
     }
     drop(journal);
+    if one.kind == Kind::Unreadable {
+        let launch = made.dir.join("launch.json");
+        let text = std::fs::read_to_string(&launch).expect("a launch record");
+        std::fs::write(&launch, &text[..text.len() / 2]).expect("a launch record");
+    }
     let written = std::fs::metadata(made.dir.join("events.jsonl"));
-    written.expect("a journal").len()
+    (written.expect("a journal").len(), one.facts(&plan))
 }
 
 /// The end of a generated journal, which these records follow.
@@ -705,7 +849,7 @@ impl Journal {
 
 /// Take a generated run from where the generator leaves it, four nodes yet to dispatch, to the
 /// state its kind is in.
-fn close(journal: &mut Journal, root: &Path, one: &Planned) {
+fn close(journal: &mut Journal, root: &Path, one: &Planned, plan: &Value) {
     // A small journal's last relayed records follow their node's settlement, which reads as that
     // node at work again.
     for index in 0..HISTORY_NODES {
@@ -713,14 +857,18 @@ fn close(journal: &mut Journal, root: &Path, one: &Planned) {
     }
     for (at, node) in LIVE_NODES.iter().enumerate() {
         journal.dispatch(root, node, one.owes(node));
-        if one.kind != Kind::Live || at == 0 {
+        if one.kind == Kind::Reworked && *node == LANDED {
+            let landed = json!({"status": "done", "outcome": "merged", "landing": "landed"});
+            journal.say("node-settled", Some(node), landed);
+        } else if !matches!(one.kind, Kind::Live | Kind::Dead) || at == 0 {
             journal.settle(node, one.owes(node));
         }
     }
     match one.kind {
-        Kind::Settled => {
-            for node in [DRAFTED, LAST] {
-                journal.settle(node, None);
+        Kind::Settled | Kind::Unreadable | Kind::Paused => {
+            journal.settle(DRAFTED, None);
+            if one.kind != Kind::Paused {
+                journal.settle(LAST, None);
             }
             let end = json!({"pid": 4_194_000, "settlement": "complete", "reason": null,
                 "last_answered_command": 0});
@@ -730,7 +878,33 @@ fn close(journal: &mut Journal, root: &Path, one: &Planned) {
             journal.dispatch(root, DRAFTED, one.owes(DRAFTED));
             journal.settle(DRAFTED, one.owes(DRAFTED));
         }
-        Kind::Live => {}
+        Kind::Reworked => {
+            let tasks = plan["tasks"].as_array().expect("tasks");
+            let mut node = tasks
+                .iter()
+                .find(|task| task["id"] == REPLACED)
+                .expect("the reworked node")
+                .clone();
+            node["id"] = json!(REPLACEMENT);
+            let rework = json!({"op": "rework", "id": REPLACED, "reason": "review asked",
+                "instruction": "say what review asked", "comments": []});
+            let operations = json!([
+                {"kind": "node-added", "node": node, "retry_of": REPLACED},
+                {"kind": "rework-requested", "node": REPLACED, "replacement": REPLACEMENT,
+                    "reason": "review asked", "instruction": "say what review asked",
+                    "comments": []},
+            ]);
+            let committed = json!({"author": "planner", "command": rework,
+                "operations": operations,
+                "operation_kinds": ["node-added", "rework-requested"]});
+            journal.say("edit-committed", None, committed);
+            journal.dispatch(root, REPLACEMENT, one.owes(REPLACEMENT));
+            journal.settle(REPLACEMENT, one.owes(REPLACEMENT));
+            journal.dispatch(root, DRAFTED, one.owes(DRAFTED));
+            journal.settle(DRAFTED, one.owes(DRAFTED));
+            journal.settle(LAST, None);
+        }
+        Kind::Live | Kind::Dead => {}
     }
 }
 
@@ -740,39 +914,12 @@ fn fill_queue(dir: &Path, journal: &mut Journal, rng: &mut Rng, bytes: usize, no
     let channel = dir.join("channel");
     let read = |name: &str| std::fs::read_to_string(channel.join(name)).expect("a queue");
     let (mut commands, mut outcomes) = (read("commands.jsonl"), read("command-outcomes.jsonl"));
-    let mut id = commands.lines().count();
-    let mut put = |commands: &mut String, command: &Value, outcome: &str| {
-        let envelope = json!({"id": id, "author": "planner", "commands": [command]});
-        let result = json!({"index": 0, "op": command["op"], "outcome": outcome});
-        *commands += &format!("{envelope}\n");
-        outcomes += &format!(
-            "{}\n",
-            json!({"id": id, "applied": true, "results": [result]})
-        );
-        id += 1;
-        id - 1
-    };
-    for _ in 0..notes {
-        let text = generate::prose(rng, 500);
-        let command = json!({"op": "note", "id": LAST, "addressee": "worker", "text": text,
-            "deliver": "next"});
-        let envelope = put(&mut commands, &command, "queued");
-        // The driver's record of where the note got to, by which a view reads it back.
-        let committed = json!({
-            "author": "planner", "command": command, "envelope": envelope,
-            "operations": [{"kind": "note-delivered", "node": LAST, "addressee": "worker",
-                "text": text, "reached": "carried", "envelope": envelope, "index": 0}],
-            "operation_kinds": ["note-delivered"],
-        });
+    let wanted = bytes.saturating_sub(commands.len());
+    let more = generate::command_queue(rng, commands.lines().count(), LAST, wanted, notes);
+    commands += &more.commands;
+    outcomes += &more.outcomes;
+    for committed in more.committed {
         journal.say("edit-committed", None, committed);
-    }
-    while commands.len() < bytes {
-        let text = format!(
-            "## What\nDo {LAST}.\n{}\n\n## Acceptance criteria\n- {LAST} is done.",
-            generate::prose(rng, 12_000)
-        );
-        let amend = json!({"op": "amend", "id": LAST, "text": text});
-        put(&mut commands, &amend, "applied");
     }
     let surfaces: String = (0..200)
         .map(|id| {
@@ -787,7 +934,7 @@ fn fill_queue(dir: &Path, journal: &mut Journal, rng: &mut Rng, bytes: usize, no
     for (name, text) in [
         ("commands.jsonl", commands),
         ("command-outcomes.jsonl", outcomes),
-        ("commands-cursor.json", id.to_string()),
+        ("commands-cursor.json", more.next.to_string()),
         ("surfaces.jsonl", surfaces),
     ] {
         std::fs::write(channel.join(name), text).expect("a queue");
@@ -852,8 +999,13 @@ fn graphs(root: &Path) {
         "dag-scope.yaml",
         format!("version: {version}\nname: dag-scope\nmembers:\n{members}env:\n  ONEPIPELINE_RUN_ID: ${{ONEPIPELINE_RUN_ID}}\n  ONEPIPELINE_RUNS_DIR: ${{ONEPIPELINE_RUNS_DIR}}\n"),
     );
+    // A worker's turn is its own, and not one of the observers' held open.
+    put(
+        "oneharness-worker.toml",
+        "run_mode = \"fallback\"\nharnesses = [\"claude-code\"]\n".into(),
+    );
     put(
         "node-scope.yaml",
-        "version: 1\nname: node-scope\nmembers:\n  worker:\n    kind: oneharness\n    oneharness_config: ./oneharness-monitor.toml\n".into(),
+        "version: 1\nname: node-scope\nmembers:\n  worker:\n    kind: oneharness\n    oneharness_config: ./oneharness-worker.toml\n".into(),
     );
 }

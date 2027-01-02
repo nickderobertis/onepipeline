@@ -180,6 +180,7 @@ state["queued"] = []
 state["reads"] = []
 state["task_faults"] = []
 state["unanswered"] = []
+state["review"] = {}
 FAULTS = ["refuse", "fail-once", "transient", "hold", "close", "rate-limit"]
 # The ones a write meets without a `/release`: what a named task's write can be told to meet.
 UNHELD_FAULTS = ["fail-once", "close", "rate-limit"]
@@ -402,6 +403,21 @@ class Handler(BaseHTTPRequestHandler):
                 with lock:
                     state["home_fault"] = fault
                 answer = {"data": {}}
+            elif self.path == "/review":
+                # What review says on each change request, by its address, from now on.
+                if any(not isinstance(said, list) or any(set(entry) != {"id", "body", "at"}
+                                                         for entry in said)
+                       for said in request.values()):
+                    raise ValueError("a review names each change's comments by id, body and at")
+                with lock:
+                    state["review"].update(request)
+                answer = {"data": {}}
+            elif self.path == "/hold":
+                # Whether every answer but a control's waits: until this says it does not.
+                if set(request) != {"held"} or not isinstance(request["held"], bool):
+                    raise ValueError("a hold is held or not")
+                (answering.clear if request["held"] else answering.set)()
+                answer = {"data": {}}
             elif self.path == "/release":
                 released.set()
                 answer = {"data": {}}
@@ -517,12 +533,8 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def named(self, query, variables):
-        if "reviewThreads(" in query and "pullRequest(number:" in query:
-            # A change request nobody has commented on.
-            empty = connection([])
-            return {"data": {"rateLimit": {"cost": 1}, "repository": {"pullRequest": {
-                "url": "https://github.com/{owner}/{name}/pull/{number}".format(**variables),
-                "reviewThreads": empty, "comments": empty, "reviews": empty}}}}
+        if "reviewThreads(" in query:
+            return {"data": {"rateLimit": {"cost": 1}, "repository": reviewed(query, variables)}}
         if "updateIssue(" in query:
             supplied = variables.get("input")
             if (not isinstance(supplied, dict) or not isinstance(supplied.get("id"), str)
@@ -568,6 +580,31 @@ class Handler(BaseHTTPRequestHandler):
         return {"errors": [{"message": "unsupported loopback operation: " + query}]}
 
 
+def reviewed(query, variables):
+    """What review says on the change request a query names, or on each a batch names by alias:
+    the conversation comments `/review` gave its address, and none where it gave none."""
+    def change(number):
+        url = "https://github.com/{}/{}/pull/{}".format(variables["owner"], variables["name"], number)
+        said = [{"id": f"IC_{entry['id']}", "databaseId": entry["id"], "body": entry["body"],
+                 "author": {"login": "reviewer"}, "url": f"{url}#issuecomment-{entry['id']}",
+                 "createdAt": entry["at"], "updatedAt": entry["at"], "lastEditedAt": None}
+                for entry in state["review"].get(url, [])]
+        return {"url": url, "reviewThreads": connection([]), "comments": connection(said),
+                "reviews": connection([])}
+
+    batch = re.findall(r"(c\d+): pullRequest\(number: (\d+)\)", query)
+    if not batch:
+        return {"pullRequest": change(variables["number"])}
+    answer = {alias: {**change(number), "number": int(number), "state": "OPEN", "isDraft": True,
+                      "body": "", "baseRefName": "main", "headRefName": f"draft-{number}",
+                      "headRefOid": "0" * 40, "mergedAt": None, "mergeCommit": None,
+                      "baseRef": {"name": "main"}, "closingIssuesReferences": connection([]),
+                      "commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]}}
+              for alias, number in batch}
+    return {**answer, "defaultBranchRef": {"name": "main"}, "rulesets": connection([]),
+            "branchProtectionRules": connection([])}
+
+
 def publish(path, text):
     """Write `text` under another name and rename it onto `path`, so a reader that finds `path`
     reads all of `text`."""
@@ -585,12 +622,16 @@ def publish(path, text):
     os.replace(staged, path)
 
 
-CONTROLS = {"/state", "/reads", "/fault", "/task-fault", "/home-fault", "/release", "/human"}
+CONTROLS = {"/state", "/reads", "/fault", "/task-fault", "/home-fault", "/release", "/human",
+            "/review", "/hold"}
 delay = float(os.environ.get("GITHUB_LOOPBACK_DELAY_SECONDS") or 0)
 if not 0 <= delay <= 60:
     raise SystemExit("GITHUB_LOOPBACK_DELAY_SECONDS must be from 0 to 60")
 request_log = os.environ.get("GITHUB_LOOPBACK_REQUEST_LOG")
 log_lock = threading.Lock()
+# Cleared while `/hold` has every answer wait.
+answering = threading.Event()
+answering.set()
 numbers = itertools.count(1)
 
 
@@ -611,6 +652,7 @@ class TimedHandler(Handler):
         logged(request=number, arrived=time.time(), method=self.command, path=self.path)
         try:
             time.sleep(delay)
+            answering.wait()
             answer()
         finally:
             logged(request=number, ended=time.time())

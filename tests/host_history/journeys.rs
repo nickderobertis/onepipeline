@@ -9,6 +9,7 @@
 
 #[allow(dead_code)] // the record is what is read here; the measuring is the recipe's
 mod profile;
+mod reads;
 #[path = "../stop_verdict/strace.rs"]
 #[allow(dead_code)] // `profile` names it, and nothing here counts a call
 mod strace;

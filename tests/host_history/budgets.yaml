@@ -1,0 +1,39 @@
+# The budgets the `onepipeline-host-history` project holds the commands that read runs to,
+# over its synthetic host. Each figure is read from a record the `budget` verb of
+# `tests/host_history/cli.rs` wrote; nothing is measured twice. A timing moves with a machine's
+# load, so the `timed` target takes it on main; a count of bytes does not, so the `test` target
+# takes it on a pull request.
+schema_version: 1
+budgets:
+  - id: onepipeline-host-reads-seconds
+    labels: [not-measured-on-pr]
+    measure: reported
+    command: [node, host-reads-budget.mjs, seconds, ../../target/budget-records/host-reads.json]
+    unit: seconds
+    direction: max
+    threshold: 1
+    description: >-
+      Host-wide run commands. Wall seconds, spawn to exit, of the slowest single invocation
+      among ten each of `runs`, `goals`, `unwatched --session`, `unpublished --session` and
+      `next`, release build; detail gives each command's median, slowest, CPU, peak memory,
+      bytes read and share in onevcs. Workload: a synthetic host of 1,000 runs with 500 MB of
+      journals and 6,000 onevcs sessions of 100 MB over 20 repositories, 45 undecided branches
+      among them, whose runs have been listed once before, as a host's in use have. Target by
+      design: the user's limit for every command a person supervising runs types. Evidence:
+      spike-host-reads measured at most 0.163 s apart from landing reads, which add 0.15 s by
+      spike-history-reads.
+  - id: onepipeline-unrelated-history-read-growth
+    measure: reported
+    command: [node, host-reads-budget.mjs, growth, ../../target/budget-records/host-read-growth.json]
+    unit: megabytes
+    direction: max
+    threshold: 15
+    description: >-
+      Reading added by unrelated history. Megabytes more that the worst of `runs`, `goals`,
+      `status`, `unwatched --session`, `unpublished --session` and `next` reads when 540 MB of
+      unrelated onevcs sessions and settled runs' journals are added to the same number of
+      runs; detail gives each command's bytes and opens at both sizes. Workload: 100 runs with
+      50 MB of journals beside 600 onevcs sessions of 10 MB, against the same runs with 500 MB
+      beside 6,000 sessions of 100 MB, each listed once before. Arithmetic: landing reads add
+      1.1 MB, `unpublished` about 12 MB and summaries nothing, by spike-host-reads and
+      spike-history-reads.
