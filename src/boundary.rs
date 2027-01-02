@@ -48,11 +48,40 @@ pub(crate) enum Clearance {
 /// What a repository spelling resolves to, as far as the boundary is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Repository {
-    /// Which side its effective visibility puts it on: only a verified public repository
-    /// is public.
-    pub(crate) clearance: Clearance,
+    pub(crate) standing: Standing,
     /// What a term scope names it by.
     pub(crate) identity: Identity,
+}
+
+/// Where a repository stands with the boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Verified public.
+    Public,
+    /// Anything else, `unknown` and local-only included.
+    Private,
+    /// Kept as `private`, which the host did not confirm when it was asked again
+    /// ([`Answered::Unconfirmed`]): private to the plan's rules and to the run's scope, and
+    /// public to the screen of what is written there.
+    Unconfirmed,
+}
+
+impl Standing {
+    /// The side it puts a node on.
+    fn clearance(self) -> Clearance {
+        match self {
+            Self::Public => Clearance::Public,
+            Self::Private | Self::Unconfirmed => Clearance::Private,
+        }
+    }
+
+    /// The side it puts what is written there on.
+    pub(crate) fn screened_as(self) -> Clearance {
+        match self {
+            Self::Public | Self::Unconfirmed => Clearance::Public,
+            Self::Private => Clearance::Private,
+        }
+    }
 }
 
 /// How a term scope names a repository.
@@ -92,7 +121,7 @@ pub(crate) trait Oracle {
     fn check(&mut self, input: onevcs::BoundaryInput) -> onevcs::BoundaryVerdict;
 }
 
-/// The linked `onevcs`: visibility refreshed at the boundary, identity from the
+/// The linked `onevcs`: visibility as a write may rest on it ([`probed`]), identity from the
 /// registry, and the one term check every public write is put through.
 #[derive(Debug, Default)]
 pub(crate) struct Onevcs {
@@ -104,7 +133,7 @@ impl Oracle for Onevcs {
         if let Some(known) = self.known.get(repo) {
             return known.clone();
         }
-        let visibility = probed(repo).unwrap_or(onevcs::Visibility::Unknown);
+        let answer = probed(repo).unwrap_or(Answered::Said(onevcs::Visibility::Unknown));
         let identity =
             crate::spans::within("onevcs:release_targets", || onevcs::release_targets(repo))
                 .map_or_else(
@@ -112,10 +141,12 @@ impl Oracle for Onevcs {
                     |targets| Identity::Registered(targets.identity),
                 );
         let answered = Repository {
-            clearance: if visibility.effective() == onevcs::Visibility::Public {
-                Clearance::Public
-            } else {
-                Clearance::Private
+            standing: match answer {
+                Answered::Unconfirmed => Standing::Unconfirmed,
+                Answered::Said(said) if said.effective() == onevcs::Visibility::Public => {
+                    Standing::Public
+                }
+                Answered::Said(_) => Standing::Private,
             },
             identity,
         };
@@ -132,27 +163,111 @@ impl Oracle for Onevcs {
 }
 
 /// How long one process answers a repository's visibility from the probe it already made:
-/// a command's own run of the boundary, store writes and envelopes asks the host once,
-/// and a driver that outlives it asks again.
+/// a command's own run of the boundary, store writes and envelopes asks the host at most
+/// once, and a driver that outlives it asks again.
 const PROBED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What is known of a repository's visibility ahead of a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answered {
+    /// A rule's, or the host's.
+    Said(onevcs::Visibility),
+    /// Kept as `private`, and the host did not say so again when asked.
+    Unconfirmed,
+}
+
+impl Answered {
+    /// The visibility this leaves: never the `private` nobody confirmed.
+    fn visibility(self) -> onevcs::Visibility {
+        match self {
+            Self::Said(visibility) => visibility,
+            Self::Unconfirmed => onevcs::Visibility::Unknown,
+        }
+    }
+}
 
 /// The visibilities this process probed, with when: see [`probed`].
 static PROBED: std::sync::Mutex<BTreeMap<String, (std::time::Instant, onevcs::Visibility)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// `repo`'s visibility, refreshed and recorded by `onevcs` — once per [`PROBED_FOR`] in
-/// this process. Only a host's answer is kept: an unknown one, and a refusal, are asked
-/// again at the next read.
-fn probed(repo: &str) -> std::result::Result<onevcs::Visibility, String> {
+/// `repo`'s visibility for a caller about to decide a write, once per [`PROBED_FOR`] in
+/// this process. Only a visibility somebody gave is held: an unknown or unconfirmed one,
+/// and a refusal, are asked again at the next read.
+///
+/// The one place that decides how old an answer a write may rest on: see [`for_a_write`].
+fn probed(repo: &str) -> std::result::Result<Answered, String> {
     probed_with(&PROBED, repo, std::time::Instant::now(), |repo| {
-        crate::spans::within("onevcs:inspect_repository", || {
-            onevcs::inspect_repository(&onevcs::boundary::InspectRequest {
-                repository: repo.to_owned(),
+        for_a_write(|refresh| {
+            let answers = crate::spans::within("onevcs:inspect_repositories", || {
+                onevcs::inspect_repositories(
+                    &onevcs::Providers::real(),
+                    &onevcs::InspectManyRequest {
+                        repositories: vec![repo.to_owned()],
+                        required_checks: false,
+                        refresh,
+                    },
+                )
             })
+            .map_err(|error| error.to_string())?;
+            let [answer] = answers.as_slice() else {
+                return Err(format!(
+                    "onevcs gave {} answers about one repository",
+                    answers.len()
+                ));
+            };
+            Ok((answer.visibility, answer.kept))
         })
-        .map(|answer| answer.visibility)
-        .map_err(|error| error.to_string())
     })
+}
+
+/// Read a visibility through `inspect` — handed whether to ask the host whatever is kept,
+/// and answering the visibility and whether it was a kept one — for a write.
+///
+/// `onevcs` keeps a host's answer for a day. A kept `public` stands: what is written there
+/// is screened, which is the safe direction to be wrong in. A kept `private` would let a
+/// write through unscreened to a repository made public since, so the host is asked again,
+/// and where it does not answer, nothing stands.
+fn for_a_write(
+    mut inspect: impl FnMut(bool) -> std::result::Result<(onevcs::Visibility, bool), String>,
+) -> std::result::Result<Answered, String> {
+    match inspect(false)? {
+        (onevcs::Visibility::Private, true) => Ok(match inspect(true) {
+            Ok((onevcs::Visibility::Unknown, _)) | Err(_) => Answered::Unconfirmed,
+            Ok((visibility, _)) => Answered::Said(visibility),
+        }),
+        (visibility, _) => Ok(Answered::Said(visibility)),
+    }
+}
+
+/// Hold a reply to the boundary ahead of `onevcs`'s own screen of it, which goes by the
+/// visibility recorded on this host however old that is: asking here first is what makes
+/// the record a fresh one. Where the host leaves a kept `private` unconfirmed the record
+/// still says `private`, so `text` is checked here as a write to a public repository, whose
+/// own name is no private term.
+pub(crate) fn clear_reply(repo: &str, text: &str, scope: &onevcs::TermScope) -> crate::Result<()> {
+    if probed(repo) != Ok(Answered::Unconfirmed) {
+        return Ok(());
+    }
+    let mut oracle = Onevcs::default();
+    let own = oracle.repository(repo).identity.into_scope();
+    let scope = match scope {
+        onevcs::TermScope::Identities(identities) => without(identities.clone(), &[own]),
+        other => other.clone(),
+    };
+    let verdict = oracle.check(onevcs::BoundaryInput {
+        destination: onevcs::Visibility::Public,
+        text: vec![text.to_owned()],
+        paths: Vec::new(),
+        metadata: Vec::new(),
+        scope,
+    });
+    match verdict.reason() {
+        None => Ok(()),
+        Some(reason) => Err(crate::Error::Refused(format!(
+            "the host did not confirm that the repository is still private, so the reply was \
+             held to the publication boundary: {reason}"
+        ))),
+    }
 }
 
 /// [`probed`] over a supplied cache, clock and probe.
@@ -160,8 +275,8 @@ fn probed_with(
     cache: &std::sync::Mutex<BTreeMap<String, (std::time::Instant, onevcs::Visibility)>>,
     repo: &str,
     now: std::time::Instant,
-    probe: impl FnOnce(&str) -> std::result::Result<onevcs::Visibility, String>,
-) -> std::result::Result<onevcs::Visibility, String> {
+    probe: impl FnOnce(&str) -> std::result::Result<Answered, String>,
+) -> std::result::Result<Answered, String> {
     // llmlint: ignore[changed_behavior_has_e2e] the window's expiry is observable end to end
     // only by keeping one process alive past `PROBED_FOR` between two boundary resolutions,
     // a minute of idle driver per run; reuse inside it and the re-ask after a refusal are
@@ -170,16 +285,16 @@ fn probed_with(
     // holds the expiry itself on an injected clock.
     if let Some((at, visibility)) = cache.lock().ok().and_then(|held| held.get(repo).copied()) {
         if now.saturating_duration_since(at) < PROBED_FOR {
-            return Ok(visibility);
+            return Ok(Answered::Said(visibility));
         }
     }
-    let visibility = probe(repo)?;
-    if !visibility.is_unknown() {
+    let answer = probe(repo)?;
+    if !answer.visibility().is_unknown() {
         if let Ok(mut held) = cache.lock() {
-            held.insert(repo.to_owned(), (now, visibility));
+            held.insert(repo.to_owned(), (now, answer.visibility()));
         }
     }
-    Ok(visibility)
+    Ok(answer)
 }
 
 /// Every repository a node names: its `repo`, then whatever else its record names.
@@ -211,6 +326,8 @@ pub(crate) struct Resolved {
     pub(crate) public_destinations: BTreeSet<String>,
     /// The run's term scope: the identity of every private repository a node names.
     pub(crate) scope: Vec<String>,
+    /// By node, the repositories it names that are private only on an unconfirmed answer.
+    pub(crate) unconfirmed: BTreeMap<String, Vec<String>>,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
@@ -236,10 +353,32 @@ impl Resolved {
     pub(crate) fn term_scope(&self) -> onevcs::TermScope {
         onevcs::TermScope::Identities(self.scope.clone())
     }
+
+    /// The scope a write addressed to `node` is screened in: without the repositories of its
+    /// own that nobody confirmed, whose names are no secret kept from themselves.
+    fn term_scope_at(&self, node: &str) -> onevcs::TermScope {
+        let own = self.unconfirmed.get(node).map_or(&[][..], Vec::as_slice);
+        without(self.scope.clone(), own)
+    }
+}
+
+/// The scope of `identities` less the ones in `own`.
+fn without(mut identities: Vec<String>, own: &[String]) -> onevcs::TermScope {
+    identities.retain(|identity| !own.contains(identity));
+    onevcs::TermScope::Identities(identities)
 }
 
 /// Resolve every node's clearance and the run's term scope.
 pub(crate) fn resolve(plan: &Plan, oracle: &mut dyn Oracle) -> Resolved {
+    resolve_by(plan, oracle, Standing::clearance)
+}
+
+/// [`resolve`], with the side each repository's standing puts a node on read by `side`.
+fn resolve_by(
+    plan: &Plan,
+    oracle: &mut dyn Oracle,
+    side: impl Fn(Standing) -> Clearance,
+) -> Resolved {
     let edges: BTreeSet<(&str, &str)> = plan
         .export_edges
         .iter()
@@ -256,9 +395,16 @@ pub(crate) fn resolve(plan: &Plan, oracle: &mut dyn Oracle) -> Resolved {
             .or_else(|| (!named.is_empty()).then_some(Clearance::Public));
         for repo in named {
             let repository = oracle.repository(repo);
-            if repository.clearance == Clearance::Private {
+            if side(repository.standing) == Clearance::Private {
                 clearance = Some(Clearance::Private);
-                scope.insert(repository.identity.into_scope());
+            }
+            if repository.standing != Standing::Public {
+                let identity = repository.identity.into_scope();
+                if repository.standing == Standing::Unconfirmed {
+                    let unconfirmed = resolved.unconfirmed.entry(node.id.clone()).or_default();
+                    unconfirmed.push(identity.clone());
+                }
+                scope.insert(identity);
             }
         }
         if clearance == Some(Clearance::Public) {
@@ -463,7 +609,7 @@ impl onetaskgraph_core::boundary::WritePolicy for WritePolicy {
     > {
         let answered = probed(repository.as_str())
             .map_err(|message| onetaskgraph_core::boundary::PolicyError { message })?;
-        Ok(match answered {
+        Ok(match answered.visibility() {
             onevcs::Visibility::Public => onetaskgraph_core::boundary::RepositoryVisibility::Public,
             onevcs::Visibility::Private => {
                 onetaskgraph_core::boundary::RepositoryVisibility::Private
@@ -1317,7 +1463,7 @@ pub(crate) fn judge(
     };
     // Resolved afresh every time: a repository whose visibility changed since the last
     // envelope is judged by what the host said of it at most `PROBED_FOR` ago.
-    let resolved = resolve(&plan_now(&staged), oracle);
+    let resolved = resolve_by(&plan_now(&staged), oracle, Standing::screened_as);
     if !resolved.mixed() {
         return Judged::Pass;
     }
@@ -1326,7 +1472,7 @@ pub(crate) fn judge(
     let before = commands
         .iter()
         .any(|command| matches!(command, crate::channel::Command::Drop { .. }))
-        .then(|| resolve(&plan_now(state), oracle));
+        .then(|| resolve_by(&plan_now(state), oracle, Standing::screened_as));
     let clearance_of = |target: &str| {
         resolved.clearances.get(target).copied().or_else(|| {
             before
@@ -1334,7 +1480,7 @@ pub(crate) fn judge(
                 .and_then(|before| before.clearances.get(target).copied())
         })
     };
-    let mut ask = |text: Vec<String>, about: &str| -> Option<Judged> {
+    let mut ask = |text: Vec<String>, about: &str, scope: onevcs::TermScope| -> Option<Judged> {
         if text.is_empty() {
             return None;
         }
@@ -1343,7 +1489,7 @@ pub(crate) fn judge(
             text,
             paths: Vec::new(),
             metadata: Vec::new(),
-            scope: resolved.term_scope(),
+            scope,
         });
         let reason = verdict.reason()?;
         Some(match verdict {
@@ -1374,21 +1520,32 @@ pub(crate) fn judge(
             }
             // The refusal names the op and never the node: a public node's id may itself be
             // what carries the private term.
-            Some((Some(clearance), _)) => {
+            Some((Some(clearance), target)) => {
                 if clearance == Clearance::Public {
-                    if let Some(judged) = ask(text, &format!("`{op}` for a public node")) {
+                    let scope = resolved.term_scope_at(&target);
+                    let node = if resolved.unconfirmed.contains_key(&target) {
+                        "a node whose repository the host did not confirm is still private"
+                    } else {
+                        "a public node"
+                    };
+                    if let Some(judged) = ask(text, &format!("`{op}` for {node}"), scope) {
                         return judged;
                     }
                 }
             }
             None => {
-                if let Some(judged) = ask(text, &format!("`{op}`, which names no node")) {
+                let about = format!("`{op}`, which names no node");
+                if let Some(judged) = ask(text, &about, resolved.term_scope()) {
                     return judged;
                 }
             }
         }
     }
-    if let Some(judged) = ask(untargeted_of(document), "text addressed to no node") {
+    if let Some(judged) = ask(
+        untargeted_of(document),
+        "text addressed to no node",
+        resolved.term_scope(),
+    ) {
         return judged;
     }
     Judged::Pass
@@ -2078,14 +2235,14 @@ mod tests {
         let cache = std::sync::Mutex::new(BTreeMap::new());
         let start = std::time::Instant::now();
         let asked = std::cell::Cell::new(0);
-        let probe = |answer: std::result::Result<onevcs::Visibility, String>| {
+        let probe = |answer: std::result::Result<Answered, String>| {
             let asked = &asked;
             move |_: &str| {
                 asked.set(asked.get() + 1);
                 answer
             }
         };
-        let public = Ok(onevcs::Visibility::Public);
+        let public = Ok(Answered::Said(onevcs::Visibility::Public));
         for at in [start, start + PROBED_FOR / 2] {
             assert_eq!(
                 probed_with(&cache, "o/r", at, probe(public.clone())),
@@ -2097,7 +2254,7 @@ mod tests {
             1,
             "the second read within the window asks nothing"
         );
-        let private = Ok(onevcs::Visibility::Private);
+        let private = Ok(Answered::Said(onevcs::Visibility::Private));
         assert_eq!(
             probed_with(&cache, "o/r", start + PROBED_FOR, probe(private.clone())),
             private
@@ -2108,7 +2265,11 @@ mod tests {
             "an answer as old as the window is asked again"
         );
 
-        for unanswered in [Ok(onevcs::Visibility::Unknown), Err("refused".to_owned())] {
+        for unanswered in [
+            Ok(Answered::Said(onevcs::Visibility::Unknown)),
+            Ok(Answered::Unconfirmed),
+            Err("refused".to_owned()),
+        ] {
             for _ in 0..2 {
                 assert_eq!(
                     probed_with(&cache, "o/other", start, probe(unanswered.clone())),
@@ -2116,7 +2277,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(asked.get(), 6, "an unknown or refused probe is never kept");
+        assert_eq!(asked.get(), 8, "nothing nobody said is ever kept");
     }
 
     /// A key of a mapping a command carries is screened like the value beside it, and the
@@ -2149,10 +2310,10 @@ mod tests {
     impl Oracle for Table {
         fn repository(&mut self, repo: &str) -> Repository {
             Repository {
-                clearance: if repo.ends_with("-public") {
-                    Clearance::Public
+                standing: if repo.ends_with("-public") {
+                    Standing::Public
                 } else {
-                    Clearance::Private
+                    Standing::Private
                 },
                 identity: Identity::Registered(format!("github.com/owner/{repo}")),
             }

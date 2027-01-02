@@ -399,7 +399,8 @@ _crate-lint:
 # (`onepipeline-stop-verdict`) runs it through `_stop-verdict-counts` and
 # `_stop-verdict-timed`, and `human_items_workload` is the same kind of budget tier, run by `human-items-e2e`'s
 # `test` through `_human-items-counts` and its `timed` through `_human-items-timed`, and `status_read_workload` the same under
-# `onepipeline-status-read` through `just status-read-budget`. Nor
+# `onepipeline-status-read` through `just status-read-budget`. `host_history` is offline too, and its
+# project (`onepipeline-host-history`) runs it through `_host-history-journeys`. Nor
 # are `pool_workload`, `scratch_workload` and `journal_workload`: each measures a
 # whole host-shaped workload, so its project (`onepipeline-pool-workload`,
 # `onepipeline-scratch-workload`, `onepipeline-journal-workload`) runs it only
@@ -422,7 +423,7 @@ _crate-lint:
 # The budgets `_stop-verdict-budgets` checks: every one whose command reads the timed
 # stop-verdict record (`scripts/stop-guard-unpublished-budget.test.mjs` holds the two equal).
 stop-verdict-budgets := "--id stop-guard-unpublished-latency --id stop-guard-unpublished-latency-cold --id stop-guard-unpublished-latency-host --id unpublished-host-latency --id unpublished-acknowledge-latency"
-rest-tier := "not (binary(package_bundle) and test(=the_packaged_crate_carries_the_committed_events_bundle)) and not binary(pooled_slot) and not binary(narrow_write) and not binary(plan_output_reads) and not binary(codex_server) and not binary(smoke) and not binary(release_channel) and not binary(note) and not binary(e2e) and not binary(contract) and not binary(stop_verdict) and not binary(pool_workload) and not binary(scratch_workload) and not binary(journal_workload) and not binary(human_items_workload) and not binary(status_read_workload)"
+rest-tier := "not (binary(package_bundle) and test(=the_packaged_crate_carries_the_committed_events_bundle)) and not binary(pooled_slot) and not binary(narrow_write) and not binary(plan_output_reads) and not binary(codex_server) and not binary(smoke) and not binary(release_channel) and not binary(note) and not binary(e2e) and not binary(contract) and not binary(stop_verdict) and not binary(pool_workload) and not binary(scratch_workload) and not binary(journal_workload) and not binary(human_items_workload) and not binary(status_read_workload) and not binary(host_history)"
 codex-server-tier := "binary(codex_server)"
 e2e-tier := "binary(e2e) and not test(=surface::version_reports_the_crate_version)"
 contract-tier := "binary(contract) and not test(=the_contract_names_the_retention_path_and_the_release_it_ships_in) and not test(/^harness::/)"
@@ -827,6 +828,48 @@ status-read-budget:
     @RUSTFLAGS="-D warnings" cargo build --release --locked --bin onepipeline --quiet
     @STATUS_READ_BINARY="$PWD/target/release/onepipeline" RUSTFLAGS="-D warnings" cargo test --locked --test status_read_workload -- --test-threads 1 --nocapture
     @cd tests/status_read && ../../node_modules/.bin/onebudgetspec check budgets.yaml --save-results ../../target/budget-results/status-read.json
+
+# The cargo profile `host-history` builds its programs under. `dev` is the tree `_crate-build`
+# builds, which the journeys use: they prove what a record says, and hold no command to a time.
+host-history-profile := env("HOST_HISTORY_PROFILE", "release")
+
+# It builds this checkout's `onepipeline`, which it profiles unless `--binary` names another, and
+# what a synthetic host runs beside it: the harness double and the linked `onevcs`.
+# Profile one host command or a driver over a synthetic host or a runs root you name: `just host-history --help`.
+host-history *args:
+    @[ -n "${HOST_HISTORY_BUILT:-}" ] || just _host-history-programs
+    @target/{{ if host-history-profile == "dev" { "debug" } else { host-history-profile } }}/examples/host-history "$@"
+
+# What `host-history` runs. `HOST_HISTORY_BUILT` says it is built already, as the journeys do:
+# even a fresh `cargo build` waits for whichever other target holds cargo's lock on `target`.
+_host-history-programs:
+    @RUSTFLAGS="-D warnings" cargo build --locked --quiet --profile "{{host-history-profile}}" --bin onepipeline --example host-history
+    @RUSTFLAGS="-D warnings" cargo build --locked --quiet --profile "{{host-history-profile}}" --package onepipeline-testfakes
+    @RUSTFLAGS="-D warnings" cargo build --locked --quiet --profile "{{host-history-profile}}" --package onevcs --bin onevcs
+
+# Say where this host's past time went, from its own transcripts and run journals: `just host-past --help`.
+host-past *args:
+    @python3 tests/host_history/past.py "$@"
+
+_host-history-build:
+    @RUSTFLAGS="-D warnings" cargo build --locked --quiet --example host-history --test host_history
+
+_host-history-format:
+    @rustfmt tests/host_history/main.rs tests/host_history/journeys.rs
+
+_host-history-fmt-check:
+    @rustfmt --check tests/host_history/main.rs tests/host_history/journeys.rs \
+      || { echo "formatting drift above — run 'just format'" >&2; exit 1; }
+
+_host-history-lint:
+    @cargo clippy --locked --quiet --example host-history --test host_history -- -D warnings
+
+# The `onepipeline-host-history` project's `test` target: what a record says, held to programs
+# that do a stated amount of work, and a small synthetic host, held to the real commands.
+# Every program they run is built here, ahead of them, so no journey compiles inside its own limit.
+_host-history-journeys: _strace-preflight
+    @HOST_HISTORY_PROFILE=dev just _host-history-programs
+    @RUSTFLAGS="-D warnings" cargo nextest run --locked --test host_history --no-tests=fail
 
 # Drives the compiled binary — never an in-process `main()`.
 # The end-to-end binary journeys in isolation (also run by `test`/`check`),

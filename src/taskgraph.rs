@@ -2877,10 +2877,10 @@ mod tests {
     impl crate::boundary::Oracle for Hosted {
         fn repository(&mut self, repo: &str) -> crate::boundary::Repository {
             crate::boundary::Repository {
-                clearance: if repo.ends_with("acme/widget") {
-                    crate::boundary::Clearance::Public
+                standing: if repo.ends_with("acme/widget") {
+                    crate::boundary::Standing::Public
                 } else {
-                    crate::boundary::Clearance::Private
+                    crate::boundary::Standing::Private
                 },
                 identity: crate::boundary::Identity::Registered(repo.to_owned()),
             }

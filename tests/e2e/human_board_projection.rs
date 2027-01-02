@@ -1249,13 +1249,26 @@ impl Host {
             .clone()
     }
 
+    /// Each repository GitHub was asked the visibility of, once for every time it was.
     fn visibility_reads(&self) -> Vec<String> {
-        self.world
-            .invocations()
-            .iter()
-            .filter(|call| call["tool"] == "gh" && crate::harness::is_visibility_probe(call))
-            .filter_map(|call| call["args"][1].as_str().map(str::to_owned))
-            .collect()
+        let mut read = Vec::new();
+        for call in self.world.invocations() {
+            if call["tool"] != "gh" || !crate::harness::is_visibility_probe(&call) {
+                continue;
+            }
+            match call["args"][1].as_str().expect("the route") {
+                "graphql" => {
+                    let query = call["args"][3].as_str().expect("the query");
+                    for asked in query.split("repository(owner: \"").skip(1) {
+                        let (owner, rest) = asked.split_once("\", name: \"").expect("an owner");
+                        let (name, _) = rest.split_once('"').expect("a name");
+                        read.push(format!("{owner}/{name}"));
+                    }
+                }
+                path => read.push(path.trim_start_matches("repos/").to_owned()),
+            }
+        }
+        read
     }
 
     fn spawned(&self) -> Vec<String> {
@@ -1633,13 +1646,13 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// Within one process and one visibility window, tasks naming two repositories no rule
-/// declares — one the process wrote, two delivered by its recovery pass — read each
-/// repository's visibility from GitHub once, through the linked `onevcs`, and never start an
-/// `onevcs boundary inspect`.
+/// Tasks naming two repositories no rule declares read each one's visibility from GitHub
+/// once on this host, `public`, however many processes write them — here a launch, two
+/// failed raises, and one that writes a third task and whose recovery pass delivers the two
+/// owed — through the linked `onevcs`, and never start an `onevcs boundary inspect`.
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] one launch and a few writes through the compiled CLI, the linked store and onevcs against the loopback, behind the same edge as this file's other journeys for the same reason.
 #[test]
-fn an_undeclared_repository_is_read_once_a_window_in_a_process_and_never_by_a_process() {
+fn an_undeclared_public_repository_is_read_once_by_every_process_and_never_by_a_started_one() {
     let host = Host::new(
         "hbp-undeclared",
         &rules_declaring(&[]),
@@ -1673,9 +1686,10 @@ fn an_undeclared_repository_is_read_once_a_window_in_a_process_and_never_by_a_pr
     let mut created = spent.creates();
     created.sort();
     assert_eq!(created, ["Decide first", "Decide second", "Decide third"]);
-    let mut read = spent.visibility.clone();
+    assert!(spent.visibility.is_empty(), "{:?}", spent.visibility);
+    let mut read = host.visibility_reads();
     read.sort();
-    assert_eq!(read, ["repos/owner/u0", "repos/owner/u1"], "{read:?}");
+    assert_eq!(read, ["owner/u0", "owner/u1"]);
     assert!(host.spawned().is_empty(), "{:?}", host.spawned());
 }
 

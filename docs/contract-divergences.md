@@ -10112,11 +10112,11 @@ and this build makes each as follows until it is ruled on.
    is this binary's existing refusal code, so no new code is minted. Its
    `--fingerprint` flag is what a bus pass cache's `bar_fingerprint` runs, so a cached
    pass is keyed by the scope, the clearances and the scoped terms as well as the bytes.
-6. **Clearance is read by refreshing each repository's visibility through
-   `onevcs::inspect_repository`** at load, at every live edit, and for every envelope
-   judged — one host read per distinct repository — because a recorded visibility is
-   never refreshed except at a write, and a stale `unknown` would make a public
-   repository private and hide a mixed plan's dependency from the rule. A dispatch and
+6. **Clearance is read through `onevcs::inspect_repositories`** at load, at every live
+   edit, and for every envelope judged, for at most one host read per distinct repository:
+   a kept `public` stands, and a kept `private` is asked again before anything is decided
+   by it, because what is written to a repository made public since would not be screened.
+   One the host does not confirm is screened as public, and its terms stay in the scope. A dispatch and
    a write-back read the resolution the run's plan last took, made again whenever an
    accepted edit changes what a node names, is classified as, or depends on — which is
    when the design recomputes the scope — so a visibility that changes under an

@@ -12,10 +12,10 @@ function list(filter) {
   const doc = JSON.parse(command("cargo", ["nextest", "list", "--locked", "--message-format", "json", "-E", filter]));
   return Object.entries(doc["rust-suites"]).flatMap(([binary, suite]) => Object.entries(suite.testcases).filter(([, t]) => t["filter-match"].status === "matches").map(([name]) => `${binary}::${name}`)).sort();
 }
-// A budget tier added after the pinned justfile, excluded from `rest-tier` by name and
-// run by its own project, so the pinned filters would otherwise still claim it.
-const ownTierSincePin = "binary(status_read_workload)";
-const withoutOwnTier = (filter) => `(${filter}) and not ${ownTierSincePin}`;
+// Tiers added after the pinned justfile, each excluded from `rest-tier` by name and run
+// by its own project, so the pinned filters would otherwise still claim them.
+const ownTiersSincePin = "binary(status_read_workload) or binary(host_history)";
+const withoutOwnTier = (filter) => `(${filter}) and not (${ownTiersSincePin})`;
 // A binary given its own tier after the base justfile was written leaves `rest` with it. Its `harness::` tests are the
 // e2e binary's own module compiled in again, so its tier leaves them to `e2e`'s; every other test it lists stays selected.
 const splitOut = [["onepipeline::narrow_write", "narrow-write"], ["onepipeline::plan_output_reads", "plan-output-reads"]];

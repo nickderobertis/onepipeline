@@ -1,0 +1,123 @@
+{
+  "name": "onepipeline-host-history",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "tests/host_history",
+  "tags": [
+    "scope:tests",
+    "lang:rust",
+    "tier:profiler"
+  ],
+  "targets": {
+    "bootstrap": {
+      "executor": "nx:noop"
+    },
+    "build": {
+      "command": "just _host-history-build",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-history-build"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "format": {
+      "command": "just _host-history-format"
+    },
+    "format-check": {
+      "command": "just _host-history-fmt-check",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-history-fmt-check"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "lint": {
+      "command": "just _host-history-lint",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-history-lint"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "test": {
+      "command": "just _host-history-journeys",
+      "//": "llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the journeys hold the profiler and its synthetic host to this checkout's own commands, so their inputs are everything the binary is built from: a module left out would replay a pass over a run record the binary no longer reads. They generate a small host, hold no command of the engine's to a time, and use the debug tree `onepipeline:build` builds under the same flags.",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-history-journeys"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs host-history"
+        },
+        "{workspaceRoot}/tests/e2e/github_loopback.py",
+        {
+          "runtime": "python3 --version"
+        },
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "//end": "llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]",
+      "dependsOn": [
+        {
+          "projects": [
+            "onepipeline"
+          ],
+          "target": "build"
+        }
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "format-check",
+        "lint",
+        "test"
+      ]
+    },
+    "input-selection": {
+      "executor": "nx:noop",
+      "cache": false,
+      "//": "Selection-only manifest edges: Nx affected ignores runtime inputs. Hashing stays in the version-free runtime inputs of the tasks that run.",
+      "inputs": [
+        "justfileSelection",
+        "cargoSelection",
+        "npmSelection",
+        "nxConfigSelection"
+      ]
+    }
+  }
+}

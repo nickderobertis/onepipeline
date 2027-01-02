@@ -573,7 +573,7 @@ fn a_command_asks_a_repositorys_visibility_once_and_again_only_where_the_host_di
     // The host refuses the read, which `onevcs` answers as an `unknown` visibility —
     // recorded so, and returned rather than raised. An unknown answer is never kept, so
     // the command asks again each time its boundary resolves.
-    world.script("gh.visibility", "unsayable");
+    world.script("gh.visibility", "not-found");
     let from = world.invocations().len();
     let output = decline(&world, run, "a", &[&first], "Out of scope here.");
     assert_eq!(output.code, 0, "{}\n{}", output.stdout, output.stderr);
@@ -592,6 +592,167 @@ fn a_command_asks_a_repositorys_visibility_once_and_again_only_where_the_host_di
     assert_eq!(visibility_probes(&world, from), 1);
     the_reply_to(&host, 1, &first);
     the_reply_to(&host, 1, &second);
+}
+
+/// The word only the private repository `hidden` declares, and the reply that carries it.
+const PRIVATE_TERM: &str = "velvetquasar";
+
+/// The moment `hours` ago, as the registry spells one.
+fn hours_ago(hours: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch");
+    let then = now.as_secs() - hours * 3600;
+    // The civil date of a day count, in years that begin in March.
+    let days = then / 86_400 + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let shifted = (5 * day + 2) / 153;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    format!(
+        "{:04}-{month:02}-{:02}T{:02}:{:02}:{:02}.000Z",
+        era * 400 + year + u64::from(month <= 2),
+        day - (153 * shifted + 2) / 5 + 1,
+        then % 86_400 / 3_600,
+        then % 3_600 / 60,
+        then % 60,
+    )
+}
+
+/// A run of `a`, in a repository no rule declares — so the host is asked about it — and `b`,
+/// in the private `hidden`: launched while the host says `visibility` of `a`'s repository,
+/// and that answer then recorded as one given six hours ago. With one comment on `a` read,
+/// and a drafter that answers it in the words of `b`'s repository.
+fn answered_six_hours_ago(name: &str, visibility: &str) -> (World, FileHost, HostComment) {
+    let world = team_world(name);
+    let hidden = world.extra_repository("hidden");
+    crate::mixed_world_support::declare_replacement(&world, &hidden);
+    std::fs::write(
+        world.onevcs_home().join("rules.yml"),
+        "version: 4\nrules:\n  - match: {owner: owner, name: hidden}\n    visibility: private\n\
+         default:\n  publication: change-open\n  approvals: required\n",
+    )
+    .expect("the rules file is written");
+    world.script("gh.visibility", visibility);
+    world.script("a.work", "first draft\n");
+    world.script("b.work", "second draft\n");
+    let mut of_hidden = crate::harness::lifecycle("b", &[]);
+    of_hidden["repo"] = json!("hidden");
+    crate::stacked_drafts::settle(
+        &world,
+        "kept",
+        vec![crate::harness::lifecycle("a", &[]), of_hidden],
+        &["--review-reply-graph", &world.review_reply_graph()],
+    );
+    let host = host(&world, "kept", &["a", "b"]);
+    let left = threaded(821, 1, "a.md");
+    add(&host, 1, left.clone());
+    review(&world, "kept");
+    world.script(
+        "review-reply.result",
+        &json!({"replies": [{"comment": left.id.0, "disposition": "declined",
+                             "body": format!("The {PRIVATE_TERM} side covers this.")}]})
+        .to_string(),
+    );
+
+    // llmlint: ignore-block[tests_mirror_real_usage] the age of a recorded answer is the condition
+    // under test, and `onevcs` takes no clock: the only other way to an answer hours old is hours.
+    let path = world.onevcs_home().join("registry.json");
+    let mut registry: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("the registry")).expect("JSON");
+    let identity = &mut registry["identities"]["github.com/owner/service"];
+    assert_eq!(identity["visibility"], visibility, "{identity}");
+    assert_eq!(identity["observation"], "host", "{identity}");
+    // The launch's own moment is there to replace: a field `onevcs` renamed would be missing.
+    assert!(identity["observed_at"].is_string(), "{identity}");
+    identity["observed_at"] = json!(hours_ago(6));
+    std::fs::write(&path, registry.to_string()).expect("the registry is written");
+    // llmlint: ignore-end[tests_mirror_real_usage]
+    (world, host, left)
+}
+
+/// A `private` the host gave hours ago decides no write: it is asked again, and a repository
+/// made public since has its reply screened — here, the private term rewritten as its own
+/// repository declares.
+#[test]
+fn a_reply_to_a_repository_made_public_since_it_was_recorded_private_is_screened() {
+    let (world, host, left) = answered_six_hours_ago("kept-private", "private");
+    world.script("gh.visibility", "public");
+    let from = world.invocations().len();
+    let output = decline(&world, "kept", "a", &[&left], "Out of scope here.");
+    assert_eq!(output.code, 0, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(visibility_probes(&world, from), 1);
+    let posted = the_reply_to(&host, 1, &left);
+    assert!(!posted.body.contains(PRIVATE_TERM), "{}", posted.body);
+    assert!(said(&posted).contains("The sample side covers this."));
+}
+
+/// Where the host does not answer that second ask, the `private` it gave before stands for
+/// nothing: a decline is held to the boundary as one to a public repository, and is posted
+/// once the host says `private` again.
+#[test]
+fn a_recorded_private_the_host_does_not_confirm_holds_a_decline_to_the_boundary() {
+    let (world, host, left) = answered_six_hours_ago("unconfirmed-decline", "private");
+    let reason = format!("The {PRIVATE_TERM} side covers this.");
+    world.script("gh.visibility.rate-limited", "1893456000");
+    let output = decline(&world, "kept", "a", &[&left], &reason);
+    assert_eq!(output.code, 2, "{}\n{}", output.stdout, output.stderr);
+    assert!(
+        output.stderr.contains(
+            "refused `decline` for a node whose repository the host did not confirm is still private"
+        ),
+        "{}",
+        output.stderr
+    );
+    assert!(!output.stderr.contains(PRIVATE_TERM), "{}", output.stderr);
+    assert!(drafter_tasks(&world).is_empty() && posts(&world).is_empty());
+
+    world.unscript("gh.visibility.rate-limited");
+    let output = decline(&world, "kept", "a", &[&left], &reason);
+    assert_eq!(output.code, 0, "{}\n{}", output.stdout, output.stderr);
+    assert!(the_reply_to(&host, 1, &left).body.contains(PRIVATE_TERM));
+}
+
+/// A rework's reply, which no envelope carried, is held the same way as it is posted, and
+/// the next pass posts it once the host answers.
+#[test]
+fn a_recorded_private_the_host_does_not_confirm_holds_a_reworks_reply_to_the_boundary() {
+    let (world, host, left) = answered_six_hours_ago("unconfirmed-rework", "private");
+    world.script("review-reply.fail", "1");
+    rework(&world, "kept", &[&left]);
+    world.unscript("review-reply.fail");
+
+    world.script("gh.visibility.rate-limited", "1893456000");
+    let output = world.run(&["review", "kept", "--json"]);
+    let printed = format!("{}\n{}", output.stdout, output.stderr);
+    assert_ne!(output.code, 0, "{printed}");
+    assert!(
+        printed.contains("the host did not confirm that the repository is still private"),
+        "{printed}"
+    );
+    assert!(!printed.contains(PRIVATE_TERM), "{printed}");
+    assert!(posts(&world).is_empty(), "{:#?}", posts(&world));
+
+    world.unscript("gh.visibility.rate-limited");
+    review(&world, "kept");
+    assert!(the_reply_to(&host, 1, &left).body.contains(PRIVATE_TERM));
+}
+
+/// A `public` the host gave hours ago stands: the reply is screened by it, and nothing is
+/// asked of the host.
+#[test]
+fn a_recorded_public_is_screened_and_asks_the_host_nothing() {
+    let (world, host, left) = answered_six_hours_ago("kept-public", "public");
+    let from = world.invocations().len();
+    let output = decline(&world, "kept", "a", &[&left], "Out of scope here.");
+    assert_eq!(output.code, 0, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(visibility_probes(&world, from), 0);
+    assert!(!the_reply_to(&host, 1, &left).body.contains(PRIVATE_TERM));
 }
 
 /// A run of `a` and `b` settled as drafts while `hold`, after them, is held

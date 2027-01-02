@@ -523,7 +523,8 @@ fn protection(args: &[String], dir: &Path, path: &str) -> ExitCode {
 ///
 /// `private` unless a journey scripts `gh.visibility`: a private destination is one
 /// the public boundary screens nothing for, which is what every journey here wrote
-/// before there was a boundary to ask.
+/// before there was a boundary to ask. Scripted `not-found`, it is the host refusing to say,
+/// as GitHub answers a credential that may not read the repository.
 ///
 /// `gh.visibility.rate-limited` is the host **not answering** that read: GitHub's own
 /// `403` for a primary rate limit — no requests remaining, and the epoch it resets at,
@@ -566,13 +567,13 @@ fn repository(args: &[String], dir: &Path, path: &str) -> ExitCode {
         eprintln!("gh: {message} (HTTP 403)");
         return ExitCode::from(1);
     }
-    let visibility = match read_if_present(&dir.join("gh.visibility")) {
-        None => Visibility::Private,
-        Some(word) => Visibility::of(word.trim()).unwrap_or_else(|| {
-            fake::fail(&format!(
-                "gh.visibility holds {word:?}, which is not public, private or internal"
-            ))
-        }),
+    let Some(visibility) = scripted_visibility(dir) else {
+        print!(
+            "HTTP/2.0 404 Not Found\r\nContent-Type: application/json; charset=utf-8\r\n\r\n{}",
+            serde_json::json!({"message": "Not Found", "status": "404"})
+        );
+        eprintln!("gh: Not Found (HTTP 404)");
+        return ExitCode::from(1);
     };
     print!(
         "HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n\r\n{}",
@@ -582,6 +583,75 @@ fn repository(args: &[String], dir: &Path, path: &str) -> ExitCode {
         })
     );
     ExitCode::SUCCESS
+}
+
+/// What `gh.visibility` scripts, `private` where it scripts nothing; `None` is `not-found`.
+fn scripted_visibility(dir: &Path) -> Option<Visibility> {
+    let Some(word) = read_if_present(&dir.join("gh.visibility")) else {
+        return Some(Visibility::Private);
+    };
+    if word.trim() == "not-found" {
+        return None;
+    }
+    Some(Visibility::of(word.trim()).unwrap_or_else(|| {
+        fake::fail(&format!(
+            "gh.visibility holds {word:?}, which is not public, private, internal or not-found"
+        ))
+    }))
+}
+
+/// The repositories `query` asks the visibility of, where it is that question and nothing
+/// else: `onevcs::inspect_repositories`'s, one alias `v<index>` for each.
+fn visibility_question(query: &str) -> Option<Vec<String>> {
+    let mut rest = query.strip_prefix("query {")?.strip_suffix(" }")?;
+    let mut slugs = Vec::new();
+    while !rest.is_empty() {
+        rest = rest.strip_prefix(&format!(" v{}: repository(owner: \"", slugs.len()))?;
+        let (owner, after) = rest.split_once("\", name: \"")?;
+        let (name, after) = after.split_once("\") { visibility }")?;
+        slugs.push(format!("{owner}/{name}"));
+        rest = after;
+    }
+    (!slugs.is_empty()).then_some(slugs)
+}
+
+/// Answer that question as [`repository`] answers of one: `gh.visibility` says it of every
+/// repository, and `gh.visibility.rate-limited` is GraphQL's own refusal of the whole query.
+// llmlint: ignore[contracts_have_one_source_or_a_drift_gate] the query and its answer are
+// `onevcs`'s and GitHub's, declared as no data this repository can read. The gate is the real
+// linked `onevcs` asking it: a query that drifts is refused, and an answer that drifts reads as
+// none, so `review_reply`'s journeys of a kept visibility fail.
+fn visibilities(slugs: &[String], dir: &Path) -> ExitCode {
+    if dir.join("gh.visibility.rate-limited").exists() {
+        eprintln!("gh: GraphQL: API rate limit exceeded for user ID 1.");
+        return ExitCode::from(1);
+    }
+    let visibility = scripted_visibility(dir);
+    let mut data = serde_json::Map::new();
+    let mut errors = Vec::new();
+    for (at, slug) in slugs.iter().enumerate() {
+        let alias = format!("v{at}");
+        let answer = match visibility {
+            Some(visibility) => {
+                serde_json::json!({"visibility": visibility.word().to_uppercase()})
+            }
+            None => {
+                errors.push(serde_json::json!({
+                    "type": "NOT_FOUND", "path": [alias],
+                    "message": format!("Could not resolve to a Repository with the name '{slug}'."),
+                }));
+                serde_json::Value::Null
+            }
+        };
+        data.insert(alias, answer);
+    }
+    if errors.is_empty() {
+        println!("{}", serde_json::json!({ "data": data }));
+        return ExitCode::SUCCESS;
+    }
+    println!("{}", serde_json::json!({ "data": data, "errors": errors }));
+    eprintln!("gh: Could not resolve to a Repository");
+    ExitCode::from(1)
 }
 
 /// A repository's visibility, in GitHub's three words.
@@ -2974,6 +3044,9 @@ fn review_read(args: &[String], dir: &Path) -> ExitCode {
         }
     }
     let field = |key: &str| fields.get(key).map(String::as_str);
+    if let (1, Some(Some(asked))) = (fields.len(), field("query").map(visibility_question)) {
+        return visibilities(&asked, dir);
+    }
     // `onevcs::release_holdup`'s listing of the open change requests by head branch,
     // replayed from `gh.holdup-listing` — a GitHub response as it was recorded.
     if fields.len() == 3
