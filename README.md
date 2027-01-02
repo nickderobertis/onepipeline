@@ -1069,6 +1069,15 @@ plan or run it launched), and count the rest on a line naming `--all`; a process
 with no `ONEPIPELINE_LAUNCHER_SESSION` sees the whole host. A filter selects
 across the whole host, and `--json` always answers every matching item.
 
+Each command returns once what it wrote is in the host's item store. The board's copy of a
+task is written just after, by a process the command leaves running, which says what it did
+in `human-items/finish.log` under the runs root. `report` names every open task the board does
+not hold, since when, and whether it will be tried again. An item is completed, answered or
+dismissed here whether or not the board ever took it.
+
+A `check` an item expires by is waited for at most half a second by a read. One that is slower
+finishes afterwards, and its item is shown with its last result and when that was.
+
 Priorities read Critical, High, Medium and Low. Critical means drop everything
 for complete development disruption or critical production journeys down with
 only a human able to fix. High means substantial development outage, less

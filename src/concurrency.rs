@@ -1,7 +1,7 @@
 //! The repository-identity launch interlock, delegated to `onevcs`.
 //!
 //! Reached by calling that library, like every other operation this crate
-//! performs against it: [`onevcs::session_holders`] is the enumeration the
+//! performs against it: [`onevcs::session_holders_of`] is the enumeration the
 //! `session holders` verb prints, so the launcher reads the sibling's own typed
 //! records rather than re-parsing the JSON a process printed for a person.
 //!
@@ -72,14 +72,17 @@ pub fn holders(plan: &Plan) -> Result<Holdings> {
         .collect();
     let mut by_identity_and_token = BTreeMap::new();
     let mut identities = BTreeMap::new();
-    for repo in repos {
-        let found =
-            crate::spans::within("onevcs:session_holders", || onevcs::session_holders(repo))
-                .map_err(|error| {
-                    sibling(format!(
-                        "cannot read the session holders of {repo}: {error}"
-                    ))
-                })?;
+    // One call for them all, which reads the host's processes once however many there are.
+    let repos: Vec<&str> = repos.into_iter().collect();
+    let asked = crate::spans::within("onevcs:session_holders", || {
+        onevcs::session_holders_of(&repos)
+    });
+    for (repo, found) in repos.into_iter().zip(asked) {
+        let found = found.map_err(|error| {
+            sibling(format!(
+                "cannot read the session holders of {repo}: {error}"
+            ))
+        })?;
         let on: &mut BTreeSet<String> = identities.entry(repo.to_string()).or_default();
         for holder in found {
             on.insert(holder.identity.clone());

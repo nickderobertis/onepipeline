@@ -125,6 +125,16 @@ const RETRY_CEILING: u32 = 144;
 /// How many tasks one recovery pass tries at most.
 pub(crate) const PASS_TAKES: usize = 3;
 
+/// The wait of a task no recovery pass tries again: a moment that never comes, so the build
+/// before this one leaves it alone too.
+const GIVEN_UP: u64 = u64::MAX;
+
+/// The failure in a row at which a task the store will not create is given up. The store
+/// refuses one whose create it may have sent and cannot find, for as long as it cannot find
+/// it; what it looks through can lag an issue GitHub has filed by minutes, and the waits
+/// before a third try are half an hour.
+const GIVEN_UP_AFTER: u32 = 3;
+
 /// A wait named by `env`, as given, else `default`. Never scaled by the test time scale: a
 /// journey that reaches one of these waits names its own value, or moves its clock on.
 fn named_or(env: &str, default: Duration) -> Duration {
@@ -241,6 +251,15 @@ fn with_retries<T>(journal: &Path, change: impl FnOnce(&mut Retries) -> T) -> Op
     Some(answer)
 }
 
+/// Whether [`claim_pass`] would claim a pass now, asked without its lock: what a command
+/// asks before it leaves a process running for one.
+pub(crate) fn pass_due(journal: &Path) -> bool {
+    let every = millis(named_or(RECOVERY_ENV, RECOVERY_EVERY));
+    retries(journal)
+        .passed_ms
+        .is_none_or(|at| crate::sys::now_millis().saturating_sub(at) >= every)
+}
+
 /// Claim this host's recovery pass, if one is due: none has run within the interval. Answers
 /// the owed tasks among `items` it tries, due longest first — every one of them, so a pass
 /// a rate limit ends early still leaves the rest due. A claim that could not be kept claims
@@ -287,11 +306,15 @@ fn begun(journal: &Path, id: &str, content: Option<Kept>) {
     });
 }
 
-/// Count a failed try of `id`: the count its next backoff doubles from.
-fn failed(journal: &Path, id: &str) {
+/// Count a failed try of `id`: the count its next backoff doubles from. One whose create the
+/// store will not send again is given up at its [`GIVEN_UP_AFTER`]th.
+fn failed(journal: &Path, id: &str, kind: FailureKind) {
     with_retries(journal, |held| {
         let owed = held.tasks.entry(id.to_owned()).or_default();
         owed.failures = owed.failures.saturating_add(1);
+        if kind == FailureKind::NoSecondCreate && owed.failures >= GIVEN_UP_AFTER {
+            owed.due_ms = GIVEN_UP;
+        }
     });
 }
 
@@ -311,6 +334,49 @@ fn dismissal_reason(item: &HumanItem) -> Option<&str> {
         .as_ref()
         .filter(|_| dismissed(item.state))
         .and_then(|r| r.reason.as_deref())
+}
+
+/// The open tasks among `items` that the board does not hold, and since when: one never
+/// projected since it was raised, and one projected as resolved since it was opened again.
+pub(crate) fn unheld<'a>(
+    journal: &Path,
+    items: impl Iterator<Item = &'a HumanItem>,
+) -> Vec<super::present::Unheld> {
+    let (done, waits) = (projected(journal), retries(journal).tasks);
+    items
+        .filter(|item| item.kind == HumanItemKind::Task && item.state == HumanItemState::Open)
+        .filter_map(|item| {
+            let since = match done.get(&item.id).map(|record| record.state) {
+                Some(Projected::Open) => return None,
+                Some(Projected::Completed | Projected::Dismissed) => &item.updated_at,
+                None => &item.created_at,
+            };
+            Some(super::present::Unheld {
+                id: item.id.clone(),
+                title: item.title.clone(),
+                since: since.clone(),
+                given_up: waits
+                    .get(&item.id)
+                    .is_some_and(|owed| owed.due_ms == GIVEN_UP),
+            })
+        })
+        .collect()
+}
+
+/// Hold this host's one board write at a time, for `write`. Processes left running finish
+/// side by side, and two of them at one task would otherwise send its states out of order.
+/// Where the lock cannot be taken that is said and `write` runs all the same: the store's own
+/// intent is what keeps a task from being created twice.
+pub(crate) fn one_at_a_time<T>(journal: &Path, write: impl FnOnce() -> T) -> T {
+    let lock = journal.with_file_name("projecting.lock");
+    let _held = crate::sys::open_locked_append(&lock).map_err(|why| {
+        eprintln!(
+            "onepipeline: {} could not be locked ({why}); the board is written without waiting \
+             for another process writing to it",
+            lock.display()
+        );
+    });
+    write()
 }
 
 /// The tasks whose projection is owed.
@@ -503,6 +569,8 @@ pub(crate) struct Bound {
 pub(crate) enum FailureKind {
     Refused,
     RateLimited,
+    /// The store may have sent the task's create and finds nothing it filed, so it sends none.
+    NoSecondCreate,
 }
 
 /// Why a try failed, and which way.
@@ -520,13 +588,23 @@ impl From<String> for Failure {
     }
 }
 
-/// When `id` is next due for a recovery pass, as RFC 3339, where its wait is kept.
-pub(crate) fn due_at(journal: &Path, id: &str) -> Option<String> {
-    retries(journal)
-        .tasks
-        .get(id)
-        .map(|owed| crate::sys::rfc3339_from_millis(owed.due_ms))
+/// What a try that failed leaves `id` to: the next recovery pass, from when its wait is kept
+/// to, or a person.
+pub(crate) fn next_try(journal: &Path, id: &str) -> String {
+    match retries(journal).tasks.get(id).map(|owed| owed.due_ms) {
+        Some(GIVEN_UP) => format!("it is not tried again on its own: {TO_DO}"),
+        Some(due) => format!(
+            "it is projected again when it is next written, or by a recovery pass from {}",
+            crate::sys::rfc3339_from_millis(due)
+        ),
+        None => "it is projected again when it is next written, or by a recovery pass".to_owned(),
+    }
 }
+
+/// What a person does about a task given up.
+pub(crate) const TO_DO: &str = "look for it on the board, which may have filed it, and where it \
+                                is not there dismiss it here and raise it again under a new \
+                                dedup key";
 
 /// Tries of tasks into one `task_source`, as the store configured from `dir` places them:
 /// one engine for all of them, built at the first.
@@ -560,8 +638,8 @@ impl<'a> Projector<'a> {
 
     /// The store's engine and the runtime its calls run on. Where the boundary is active it
     /// carries the linked `onevcs` as its write policy, as every other store write of this
-    /// crate does, so a repository's visibility is asked in process, at most once a window,
-    /// and never by starting a process; its term scope is every private identity the host
+    /// crate does, so a repository's visibility is read in process, from the answer `onevcs`
+    /// keeps, and never by starting a process; its term scope is every private identity the host
     /// knows, the scope the store's own policy derived.
     fn engine(&mut self) -> Result<&(onetaskgraph_core::Engine, tokio::runtime::Runtime), String> {
         if self.engine.is_none() {
@@ -606,7 +684,7 @@ impl<'a> Projector<'a> {
                 Ok(tracker)
             }
             Err(failure) => {
-                failed(self.journal, &item.id);
+                failed(self.journal, &item.id, failure.kind);
                 Err(failure)
             }
         }
@@ -658,11 +736,18 @@ impl<'a> Projector<'a> {
             reason: dismissal_reason(item).map(str::to_owned),
         };
         let (engine, runtime) = self.engine().map_err(Failure::from)?;
+        // Ahead of the store, which asks about one repository at a time.
+        if engine.boundary_active() {
+            let named: Vec<&str> = content.repositories.iter().map(|r| r.as_str()).collect();
+            crate::boundary::current(&named);
+        }
         let bound = runtime
             .block_on(engine.project_human(&request, &crate::sys::hostname()))
             .map_err(|e| Failure {
                 kind: if crate::writeback::engine_rate_limited(&e) {
                     FailureKind::RateLimited
+                } else if no_second_create(&e) {
+                    FailureKind::NoSecondCreate
                 } else {
                     FailureKind::Refused
                 },
@@ -683,6 +768,18 @@ impl<'a> Projector<'a> {
             },
         })
     }
+}
+
+/// Whether `error` is the store's refusal to create a task its intent says it may have
+/// created already. It gives that no kind of its own, so its words are read: where they
+/// change, a task is retried for ever rather than given up, which
+/// `tests/host_actions`'s board journey fails on.
+fn no_second_create(error: &onetaskgraph_core::EngineError) -> bool {
+    matches!(
+        error,
+        onetaskgraph_core::EngineError::ProjectionRefused { message, .. }
+            if message.contains("no second create was sent")
+    )
 }
 
 /// Add `id`'s record to the projection record, read, changed and written whole under a

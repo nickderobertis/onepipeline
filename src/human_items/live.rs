@@ -301,6 +301,134 @@ fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.0
 }
 
+/// What one approval's authority answered, asked before the journal's lock is taken so that
+/// no other writer waits for it.
+struct Asked {
+    /// The item as it was asked about.
+    item: HumanItem,
+    actor: Actor,
+    answer: Answered,
+}
+
+/// What an item's authority did when it was asked to approve it.
+enum Answered {
+    /// Nothing: the item names no approval, and is completed as it stands.
+    Unasked,
+    /// It recorded the approval, which is owed an undo where the item does not take it.
+    Approved,
+    /// It holds another version than the item names, which this task asks for.
+    Replaced(Box<HumanItemInput>),
+    Refused(HumanItemRefusal),
+}
+
+impl Asked {
+    fn of(config: &super::config::EffectiveConfig, item: HumanItem, actor: &Actor) -> Self {
+        Self {
+            answer: match super::approval::complete(config, &item, actor) {
+                Ok(None) if item.approval.is_some() => Answered::Approved,
+                Ok(None) => Answered::Unasked,
+                Ok(Some(replacement)) => Answered::Replaced(Box::new(replacement)),
+                Err(why) => Answered::Refused(why),
+            },
+            item,
+            actor: actor.clone(),
+        }
+    }
+}
+
+/// What the authority said of `item`, judged under the journal's lock: an item that is not
+/// what it was asked about is refused, and nothing is recorded as approved.
+fn asked_of(asked: &[Asked], item: &HumanItem) -> Result<Option<HumanItemInput>, HumanItemRefusal> {
+    let Some(one) = asked.iter().find(|one| same_request(&one.item, item)) else {
+        return Err(conflict(format!(
+            "{} changed while its approval was being asked for, so nothing was approved: read it \
+             again",
+            item.id
+        )));
+    };
+    match &one.answer {
+        Answered::Unasked | Answered::Approved => Ok(None),
+        Answered::Replaced(replacement) => Ok(Some(HumanItemInput::clone(replacement))),
+        Answered::Refused(why) => Err(why.clone()),
+    }
+}
+
+/// Whether two readings of an item ask a person the same thing: all of it but where the
+/// board holds its copy and when it was last written.
+fn same_request(asked: &HumanItem, now: &HumanItem) -> bool {
+    let plain = |item: &HumanItem| HumanItem {
+        tracker: None,
+        updated_at: String::new(),
+        ..item.clone()
+    };
+    plain(asked) == plain(now)
+}
+
+/// The item an approving or reopening action names, and the choice it makes.
+fn named(action: &HumanItemAction) -> (&str, Option<&str>) {
+    match action {
+        HumanItemAction::Answer { id, choice, .. } => (id, choice.as_deref()),
+        HumanItemAction::Complete { id, .. } | HumanItemAction::Reopen { id, .. } => (id, None),
+        _ => ("", None),
+    }
+}
+
+/// The kind of item `action` may ask an authority about: none for a reopening, which asks
+/// for its undo itself, and for an action that is refused whatever the item is.
+fn asks(action: &HumanItemAction) -> Option<HumanItemKind> {
+    match action {
+        HumanItemAction::Answer {
+            choice,
+            text,
+            actor,
+            ..
+        } => (!actor.trim().is_empty()
+            && super::answer_refusal(choice.as_deref(), text.as_deref()).is_none())
+        .then_some(HumanItemKind::Question),
+        HumanItemAction::Complete { actor, .. } => {
+            (!actor.trim().is_empty()).then_some(HumanItemKind::Task)
+        }
+        _ => None,
+    }
+}
+
+/// Who takes an approving or reopening action.
+fn acting(action: &HumanItemAction) -> Actor {
+    match action {
+        HumanItemAction::Answer {
+            actor,
+            on_behalf_of,
+            provenance,
+            ..
+        }
+        | HumanItemAction::Complete {
+            actor,
+            on_behalf_of,
+            provenance,
+            ..
+        }
+        | HumanItemAction::Reopen {
+            actor,
+            on_behalf_of,
+            provenance,
+            ..
+        } => Actor {
+            actor: actor.clone(),
+            on_behalf_of: on_behalf_of.clone(),
+            provenance: *provenance,
+        },
+        _ => Actor::from_environment(),
+    }
+}
+
+/// A refusal's own words.
+fn reason_of(refusal: &HumanItemRefusal) -> String {
+    match refusal {
+        HumanItemRefusal::Conflict { reason } => reason.clone(),
+        other => other.to_string(),
+    }
+}
+
 /// A failure reading or writing the store, carried as the typed refusal every
 /// caller already handles.
 fn storage(what: &str, path: &Path, error: impl std::fmt::Display) -> HumanItemRefusal {
@@ -584,9 +712,36 @@ impl HumanItems {
             action,
             HumanItemAction::Reopen { .. } | HumanItemAction::Note { .. }
         );
-        let receipt = self.apply_with(action, &mut |item, actor| {
-            super::approval::complete(&config, item, actor)
-        })?;
+        // One approval at a time on this host, and a reopening, which undoes one, is one of
+        // them: what the board holds of an item then follows the order they were made in.
+        // Nothing else waits for it.
+        let mut asked = Vec::new();
+        let approving = match &action {
+            HumanItemAction::Complete { .. }
+            | HumanItemAction::Answer { .. }
+            | HumanItemAction::Reopen { .. } => {
+                let actor = acting(&action);
+                let (id, choice) = named(&action);
+                let approvable = || match asks(&action) {
+                    Some(kind) => self.approvable(id, kind, choice),
+                    None => Ok(None),
+                };
+                let item = approvable()?;
+                let held = (item.is_some() || matches!(action, HumanItemAction::Reopen { .. }))
+                    .then(|| self.approving())
+                    .transpose()?;
+                // Read again: another approval of it may have been the one waited for.
+                if let Some(item) = item.map_or(Ok(None), |_| approvable())? {
+                    asked.push(Asked::of(&config, item, &actor));
+                }
+                held
+            }
+            _ => None,
+        };
+        let receipt = self.apply_with(action, &mut |item, _| asked_of(&asked, item));
+        let receipt = self.settled(&config, &mut asked, receipt)?;
+        // Let go before the step is released, which waits on its run's driver.
+        drop(approving);
         if !resolves {
             return Ok(receipt);
         }
@@ -597,6 +752,76 @@ impl HumanItems {
             eprintln!("onepipeline: {why}");
         }
         Ok(receipt)
+    }
+
+    /// The item of `kind` resolving `id` with `choice` would ask an authority to approve, as
+    /// it stands: none where that asks nobody, or is refused before it would.
+    fn approvable(
+        &self,
+        id: &str,
+        kind: HumanItemKind,
+        choice: Option<&str>,
+    ) -> Result<Option<HumanItem>, HumanItemRefusal> {
+        Ok(self.items()?.remove(id).filter(|item| {
+            item.state == HumanItemState::Open && item.kind == kind && item.approves(choice)
+        }))
+    }
+
+    /// The lock one approval on this host holds from before its authority is asked until
+    /// what it said is recorded or taken back.
+    fn approving(&self) -> Result<std::fs::File, HumanItemRefusal> {
+        let path = self.dir().join("approving.lock");
+        crate::sys::open_locked_append(&path).map_err(|e| storage("lock", &path, e))
+    }
+
+    /// `outcome`, with every approval among `asked` that was recorded for nothing taken back.
+    fn settled<T>(
+        &self,
+        config: &super::config::EffectiveConfig,
+        asked: &mut Vec<Asked>,
+        outcome: Result<T, HumanItemRefusal>,
+    ) -> Result<T, HumanItemRefusal> {
+        outcome.map_err(|why| self.taken_back(config, asked, why))
+    }
+
+    /// The refusal `why` of what `asked` was approved for, once each approval the authority
+    /// recorded for it is undone — but for one the item now carries, which another person's
+    /// completion of it recorded. Says what was undone, and what could not be.
+    fn taken_back(
+        &self,
+        config: &super::config::EffectiveConfig,
+        asked: &mut Vec<Asked>,
+        why: HumanItemRefusal,
+    ) -> HumanItemRefusal {
+        let mut said = Vec::new();
+        let approved = |one: &Asked| matches!(one.answer, Answered::Approved);
+        for Asked { item, actor, .. } in asked.drain(..).filter(approved) {
+            let now = self
+                .items()
+                .ok()
+                .and_then(|mut items| items.remove(&item.id));
+            if now.is_some_and(|now| now.approved() && now.approval == item.approval) {
+                continue;
+            }
+            said.push(
+                match super::approval::undo(config, &item, &actor, "the board keeps it") {
+                    Ok(()) => format!(
+                        "the approval of {} recorded on the board a moment before was taken back",
+                        item.id
+                    ),
+                    Err(kept) => format!(
+                        "the board still holds the approval of {} recorded a moment before, which \
+                     could not be taken back: {}",
+                        item.id,
+                        reason_of(&kept)
+                    ),
+                },
+            );
+        }
+        if said.is_empty() {
+            return why;
+        }
+        conflict(format!("{}; {}", reason_of(&why), said.join("; ")))
     }
 
     /// Answer several open questions as one batch. A malformed batch is refused whole;
@@ -616,12 +841,44 @@ impl HumanItems {
             return Err(conflict(why));
         }
         let config = self.config.clone();
-        let mut writer = Writer::open(self)?;
-        let answered = writer.answer_batch(answers, &actor, &mut |item, actor| {
-            super::approval::complete(&config, item, actor)
+        let mut asked = Vec::new();
+        let mut approving = None;
+        for entry in &answers {
+            let choice = entry.choice.as_deref();
+            let question = HumanItemKind::Question;
+            if super::answer_refusal(choice, entry.text.as_deref()).is_some()
+                || self.approvable(&entry.id, question, choice)?.is_none()
+            {
+                continue;
+            }
+            if approving.is_none() {
+                approving = Some(self.approving()?);
+            }
+            if let Some(item) = self.approvable(&entry.id, question, choice)? {
+                asked.push(Asked::of(&config, item, &actor));
+            }
+        }
+        let answered = Writer::open(self).and_then(|mut writer| {
+            let answered =
+                writer.answer_batch(answers, &actor, &mut |item, _| asked_of(&asked, item));
+            writer.finish();
+            answered
         });
-        writer.finish();
-        let receipt = answered?;
+        let mut receipt = match answered {
+            Ok(receipt) => receipt,
+            Err(why) => {
+                return Err(self.taken_back(&config, &mut asked, why));
+            }
+        };
+        // An entry refused after the board recorded its approval has it taken back.
+        for refused in &mut receipt.refused {
+            let (mut of_entry, rest): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut asked)
+                .into_iter()
+                .partition(|one| one.item.id == refused.id);
+            asked = rest;
+            refused.refusal = self.taken_back(&config, &mut of_entry, refused.refusal.clone());
+        }
+        drop(approving);
         // As a single answer's: durable already, and what cannot be released now is
         // released by the run's driver.
         for answer in &receipt.answered {
@@ -716,21 +973,24 @@ impl HumanItems {
     }
 
     /// The caught-up snapshot, after sweeping its expiry conditions: what every read
-    /// answers from, so none answers an open item whose condition holds.
+    /// answers from, so none answers an open item whose condition is known to hold. A due
+    /// check is waited for [`super::expiry::READ_WAITS`] at most, and its item is otherwise
+    /// answered by its last result.
     fn swept(&self) -> Result<(Snapshot, ReadTelemetry), HumanItemRefusal> {
         let (snapshot, mut telemetry) = self.recovered()?;
         let started = Instant::now();
-        let swept = super::expiry::sweep(self, &snapshot.items, &snapshot.runs)?;
+        let swept = super::expiry::sweep(
+            self,
+            &snapshot.items,
+            &snapshot.runs,
+            super::expiry::Checks::Left(super::expiry::READ_WAITS),
+        )?;
         telemetry.conditions_evaluated = swept.evaluated;
         telemetry.checks_run = swept.sweep.checks_run;
-        let snapshot = if !swept.expired.is_empty() {
-            self.release_expired(&swept.expired);
+        self.release_expired(&swept.expired);
+        // An expiry, or a check that answered: what it came to is read from the store.
+        let snapshot = if !swept.expired.is_empty() || swept.sweep.checks_run > 0 {
             self.read()?.0
-        } else if swept.sweep.checks_run > 0 {
-            // Nothing expired, and the checks it ran have outcomes to show.
-            let mut snapshot = snapshot;
-            snapshot.checks = super::expiry::statuses(self, &snapshot.items);
-            snapshot
         } else {
             snapshot
         };
@@ -752,6 +1012,11 @@ impl HumanItems {
     /// The directory the journal and its private records live in.
     pub(super) fn store_dir(&self) -> PathBuf {
         self.dir()
+    }
+
+    /// Where the store `task_source` names is configured from.
+    pub(super) fn working_dir(&self) -> &Path {
+        &self.dir
     }
 
     /// The lock every reader of the index, and every claim of a check, takes.
@@ -802,28 +1067,71 @@ impl HumanItems {
         Ok((self.read()?.0, telemetry))
     }
 
+    /// Have the board catch up with the tasks a write wrote, after the write: by the one
+    /// process a command leaves running, or here where none can be left.
+    fn project_written(&self, written: &BTreeSet<String>) {
+        if written.is_empty() || self.config.human_items.task_source.is_none() || projecting() {
+            return;
+        }
+        if !super::finishing::held(written) {
+            self.finish_later(written.clone(), false);
+        }
+    }
+
+    /// Leave one process running that has the board catch up with `written` and, with
+    /// `recover`, runs this host's recovery pass. Nothing is started for neither.
+    pub(crate) fn finish_later(&self, written: BTreeSet<String>, recover: bool) {
+        if written.is_empty() && !recover {
+            return;
+        }
+        let left = super::finishing::Left {
+            written,
+            recover,
+            checks: false,
+        };
+        if !super::finishing::leave(self, &left) {
+            self.project_now(&left.written);
+            if recover {
+                self.recover();
+            }
+        }
+    }
+
+    /// Whether a recovery pass is due on this host, into a board it has.
+    pub(crate) fn pass_due(&self) -> bool {
+        self.config.human_items.task_source.is_some()
+            && super::projection::pass_due(&self.journal())
+    }
+
     /// Project the tasks among `written` whose state is ahead of what was last projected
     /// into the configured `task_source`, outside the journal's lock: the tasks a write
     /// wrote, and none other. A refusal is said; the local item and its hold stand, and it
     /// is tried again by its own next write or by a recovery pass ([`Self::recover`]).
-    fn project_written(&self, written: &BTreeSet<String>) {
+    pub(super) fn project_now(&self, written: &BTreeSet<String>) {
         if written.is_empty() {
             return;
         }
         self.projecting(|store, projector| {
-            let pending = store
-                .items()
-                .map(|items| {
-                    super::projection::pending(
-                        projector.journal(),
-                        items.values().filter(|item| written.contains(&item.id)),
-                    )
-                })
-                .unwrap_or_default();
-            for item in pending {
-                store.attempted(projector, &item);
+            for id in written {
+                store.caught_up_on_board(projector, id);
             }
         });
+    }
+
+    /// Project the task `id` as it stands, where the board is behind it, alone on this host:
+    /// what it is now is read once every earlier board write is over, so its states reach
+    /// the board in order and one another process delivered is not sent again.
+    fn caught_up_on_board(
+        &self,
+        projector: &mut super::projection::Projector<'_>,
+        id: &str,
+    ) -> Option<super::projection::FailureKind> {
+        let journal = self.journal();
+        super::projection::one_at_a_time(&journal, || {
+            let items = self.items().ok()?;
+            let item = super::projection::pending(&journal, items.get(id).into_iter()).pop()?;
+            self.attempted(projector, &item)
+        })
     }
 
     /// Run this host's recovery pass, if one is due: at most one every interval across every
@@ -839,7 +1147,7 @@ impl HumanItems {
                 return;
             };
             for item in due.iter().take(super::projection::PASS_TAKES) {
-                if store.attempted(projector, item)
+                if store.caught_up_on_board(projector, &item.id)
                     == Some(super::projection::FailureKind::RateLimited)
                 {
                     break;
@@ -848,17 +1156,28 @@ impl HumanItems {
         });
     }
 
+    /// The open tasks among `views` the board does not hold: none where no board is
+    /// configured.
+    pub(super) fn unheld(&self, views: &[HumanItemView]) -> Vec<super::present::Unheld> {
+        if self.config.human_items.task_source.is_none() {
+            return Vec::new();
+        }
+        super::projection::unheld(&self.journal(), views.iter().map(|view| &view.item))
+    }
+
+    /// The checks of `views`' open items that are due and have not answered.
+    pub(super) fn unanswered_checks(&self, views: &[HumanItemView]) -> super::present::Waiting {
+        super::expiry::unanswered(self, views.iter().map(|view| &view.item))
+    }
+
     /// Run `project` with a projector into the configured `task_source`, unless none is
     /// configured or this thread is already projecting: a tracker bound by a projection is a
     /// write of its own, which projects nothing again.
     fn projecting(&self, project: impl FnOnce(&Self, &mut super::projection::Projector<'_>)) {
-        thread_local! {
-            static PROJECTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        }
         let Some(source) = self.config.human_items.task_source.clone() else {
             return;
         };
-        if PROJECTING.with(std::cell::Cell::get) {
+        if projecting() {
             return;
         }
         PROJECTING.with(|p| p.set(true));
@@ -892,12 +1211,10 @@ impl HumanItems {
             }
             Err(failure) => {
                 let source = projector.source();
-                let due = super::projection::due_at(projector.journal(), &item.id)
-                    .map_or_else(String::new, |at| format!(" from {at}"));
+                let next = super::projection::next_try(projector.journal(), &item.id);
                 eprintln!(
                     "onepipeline: the task {} is recorded and held as it is, and its projection \
-                     into {source} failed: {}; it is projected again when it is next written, or \
-                     by a recovery pass{due}",
+                     into {source} failed: {}; {next}",
                     item.id, failure.why
                 );
                 Some(failure.kind)
@@ -1771,6 +2088,15 @@ pub(crate) fn wrote_a_question() -> bool {
     QUESTION_WRITTEN.load(Ordering::Relaxed)
 }
 
+thread_local! {
+    /// Whether this thread is projecting: a tracker a projection binds is a write of its own.
+    static PROJECTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn projecting() -> bool {
+    PROJECTING.with(std::cell::Cell::get)
+}
+
 struct Writer<'a> {
     store: &'a HumanItems,
     file: std::fs::File,
@@ -2287,7 +2613,7 @@ impl<'a> Writer<'a> {
         // Only what the authority recorded is taken back: a task's completion, or a
         // question's answer with the choice it is bound to.
         if item.approval.is_some() && item.approved() {
-            super::approval::undo(config, &item, &actor)?;
+            super::approval::undo(config, &item, &actor, super::approval::STAYS_COMPLETED)?;
         }
         item.state = HumanItemState::Open;
         item.resolution = None;

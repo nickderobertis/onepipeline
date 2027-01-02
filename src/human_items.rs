@@ -4,6 +4,7 @@ pub mod config;
 pub(crate) mod delivery;
 mod durable;
 mod expiry;
+pub(crate) mod finishing;
 mod live;
 pub mod phases;
 mod present;
@@ -2664,9 +2665,18 @@ fn to_json<T: Serialize>(value: &T) -> crate::error::Result<String> {
     serde_json::to_string(value).map_err(|e| crate::error::Error::Invalid(e.to_string()))
 }
 
-/// The one printable manager report: a count and what it reaches, then the
-/// blocking items and the rest, each in brief or with its full body.
-fn report(views: &[HumanItemView], reach: Option<&str>, full: bool) -> String {
+/// What a report says of its items beside the items themselves.
+#[derive(Default)]
+struct Beyond {
+    /// The open tasks among them that the board does not hold, and since when.
+    unheld: Vec<present::Unheld>,
+    /// The checks among them that are due and have not answered.
+    waiting: present::Waiting,
+}
+
+/// The one printable manager report: a count and what it reaches, the tasks the board does
+/// not hold, then the blocking items and the rest, each in brief or with its full body.
+fn report(views: &[HumanItemView], reach: Option<&str>, full: bool, beyond: &Beyond) -> String {
     let blocking: Vec<_> = views.iter().filter(|v| v.item.is_blocking()).collect();
     let rest: Vec<_> = views.iter().filter(|v| !v.item.is_blocking()).collect();
     let mut out = format!(
@@ -2675,6 +2685,7 @@ fn report(views: &[HumanItemView], reach: Option<&str>, full: bool) -> String {
         blocking.len()
     );
     out.push_str(reach.unwrap_or_default());
+    out.push_str(&present::unheld(&beyond.unheld));
     for (heading, group) in [("Blocking", blocking), ("Not blocking", rest)] {
         if group.is_empty() {
             continue;
@@ -2683,9 +2694,11 @@ fn report(views: &[HumanItemView], reach: Option<&str>, full: bool) -> String {
         for view in group {
             if !full {
                 out.push_str(&present::compact(view));
+                out.push_str(&present::unanswered(view, &beyond.waiting));
                 continue;
             }
             out.push_str(&render(&view.item, &view.blocked, &view.checks));
+            out.push_str(&present::unanswered(view, &beyond.waiting));
             for plan in &view.blocked.plans {
                 for node in &plan.preview {
                     out.push_str(&format!(
@@ -2736,9 +2749,14 @@ fn live_dispatch(command: HumanItemsCommand) -> crate::error::Result<i32> {
             | HumanItemsCommand::AnswerBatch { .. }
     );
     let mut opened = None;
+    // What the command writes reaches the board, and a due pass runs, once it is over and in
+    // the one process it leaves running: what it answers is already on disk and printed.
+    finishing::hold();
     let answered = live_command(command, &mut rendered, &mut opened);
-    if let Some(store) = opened.filter(|_| recovers && !live::wrote_a_question()) {
-        store.recover();
+    let written = finishing::take();
+    if let Some(store) = opened {
+        let recovers = recovers && !live::wrote_a_question() && store.pass_due();
+        store.finish_later(written, recovers);
     }
     live::record_telemetry(&serde_json::json!({
         "pid": std::process::id(),
@@ -2851,6 +2869,7 @@ fn live_command(
         HumanItemsCommand::List(query) => {
             let views = store.query(&query.filter).map_err(|e| refused(&e))?;
             let (views, line) = present::narrowed(views, &reach(&store, &query));
+            let waiting = store.unanswered_checks(&views);
             let started = std::time::Instant::now();
             let mut text = line.unwrap_or_default();
             for view in &views {
@@ -2859,6 +2878,7 @@ fn live_command(
                 } else {
                     text.push_str(&present::compact(view));
                 }
+                text.push_str(&present::unanswered(view, &waiting));
             }
             print!("{text}");
             *rendered = started.elapsed().as_secs_f64() * 1000.0;
@@ -2867,8 +2887,12 @@ fn live_command(
         HumanItemsCommand::Report(query) => {
             let views = store.query(&query.filter).map_err(|e| refused(&e))?;
             let (views, line) = present::narrowed(views, &reach(&store, &query));
+            let beyond = Beyond {
+                unheld: store.unheld(&views),
+                waiting: store.unanswered_checks(&views),
+            };
             let started = std::time::Instant::now();
-            print!("{}", report(&views, line.as_deref(), query.full));
+            print!("{}", report(&views, line.as_deref(), query.full, &beyond));
             *rendered = started.elapsed().as_secs_f64() * 1000.0;
             Ok(0)
         }

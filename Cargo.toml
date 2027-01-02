@@ -1132,9 +1132,10 @@ oneagentgraph = "0.23.0"
 # GitHub's visibility answer for a day, shared by every command of the host, and answers about
 # many repositories for at most one question (`inspect_repositories`, onevcs #889); a declared
 # visibility still wins, and publication still asks. A requirement because `^0.80` admits no
-# 0.81.x; onevcs-testing 0.23.26 pins it exactly, and its `history` writes the recorded history
-# `tests/host_history` builds a synthetic host on.
-onevcs = "0.81.1"
+# 0.81.x; its `onevcs-testing` `history` writes the recorded history `tests/host_history` builds
+# a synthetic host on. 0.81.2 names the sessions holding several repositories from one reading
+# of the host (`session_holders_of`, onevcs #895), which is what a launch asks.
+onevcs = "0.81.2"
 # The GitHub usage record's labels and manager session: `src/usage.rs` sets what this
 # process's own calls are recorded under, and hands the same to every process it launches.
 # The `onevcs` and `onetaskgraph` above link the same release, so it resolves once; 0.1.2 is
@@ -1557,7 +1558,7 @@ oneharness-core = "0.48.0"
 # pair to the newest each requirement permits and refuses a lock carrying either
 # twice, so the versions stay on the line below and in the lock rather than being
 # restated here.
-onevcs-testing = "=0.23.26"
+onevcs-testing = "=0.23.27"
 # The store, linked: `src/taskgraph.rs` says how the engine calls it. `-plugin-api` is
 # named for the values the store answers with, and `-local-md` for the plugin
 # `crates/testfakes` hosts in process.
@@ -2239,6 +2240,12 @@ path = "tests/host_history/main.rs"
 [[test]]
 name = "host_history"
 path = "tests/host_history/journeys.rs"
+
+# What the commands that act for a person ask, wait for and leave behind, over that synthetic
+# host: counted by the `host-actions-e2e` project's `test` and timed by its `timed`.
+[[test]]
+name = "host_actions"
+path = "tests/host_actions/main.rs"
 
 # A CLI binary: optimize for a small, fast-starting artifact.
 #

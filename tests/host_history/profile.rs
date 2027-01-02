@@ -80,35 +80,59 @@ fn wire(command: &mut Command, stdin: Option<&Path>, output: &Path) -> Outcome<(
     Ok(())
 }
 
-/// Run the command once, untraced, and answer what it spent, with no count of its calls, and
-/// what it wrote to stderr.
-pub fn timed(subject: &Subject<'_>, stdin: Option<&Path>) -> Outcome<(Record, String)> {
-    let spans = subject.scratch.join("spans");
+/// What one execution of a command cost, nothing tracing it: a [`Record`]'s figures but the
+/// counts, for a journey that runs each command too often, or too soon, to run it again.
+pub struct Timed {
+    pub exit_status: i32,
+    pub wall_seconds: f64,
+    pub cpu_seconds: f64,
+    pub peak_rss_bytes: u64,
+    pub read_bytes: u64,
+    /// When it started and ended, in seconds since the epoch.
+    pub within: (f64, f64),
+    pub spans: Map<String, Value>,
+}
+
+/// Run `command` once, its output under `scratch` as `timed.stdout` and `timed.stderr`.
+pub fn once(mut command: Command, stdin: Option<&Path>, scratch: &Path) -> Outcome<Timed> {
+    let spans = scratch.join("spans");
     std::fs::create_dir_all(&spans).map_err(|e| format!("{}: {e}", spans.display()))?;
-    (subject.before)()?;
-    let mut timed = (subject.command)();
-    let output = subject.scratch.join("timed");
-    wire(&mut timed, stdin, &output)?;
-    timed.env("ONEPIPELINE_PROFILE_SPANS", &spans);
+    wire(&mut command, stdin, &scratch.join("timed"))?;
+    command.env("ONEPIPELINE_PROFILE_SPANS", &spans);
     let began = now();
-    let ended = run_untraced(&mut timed)?;
-    let host_requests = requests_between(subject.requests.as_deref(), began, now());
-    let said = read_lossy(&output.with_extension("stderr"));
-    let record = Record {
-        schema: SCHEMA,
-        command: subject.label.clone(),
+    let ended = run_untraced(&mut command)?;
+    Ok(Timed {
         exit_status: ended.status,
         wall_seconds: ended.wall,
         cpu_seconds: ended.cpu,
         peak_rss_bytes: ended.peak,
         read_bytes: ended.read,
+        within: (began, now()),
+        spans: spans_of(&spans, ended.pid),
+    })
+}
+
+/// Run the command once, untraced, and answer what it spent, with no count of its calls, and
+/// what it wrote to stderr.
+pub fn timed(subject: &Subject<'_>, stdin: Option<&Path>) -> Outcome<(Record, String)> {
+    (subject.before)()?;
+    let ended = once((subject.command)(), stdin, &subject.scratch)?;
+    let (began, over) = ended.within;
+    let record = Record {
+        schema: SCHEMA,
+        command: subject.label.clone(),
+        exit_status: ended.exit_status,
+        wall_seconds: ended.wall_seconds,
+        cpu_seconds: ended.cpu_seconds,
+        peak_rss_bytes: ended.peak_rss_bytes,
+        read_bytes: ended.read_bytes,
         opens: 0,
         repeat_opens: 0,
         processes: 0,
-        host_requests,
-        spans: spans_of(&spans, ended.pid),
+        host_requests: requests_between(subject.requests.as_deref(), began, over),
+        spans: ended.spans,
     };
-    Ok((record, said))
+    Ok((record, read_lossy(&subject.scratch.join("timed.stderr"))))
 }
 
 /// Run the command twice and answer what it did, and what its first execution wrote to stderr.

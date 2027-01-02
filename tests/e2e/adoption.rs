@@ -645,6 +645,115 @@ fn the_siblings_other_two_release_kinds_reach_this_run_through_the_public_sessio
     world.run(&["stop", &other_run]).exited(0);
 }
 
+/// The repositories' own read locks, held as another process reading where their work landed
+/// holds them, so a driver's read of its settled sessions stays open until these are dropped.
+#[cfg(target_os = "linux")]
+fn hold_reads(world: &World) -> Vec<std::fs::File> {
+    std::fs::read_dir(world.onevcs_home().join("workspaces"))
+        .expect("the repositories' directories")
+        .map(|repository| {
+            let path = repository.expect("one").path().join("onevcs-reads.lock");
+            let mut options = std::fs::OpenOptions::new();
+            let lock = options.create(true).truncate(false).write(true).open(path);
+            let lock = lock.expect("a repository's lock");
+            lock.lock().expect("the lock");
+            lock
+        })
+        .collect()
+}
+
+/// A run named `name` whose first step landed work that has been released since, and whose
+/// driver is reading that, held open until what this answers beside it is dropped.
+#[cfg(target_os = "linux")]
+fn reading_held_open(name: &str) -> (World, String, Vec<std::fs::File>) {
+    // On the journey's clock, so that read comes due when this says so and not before.
+    let world = World::new(name)
+        .with_env("ONEPIPELINE_RELEASE_POLL_SECONDS", "600")
+        .on_journey_clock();
+    world.write_graphs();
+    let (engine_repo, _consumer) = two_repositories(&world);
+    let (script, answer) = world.probe_in(&engine_repo, ENGINE);
+    world.releases(&automated(&script));
+    releases_at(&answer, "0.1.0");
+    world.script("keeper.wait", "hold");
+    let keeper = crate::harness::agent("keeper", &[]);
+    let run = start(&world, name, vec![engine(), keeper]);
+    world.until("the engine to settle", |world| settled(world, &run, ENGINE));
+    let landed = branch_of(&world, &run, ENGINE);
+    releases_at(&answer, "0.2.0");
+    let released = world.on_onevcs(|| onevcs::release_status(&landed, None).expect("an answer"));
+    assert!(matches!(released, onevcs::ReleaseStatus::Released { .. }));
+
+    let held = hold_reads(&world);
+    world.clock().advance(std::time::Duration::from_secs(601));
+    let driver = world.run_json(&run, "launch.json")["pid"].to_string();
+    world.until("the driver's read to wait on the lock", |_| {
+        let locks = std::fs::read_to_string("/proc/locks").expect("the kernel's locks");
+        // `1: -> FLOCK  ADVISORY  WRITE 4242 08:01:99 0 EOF` is one that waits.
+        locks.lines().any(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            fields.get(1) == Some(&"->") && fields.get(5) == Some(&driver.as_str())
+        })
+    });
+    assert!(world.events_of(&run, "release-observed").is_empty());
+    (world, run, held)
+}
+
+#[cfg(target_os = "linux")]
+fn settled(world: &World, run: &str, node: &str) -> bool {
+    let settled = world.events_of(run, "node-settled");
+    settled.iter().any(|event| event["labels"]["node"] == node)
+}
+
+/// A run whose last step settles while its driver reads what was released of its work closes
+/// out after that read, so the release is in the run's record, once, ahead of its ending.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_closes_out_after_the_release_read_its_driver_has_open() {
+    let (world, run, held) = reading_held_open("adoption-read-close-out");
+    world.release("keeper.go");
+    world.until("the last step to settle", |world| {
+        settled(world, &run, "keeper")
+    });
+    // Far longer than a run with nothing left to read takes to close out.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let kinds = || -> Vec<String> {
+        let journal = world.journal(&run);
+        let kind = |event: &Value| event["kind"].as_str().expect("a kind").to_owned();
+        journal.iter().map(kind).collect()
+    };
+    let before = kinds();
+    assert_eq!(before.last().map(String::as_str), Some("node-settled"));
+    drop(held);
+    world.until_driver_exited(&run);
+    let after = &kinds()[before.len()..];
+    assert_eq!(after[0], "release-observed", "{after:?}");
+    assert!(after.contains(&"driver-exited".to_owned()), "{after:?}");
+    assert_eq!(world.events_of(&run, "release-observed").len(), 1);
+    no_record_arrived_twice(&world, &run);
+}
+
+/// A driver stopped while it reads what was released of its run's work leaves without that
+/// read, and loses nothing by it: the next driver relays the release, once.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_driver_stopped_with_its_release_read_open_leaves_the_release_to_the_next() {
+    let (world, run, held) = reading_held_open("adoption-read-stopped");
+    world.run(&["stop", &run]).exited(0);
+    world.until_driver_exited(&run);
+    assert!(world.events_of(&run, "release-observed").is_empty());
+    drop(held);
+
+    world.release("keeper.go");
+    world.run(&["adopt", &run, "--detach"]).exited(0);
+    world.until("the release to reach the run", |world| {
+        !world.events_of(&run, "release-observed").is_empty()
+    });
+    world.until_driver_exited(&run);
+    assert_eq!(world.events_of(&run, "release-observed").len(), 1);
+    no_record_arrived_twice(&world, &run);
+}
+
 /// A branch two sessions have worked on has its release attributed through the
 /// **newest** of them, not the one it superseded.
 ///

@@ -124,18 +124,22 @@ fn handed(world: &World, what: &str) -> Vec<String> {
         .collect()
 }
 
-/// How many times `repository`'s required checks were asked, since the world began: one read
-/// of the base's rulesets per ask, beside which onevcs reads its classic protection.
+/// How many times `repository`'s required checks were asked, since the world began: one
+/// selection of them in the one query a command makes, or one REST read of its rulesets.
 fn protection_reads(world: &World, repository: &str) -> usize {
+    let (selected, read) = (
+        format!("name: \"{repository}\") {{ ...Required }}"),
+        format!("repos/owner/{repository}/rules/branches/"),
+    );
     world
         .invocations()
         .into_iter()
         .filter(|call| call["tool"] == "gh")
         .filter(|call| {
             call["args"].as_array().is_some_and(|args| {
-                args.iter().filter_map(Value::as_str).any(|arg| {
-                    arg.starts_with(&format!("repos/owner/{repository}/rules/branches/"))
-                })
+                args.iter()
+                    .filter_map(Value::as_str)
+                    .any(|arg| arg.contains(&selected) || arg.starts_with(&read))
             })
         })
         .count()

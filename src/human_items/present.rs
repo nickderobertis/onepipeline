@@ -290,6 +290,76 @@ fn failed_checks(view: &HumanItemView) -> String {
         .collect()
 }
 
+/// By item id, its checks that are due and have not answered, by their condition's place.
+pub(crate) type Waiting = std::collections::BTreeMap<String, Vec<usize>>;
+
+/// Each of an item's due checks that has not answered, one line each: the item above is
+/// shown by its last result, and this says which that was and when.
+pub(crate) fn unanswered(view: &HumanItemView, waiting: &Waiting) -> String {
+    let Some(places) = waiting.get(&view.item.id) else {
+        return String::new();
+    };
+    places
+        .iter()
+        .filter_map(|place| {
+            let HumanItemExpiryCondition::Check { command, .. } = view.item.expiry.get(*place)?
+            else {
+                return None;
+            };
+            let last = view
+                .checks
+                .iter()
+                .find(|check| usize::try_from(check.condition).is_ok_and(|at| at == *place))
+                .map_or_else(|| "it has never answered".to_owned(), check_outcome);
+            Some(format!(
+                "  check [{place}] `{}` has not answered yet; {last}\n",
+                command.join(" ")
+            ))
+        })
+        .collect()
+}
+
+/// An open task the board does not hold.
+// llmlint: ignore[invalid_states_unrepresentable] the title, id and moment of a `HumanItem` its decoder already checked, copied to be printed once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unheld {
+    /// The item's id.
+    pub(crate) id: String,
+    /// Its title.
+    pub(crate) title: String,
+    /// When it last became what the board does not show: raised, or opened again.
+    pub(crate) since: String,
+    /// Whether no recovery pass tries it again.
+    pub(crate) given_up: bool,
+}
+
+/// How many open tasks the board does not hold, which, and since when; empty for none.
+pub(crate) fn unheld(tasks: &[Unheld]) -> String {
+    let Some(oldest) = tasks.iter().map(|task| task.since.as_str()).min() else {
+        return String::new();
+    };
+    let mut out = format!(
+        "\nNot on the board: {} open task{}, the oldest since {oldest}. Each is saved on this \
+         host, and is completed or dismissed here as any other.\n",
+        tasks.len(),
+        if tasks.len() == 1 { "" } else { "s" }
+    );
+    for task in tasks {
+        out.push_str(&format!(
+            "- {} ({}) since {}: {}\n",
+            task.title.trim(),
+            task.id,
+            task.since,
+            if task.given_up {
+                format!("it will not be tried again; {}", super::projection::TO_DO)
+            } else {
+                "it is tried again on its own".to_owned()
+            }
+        ));
+    }
+    out
+}
+
 /// One item as a compact entry: title and id, then priority, kind, what it
 /// blocks and its source, then a one-line description and any answer.
 pub(crate) fn compact(view: &HumanItemView) -> String {

@@ -332,6 +332,13 @@ pub enum Command {
     /// and a task, exactly as the sibling's own `run` takes them.
     #[command(hide = true, name = crate::agentgraph::DRIVE_VERB)]
     Drive(DriveArgs),
+    /// Finish what a command of this crate left for after it: the board's copies of the
+    /// human items it wrote, a recovery pass, and expiry checks.
+    ///
+    /// Not part of the documented surface and hidden from `--help`: nothing but this crate
+    /// starts it.
+    #[command(hide = true, name = crate::human_items::finishing::VERB)]
+    FinishHumanItems(FinishHumanItemsArgs),
 }
 
 /// What a plan may be asked, short of running it.
@@ -1046,6 +1053,20 @@ pub struct DriveRunArgs {
     /// under the lock this process is the one to hold.
     #[arg(long = ADOPT_FLAG)]
     pub adopt: bool,
+}
+
+/// `onepipeline finish-human-items` — what a command left for after it.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FinishHumanItemsArgs {
+    /// A task the command wrote, whose board copy is owed.
+    #[arg(long)]
+    pub written: Vec<String>,
+    /// Run this host's recovery pass, if it is still due.
+    #[arg(long)]
+    pub recover: bool,
+    /// Run the expiry checks that are due.
+    #[arg(long)]
+    pub checks: bool,
 }
 
 /// `onepipeline fetch-review-comments` — see `src/review_fetch.rs`.

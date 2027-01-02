@@ -10113,15 +10113,17 @@ and this build makes each as follows until it is ruled on.
    `--fingerprint` flag is what a bus pass cache's `bar_fingerprint` runs, so a cached
    pass is keyed by the scope, the clearances and the scoped terms as well as the bytes.
 6. **Clearance is read through `onevcs::inspect_repositories`** at load, at every live
-   edit, and for every envelope judged, for at most one host read per distinct repository:
-   a kept `public` stands, and a kept `private` is asked again before anything is decided
-   by it, because what is written to a repository made public since would not be screened.
-   One the host does not confirm is screened as public, and its terms stay in the scope. A dispatch and
+   edit, and for every envelope judged, for at most one question to the host about all of
+   them. `onevcs` keeps the host's answer for a day, `public` and `private` alike, and nothing
+   here asks again on account of its age: the user's ruling. So for up to a day after a
+   private repository is made public, text this crate writes to it or to its board is not
+   screened for private names, unless somebody refreshes with
+   `onevcs boundary inspect --refresh`. Publishing code still asks. A dispatch and
    a write-back read the resolution the run's plan last took, made again whenever an
    accepted edit changes what a node names, is classified as, or depends on — which is
    when the design recomputes the scope — so a visibility that changes under an
    unchanged plan reaches them at the next such edit, and reaches every load, live edit
-   and envelope at once.
+   and envelope as soon as `onevcs` holds it.
 7. **A consumer's `branch` and `resume` are refused in a document, and checked at
    dispatch otherwise.** The engine itself pins both on a consumer it cancelled and
    requeued, to the export's own branch, so a live edit's check cannot tell that pin
@@ -15672,3 +15674,55 @@ and of what the commands print:
 
 An engine that knows neither file never opens it, and lists a run this build wrote without
 folding it.
+
+## 205. The commands that act for a person wait for nothing they need not — OPEN
+
+**Proposal to the planner who owns `docs/contract.md`**, for the task of node `host-actions`. What
+this build decided, and where it departs from the contract's text:
+
+- **`channel::QueuedCommands` and `channel::layout::QueuedCommands` carry an optional
+  `required_checks`**, `channel::layout::RequiredChecksRead`: what a merge into each repository of
+  the nodes a reply edits requires, as the reply's command just read it, and when. The record keeps
+  `agent.queued-commands@1`, whose released readers ignore it, and the reply envelope and its
+  version are untouched, since a released driver refuses an unknown field there. A driver decides
+  by it for 60 seconds from `read_at`, for that record alone, and otherwise asks for itself. One it
+  cannot read is absent. The field stops Rust code that builds either struct, so the release
+  announces a break, and the generated planner-channel bundle advances from 3.4.0 to 3.5.0.
+- **A read waits at most half a second for due expiry checks**, where the contract has a sweep wait
+  for the longest of their timeouts. A check that has not answered finishes afterwards, in a process
+  the read leaves running, and its item is printed with its last result and when that was. A
+  driver's pass waits for none. `HumanItems::expire_due` is the sweep the contract states, and waits
+  for the last, as does a `watch`. `checks.json` is unchanged.
+- **A human-items command returns once its item is in the store**, and one hidden process,
+  `onepipeline finish-human-items`, writes the board's copy, runs a due recovery pass and runs due
+  checks. It says what it did in `human-items/finish.log`. A program that embeds this crate and
+  answers no command line of it has no such process: it writes the board before the call returns, as
+  before, and finishes due checks on a thread of its own.
+- **`report` names the open tasks the board does not hold**, how many and since when, in its text
+  alone: `--json` keeps its shape. A task the store will not create again — one whose create it may
+  have sent and cannot find — is given up at its third failure in a row, by a wait in
+  `projection-retries.json` that never comes due, and `report` says so and what a person does.
+- **An approval's authority is asked before the item journal's lock is taken**, under a lock only
+  approvals and reopenings take. Where the item changed meanwhile, the recorded approval is undone
+  through its adapter's `undo` and the person is told, or told that the board keeps it where the
+  adapter declares none or refuses.
+- **A driver reads its run's settled sessions beside its loop** — what was released of their landed
+  work, the landings whose issues are to be closed, and the checks still running — each of the three
+  one read at a time on a thread of its own, and acts on what it answers on a later pass, by the
+  same rules. It closes a run out after such a read and never during one, so its records keep their
+  order. A reply that arrives meanwhile is answered.
+- **A launch reads its repositories' session holders in one `onevcs` call**, which reads the host's
+  processes once however many repositories the plan names. The very first launch on a host pays once
+  for onevcs to index its event streams — 1.22 seconds in all where a host holds 6,000 sessions —
+  and the budget on a launch, whose host has that index, does not cover it.
+- **A driver and a reply's command wake each other through a file watch**, on Linux. Elsewhere, and
+  where the host gives no watch, each finds the other at the intervals they always looked at.
+
+`tests/host_actions` drives all of it over one loopback GitHub, and `tests/release_channel` holds the
+queue's record and the item store to the release before this one, both ways.
+
+```json
+{
+  "bundle_versions": {"planner_channel": "3.5.0"}
+}
+```

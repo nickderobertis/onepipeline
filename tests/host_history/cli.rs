@@ -241,6 +241,7 @@ fn generate(asked: &Generate) -> Outcome<ExitCode> {
         seed: host::seed(),
         every_state: asked.every_state,
         unrelated: asked.unrelated as usize,
+        idle_bytes: 0,
     };
     let made = host::write(&asked.root, &shape, &programs())?;
     let said = serde_json::json!({
@@ -619,6 +620,7 @@ fn budget(asked: &Budget) -> Outcome<ExitCode> {
         seed: asked.seed,
         every_state: false,
         unrelated: 1,
+        idle_bytes: 0,
     };
     let record = match asked.figure {
         Figure::Seconds => {

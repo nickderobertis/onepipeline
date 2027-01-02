@@ -91,6 +91,7 @@ pub const KEY: &[KeyInput] = &[
             "    pub fn until_paused_on_its_item(&self, run: &str) {",
             "    fn until_paused_on(&self, run: &str, attested: bool) {",
             "pub fn end_driver(",
+            "    pub fn checked_since(&self, from: usize) -> String {",
         ],
     },
     KeyInput {

@@ -1226,7 +1226,11 @@ fn every_failing_check_leaves_its_item_open_and_names_the_cause() {
         "does not exist",
     ));
 
-    // One read sweeps them all, each check run once and none of them deciding anything.
+    // One read has them all run, each check once and none of them deciding anything. It waits
+    // for no slow one, whose failure the next read shows.
+    let from = world.finishing();
+    listed(&world, &[]);
+    world.checked_since(from);
     let open = listed(&world, &[]);
     assert_eq!(open.len(), raised.len());
     for (id, cause) in &raised {
@@ -1300,6 +1304,7 @@ fn concurrent_readers_run_a_due_check_once_per_interval() {
             json!([check_of(&world, &script, json!({"interval_seconds": 10}))]),
         ),
     ));
+    let from = world.finishing();
     let readers: Vec<_> = (0..2)
         .map(|_| {
             world
@@ -1312,6 +1317,7 @@ fn concurrent_readers_run_a_due_check_once_per_interval() {
     for mut reader in readers {
         assert!(reader.wait().unwrap().success());
     }
+    world.checked_since(from);
     assert_eq!(
         lines_of(&world, "runs.log").len(),
         1,
@@ -1330,7 +1336,9 @@ fn concurrent_readers_run_a_due_check_once_per_interval() {
     world.until_within(Duration::from_secs(30), "the check's interval", |_| {
         crate::harness::now_millis() >= ran + 10_000
     });
+    let from = world.finishing();
     listed(&world, &[]);
+    world.checked_since(from);
     assert_eq!(
         lines_of(&world, "runs.log").len(),
         2,
@@ -1362,16 +1370,15 @@ fn a_dead_claimants_check_is_claimed_again_after_its_timeout_and_grace() {
         ),
     ));
     let claimed = crate::harness::now_millis();
-    let mut claimant = world
-        .cmd(&["human-items", "list", "--json"])
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let from = world.finishing();
+    listed(&world, &[]);
     world.until("the claimant's check to start", |w| {
         lines_of(w, "runs.log").len() == 1
     });
-    claimant.kill().unwrap();
-    claimant.wait().unwrap();
+    // The claimant is the process that read left to run it.
+    let left = world.left_since(from);
+    assert_eq!(left.len(), 1, "{left:?}");
+    crate::harness::end_process(left[0].0);
     // Its claim is live: another reader runs nothing and has nothing to show for it.
     let held = shown(&world, &id);
     assert!(held.get("checks").is_none(), "{held}");
@@ -1895,11 +1902,16 @@ fn a_record_or_journal_that_refuses_leaves_items_open_until_it_is_repaired() {
     ));
     let record = world.runs.join("human-items/checks.json");
     std::fs::create_dir(&record).unwrap();
+    let from = world.finishing();
     let read = world.run(&["human-items", "list", "--json"]);
     read.exited(0)
         .err_has("the check record")
-        .err_has("cannot be read")
-        .err_has("no check is run, because its claim could not be recorded");
+        .err_has("cannot be read");
+    let said = world.checked_since(from);
+    assert!(
+        said.contains("no check is run, because its claim could not be recorded"),
+        "{said}"
+    );
     assert!(lines_of(&world, "ran").is_empty(), "no claim, no run");
     std::fs::remove_dir(&record).unwrap();
     assert_eq!(shown(&world, &checked)["checks"][0]["outcome"], "not-yet");

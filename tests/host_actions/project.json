@@ -1,0 +1,159 @@
+{
+  "name": "host-actions-e2e",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "tests/host_actions",
+  "tags": [
+    "scope:tests",
+    "lang:rust",
+    "tier:budget"
+  ],
+  "targets": {
+    "bootstrap": {
+      "executor": "nx:noop"
+    },
+    "build": {
+      "command": "just _host-actions-build",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-actions-build"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_actions/**/*",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "format": {
+      "command": "just _host-actions-format"
+    },
+    "format-check": {
+      "command": "just _host-actions-fmt-check",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-actions-fmt-check"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_actions/**/*",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "lint": {
+      "command": "just _host-actions-lint",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-actions-lint"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_actions/**/*",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "test": {
+      "command": "just _host-actions-journeys",
+      "//": "llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] the journeys drive this checkout's own binary through every command that acts for a person, so their inputs are everything it is built from: a module left out would replay a pass over a command that changed. They generate a small host, hold no command to a time, and use the debug tree `onepipeline:build` builds under the same flags.",
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-actions-journeys"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_actions/**/*",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-history-programs"
+        },
+        "{workspaceRoot}/tests/e2e/github_world.py",
+        {
+          "runtime": "python3 --version"
+        },
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "//end": "llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]",
+      "dependsOn": [
+        {
+          "projects": [
+            "onepipeline"
+          ],
+          "target": "build"
+        }
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/budget-records/host-action-requests.json",
+        "{workspaceRoot}/target/budget-results/host-actions-e2e.json"
+      ]
+    },
+    "timed": {
+      "command": "just _host-actions-timed",
+      "//": "The timing budget's journey, which only `scripts/ci-job.sh timed` selects, on a push to main: it builds and times the release binary over a full-size synthetic host, writes `target/budget-records/host-actions.json`, and checks its budget from that record into `target/budget-results/host-actions-e2e.json`. Uncached, because its record requires the producing executable, and alone, because it times.",
+      "cache": false,
+      "parallelism": false,
+      "inputs": [
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-actions-timed"
+        },
+        "rustBuild",
+        "{workspaceRoot}/tests/host_actions/**/*",
+        "{workspaceRoot}/tests/host_history/**/*",
+        "{workspaceRoot}/tests/stop_verdict/strace.rs",
+        "{workspaceRoot}/tests/journal_workload/generate.rs",
+        {
+          "runtime": "node scripts/nx-recipe-input.mjs _host-history-programs"
+        },
+        "{workspaceRoot}/tests/e2e/github_world.py",
+        {
+          "runtime": "python3 --version"
+        },
+        "{workspaceRoot}/clippy.toml",
+        "{workspaceRoot}/rustfmt.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "format-check",
+        "lint",
+        "test"
+      ]
+    },
+    "input-selection": {
+      "executor": "nx:noop",
+      "cache": false,
+      "//": "Selection-only manifest edges: Nx affected ignores runtime inputs. Hashing stays in the version-free runtime inputs of the tasks that run.",
+      "inputs": [
+        "justfileSelection",
+        "cargoSelection",
+        "npmSelection",
+        "nxConfigSelection"
+      ]
+    }
+  }
+}

@@ -25,6 +25,7 @@ use crate::harness::World;
 use crate::linear_loopback::Linear;
 use crate::linear_writeback::{from_the_launch_directory, KEY_ENV, STATES, STATUSES};
 use crate::private_github_home::{described, metadata_of, GitHub};
+use crate::review_reply::hours_ago;
 
 const TOKEN_ENV: &str = "ONEPIPELINE_LOOPBACK_BOARD_TOKEN";
 /// The host the store's projection authority names, and the one this journey runs as.
@@ -930,8 +931,12 @@ impl Spent {
 
 /// The ids of the tasks whose failed try `run` said, in the order it said them.
 fn failed_attempts(run: &crate::harness::Run) -> Vec<String> {
-    run.stderr
-        .lines()
+    failed_in(&run.stderr)
+}
+
+/// [`failed_attempts`], of what processes left running said.
+fn failed_in(said: &str) -> Vec<String> {
+    said.lines()
         .filter_map(|line| {
             line.strip_prefix("onepipeline: the task ")?
                 .split_once(" is recorded and held")
@@ -1170,9 +1175,20 @@ impl Host {
     fn raise_failing(&self, input: &Value, env: &[(&str, &str)]) -> String {
         let raised = self.raise(input, env);
         raised.exited(0);
+        // By its own id: another lane's task may fail while this one does.
+        let receipt: Value = serde_json::from_str(raised.stdout.trim()).expect("a receipt");
+        let id = receipt["item"]["item"]["id"]
+            .as_str()
+            .expect("its id")
+            .to_owned();
         let tried = failed_attempts(&raised);
-        assert_eq!(tried.len(), 1, "one failed copy: {}", raised.stderr);
-        tried[0].clone()
+        assert_eq!(
+            tried.iter().filter(|tried| **tried == id).count(),
+            1,
+            "one failed copy: {}",
+            raised.stderr
+        );
+        id
     }
 
     /// The task `dedup` of plan `plan`, which no run holds, raised in `session`'s name.
@@ -1269,6 +1285,26 @@ impl Host {
             }
         }
         read
+    }
+
+    /// Have the answer GitHub gave `onevcs` about each `owner/<alias>`, which must be
+    /// `visibility`, be one given `hours` ago.
+    fn age_visibility(&self, aliases: &[&str], visibility: &str, hours: u64) {
+        // llmlint: ignore-block[tests_mirror_real_usage] the age of a kept answer is the condition
+        // under test, and `onevcs` takes no clock: the only other way to one hours old is hours.
+        let path = self.world.onevcs_home().join("registry.json");
+        let mut registry: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("the registry")).expect("JSON");
+        for alias in aliases {
+            let identity = &mut registry["identities"][format!("github.com/owner/{alias}")];
+            assert_eq!(identity["visibility"], visibility, "{identity}");
+            assert_eq!(identity["observation"], "host", "{identity}");
+            // A field `onevcs` renamed would be missing, and the age set here would be nobody's.
+            assert!(identity["observed_at"].is_string(), "{identity}");
+            identity["observed_at"] = json!(hours_ago(hours));
+        }
+        std::fs::write(&path, registry.to_string()).expect("the registry is written");
+        // llmlint: ignore-end[tests_mirror_real_usage]
     }
 
     fn spawned(&self) -> Vec<String> {
@@ -1402,7 +1438,9 @@ fn a_write_spends_requests_only_on_the_task_it_wrote_and_a_pass_on_the_tasks_it_
 
     // The running plan raises a new task, which the board accepts.
     let mark = host.mark();
+    let from = host.world.finishing();
     let raised = host.raise(&host.task("quota-plan", "release"), &[]);
+    let (left, _) = host.world.finished_since(from);
     let raise = host.since(&mark);
     let earlier = raise.lookups()
         + raise
@@ -1468,6 +1506,12 @@ fn a_write_spends_requests_only_on_the_task_it_wrote_and_a_pass_on_the_tasks_it_
     // The raise copied the new task alone: no plan read, no visibility read of the three
     // repositories it names, and no try of any earlier-failed task.
     raised.exited(0).err_lacks("its projection into");
+    assert_eq!(
+        left.len(),
+        1,
+        "a raise leaves one process: {}",
+        raised.stderr
+    );
     let item = host.item("release");
     assert!(item["tracker"]["url"].is_string(), "{item:#}");
     assert_eq!(raise.creates(), ["Decide release"], "{:#?}", raise.requests);
@@ -1664,14 +1708,17 @@ fn an_undeclared_public_repository_is_read_once_by_every_process_and_never_by_a_
         host.raise_unread(&host.unheld_task("open-plan", "open-loose", dedup));
     }
 
-    // One process: it writes a third task, and its recovery pass delivers the two owed.
+    // One process, left by the command that wrote a third task: it copies that one, and its
+    // recovery pass delivers the two owed.
     let mark = host.mark();
+    let from = host.world.finishing();
     host.raise(
         &host.task("open-plan", "third"),
         &[(RECOVERY_ENV, AT_ONCE), (RETRY_ENV, NEVER)],
     )
     .exited(0)
     .err_lacks("its projection into");
+    assert_eq!(host.world.finished_since(from).0.len(), 1);
     let spent = host.since(&mark);
     for dedup in ["first", "second", "third"] {
         let item = host.item(dedup);
@@ -1690,6 +1737,74 @@ fn an_undeclared_public_repository_is_read_once_by_every_process_and_never_by_a_
     let mut read = host.visibility_reads();
     read.sort();
     assert_eq!(read, ["owner/u0", "owner/u1"]);
+    assert!(host.spawned().is_empty(), "{:?}", host.spawned());
+}
+
+/// Repositories no rule declares and GitHub answers are private are asked about once. For the
+/// day that answer is kept, a task naming them, written by another process, is filed on the
+/// private board with no request for their visibility, even where they were made public since.
+/// Past the day GitHub is asked again, and what it says then decides.
+///
+/// The task names two: of a task that names one, the store's `github-projects` plugin asks
+/// GitHub itself, past `onevcs`, to choose the repository a private board's issue is filed in.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] one launch and three writes through the compiled CLI, the linked store and onevcs against the loopback, behind the same edge as this file's other journeys for the same reason.
+#[test]
+fn a_kept_private_answer_decides_a_later_write_for_a_day_and_is_not_asked_again() {
+    let host = Host::new(
+        "hbp-kept-private",
+        &rules_declaring(&[("r0", "public")]),
+        &[("open-plan", &["r0"])],
+        &[("closed-plan", &["u0", "u1"])],
+    );
+    // Raise a task of the plan naming both, and answer which visibilities `onevcs` and the
+    // store asked GitHub for, once the task is filed on `board` alone.
+    let filed_on = |dedup: &str, board: u64| {
+        let mark = host.mark();
+        let from = host.world.finishing();
+        host.raise(&host.unheld_task("open-plan", "closed-plan", dedup), &[])
+            .exited(0)
+            .err_lacks("its projection into");
+        assert_eq!(host.world.finished_since(from).0.len(), 1, "{dedup}");
+        let filed = host.issues_titled(&format!("Decide {dedup}"));
+        assert_eq!(filed.len(), 1, "{dedup}: {filed:#?}");
+        assert_eq!(
+            repositories_of(&filed[0]),
+            json!(["github.com/owner/u0", "github.com/owner/u1"])
+        );
+        let id = filed[0]["id"].as_str().expect("its id").to_owned();
+        let state = host.github.state();
+        for one in [PUBLIC_BOARD, PRIVATE_BOARD] {
+            assert_eq!(
+                on_board(&state, one).contains(&id),
+                one == board,
+                "{dedup} on board {one}: {:#}",
+                state["items"]
+            );
+        }
+        let spent = host.since(&mark);
+        let mut asked = spent.visibility.clone();
+        // The store asks about the repository it files in, which the task does not name.
+        asked.extend(
+            spent
+                .rest_reads()
+                .iter()
+                .map(|path| path.trim_start_matches("/repos/").to_owned())
+                .filter(|repository| repository != PRIVATE_REPOSITORY),
+        );
+        asked.sort();
+        asked
+    };
+    let both = ["owner/u0", "owner/u1"];
+
+    host.world.script("gh.visibility", "private");
+    assert_eq!(filed_on("first", PRIVATE_BOARD), both);
+
+    host.world.script("gh.visibility", "public");
+    host.age_visibility(&["u0", "u1"], "private", 23);
+    assert_eq!(filed_on("kept", PRIVATE_BOARD), [""; 0]);
+
+    host.age_visibility(&["u0", "u1"], "private", 25);
+    assert_eq!(filed_on("expired", PUBLIC_BOARD), both);
     assert!(host.spawned().is_empty(), "{:?}", host.spawned());
 }
 
@@ -2188,6 +2303,7 @@ fn one_recovery_pass_runs_an_interval_for_the_whole_host() {
 
     let env = [(RECOVERY_ENV, every.as_str()), (RETRY_ENV, NEVER)];
     let mark = host.mark();
+    let from = host.world.finishing();
     let began = std::time::Instant::now();
     let mut runs: Vec<crate::harness::Run> = std::thread::scope(|scope| {
         let at_once: Vec<_> = (0..3)
@@ -2210,18 +2326,15 @@ fn one_recovery_pass_runs_an_interval_for_the_whole_host() {
         "the processes outlasted the {EVERY}-second interval they share, so they prove nothing"
     );
     let within = host.since(&mark);
-    let passes: Vec<Vec<String>> = runs
-        .iter()
-        .map(|run| {
-            run.exited(0);
-            failed_attempts(run)
-        })
-        .filter(|tried| !tried.is_empty())
-        .collect();
-    assert_eq!(passes.len(), 1, "{passes:?}");
-    assert_eq!(passes[0].len(), 3, "{passes:?}");
+    for run in &runs {
+        run.exited(0);
+    }
+    // Read once over what every process left said: one pass's three tasks, each tried once.
+    let (_, said) = host.world.finished_since(from);
+    let pass = failed_in(&said);
+    assert_eq!(pass.len(), 3, "{said}");
     assert_eq!(within.requests.len(), 3, "{:#?}", within.requests);
-    assert!(passes[0].iter().all(|id| owed.contains(id)));
+    assert!(pass.iter().all(|id| owed.contains(id)));
 
     std::thread::sleep(
         interval.saturating_sub(began.elapsed()) + std::time::Duration::from_millis(500),
@@ -2234,7 +2347,7 @@ fn one_recovery_pass_runs_an_interval_for_the_whole_host() {
     assert_eq!(tried.len(), 3, "{}", next.stderr);
     assert!(tried
         .iter()
-        .all(|id| owed.contains(id) && !passes[0].contains(id)));
+        .all(|id| owed.contains(id) && !pass.contains(id)));
     assert!(failed_attempts(&after).is_empty(), "{}", after.stderr);
     assert_eq!(spent.requests.len(), 3, "{:#?}", spent.requests);
 }

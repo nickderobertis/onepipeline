@@ -68,8 +68,10 @@ OMITTED = ('onepipeline-cd-job-time', 'onepipeline-release-cycle-time', 'onepipe
            'stop-guard-unpublished-latency', 'stop-guard-unpublished-latency-cold',
            'stop-guard-unpublished-latency-host', 'unpublished-host-latency',
            'unpublished-acknowledge-latency',
-           # The host-wide and human-items read budgets, timed on a push to main by the same job.
-           'onepipeline-host-reads-seconds', 'human-items-read-seconds')
+           # The host-wide and human-items read budgets, and the commands that act for a
+           # person, timed on a push to main by the same job.
+           'onepipeline-host-reads-seconds', 'human-items-read-seconds',
+           'onepipeline-host-actions-seconds')
 OWN_RUN_FIGURES = {'onepipeline-ci-check-time': 6549.0, 'onepipeline-ci-job-count': 5.0}
 HEADROOM_BUDGET = 'onepipeline-cache-headroom'
 NO_SAVED_RESULT = 'no saved result was found on this run'

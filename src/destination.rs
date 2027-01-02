@@ -85,21 +85,36 @@ const PUBLICATION_LINE: &str = "publication:";
 /// are commonly all in one — so a launch pays two subprocesses per repository
 /// rather than two per node.
 pub(crate) fn check(plan: &Plan) -> std::result::Result<(), Refusal> {
-    let mut resolved: BTreeMap<String, Result<Destination, String>> = BTreeMap::new();
-    for node in &plan.tasks {
-        let Some(repo) = node.repo.as_deref() else {
-            continue;
-        };
-        // Nothing to ask about is not a node that went unchecked: a node stating
-        // no title and asking for no draft has neither of the two properties these
-        // rules are about, so a repository that does not resolve leaves it exactly
-        // as checked as it ever was.
-        if node.title.is_none() && !node.draft {
-            continue;
-        }
-        let destination = resolved
-            .entry(repo.to_owned())
-            .or_insert_with(|| resolve(repo));
+    // Nothing to ask about is not a node that went unchecked: a node stating
+    // no title and asking for no draft has neither of the two properties these
+    // rules are about, so a repository that does not resolve leaves it exactly
+    // as checked as it ever was.
+    let held: Vec<(&Node, &str)> = plan
+        .tasks
+        .iter()
+        .filter(|node| node.title.is_some() || node.draft)
+        .filter_map(|node| Some((node, node.repo.as_deref()?)))
+        .collect();
+    // Side by side: each is two short commands about one repository and no other.
+    let repos: std::collections::BTreeSet<&str> = held.iter().map(|(_, repo)| *repo).collect();
+    let resolved: BTreeMap<&str, Result<Destination, String>> = std::thread::scope(|scope| {
+        let asked: Vec<_> = repos
+            .into_iter()
+            .map(|repo| (repo, scope.spawn(move || resolve(repo))))
+            .collect();
+        asked
+            .into_iter()
+            .map(|(repo, found)| {
+                let found = found.join();
+                (
+                    repo,
+                    found.unwrap_or_else(|why| std::panic::resume_unwind(why)),
+                )
+            })
+            .collect()
+    });
+    for (node, repo) in held {
+        let destination = &resolved[repo];
         let destination = match destination {
             Ok(destination) => destination,
             Err(why) => {

@@ -1,0 +1,44 @@
+# The budgets the `host-actions-e2e` project holds the commands that act for a person to, each
+# checked by `onebudgetspec check budgets.yaml` from this directory off what the project's own
+# journeys recorded: `onepipeline-action-github-requests` in its `test` target on a pull
+# request, and `onepipeline-host-actions-seconds` in its `timed` target on a push to main.
+schema_version: 1
+budgets:
+  - id: onepipeline-host-actions-seconds
+    measure: reported
+    labels: [not-measured-on-pr]
+    command: [node, host-actions-budget.mjs, ../../target/budget-records/host-actions.json]
+    unit: seconds
+    direction: max
+    threshold: 1
+    description: >-
+      Commands that act for a person: wall seconds, spawn to exit, of the slowest single
+      invocation among ten each of `human-items raise` of a task, `answer` to a question and
+      `report`, `plan check`, `start --detach`, and `reply` to a live run with a note, an
+      amendment of a running node and a new node, by the release build with no model review.
+      Taken once: none of the eighty is dropped, and the set is never repeated until it passes.
+      Detail gives each command's median, slowest, requests, local work, and waits on GitHub,
+      locks and the driver. Workload: a synthetic host of 1,000 runs, 500 MB of journals, 6,000
+      onevcs sessions of 100 MB, 20 repositories and 45 undecided branches; a plan of 20 nodes
+      naming 8 repositories, each with a merge-path criterion, visibility held; 105 open items;
+      a 1 s expiry check due, a recovery pass due and a 4.5 s design approval in progress as
+      each `human-items` command starts; a live driver whose run has a 160 MB journal, four
+      working nodes and five settled, unlanded sessions, not having asked about its repositories
+      for over a minute; a loopback GitHub answering in 570 ms, or 710 ms about several
+      repositories. Basis: the user's requirement that a command a person waits for takes under
+      1 s. Timed on a push to main by the `timed` job, and never on a pull request.
+  - id: onepipeline-action-github-requests
+    measure: reported
+    command: [node, host-actions-budget.mjs, requests, ../../target/budget-records/host-action-requests.json]
+    unit: requests
+    direction: max
+    threshold: 1
+    description: >-
+      GitHub questions of one check, launch or reply: the most GitHub requests any one of `plan
+      check`, `start --detach`, and a `reply` with a note, an amendment or a new node spends,
+      the command's and its run's driver's together, until its effect is in the run. Detail
+      names each request. Workload: a plan of 20 nodes naming 8 repositories, each with a
+      merge-path criterion; a live run of it; each command once with every repository's
+      visibility held and once with none. Basis: arithmetic — one question by the command
+      covers every repository's visibility and what a merge into those it needs requires, and
+      its answers reach the driver through onevcs's registry and the queue's own record.

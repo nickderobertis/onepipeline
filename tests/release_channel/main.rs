@@ -25,6 +25,9 @@
 //! checkpoint that build extended, through that release's own verbs, means
 //! fetching the release — see `extended_checkpoint.rs`.
 //!
+//! And the release a host was running as this one was made is held beside it in `preceding.rs`:
+//! each one's `reply` to the other's live driver, and one human-item store both keep.
+//!
 //! **Its own binary and its own CI job**, for the reason `smoke` has both: it
 //! reaches a package registry, which the offline tier never does. `just test`,
 //! `just test-quick` and so `just check` run `not binary(release_channel)`, and
@@ -62,6 +65,8 @@ mod harness;
 mod recorded_support;
 
 mod extended_checkpoint;
+#[cfg(unix)]
+mod preceding;
 mod stored_runs;
 
 /// The pinned wheel's `onepipeline`, resolved once through `uv tool run` and

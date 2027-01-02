@@ -7,16 +7,18 @@
 //!   to the exact counts its telemetry and `strace` report — run records and item events
 //!   replayed, conditions evaluated, checks run and files read. It times nothing.
 //! - **timed** (`timed_human_items_reads`, the `human-items-e2e:timed` target, on a push
-//!   to main alone): the same plan of reads with ten warm rounds of each form, timed as a
-//!   subprocess of the release-built binary and written to
-//!   `target/budget-records/human-items.json`, which `report.mjs` reads.
+//!   to main alone): the same plan of reads with ten warm rounds of each form, over that
+//!   fixture grown to a host of this one's size (`retained.rs`), timed as a subprocess of
+//!   the release-built binary and written to `target/budget-records/human-items.json`,
+//!   which `report.mjs` reads.
 //! - the fixture's lifecycle and the index's recoveries, over a small fixture
 //!   (`lifecycle.rs`).
 //!
 //! Both journeys read only through [`plan`], and the counted one asserts that the reads
 //! it made, as the binary's own telemetry records them, are that plan's and no more.
-//! The priming read is the one read neither counts nor times: the first read of an
-//! unpacked fixture rebuilds what is derived from its files, and runs any check a day old.
+//! The priming read is the one read neither counts nor times. Before it, the checks of an
+//! unpacked fixture that are a day old are run to their end: a read leaves them to a process
+//! of their own, which would otherwise still be at work beside the reads after it.
 //!
 //! Every read sweeps the items' expiry conditions first, and each record carries the
 //! sweep's time and the number of conditions it read.
@@ -28,6 +30,7 @@ mod generate;
 #[path = "../e2e/harness.rs"]
 mod harness;
 mod lifecycle;
+mod retained;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -82,8 +85,9 @@ const fn counts(conditions: u64, files: u64) -> Counts {
 ///
 /// The files are the fixture's own, the same on every host: the configuration, the
 /// item store's index, journal (opened twice) and check record (twice), the runs root,
-/// and each run's journal; `list` and `report` then list the runs root again and read
-/// each run's launch record, so 7 + runs and 8 + 2 × runs.
+/// and each run's journal; `list` and `report` then list the runs root again, read each
+/// run's launch record, and read the check record for the checks that have not answered,
+/// so 7 + runs and 9 + 2 × runs.
 pub const EXPECTED_FULL: [(&str, Counts); 4] = [
     ("list-json", counts(140, 107)),
     ("list", counts(140, 208)),
@@ -150,6 +154,8 @@ pub struct Journey<'a> {
     telemetry: PathBuf,
     made: Vec<&'static str>,
     longest: String,
+    /// `onevcs`'s home, where it is not the world's own.
+    onevcs: Option<PathBuf>,
 }
 
 impl<'a> Journey<'a> {
@@ -162,7 +168,22 @@ impl<'a> Journey<'a> {
             telemetry,
             made: Vec::new(),
             longest: fixture::item_id(generate::LONGEST_KEY),
+            onevcs: None,
         }
+    }
+
+    /// Every read from here on finds `onevcs`'s history at `home`.
+    pub fn with_onevcs(mut self, home: PathBuf) -> Self {
+        self.onevcs = Some(home);
+        self
+    }
+
+    fn command(&self, words: &[&str]) -> onepipeline_testfakes::profile::process::Command {
+        let mut command = self.world.cmd_on(&self.binary, words);
+        if let Some(home) = &self.onevcs {
+            command.env("ONEVCS_HOME", home);
+        }
+        command
     }
 
     fn args(&self, read: &str) -> Vec<String> {
@@ -187,7 +208,7 @@ impl<'a> Journey<'a> {
     ) -> Sample<M> {
         let args = self.args(read);
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
-        let mut command = self.world.cmd_on(&self.binary, &words);
+        let mut command = self.command(&words);
         command.env("ONEPIPELINE_HUMAN_ITEMS_TELEMETRY", &self.telemetry);
         let before = telemetry(&self.telemetry).len();
         let (output, measured) = measure(&mut command);
@@ -230,6 +251,10 @@ impl<'a> Journey<'a> {
     /// The priming read, and the workload it answers checked against `shape`: the
     /// authoritative listing every later `list --json` must equal.
     pub fn prime(&mut self, shape: &Shape) -> Result<Value, String> {
+        let from = self.world.finishing();
+        let checked = self.command(&["human-items", "list", "--json"]).output();
+        assert!(checked.expect("the binary runs").status.success());
+        self.world.checked_since(from);
         let primed = self.run("priming", |command| (command.output().unwrap(), ()));
         let listing: Value = serde_json::from_str(&primed.stdout).map_err(|e| e.to_string())?;
         check_listing(&listing, &primed.read, shape)?;
@@ -551,8 +576,12 @@ fn record(form: &str, s: &Sample<f64>) -> Value {
 fn timed_human_items_reads() {
     let binary = release();
     let prepared = fixture::prepare(&Spec::of_this_checkout(Scale::FULL)).unwrap();
-    let shape = &prepared.shape;
-    let mut journey = Journey::new(&prepared.world, binary);
+    let (onevcs, journal_bytes) = retained::keep(&prepared.world);
+    let shape = &Shape {
+        runs: retained::RUNS,
+        ..prepared.shape.clone()
+    };
+    let mut journey = Journey::new(&prepared.world, binary).with_onevcs(onevcs);
     journey.prime(shape).unwrap();
     let mut warm = Vec::new();
     for read in plan(10).into_iter().skip(1) {
@@ -582,7 +611,8 @@ fn timed_human_items_reads() {
         },
         "workload": {
             "runs": shape.runs,
-            "run_records": shape.run_records,
+            "journal_bytes": journal_bytes,
+            "onevcs_sessions": retained::SESSIONS,
             "plans": shape.plan_steps.len(),
             "managers": shape.managers,
             "steps": shape.steps(),

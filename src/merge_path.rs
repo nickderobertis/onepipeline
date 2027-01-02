@@ -7,16 +7,17 @@
 //! yet, because the node's own worker writes it, and whether it exists, asserts the property
 //! and is wired in is the dispatch's judge's to verify.
 //!
-//! What a merge path runs is the linked onevcs's answer, read through its public
-//! [`onevcs::repositories`] with [`onevcs::GateAudit::Asked`] — the base's required checks
-//! where the identity's resolved publication opens a change request, and [`PRE_PUSH`] where
-//! the publication checkout's coverage is a pre-push hook. The call is handed a
-//! [`Hosting`](onevcs::Hosting) that answers only for the identities the criteria being
-//! checked name, so GitHub is asked about no other repository, and one call answers every
-//! criterion of the check, so each repository is asked once per check.
+//! What a merge path runs is the linked onevcs's answer: the base's required checks where
+//! the identity's resolved publication opens a change request, and [`PRE_PUSH`] where the
+//! publication checkout's coverage is a pre-push hook. The required checks are the ones the
+//! command already asked for, in the one question it asked about its repositories
+//! ([`crate::repofacts`]), and are asked for here only of a repository it did not ask about.
+//! The rest is this host's own, read through [`onevcs::repositories`] with
+//! [`onevcs::GateAudit::Asked`] and a [`Hosting`](onevcs::Hosting) that asks nobody.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::channel::layout::{MergeRequirement, RequiredChecksRead};
 use crate::criteria_groups::{CriterionOrigin, GroupedCriterion, Verifier, PRE_PUSH};
 use crate::plan::{Node, NodeKind};
 
@@ -158,7 +159,15 @@ pub(crate) fn stated(node: &Node, scope: Scope) -> Vec<Stated> {
 /// Asks nothing at all when `stated` is empty, so a plan or an edit carrying no
 /// merge-path-verified criterion reaches no host. Every finding is returned, in the order the
 /// criteria were stated: empty is every criterion accepted.
-pub(crate) fn check(stated: &[Stated]) -> Vec<Finding> {
+///
+/// `held` is what this command already asked of what a merge requires, for the same
+/// criteria. The host is asked only about a repository it does not answer for. `listed` is
+/// this host's own listing, where the command already read it beside that question.
+pub(crate) fn check(
+    stated: &[Stated],
+    held: Option<&RequiredChecksRead>,
+    listed: Option<Listing>,
+) -> Vec<Finding> {
     if stated.is_empty() {
         return Vec::new();
     }
@@ -169,7 +178,7 @@ pub(crate) fn check(stated: &[Stated]) -> Vec<Finding> {
     let answers = if repos.is_empty() {
         BTreeMap::new()
     } else {
-        crate::spans::within("onevcs:repositories", || runs(&repos))
+        crate::spans::within("onevcs:repositories", || runs(&repos, held, listed))
     };
     stated
         .iter()
@@ -253,34 +262,34 @@ fn judge(criterion: &Stated, answers: &Answers) -> Option<Finding> {
     }
 }
 
-/// A host factory that answers only for the repositories a check is about, delegating each
-/// to the real one, and refuses every other: the scope that keeps
-/// [`onevcs::repositories`] from asking GitHub about a repository no criterion names.
-struct Scoped {
-    slugs: BTreeSet<String>,
+/// Every repository this host registers, with what covers each one's merge path here, or why
+/// that could not be read.
+pub(crate) type Listing = Result<Vec<onevcs::RegisteredRepository>, String>;
+
+pub(crate) fn listing() -> Listing {
+    let providers = onevcs::Providers {
+        vcs: onevcs::Providers::real().vcs,
+        hosting: &Unasked,
+    };
+    onevcs::repositories(&providers, onevcs::GateAudit::Asked).map_err(|error| error.to_string())
 }
 
-impl onevcs::Hosting for Scoped {
+/// A host nobody is asked through: what this reads of a listing is this host's own.
+struct Unasked;
+
+impl onevcs::Hosting for Unasked {
     fn for_repo(&self, slug: &str) -> onevcs::Result<Box<dyn onevcs::RemoteHost>> {
-        if self.slugs.contains(slug) {
-            onevcs::Providers::real().hosting.for_repo(slug)
-        } else {
-            Err(onevcs::Error::Invalid {
-                reason: format!("{slug} is not a repository this merge-path check is about"),
-            })
-        }
+        Err(onevcs::Error::Invalid {
+            reason: format!("{slug} is asked about with the command's other repositories"),
+        })
     }
 }
 
-/// The repository a hosted identity key names as `owner/name`: the key without its host.
-fn slug_of(identity: &str) -> Option<String> {
-    identity
-        .split_once('/')
-        .map(|(_, slug)| slug.to_owned())
-        .filter(|slug| slug.split('/').count() == 2)
-}
-
-fn runs(repos: &BTreeSet<&str>) -> Answers {
+fn runs(
+    repos: &BTreeSet<&str>,
+    held: Option<&RequiredChecksRead>,
+    listed: Option<Listing>,
+) -> Answers {
     let real = onevcs::Providers::real();
     let mut answers = Answers::new();
     let mut resolved: BTreeMap<&str, onevcs::ResolvedRepository> = BTreeMap::new();
@@ -297,35 +306,43 @@ fn runs(repos: &BTreeSet<&str>) -> Answers {
     if resolved.is_empty() {
         return answers;
     }
-    let scoped = Scoped {
-        slugs: resolved
-            .values()
-            .filter_map(|found| slug_of(&found.identity))
-            .collect(),
-    };
-    let providers = onevcs::Providers {
-        vcs: real.vcs,
-        hosting: &scoped,
-    };
-    let listed = match onevcs::repositories(&providers, onevcs::GateAudit::Asked) {
-        Ok(listed) => listed,
-        Err(error) => {
+    let unheld: BTreeSet<String> = resolved
+        .iter()
+        .filter(|(_, found)| {
+            held.is_none_or(|held| !held.repositories.contains_key(&found.identity))
+        })
+        .map(|(repo, _)| (*repo).to_owned())
+        .collect();
+    let spelled: Vec<&str> = unheld.iter().map(String::as_str).collect();
+    let asked = crate::repofacts::ask(&spelled, &unheld);
+    let listed = listed
+        .unwrap_or_else(listing)
+        .and_then(|listed| Ok((listed, asked?)));
+    let (listed, asked) = match listed {
+        Ok(read) => read,
+        Err(why) => {
             for repo in resolved.keys() {
-                answers.insert((*repo).to_owned(), Err(error.to_string()));
+                answers.insert((*repo).to_owned(), Err(why.clone()));
             }
             return answers;
         }
     };
     for (repo, found) in resolved {
-        answers.insert(repo.to_owned(), of_identity(&listed, &found));
+        let required = [held, asked.required.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|read| read.repositories.get(&found.identity));
+        answers.insert(repo.to_owned(), of_identity(&listed, &found, required));
     }
     answers
 }
 
-/// What the merge path of one resolved repository runs, off the audited listing.
+/// What the merge path of one resolved repository runs: its policy and its hook off the
+/// audited listing, and what its host requires off `required`.
 fn of_identity(
     listed: &[onevcs::RegisteredRepository],
     found: &onevcs::ResolvedRepository,
+    required: Option<&MergeRequirement>,
 ) -> Result<Runs, String> {
     let repository = listed
         .iter()
@@ -343,8 +360,8 @@ fn of_identity(
         incomplete: None,
     };
     if audit.policy.publication.opens_change_request() {
-        match &repository.required_checks {
-            Some(onevcs::RequiredChecksAnswer::Answered { checks, .. }) => {
+        match required {
+            Some(MergeRequirement::Answered { checks, .. }) => {
                 runs.names.extend(checks.checks.iter().cloned());
                 if !checks.complete() {
                     runs.incomplete = Some(
@@ -357,10 +374,10 @@ fn of_identity(
                     );
                 }
             }
-            Some(onevcs::RequiredChecksAnswer::Unreadable { reason }) => {
+            Some(MergeRequirement::Unreadable { reason }) => {
                 runs.incomplete = Some(reason.clone());
             }
-            Some(onevcs::RequiredChecksAnswer::NotHosted) => {}
+            Some(MergeRequirement::NotHosted) => {}
             None => runs.incomplete = Some("the host's required checks were not asked".to_owned()),
         }
     }
@@ -372,8 +389,12 @@ fn of_identity(
 
 /// Refuse an edit whose merge-path-verified criteria the merge path does not run, or could
 /// not be read for — the one sentence an edit is refused with, prefixed `prefix`.
-pub(crate) fn refuse_edit(stated: &[Stated], prefix: &str) -> crate::error::Result<()> {
-    let Some(finding) = check(stated).into_iter().next() else {
+pub(crate) fn refuse_edit(
+    stated: &[Stated],
+    prefix: &str,
+    held: Option<&RequiredChecksRead>,
+) -> crate::error::Result<()> {
+    let Some(finding) = check(stated, held, None).into_iter().next() else {
         return Ok(());
     };
     let resend = match finding.verdict {

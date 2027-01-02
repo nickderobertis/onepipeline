@@ -1174,10 +1174,10 @@ fn the_busy_review_round_ends_answered_and_true_and_records_what_it_spent() {
         expected += 2 * phase["store_writes"].as_array().unwrap().len() as u64;
         expected += phase["store_reads"].as_array().unwrap().len() as u64;
     }
-    // One command asks the host a repository's visibility once, however many envelopes,
-    // edits and store writes its boundary judges. This one is private, and a kept `private`
-    // decides no write until the host says it again, so the decline asks; `onevcs`'s own guard
-    // on the reply it posts reads the answer that ask recorded.
+    // `onevcs` keeps the host's answer about a repository for a day, `private` as `public`,
+    // and every envelope, edit and store write of a command is judged by it. The round's
+    // launch asked, so the decline, hours inside that day, asks nothing; `onevcs`'s own guard
+    // on the reply it posts reads the same answer.
     let decline = &record["phases"][1];
     assert_eq!(decline["phase"], "decline");
     let probes = decline["gh"]
@@ -1187,7 +1187,7 @@ fn the_busy_review_round_ends_answered_and_true_and_records_what_it_spent() {
         .filter(|call| call["endpoint"] == "GraphQL visibility")
         .count();
     assert_eq!(
-        probes, 1,
+        probes, 0,
         "the decline asked the repository's visibility {probes} times"
     );
     // Every restack and readjustment merges its moved base itself, and says so at its

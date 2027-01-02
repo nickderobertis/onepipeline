@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::agentgraph::{self, Interrupted, TurnAddress};
+use crate::channel::layout::RequiredChecksRead;
 use crate::channel::{ChannelState, Claimed, Command, CommandOutcome, Surface, Undecodable};
 use crate::checkpoint::Projected;
 use crate::edits::{self, Frontier};
@@ -210,6 +211,15 @@ const TEARDOWN_TICK: Duration = Duration::from_millis(25);
 /// be read. The contract states that as a second, and a fifth of it leaves the
 /// pass it triggers the rest of the budget.
 const CHANNEL_POLL: Duration = Duration::from_millis(200);
+
+/// The logs of the channel [`ChannelState::fingerprint`] answers for, whose change ends a
+/// wait before its [`CHANNEL_POLL`] does.
+const CHANNEL_FILES: [&str; 2] = ["commands.jsonl", "surfaces.jsonl"];
+
+/// The one of them a driver waiting on a decision is woken by. Resolving an item tells the
+/// run's surfaces first and then sends the command that releases its step: woken by the
+/// first, the driver would queue the same release beside its resolver's.
+const DECISION_FILES: [&str; 1] = ["commands.jsonl"];
 
 /// How often another run's ledger is re-read to answer a cross-DAG edge.
 ///
@@ -603,6 +613,9 @@ pub(crate) enum Message {
     /// The pool-maintenance sweep this driver started has maintained every
     /// identity, and this is what it did.
     Maintained(Box<crate::maintenance::PoolsMaintained>),
+    /// A file of the planner's channel changed: the wait between passes looks at it now
+    /// rather than at the end of its poll. It says nothing of what changed.
+    ChannelMoved,
     /// That sweep's retirement pass has finished, which ends the sweep, and
     /// this is what it retired.
     Retired(Box<crate::maintenance::Retirements>),
@@ -1313,6 +1326,9 @@ fn driving(
     let mut items = (on_decision == OnDecision::Wait)
         .then(|| crate::human_items::runtime::Gate::watching(paths, &launch))
         .flatten();
+    let moves = (on_decision == OnDecision::Wait)
+        .then(|| crate::filewatch::Watch::on(&paths.channel_dir(), &DECISION_FILES))
+        .flatten();
     let (settlement, departure, gave_up_on) = loop {
         // The channel as it stood before the queue is read: a driver that goes on to wait on a
         // decision waits for the channel to move from *this*, so a reply or an attestation
@@ -1386,7 +1402,7 @@ fn driving(
                 items.mark_read();
                 items.queue_owed(&channel, &state, &statuses);
             }
-            await_decision(&channel, &seen, items.as_ref());
+            await_decision(&channel, &seen, items.as_ref(), moves.as_ref());
             continue;
         }
         // Always here: only a let-go takes the lock out, and one that hands it
@@ -1806,6 +1822,7 @@ fn converge(
     // directly: close-out joins their producer before draining this receiver,
     // which must not race a relay that has yet to forward its last reports.
     let maintenance_tx = to_loop.clone();
+    let channel_tx = to_loop.clone();
     // Every dispatch, delivery and probe sends through the relay, which journals a
     // dispatch's envelopes as they arrive rather than when this loop next waits.
     // A driver taking the run over has ended every dispatch the one before it
@@ -1822,6 +1839,17 @@ fn converge(
     let in_pass = InPass::start(paths, launch)?;
     let _in_pass_stops = InPassStops(std::sync::Arc::clone(&in_pass));
     deliveries.in_pass = Some(std::sync::Arc::clone(&in_pass));
+    // What a reply's command waits on: this driver looks as the command queues its envelope
+    // rather than at its next poll, which stays underneath. Ended as this loop returns.
+    let _channel_moves = {
+        let in_pass = std::sync::Arc::clone(&in_pass);
+        crate::filewatch::Watch::on(&paths.channel_dir(), &CHANNEL_FILES).and_then(|watch| {
+            watch.telling(move || {
+                in_pass.look();
+                channel_tx.send(Message::ChannelMoved).is_ok()
+            })
+        })
+    };
     // What a driver before this one claimed and never answered, ahead of
     // anything this one claims: held envelopes are judged first on every pass.
     let recovered = recover_claimed(paths, journal, &channel)?;
@@ -2466,6 +2494,9 @@ fn converge(
         }
         let leaving = superseded_by.as_ref().map(|superseded| !superseded.owed);
         if in_flight.is_empty()
+            && !releases.is_relaying()
+            && !closures.is_reading()
+            && !checks.is_looking()
             && leaving.unwrap_or_else(|| watching_merge_paths.is_empty() && deliveries.idle())
         {
             // Nothing is running and nothing became ready, so no further
@@ -2473,7 +2504,10 @@ fn converge(
             // A merge path still being asked about is the exception the second
             // clause above carries, because `blocked` is a *settled* status —
             // and a note still with its conversation is the third, because its
-            // answer is a message and the envelopes behind it are still owed.
+            // answer is a message and the envelopes behind it are still owed. So are a
+            // read of this run's releases, whose records go before the close-out's, one of
+            // its landings, whose closures the close-out waits for, and one of its settled
+            // nodes' checks, whose timed-out follows are recorded before the end.
             //
             // A node that is neither settled nor startable is gated by
             // something only an edit or an attestation can clear, and both
@@ -2642,6 +2676,9 @@ fn converge(
                 }
 
                 if releases.take_up_answers() {
+                    return true;
+                }
+                if closures.take_up_answers() {
                     return true;
                 }
                 if reviews.take_up_answers() {
@@ -2993,6 +3030,8 @@ fn converge(
                     }
                 }
                 Message::Maintained(swept) => maintenance.record(paths, journal, &swept)?,
+                // Its look is the claim every pass makes.
+                Message::ChannelMoved => {}
                 Message::Retired(retirements) => {
                     maintenance.retired(paths, journal, &retirements)?;
                 }
@@ -3424,6 +3463,8 @@ fn statuses_of(
 pub(crate) struct InPass {
     shared: std::sync::Mutex<InPassState>,
     claiming: std::sync::Mutex<()>,
+    /// Told where the channel moved, so the claimer looks before its poll ends.
+    moved: std::sync::Condvar,
 }
 
 #[derive(Debug, Default)]
@@ -3469,6 +3510,11 @@ impl InPass {
         self.claiming
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Have the claimer look at the channel now.
+    fn look(&self) {
+        self.moved.notify_all();
     }
 
     fn take_handed(&self) -> Vec<crate::channel::Claimed> {
@@ -3555,9 +3601,11 @@ impl InPass {
         let mut seen = channel.fingerprint();
         let mut held: Option<(Journal, Projected)> = None;
         loop {
-            std::thread::sleep(CHANNEL_POLL);
             {
-                let state = self.state();
+                let (state, _) = self
+                    .moved
+                    .wait_timeout(self.state(), CHANNEL_POLL)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match state.mode {
                     InPassMode::Stopped => return,
                     InPassMode::Waiting => continue,
@@ -3762,11 +3810,12 @@ fn await_decision(
     channel: &ChannelState,
     seen: &[onemessagebus::Fingerprint],
     items: Option<&crate::human_items::runtime::Gate>,
+    moves: Option<&crate::filewatch::Watch>,
 ) {
     while channel.fingerprint() == seen
         && !items.is_some_and(crate::human_items::runtime::Gate::moved)
     {
-        std::thread::sleep(CHANNEL_POLL);
+        crate::filewatch::wait(moves, CHANNEL_POLL);
     }
 }
 
@@ -3805,6 +3854,8 @@ fn wait_for_work(
         match recv_polled(rx, CHANNEL_POLL.min(left), || {
             crate::timescale::since(waiting_since) >= deadline
         }) {
+            // No reason of its own to run a pass: what the channel holds decides, below.
+            Ok(Message::ChannelMoved) => {}
             Ok(message) => {
                 // Everything else already queued, applied in the one pass this
                 // message is about to cause. Narration and settlement share this
@@ -7137,6 +7188,13 @@ fn validate_envelope(
     let mut evaluated = Vec::with_capacity(commands.len());
     // The run's own grants, as its launch narrowed them.
     let channel = ChannelState::of_run(paths, launch);
+    // What the envelope's own command just read of what a merge requires, or, where it read
+    // none or too long ago, what the host says now, in the question the boundary asks.
+    let mut required = RequiredChecksRead::carried(envelope.required_checks.as_ref());
+    let mut repositories = crate::boundary::Onevcs::default();
+    if required.is_none() {
+        repositories.merging(edits::merging(state, &author, commands));
+    }
     for (index, command) in commands.iter().enumerate() {
         let ruling = channel
             .declares(&author)
@@ -7145,14 +7203,28 @@ fn validate_envelope(
             .and_then(|()| {
                 // The publication boundary, for a command this loop takes up — queued, or
                 // claimed by a driver that died — exactly as for one submitted directly.
-                crate::boundary::guard(&staged_state, &serde_json::json!({ "commands": [command] }))
+                crate::boundary::guard_by(
+                    &staged_state,
+                    &serde_json::json!({ "commands": [command] }),
+                    &mut repositories,
+                )
             })
             .and_then(|()| {
+                if let Some(read) = repositories.required() {
+                    required = Some(read.clone());
+                }
                 validate_command(
                     paths,
                     &staged_state,
-                    author.clone(),
-                    crate::ruling::Origin::of_command(envelope.provenance, envelope.id, index),
+                    Sent {
+                        author: author.clone(),
+                        origin: crate::ruling::Origin::of_command(
+                            envelope.provenance,
+                            envelope.id,
+                            index,
+                        ),
+                        required: required.as_ref(),
+                    },
                     command,
                     launch,
                     in_flight,
@@ -8503,6 +8575,14 @@ impl Unapplied for Delivery {
     }
 }
 
+/// What a command's envelope says of it, beside the command itself.
+struct Sent<'a> {
+    author: crate::channel::Author,
+    origin: crate::ruling::Origin,
+    /// What a merge requires, as the command that sent the envelope read it.
+    required: Option<&'a RequiredChecksRead>,
+}
+
 /// Validate one command against the staged state, without acting on it.
 ///
 /// The half of the old compile-and-deliver that decides whether the ask is one
@@ -8512,12 +8592,16 @@ impl Unapplied for Delivery {
 fn validate_command(
     paths: &RunPaths,
     state: &RunState,
-    author: crate::channel::Author,
-    origin: crate::ruling::Origin,
+    sent: Sent<'_>,
     command: &Command,
     launch: &LaunchRecord,
     in_flight: &BTreeMap<String, Dispatch>,
 ) -> Result<Staged> {
+    let Sent {
+        author,
+        origin,
+        required,
+    } = sent;
     // The loop's own frontier, which is the ledger's plus what only this process
     // knows: which dispatches are still running. A node the journal records as
     // parked can still have one, and an edit judged without that is the edit
@@ -8537,6 +8621,7 @@ fn validate_command(
             launch_dir: launch.dir.clone(),
         }),
         approved: crate::human_items::runtime::approved_steps(paths, launch, &state.graph),
+        required_checks: required.cloned().map(std::sync::Arc::new),
         ..state.frontier()
     };
     let mut candidate = state.graph.clone();
@@ -17973,6 +18058,7 @@ mod tests {
             id: 1,
             author: crate::channel::Author::planner(),
             provenance: crate::provenance::Provenance::Manager,
+            required_checks: None,
             commands: vec![
                 serde_json::from_value(json!({
                     "op": "withdraw-note", "envelope": "0", "index": 1, "reason": "moved back",
@@ -18036,6 +18122,7 @@ mod tests {
                 id,
                 author: crate::channel::Author::planner(),
                 provenance: crate::provenance::Provenance::Manager,
+                required_checks: None,
                 commands: vec![note_to(node)],
             },
             offered_at: 0,
