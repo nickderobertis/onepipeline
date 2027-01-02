@@ -15640,7 +15640,7 @@ this build decided, and where it departs from the contract's text:
   version are untouched, since a released driver refuses an unknown field there. A driver decides
   by it for 60 seconds from `read_at`, for that record alone, and otherwise asks for itself. One it
   cannot read is absent. The field stops Rust code that builds either struct, so the release
-  announces a break.
+  announces a break, and the generated planner-channel bundle advances from 3.4.0 to 3.5.0.
 - **A read waits at most half a second for due expiry checks**, where the contract has a sweep wait
   for the longest of their timeouts. A check that has not answered finishes afterwards, in a process
   the read leaves running, and its item is printed with its last result and when that was. A
@@ -15671,3 +15671,9 @@ this build decided, and where it departs from the contract's text:
 
 `tests/host_actions` drives all of it over one loopback GitHub, and `tests/release_channel` holds the
 queue's record and the item store to the release before this one, both ways.
+
+```json
+{
+  "bundle_versions": {"planner_channel": "3.5.0"}
+}
+```

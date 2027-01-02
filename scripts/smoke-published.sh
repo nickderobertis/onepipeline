@@ -96,12 +96,14 @@ for command in human-items scratch start plan adopt label hook channel next repl
   esac
 done
 
-# The two hidden verbs, deliberately absent from the list above: neither is on
-# `--help`, because neither is a surface a user types. `start --detach` spawns
+# The four hidden verbs, deliberately absent from the list above: none is on
+# `--help`, because none is a surface a user types. `start --detach` spawns
 # *this binary* at `drive-run`, which is the process that drives the whole run,
 # and at `drive` when that run was given an observer graph — so a published
 # artifact without either cannot launch a detached run at all, and `--help`
-# gives nothing to notice that in.
+# gives nothing to notice that in. A launch reads its repositories' sessions
+# through `holders-of`, and a human-items command leaves the board's copy of what
+# it wrote to `finish-human-items`.
 #
 # What the binary actually said is carried into the failure rather than
 # discarded: "no such subcommand" is the artifact predating the verb, and
@@ -113,7 +115,7 @@ hidden_action() {
     *"unrecognized subcommand"* | *"unknown subcommand"* | *"not found"*)
       echo "the installed binary predates the verb — reinstall the version under test" ;;
     *)
-      echo "the verb is present and would not run — run 'onepipeline $1 --help' by hand against the $label and fix what it reports; do not publish, because every detached launch spawns it" ;;
+      echo "the verb is present and would not run — run 'onepipeline $1 --help' by hand against the $label and fix what it reports; do not publish, because this binary starts itself at it" ;;
   esac
 }
 
@@ -124,6 +126,14 @@ fi
 if ! said="$(onepipeline drive --help 2>&1)"; then
   fail "the 'drive' command an observed detached launch retains did not run: ${said}" \
     "$(hidden_action drive "${said}")"
+fi
+if ! said="$(onepipeline holders-of --help 2>&1)"; then
+  fail "the 'holders-of' command a launch reads sessions through did not run: ${said}" \
+    "$(hidden_action holders-of "${said}")"
+fi
+if ! said="$(onepipeline finish-human-items --help 2>&1)"; then
+  fail "the 'finish-human-items' command that writes the board did not run: ${said}" \
+    "$(hidden_action finish-human-items "${said}")"
 fi
 
 # Reading a run nobody recorded is the smallest command that reaches the ledger,

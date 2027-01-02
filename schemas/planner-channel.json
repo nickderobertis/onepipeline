@@ -1,5 +1,5 @@
 {
-  "version": "3.4.0",
+  "version": "3.5.0",
   "description": "The planner-channel layout onepipeline publishes for a host's onemessagebus to link.",
   "schemas": [
     {
@@ -341,6 +341,17 @@
               "additionalProperties": true
             },
             "description": "The commands, each an object naming its `op`."
+          },
+          "required_checks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RequiredChecksRead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a merge requires, as the command that wrote this record just read it. Omitted\nwhere it read none, and read as absent where this build cannot read it: the run's\ndriver then asks for itself."
           }
         },
         "required": [
@@ -369,6 +380,89 @@
               }
             ],
             "description": "Whose words a ruling is. Serialized as the lowercase word; absent, `manager`."
+          },
+          "RequiredChecksRead": {
+            "type": "object",
+            "properties": {
+              "read_at": {
+                "$ref": "#/$defs/ReadAt",
+                "description": "When the host answered, in RFC 3339."
+              },
+              "repositories": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/MergeRequirement"
+                },
+                "description": "By `onevcs` identity key, what a merge into that repository's default branch requires."
+              }
+            },
+            "required": [
+              "read_at",
+              "repositories"
+            ],
+            "description": "What the host told one reply's command that a merge requires, for the driver that takes\nup that reply's record and for nothing else: no other record, journal or cache holds it."
+          },
+          "ReadAt": {
+            "type": "string",
+            "description": "A moment in RFC 3339, in UTC: `2027-01-01T00:00:00.000Z`."
+          },
+          "MergeRequirement": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "answer": {
+                    "type": "string",
+                    "const": "not-hosted"
+                  }
+                },
+                "required": [
+                  "answer"
+                ],
+                "description": "No host this build asks holds the repository."
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "What refused, in its own words."
+                  },
+                  "answer": {
+                    "type": "string",
+                    "const": "unreadable"
+                  }
+                },
+                "required": [
+                  "answer",
+                  "reason"
+                ],
+                "description": "The host did not say, and why."
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "base": {
+                    "type": "string",
+                    "description": "The branch the checks were read for."
+                  },
+                  "checks": {
+                    "description": "The checks it requires, and each protection source it could not read."
+                  },
+                  "answer": {
+                    "type": "string",
+                    "const": "answered"
+                  }
+                },
+                "required": [
+                  "answer",
+                  "base",
+                  "checks"
+                ],
+                "description": "The host answered."
+              }
+            ],
+            "description": "What a merge into one repository's default branch requires, as `onevcs` answered it."
           }
         }
       }
