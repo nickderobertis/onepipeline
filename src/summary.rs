@@ -599,7 +599,7 @@ impl RunSummary {
     /// live driver may be overtaken by that driver's own next append, which is
     /// the same staleness this document is read through in the first place.
     ///
-    /// A stored document with no [`aim.json`](crate::aim) of the same journal beside it
+    /// A stored document with no `aim.json` of the same journal beside it
     /// is one a build before that file wrote, whose landings include those of the nodes a
     /// rework replaced: it is folded once, and both are written.
     pub fn of(paths: &RunPaths) -> crate::Result<Self> {

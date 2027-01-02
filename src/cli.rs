@@ -1048,7 +1048,7 @@ pub struct DriveRunArgs {
     pub adopt: bool,
 }
 
-/// `onepipeline fetch-review-comments` — see [`crate::review_fetch`].
+/// `onepipeline fetch-review-comments` — see `src/review_fetch.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct FetchReviewCommentsArgs {
     /// The run id.
