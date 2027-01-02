@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.145.1](https://github.com/nickderobertis/onepipeline/compare/v0.145.0...v0.145.1) - 2027-01-02
+
+### Performance
+
+- *(deps)* link the onevcs that reads history once, and commit the command profiler and synthetic host ([#2191](https://github.com/nickderobertis/onepipeline/pull/2191))
+
 ## [0.145.0](https://github.com/nickderobertis/onepipeline/compare/v0.144.2...v0.145.0) - 2027-01-01
 
 ### Fixed
