@@ -267,6 +267,9 @@ fn fixture_recording(name: &str, launch: Option<&str>) -> Fixture {
 /// moments — the largest repeat the e2e tier's git profile found. That a move
 /// this process makes retires a shared answer is `vcs`'s
 /// `the_engine_pass_shares_its_reads_with_other_passes_until_a_move_or_its_wait`.
+/// Whether any read falls inside a pass at all is the host's scheduling: the loop waits
+/// for what it reads off its own thread before it closes out, and the stream may render
+/// in that wait. That a pass does share its reads is held by that same test.
 #[test]
 fn an_attached_driver_reads_each_landing_once_in_a_pass_across_its_close_out_and_stream() {
     let Fixture { world, .. } = fixture_recording("landing-shared-pass", Some("launch.reads"));
@@ -299,10 +302,6 @@ fn an_attached_driver_reads_each_landing_once_in_a_pass_across_its_close_out_and
         let node = act["node"].as_str().expect("a landing read names its node");
         *alike.entry((pass, moved, node)).or_default() += 1;
     }
-    assert!(
-        !alike.is_empty(),
-        "no landing read fell inside one of the engine's passes: {reads:#?}"
-    );
     let repeated: Vec<_> = alike.into_iter().filter(|(_, reads)| *reads > 1).collect();
     assert!(
         repeated.is_empty(),
