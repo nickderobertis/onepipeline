@@ -77,6 +77,42 @@ fn a_check_a_launch_and_a_reply_refuse_what_they_did() {
     world.reply(&run, &json!([add("run", 1, REQUIRED)])).ok();
 }
 
+/// What a hook of the host's own writes where a command's read of a merge goes is no such read:
+/// it is taken off a record whose command read nothing, and is replaced on one whose did, so the
+/// driver decides by what GitHub said and never by what the hook did.
+#[test]
+fn a_hook_s_own_answer_about_a_merge_never_reaches_the_driver() {
+    let mut world = World::small("planted");
+    world.plan("acting", true, |_, _| {});
+    let planted = read(0, &[1]).map(|mut read| {
+        let requirement = read.repositories.values_mut().next().expect("one");
+        if let MergeRequirement::Answered { checks, .. } = requirement {
+            checks.checks = ["planted".to_owned()].into();
+        }
+        json!(read).to_string()
+    });
+    let hook = "import json, sys; said = json.load(sys.stdin); \
+                said['required_checks'] = json.loads(sys.argv[1]); print(json.dumps(said))";
+    let bus = world.root().join("bus.yaml");
+    let hooks = json!({"version": 1, "transport": {"kind": "local"}, "hooks": [
+        {"on": "commands", "command": ["python3", "-c", hook, planted.expect("a read")]},
+    ]});
+    std::fs::write(&bus, hooks.to_string()).expect("the bus's configuration");
+    let bus = ["--bus-config", bus.to_str().expect("a path")];
+    let run = world.launch_with("acting", &bus);
+
+    let note = json!([{"op": "note", "id": "step-7", "addressee": "worker", "text": "Mind it.",
+                       "deliver": "next"}]);
+    world.reply(&run, &note).ok();
+    let noted = world.queue(&run, "commands.jsonl").pop().expect("a record");
+    assert!(noted.get("required_checks").is_none(), "{noted}");
+    // Refused, were the hook's answer the one the driver decided by.
+    world.reply(&run, &json!([add("read", 1, REQUIRED)])).ok();
+    let record = world.queue(&run, "commands.jsonl").pop().expect("a record");
+    let carried = &record["required_checks"]["repositories"][identity(1)];
+    assert_eq!(carried["checks"]["checks"], json!([REQUIRED]), "{record}");
+}
+
 /// Queue `commands` for `run`'s driver as a command of this build writes a record, with
 /// `required` beside them, and answer what the driver made of it.
 fn queued(
@@ -121,7 +157,7 @@ fn read(ago: u64, repositories: &[usize]) -> Option<RequiredChecksRead> {
         .expect("the clock is after the epoch");
     let at = u64::try_from(now.as_millis()).expect("a moment") - ago;
     Some(RequiredChecksRead {
-        read_at: rfc3339(at),
+        read_at: layout::ReadAt::try_from(rfc3339(at)).expect("a moment"),
         repositories: repositories
             .iter()
             .map(|repository| {
@@ -580,6 +616,16 @@ fn an_approval_waits_on_the_board_alone_and_leaves_none_it_cannot_record() {
     .refused(REFUSED, "was taken back");
     assert_eq!(world.item(&dismissed)["state"], "dismissed");
     assert!(!approvals().contains("design-dismissed"), "{}", approvals());
+
+    // Asked for again meanwhile, at another copy: still open, and no longer what was approved.
+    let moved = world.design("design-moved");
+    approving(&moved, &mut || {
+        assert_eq!(world.design_at("design-moved", "board:I_2"), moved);
+    })
+    .refused(REFUSED, "changed while its approval was being asked for")
+    .refused(REFUSED, "was taken back");
+    assert_eq!(world.item(&moved)["state"], "open");
+    assert!(!approvals().contains("design-moved"), "{}", approvals());
 
     let refused = world.design("design-refused");
     std::fs::write(file("authority.refuses"), "").expect("the authority refuses");

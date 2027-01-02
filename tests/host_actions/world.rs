@@ -440,7 +440,12 @@ impl World {
 
     /// Launch the plan `name`, and answer its run's id.
     pub fn launch(&mut self, name: &str) -> String {
-        let ran = self.run(&["start", &format!("plans:{name}"), "--detach"]);
+        self.launch_with(name, &[])
+    }
+
+    pub fn launch_with(&mut self, name: &str, flags: &[&str]) -> String {
+        let project = format!("plans:{name}");
+        let ran = self.run(&[&["start", &project, "--detach"], flags].concat());
         ran.ok();
         let run = ran.json()["run_id"].as_str().expect("a run id").to_owned();
         self.driven.push(run.clone());
@@ -518,9 +523,15 @@ impl World {
 
     /// Raise a design whose version `key` names, for the configured authority to approve.
     pub fn design(&self, key: &str) -> String {
+        self.design_at(key, "board:I_1")
+    }
+
+    /// The same, its version on the board at `copy`: the item it names is raised again where
+    /// that moved.
+    pub fn design_at(&self, key: &str, copy: &str) -> String {
         let context = json!({
             "owner": {"session": "synthetic", "run": null, "plan": null}, "dedup_key": key,
-            "approval": {"board_copy": "board:I_1", "key": key},
+            "approval": {"board_copy": copy, "key": key},
         });
         let arguments = [
             "human-items",

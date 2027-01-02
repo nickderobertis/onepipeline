@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use onevcs::host_query::RepositorySlug;
 
-use crate::channel::layout::{MergeRequirement, RequiredChecksRead};
+use crate::channel::layout::{MergeRequirement, ReadAt, RequiredChecksRead};
 
 /// How long after the host answered a command its run's driver may decide by that answer.
 const USED_FOR_MS: u64 = 60_000;
@@ -74,7 +74,7 @@ pub(crate) fn ask(repos: &[&str], merging: &BTreeSet<String>) -> Result<Asked, S
     })
     .map_err(|error| error.to_string())?;
     let required = (!identities.is_empty()).then(|| RequiredChecksRead {
-        read_at: crate::sys::now_rfc3339(),
+        read_at: ReadAt::now(),
         repositories: answers
             .iter()
             .filter_map(|answer| {
@@ -166,9 +166,10 @@ impl From<&onevcs::RequiredChecksAnswer> for MergeRequirement {
 
 impl RequiredChecksRead {
     /// Whether a driver may decide by this at `now`, in epoch milliseconds: the host gave it
-    /// no more than a minute before. One dated later than `now`, or not dated, is none.
+    /// no more than a minute before. One dated later than `now` is none.
     fn usable(&self, now: u64) -> bool {
-        crate::projection::millis_of(&self.read_at)
+        self.read_at
+            .millis()
             .and_then(|at| now.checked_sub(at))
             .is_some_and(|age| age <= USED_FOR_MS)
     }
@@ -194,7 +195,7 @@ mod tests {
     fn a_read_is_used_for_a_minute_and_never_ahead_of_its_time() {
         let at = crate::projection::millis_of("2027-01-01T00:00:00.000Z").expect("a moment");
         let read = |read_at: &str| RequiredChecksRead {
-            read_at: read_at.to_owned(),
+            read_at: ReadAt::try_from(read_at.to_owned()).expect("a moment"),
             repositories: BTreeMap::new(),
         };
         let dated = read("2027-01-01T00:00:00.000Z");
@@ -202,6 +203,6 @@ mod tests {
         assert!(dated.usable(at + USED_FOR_MS));
         assert!(!dated.usable(at + USED_FOR_MS + 1));
         assert!(!dated.usable(at - 1));
-        assert!(!read("a minute ago").usable(at));
+        assert!(ReadAt::try_from("a minute ago".to_owned()).is_err());
     }
 }

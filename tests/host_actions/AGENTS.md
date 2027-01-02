@@ -9,6 +9,5 @@
 - **What a command leaves running is counted with it.** `World::finished` waits for it, by the
   store's own `finish.log`. A count read before that is a count of nothing.
 - **The host is `tests/host_history`'s**: what hides a cost joins it there, and is asked for here.
-- `front.py` answers what onevcs asks of repositories and hands a board's requests to
-  `tests/e2e/github_world.py`. A question it does not know is a request it refuses, so a changed
-  onevcs query fails here.
+- A question `front.py` refuses is a changed onevcs query. Teach it that one; never have it
+  answer what it does not know.

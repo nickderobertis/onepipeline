@@ -578,9 +578,43 @@ pub struct QueuedCommands {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RequiredChecksRead {
     /// When the host answered, in RFC 3339.
-    pub read_at: String,
+    pub read_at: ReadAt,
     /// By `onevcs` identity key, what a merge into that repository's default branch requires.
     pub repositories: BTreeMap<String, MergeRequirement>,
+}
+
+/// A moment in RFC 3339, in UTC: `2027-01-01T00:00:00.000Z`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "String", into = "String")]
+#[schemars(with = "String")]
+pub struct ReadAt(String);
+
+impl TryFrom<String> for ReadAt {
+    type Error = String;
+
+    fn try_from(moment: String) -> Result<Self, Self::Error> {
+        match crate::projection::millis_of(&moment) {
+            Some(_) => Ok(Self(moment)),
+            None => Err(format!("{moment:?} is no RFC 3339 moment in UTC")),
+        }
+    }
+}
+
+impl From<ReadAt> for String {
+    fn from(moment: ReadAt) -> Self {
+        moment.0
+    }
+}
+
+impl ReadAt {
+    pub(crate) fn now() -> Self {
+        Self(crate::sys::now_rfc3339())
+    }
+
+    /// Milliseconds since the epoch.
+    pub(crate) fn millis(&self) -> Option<u64> {
+        crate::projection::millis_of(&self.0)
+    }
 }
 
 /// What a merge into one repository's default branch requires, as `onevcs` answered it.

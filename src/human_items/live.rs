@@ -307,18 +307,29 @@ struct Asked {
     /// The item as it was asked about.
     item: HumanItem,
     actor: Actor,
-    /// Whether the authority recorded an approval, which is owed an undo where the item
-    /// does not take it.
-    recorded: bool,
-    answer: Option<Result<Option<HumanItemInput>, HumanItemRefusal>>,
+    answer: Answered,
+}
+
+/// What an item's authority did when it was asked to approve it.
+enum Answered {
+    /// Nothing: the item names no approval, and is completed as it stands.
+    Unasked,
+    /// It recorded the approval, which is owed an undo where the item does not take it.
+    Approved,
+    /// It holds another version than the item names, which this task asks for.
+    Replaced(Box<HumanItemInput>),
+    Refused(HumanItemRefusal),
 }
 
 impl Asked {
     fn of(config: &super::config::EffectiveConfig, item: HumanItem, actor: &Actor) -> Self {
-        let answer = super::approval::complete(config, &item, actor);
         Self {
-            recorded: matches!(answer, Ok(None)) && item.approval.is_some(),
-            answer: Some(answer),
+            answer: match super::approval::complete(config, &item, actor) {
+                Ok(None) if item.approval.is_some() => Answered::Approved,
+                Ok(None) => Answered::Unasked,
+                Ok(Some(replacement)) => Answered::Replaced(Box::new(replacement)),
+                Err(why) => Answered::Refused(why),
+            },
             item,
             actor: actor.clone(),
         }
@@ -327,21 +338,19 @@ impl Asked {
 
 /// What the authority said of `item`, judged under the journal's lock: an item that is not
 /// what it was asked about is refused, and nothing is recorded as approved.
-fn asked_of(
-    asked: &mut [Asked],
-    item: &HumanItem,
-) -> Result<Option<HumanItemInput>, HumanItemRefusal> {
-    asked
-        .iter_mut()
-        .find(|one| same_request(&one.item, item))
-        .and_then(|one| one.answer.take())
-        .unwrap_or_else(|| {
-            Err(conflict(format!(
-                "{} changed while its approval was being asked for, so nothing was approved: \
-                 read it again",
-                item.id
-            )))
-        })
+fn asked_of(asked: &[Asked], item: &HumanItem) -> Result<Option<HumanItemInput>, HumanItemRefusal> {
+    let Some(one) = asked.iter().find(|one| same_request(&one.item, item)) else {
+        return Err(conflict(format!(
+            "{} changed while its approval was being asked for, so nothing was approved: read it \
+             again",
+            item.id
+        )));
+    };
+    match &one.answer {
+        Answered::Unasked | Answered::Approved => Ok(None),
+        Answered::Replaced(replacement) => Ok(Some(HumanItemInput::clone(replacement))),
+        Answered::Refused(why) => Err(why.clone()),
+    }
 }
 
 /// Whether two readings of an item ask a person the same thing: all of it but where the
@@ -729,7 +738,7 @@ impl HumanItems {
             }
             _ => None,
         };
-        let receipt = self.apply_with(action, &mut |item, _| asked_of(&mut asked, item));
+        let receipt = self.apply_with(action, &mut |item, _| asked_of(&asked, item));
         let receipt = self.settled(&config, &mut asked, receipt)?;
         // Let go before the step is released, which waits on its run's driver.
         drop(approving);
@@ -785,7 +794,8 @@ impl HumanItems {
         why: HumanItemRefusal,
     ) -> HumanItemRefusal {
         let mut said = Vec::new();
-        for Asked { item, actor, .. } in asked.drain(..).filter(|one| one.recorded) {
+        let approved = |one: &Asked| matches!(one.answer, Answered::Approved);
+        for Asked { item, actor, .. } in asked.drain(..).filter(approved) {
             let now = self
                 .items()
                 .ok()
@@ -850,7 +860,7 @@ impl HumanItems {
         }
         let answered = Writer::open(self).and_then(|mut writer| {
             let answered =
-                writer.answer_batch(answers, &actor, &mut |item, _| asked_of(&mut asked, item));
+                writer.answer_batch(answers, &actor, &mut |item, _| asked_of(&asked, item));
             writer.finish();
             answered
         });
