@@ -4,6 +4,7 @@
 //! The host is `tests/host_history`'s, whatever its size, so a journey over the smallest and
 //! the budget over the full one read the same records.
 
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -24,15 +25,27 @@ pub const REQUIRED: &str = "test";
 const BOARD: u64 = 1;
 const PEOPLE: &str = "synthetic/people";
 const TOKEN: &str = "HOST_ACTIONS_BOARD_TOKEN";
-/// How many of the process `pid`'s threads the kernel has waiting for a file's lock.
-pub fn kept_waiting(pid: u32) -> usize {
+/// The threads of the read of what was released of its run's work the driver `pid` has open —
+/// the one it starts, and those that one starts, which the kernel names after it — and whether
+/// the driver is waiting for a file's lock.
+pub fn reading(pid: u32) -> (BTreeSet<std::ffi::OsString>, bool) {
+    let threads = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the driver's threads");
+    let reads = threads
+        .filter_map(Result::ok)
+        .filter(|thread| {
+            // One that has just ended has no name to read.
+            let name = std::fs::read_to_string(thread.path().join("comm")).unwrap_or_default();
+            name.trim_end() == "release-relay"
+        })
+        .map(|thread| thread.file_name())
+        .collect();
     let locks = std::fs::read_to_string("/proc/locks").expect("the kernel's locks");
     // `1: -> FLOCK  ADVISORY  WRITE 4242 08:01:99 0 EOF` is one that waits.
-    let waits = |line: &&str| {
+    let waits = locks.lines().any(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
         fields.get(1) == Some(&"->") && fields.get(5) == Some(&pid.to_string().as_str())
-    };
-    locks.lines().filter(waits).count()
+    });
+    (reads, waits)
 }
 
 /// How long anything here is waited for before the journey fails, saying what.

@@ -5,7 +5,7 @@
 use onepipeline::channel::layout::{self, Channel, MergeRequirement, RequiredChecksRead};
 use serde_json::{json, Map, Value};
 
-use crate::world::{add, asked, identity, kept_waiting, until, Facts, World, REQUIRED};
+use crate::world::{add, asked, identity, reading, until, Facts, World, REQUIRED};
 
 const REFUSED: i32 = 2;
 
@@ -674,7 +674,13 @@ fn a_reply_is_answered_while_the_driver_reads_what_landed() {
     world.quiet(&run);
 
     let held = world.hold_reads();
-    world.until("the driver's read to wait", || kept_waiting(driver) == 1);
+    world.until("the driver's read to wait", || {
+        let (read, waits) = reading(driver);
+        waits && !read.is_empty()
+    });
+    let turn = std::time::Duration::from_secs(1);
+    std::thread::sleep(turn);
+    let read = reading(driver);
     let answered = || world.queue(&run, "command-outcomes.jsonl").len();
     let before = answered();
     for (at, commands) in [
@@ -687,10 +693,10 @@ fn a_reply_is_answered_while_the_driver_reads_what_landed() {
     {
         world.reply(&run, commands).ok();
         assert_eq!(answered(), before + at + 1);
-        // One read, whose turn came due again since.
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        assert_eq!(kept_waiting(driver), 1);
+        // The same read, and no other, though its turn came due again since.
+        std::thread::sleep(turn);
+        assert_eq!(reading(driver), read);
     }
     drop(held);
-    world.until("the read to end", || kept_waiting(driver) == 0);
+    world.until("the read to end", || reading(driver).0.is_disjoint(&read.0));
 }
